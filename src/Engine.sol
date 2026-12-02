@@ -194,7 +194,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     /// @dev Sentinel-clears one side's recycled mon states.
-    function _clearMonStates(mapping(uint256 => MonState) storage states, uint256 count) private {
+    function _clearMonStates(MonState[8] storage states, uint256 count) private {
         for (uint256 j = 0; j < count;) {
             MonState storage monState = states[j];
             assembly ("memory-safe") {
@@ -212,7 +212,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     /// @dev Writes one side's roster into its fixed lanes, zero-filling unused move lanes.
-    function _storeTeam(mapping(uint256 => StoredMon) storage lanes, Mon[] memory team, uint256 len) private {
+    function _storeTeam(StoredMon[8] storage lanes, Mon[] memory team, uint256 len) private {
         for (uint256 j = 0; j < len;) {
             StoredMon storage dst = lanes[j];
             Mon memory src = team[j];
@@ -282,6 +282,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // consolidated block after the last external call — the getTeams/ruleset/hook calls are
         // storage barriers that would otherwise split them into ~6 separate RMWs.
         config.packedP0EffectsCount = 0;
+        config.slot1Keeper = true;
         if (address(config.rngOracle) != address(battle.rngOracle)) {
             config.rngOracle = battle.rngOracle;
         }
@@ -350,6 +351,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // consolidated slot-0 block below.
         uint256 p0Len = p0Team.length;
         uint256 p1Len = p1Team.length;
+        if (p0Len > 8 || p1Len > 8) {
+            revert InvalidBattleConfig();
+        }
         uint8 newTeamSizes = uint8(p0Len) | (uint8(p1Len) << 4);
 
         // Store teams in the fixed-lane mappings. Lanes past the mon's move count are ZERO-FILLED:
@@ -444,8 +448,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         config.engineHookStepsUnion = hookStepsUnion;
         config.battleMode = battleMode;
         config.monStatusLanes = 0;
+        config.slot2Keeper = true;
         config.p1BoostCounts = 0;
-        config.playerEffectStepsByMon = 0;
+        config.playerEffectStepsByMon = EFFECT_STEPS_KEEPER;
 
         if ((hookStepsUnion & (1 << uint8(EngineHookStep.OnBattleStart))) != 0) {
             for (uint256 i = 0; i < numHooks;) {
@@ -1266,7 +1271,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
             // Run the move (trust that the validator only lets valid single player moves happen as a switch action)
             // Running the move will set the winner flag if valid
-            playerSwitchForTurnFlag = _handleMove(battleKey, config, battle, playerIndex, playerSwitchForTurnFlag);
+            playerSwitchForTurnFlag =
+                _handleMove(battleKey, config, battle, playerIndex, tempRNG, playerSwitchForTurnFlag);
         }
         // Otherwise, we need to run priority calculations and update the game state for both players
         /*
@@ -1320,6 +1326,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // avoid the _handleEffects call + its winnerIndex/koOccurredFlag bookkeeping when there is
             // provably nothing to run. Ordering (global, priority, other) is preserved.
             playerSwitchForTurnFlag = _runRoundPhase(
+                battleKey,
                 config,
                 battle,
                 rng,
@@ -1332,14 +1339,16 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // Run priority player's move (NOTE: moves won't run if either mon is KOed)
             actedSlotsThisTurnMask = 1 << (priorityPlayerIndex << 1);
             playerSwitchForTurnFlag =
-                _handleMove(battleKey, config, battle, priorityPlayerIndex, playerSwitchForTurnFlag);
+                _handleMove(battleKey, config, battle, priorityPlayerIndex, rng, playerSwitchForTurnFlag);
 
-            playerSwitchForTurnFlag =
-                _runAfterMovePhase(config, battle, rng, priorityPlayerIndex, inlineRegenFlags, playerSwitchForTurnFlag);
+            playerSwitchForTurnFlag = _runAfterMovePhase(
+                battleKey, config, battle, rng, priorityPlayerIndex, inlineRegenFlags, playerSwitchForTurnFlag
+            );
 
             // Run the non priority player's move
             actedSlotsThisTurnMask = SINGLES_ALL_SLOTS_ACTED;
-            playerSwitchForTurnFlag = _handleMove(battleKey, config, battle, otherPlayerIndex, playerSwitchForTurnFlag);
+            playerSwitchForTurnFlag =
+                _handleMove(battleKey, config, battle, otherPlayerIndex, rng, playerSwitchForTurnFlag);
 
             // For turn 0 only: wait for both mons to be sent in, then handle the ability activateOnSwitch
             // Happens immediately after both mons are sent in, before any other effects
@@ -1362,11 +1371,19 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 );
             }
 
-            playerSwitchForTurnFlag =
-                _runAfterMovePhase(config, battle, rng, otherPlayerIndex, inlineRegenFlags, playerSwitchForTurnFlag);
+            playerSwitchForTurnFlag = _runAfterMovePhase(
+                battleKey, config, battle, rng, otherPlayerIndex, inlineRegenFlags, playerSwitchForTurnFlag
+            );
 
             playerSwitchForTurnFlag = _runRoundPhase(
-                config, battle, rng, priorityPlayerIndex, otherPlayerIndex, EffectStep.RoundEnd, playerSwitchForTurnFlag
+                battleKey,
+                config,
+                battle,
+                rng,
+                priorityPlayerIndex,
+                otherPlayerIndex,
+                EffectStep.RoundEnd,
+                playerSwitchForTurnFlag
             );
 
             if (inlineRegenFlags & INLINE_REGEN_ROUND_END != 0) {
@@ -1612,10 +1629,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         EffectStep round,
         bytes memory extraEffectsData
     ) private {
+        bytes32 battleKey = battleKeyForWrite;
         if (config.battleMode != BATTLE_MODE_SINGLES) {
             _runEffectsForMon(
+                battleKey,
                 config,
-                battleData[battleKeyForWrite],
+                battleData[battleKey],
                 tempRNG,
                 playerIndex,
                 playerIndex,
@@ -1625,9 +1644,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 type(uint256).max
             );
         } else {
-            _runEffects(
-                battleKeyForWrite, tempRNG, playerIndex, playerIndex, round, extraEffectsData, type(uint256).max
-            );
+            _runEffects(battleKey, tempRNG, playerIndex, playerIndex, round, extraEffectsData, type(uint256).max);
         }
     }
 
@@ -1674,6 +1691,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     function _inlineAbilityActivation(
+        bytes32 battleKey,
         BattleConfig storage config,
         uint256 rawAbilitySlot,
         uint256 playerIndex,
@@ -1686,7 +1704,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // Singleton self-register, mon-local:
             // Idempotency check + addEffect(playerIndex, monIndex, effectAddr, bytes32(0))
             if (!_isEffectRegistered(config, playerIndex, monIndex, effectAddr)) {
-                _addEffectInternal(playerIndex, monIndex, IEffect(effectAddr), bytes32(0));
+                _addEffectInternal(battleKey, config, playerIndex, monIndex, IEffect(effectAddr), bytes32(0));
             }
         }
     }
@@ -1702,20 +1720,25 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             return;
         }
         if (rawAbility >> 160 != 0) {
-            _inlineAbilityActivation(config, rawAbility, playerIndex, monIndex);
+            _inlineAbilityActivation(battleKey, config, rawAbility, playerIndex, monIndex);
         } else {
             IAbility(address(uint160(rawAbility)))
                 .activateOnSwitch(IEngine(address(this)), battleKey, playerIndex, monIndex);
         }
     }
 
-    function _addEffectInternal(uint256 targetIndex, uint256 monIndex, IEffect effect, bytes32 extraData) internal {
-        bytes32 battleKey = battleKeyForWrite;
+    function _addEffectInternal(
+        bytes32 battleKey,
+        BattleConfig storage config,
+        uint256 targetIndex,
+        uint256 monIndex,
+        IEffect effect,
+        bytes32 extraData
+    ) internal {
         // Fetch steps bitmap once (reused for the status gate, ALWAYS_APPLIES check, and storage)
         uint32 effectMetadata = effect.getStepsBitmap();
         uint16 stepsBitmap = uint16(effectMetadata);
         uint16 hookContextBitmap = uint16(effectMetadata >> EFFECT_CONTEXT_SHIFT);
-        BattleConfig storage config = battleConfig[storageKeyForWrite];
 
         // Exclusive-status gate (class-bearing player effects only), ahead of any external call:
         // a different status blocks, and a same-class re-apply is a no-op unless HAS_REAPPLY
@@ -1793,7 +1816,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     EffectInstance storage effectSlot = config.p0Effects[slotIndex];
                     _writeEffectInstance(effectSlot, effect, stepsBitmap, extraDataToUse, hookContextBitmap);
                     config.packedP0EffectsCount =
-                        _setMonEffectCount(config.packedP0EffectsCount, monIndex, monEffectCount + 1);
+                        uint88(_setMonEffectCount(config.packedP0EffectsCount, monIndex, monEffectCount + 1));
                     // Set dirty bit (1 + monIndex) for P0 effects
                     effectsDirtyBitmap |= (1 << (1 + monIndex));
                 } else {
@@ -1802,7 +1825,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     EffectInstance storage effectSlot = config.p1Effects[slotIndex];
                     _writeEffectInstance(effectSlot, effect, stepsBitmap, extraDataToUse, hookContextBitmap);
                     config.packedP1EffectsCount =
-                        _setMonEffectCount(config.packedP1EffectsCount, monIndex, monEffectCount + 1);
+                        uint88(_setMonEffectCount(config.packedP1EffectsCount, monIndex, monEffectCount + 1));
                     // Set dirty bit (9 + monIndex) for P1 effects
                     effectsDirtyBitmap |= (1 << (9 + monIndex));
                 }
@@ -1854,10 +1877,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     function addEffect(uint256 targetIndex, uint256 monIndex, IEffect effect, bytes32 extraData) external {
-        if (battleKeyForWrite == bytes32(0)) {
+        bytes32 battleKey = battleKeyForWrite;
+        if (battleKey == bytes32(0)) {
             revert NoWriteAllowed();
         }
-        _addEffectInternal(targetIndex, monIndex, effect, extraData);
+        _addEffectInternal(battleKey, battleConfig[storageKeyForWrite], targetIndex, monIndex, effect, extraData);
     }
 
     function editEffect(uint256 targetIndex, uint256 effectIndex, bytes32 newExtraData) external {
@@ -1899,6 +1923,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return ((targetIndex << 3) | monIndex) << 4;
     }
 
+    // Top bit of playerEffectStepsByMon, outside every step bit the lane readers test: keeps the
+    // word nonzero across the per-battle reset.
+    uint256 private constant EFFECT_STEPS_KEEPER = 1 << 255;
     // Bit 0 of each 16-bit lane in playerEffectStepsByMon.
     uint256 private constant EFFECT_STEP_LANE_ONES = 0x0001000100010001000100010001000100010001000100010001000100010001;
     uint256 private constant ALL_BOOST_LANES = 0x1F;
@@ -2146,7 +2173,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         uint256 shift = _effectStepLaneShift(targetIndex, monIndex);
         uint256 mask = uint256(type(uint16).max) << shift;
-        config.playerEffectStepsByMon = (config.playerEffectStepsByMon & ~mask) | (uint256(rebuilt) << shift);
+        config.playerEffectStepsByMon =
+            (config.playerEffectStepsByMon & ~mask) | (uint256(rebuilt) << shift) | EFFECT_STEPS_KEEPER;
     }
 
     /// @dev Shrink a mon's packed effect count over any trailing tombstones so the count-gated
@@ -2165,9 +2193,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         if (newCount != count) {
             if (targetIndex == 0) {
-                config.packedP0EffectsCount = _setMonEffectCount(packedCounts, monIndex, newCount);
+                config.packedP0EffectsCount = uint88(_setMonEffectCount(packedCounts, monIndex, newCount));
             } else {
-                config.packedP1EffectsCount = _setMonEffectCount(packedCounts, monIndex, newCount);
+                config.packedP1EffectsCount = uint88(_setMonEffectCount(packedCounts, monIndex, newCount));
             }
         }
     }
@@ -2531,6 +2559,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     function _dealDamageInternal(
+        bytes32 battleKey,
         BattleConfig storage config,
         uint256 playerIndex,
         uint256 monIndex,
@@ -2538,7 +2567,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 source
     ) internal {
         // If game is already over, skip all damage
-        BattleData storage battle = battleData[battleKeyForWrite];
+        BattleData storage battle = battleData[battleKey];
         if (battle.winnerIndex != 2) {
             return;
         }
@@ -2608,7 +2637,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             revert NoWriteAllowed();
         }
         BattleConfig storage config = battleConfig[storageKeyForWrite];
-        _dealDamageInternal(config, playerIndex, monIndex, damage, uint256(uint160(msg.sender)));
+        _dealDamageInternal(battleKey, config, playerIndex, monIndex, damage, uint256(uint160(msg.sender)));
     }
 
     function setPreDamage(int32 value) external {
@@ -2619,6 +2648,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     function _dispatchStandardAttackInternal(
+        bytes32 battleKey,
         BattleConfig storage config,
         uint256 attackerPlayerIndex,
         uint256 attackerMonIndex,
@@ -2661,7 +2691,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 AttackCalculator._calculateDamageCore(ctx, scaledBasePower, moveClass, volatility, h, critRate);
 
             if (damage > 0 && scaledBasePower > 0) {
-                _dealDamageInternal(config, defenderPlayerIndex, defenderMonIndex, damage, source);
+                _dealDamageInternal(battleKey, config, defenderPlayerIndex, defenderMonIndex, damage, source);
             }
         }
 
@@ -2671,11 +2701,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             address(effect) != address(0)
                 && AttackCalculator.shouldApplyEffect(rng, attackerPlayerIndex, basePower, damage, effectAccuracy)
         ) {
-            _addEffectInternal(defenderPlayerIndex, defenderMonIndex, effect, "");
+            _addEffectInternal(battleKey, config, defenderPlayerIndex, defenderMonIndex, effect, "");
         }
     }
 
     function _inlineStandardAttack(
+        bytes32 battleKey,
         BattleConfig storage config,
         uint256 rawMoveSlot,
         uint256 attackerPlayerIndex,
@@ -2691,6 +2722,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         address effectAddr = address(uint160(rawMoveSlot));
 
         _dispatchStandardAttackInternal(
+            battleKey,
             config,
             attackerPlayerIndex,
             attackerMonIndex,
@@ -2757,6 +2789,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 return 0;
             }
             (result,) = _dispatchStandardAttackInternal(
+                battleKeyForWrite,
                 config,
                 attackerPlayerIndex,
                 attackerMonIndex,
@@ -2794,11 +2827,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         IEffect effect,
         uint256 rng
     ) external returns (int32 damage, bytes32 eventType) {
-        if (battleKeyForWrite == bytes32(0)) {
+        bytes32 battleKey = battleKeyForWrite;
+        if (battleKey == bytes32(0)) {
             revert NoWriteAllowed();
         }
         BattleConfig storage config = battleConfig[storageKeyForWrite];
-        BattleData storage battle = battleData[battleKeyForWrite];
+        BattleData storage battle = battleData[battleKey];
         // Resolve the target slot to (side, active mon); empty targetBits = fizzled/malformed,
         // report a miss rather than resolving garbage. The attacker is the caller-supplied mon
         // (moves know their own identity) — never a lane read, which would alias slot-1/3
@@ -2818,6 +2852,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
 
         return _dispatchStandardAttackInternal(
+            battleKey,
             config,
             attackerPlayerIndex,
             attackerMonIndex,
@@ -2857,11 +2892,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 rng,
         uint256 critRate
     ) external returns (int32 damage, bytes32 eventType) {
-        if (battleKeyForWrite == bytes32(0)) {
+        bytes32 battleKey = battleKeyForWrite;
+        if (battleKey == bytes32(0)) {
             revert NoWriteAllowed();
         }
         BattleConfig storage config = battleConfig[storageKeyForWrite];
-        BattleData storage battle = battleData[battleKeyForWrite];
+        BattleData storage battle = battleData[battleKey];
         // Same slot resolution + empty-target miss guards as dispatchStandardAttack; attacker is
         // caller-supplied, never a lane read.
         uint256 defSlot = TargetLib.lowestSlot(targetBits);
@@ -2893,7 +2929,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         (damage, eventType) =
             AttackCalculator._calculateDamageCore(ctx, scaledBasePower, moveClass, volatility, h, critRate);
         if (damage != 0) {
-            _dealDamageInternal(config, defenderPlayerIndex, defenderMonIndex, damage, uint256(uint160(msg.sender)));
+            _dealDamageInternal(
+                battleKey, config, defenderPlayerIndex, defenderMonIndex, damage, uint256(uint160(msg.sender))
+            );
         }
     }
 
@@ -2915,11 +2953,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 rng,
         uint256 critRate
     ) external returns (int32 totalDamage) {
-        if (battleKeyForWrite == bytes32(0)) {
+        bytes32 battleKey = battleKeyForWrite;
+        if (battleKey == bytes32(0)) {
             revert NoWriteAllowed();
         }
         BattleConfig storage config = battleConfig[storageKeyForWrite];
-        BattleData storage battle = battleData[battleKeyForWrite];
+        BattleData storage battle = battleData[battleKey];
 
         uint256 baseHash = AttackCalculator.mixRngForAttacker(rng, attackerPlayerIndex);
         uint256 source = uint256(uint160(msg.sender));
@@ -2961,7 +3000,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                             ctx, scaledBasePower, moveClass, volatility, h, critRate
                         );
                         if (damage != 0) {
-                            _dealDamageInternal(config, defenderPlayerIndex, defenderMonIndex, damage, source);
+                            _dealDamageInternal(
+                                battleKey, config, defenderPlayerIndex, defenderMonIndex, damage, source
+                            );
                             totalDamage += damage;
                             if (battle.winnerIndex != 2) {
                                 return totalDamage;
@@ -3298,6 +3339,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         BattleConfig storage config,
         BattleData storage battle,
         uint256 playerIndex,
+        uint256 rng,
         uint256 prevPlayerSwitchForTurnFlag
     ) internal returns (uint256 playerSwitchForTurnFlag) {
         uint256 moveWord = _currentTurnMoveWord(config, playerIndex);
@@ -3398,7 +3440,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
                 uint256 defenderMonIndex = _unpackActiveMonIndex(activesWord, 1 - playerIndex);
                 _inlineStandardAttack(
-                    config, rawMoveSlot, playerIndex, activeMonIndex, 1 - playerIndex, defenderMonIndex, tempRNG
+                    battleKey, config, rawMoveSlot, playerIndex, activeMonIndex, 1 - playerIndex, defenderMonIndex, rng
                 );
             } else {
                 // === EXTERNAL PATH ===
@@ -3438,7 +3480,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                         targetBits,
                         moveContext,
                         extraData & EXTRA_DATA_PAYLOAD_MASK,
-                        tempRNG
+                        rng
                     );
                 } else {
                     moveSet.move(
@@ -3449,7 +3491,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                         targetBits,
                         moveContext,
                         extraData & EXTRA_DATA_PAYLOAD_MASK,
-                        tempRNG
+                        rng
                     );
                 }
             }
@@ -3487,7 +3529,16 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 monIndex = (playerIndex == 2) ? 0 : _unpackActiveMonIndex(battle.activeMonIndex, playerIndex);
 
         _runEffectsCore(
-            config, rng, effectIndex, playerIndex, monIndex, round, extraEffectsData, effectsCountHint, activesPacked
+            battleKey,
+            config,
+            rng,
+            effectIndex,
+            playerIndex,
+            monIndex,
+            round,
+            extraEffectsData,
+            effectsCountHint,
+            activesPacked
         );
     }
 
@@ -3495,6 +3546,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     ///      (_runEffectsForMon): dirty-count re-reads, tombstone skips, and the hoisted step
     ///      filter live ONLY here.
     function _runEffectsCore(
+        bytes32 battleKey,
         BattleConfig storage config,
         uint256 rng,
         uint256 effectIndex,
@@ -3568,6 +3620,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     }
                 }
                 _runSingleEffect(
+                    battleKey,
                     config,
                     rng,
                     effectIndex,
@@ -3597,6 +3650,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     /// @custom:solar-inline always
     function _runSingleEffect(
+        bytes32 battleKey,
         BattleConfig storage config,
         uint256 rng,
         uint256 effectIndex,
@@ -3615,10 +3669,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         bool removeAfterRun;
         if (round == EffectStep.AfterMove && usesResolver) {
             (updatedExtraData, removeAfterRun) =
-                _executeResolvedEffect(effect, rng, data, playerIndex, monIndex, round, activesPacked);
+                _executeResolvedEffect(config, effect, rng, data, playerIndex, monIndex, round, activesPacked);
         } else {
             (updatedExtraData, removeAfterRun) = _executeEffectHook(
-                battleKeyForWrite, effect, rng, data, playerIndex, monIndex, round, extraEffectsData, activesPacked
+                config, battleKey, effect, rng, data, playerIndex, monIndex, round, extraEffectsData, activesPacked
             );
         }
 
@@ -3631,6 +3685,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     function _executeResolvedEffect(
+        BattleConfig storage config,
         IEffect effect,
         uint256 rng,
         bytes32 data,
@@ -3641,25 +3696,27 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     ) private returns (bytes32 updatedExtraData, bool removeAfterRun) {
         uint256 command;
         (updatedExtraData, removeAfterRun, command) = IEffectResolver(address(effect))
-            .resolveEffect(round, rng, data, playerIndex, monIndex, _freshHookContext(round, activesPacked));
+            .resolveEffect(round, rng, data, playerIndex, monIndex, _freshHookContext(config, round, activesPacked));
         _applyEffectCommand(command);
     }
 
     /// @dev Builds the dispatch-time portion shared by the legacy hook path and resolver prototype.
-    function _freshHookContext(EffectStep round, uint256 activesPacked) private view returns (uint256) {
+    function _freshHookContext(BattleConfig storage config, EffectStep round, uint256 activesPacked)
+        private
+        view
+        returns (uint256)
+    {
         if (activesPacked & FRESH_HOOK_CONTEXT_REQUEST == 0) {
             return activesPacked;
         }
         activesPacked &= ~FRESH_HOOK_CONTEXT_REQUEST;
         if (round == EffectStep.AfterMove) {
-            BattleData storage battle = battleData[battleKeyForWrite];
-            if (battle.isTwoSlotMode) {
+            if (config.battleMode != BATTLE_MODE_SINGLES) {
                 activesPacked |= _currentTurnMoveWordForSlot(0, 0) << 32;
                 activesPacked |= _currentTurnMoveWordForSlot(0, 1) << 56;
                 activesPacked |= _currentTurnMoveWordForSlot(1, 0) << 80;
                 activesPacked |= _currentTurnMoveWordForSlot(1, 1) << 104;
             } else {
-                BattleConfig storage config = battleConfig[storageKeyForWrite];
                 activesPacked |= _currentTurnMoveWord(config, 0) << 32;
                 activesPacked |= _currentTurnMoveWord(config, 1) << 80;
             }
@@ -3678,12 +3735,20 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (op == EffectCommandLib.OP_CLEAR_STATUS) {
             _clearMonStatus(targetIndex, monIndex, uint8(command >> 24));
         } else if (op == EffectCommandLib.OP_ADD_EFFECT) {
-            _addEffectInternal(targetIndex, monIndex, IEffect(address(uint160(command >> 24))), bytes32(0));
+            _addEffectInternal(
+                battleKeyForWrite,
+                battleConfig[storageKeyForWrite],
+                targetIndex,
+                monIndex,
+                IEffect(address(uint160(command >> 24))),
+                bytes32(0)
+            );
         }
     }
 
     /// @custom:solar-inline always
     function _executeEffectHook(
+        BattleConfig storage config,
         bytes32 battleKey,
         IEffect effect,
         uint256 rng,
@@ -3715,21 +3780,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // before each callback. An earlier effect may rewrite a move, so this cannot be cached
             // once per pass. Low 32 bits remain the long-standing active-mon ABI; move lanes occupy
             // bits 32..127 and the acted-slot mask bits 128..131.
-            if (activesPacked & FRESH_HOOK_CONTEXT_REQUEST != 0) {
-                activesPacked &= ~FRESH_HOOK_CONTEXT_REQUEST;
-                BattleData storage battle = battleData[battleKey];
-                if (battle.isTwoSlotMode) {
-                    activesPacked |= _currentTurnMoveWordForSlot(0, 0) << 32;
-                    activesPacked |= _currentTurnMoveWordForSlot(0, 1) << 56;
-                    activesPacked |= _currentTurnMoveWordForSlot(1, 0) << 80;
-                    activesPacked |= _currentTurnMoveWordForSlot(1, 1) << 104;
-                } else {
-                    BattleConfig storage config = battleConfig[storageKeyForWrite];
-                    activesPacked |= _currentTurnMoveWord(config, 0) << 32;
-                    activesPacked |= _currentTurnMoveWord(config, 1) << 80;
-                }
-                activesPacked |= actedSlotsThisTurnMask << 128;
-            }
+            activesPacked = _freshHookContext(config, round, activesPacked);
             return effect.onAfterMove(self, battleKey, rng, data, playerIndex, monIndex, activesPacked);
         } else if (round == EffectStep.OnUpdateMonState) {
             (uint256 statePlayerIndex, uint256 stateMonIndex, MonStateIndexName stateVarIndex, int32 valueToAdd) =
@@ -3740,7 +3791,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // normalized signed HP delta is bits 64..95.
             if (activesPacked & FRESH_HOOK_CONTEXT_REQUEST != 0) {
                 activesPacked &= ~FRESH_HOOK_CONTEXT_REQUEST;
-                BattleConfig storage config = battleConfig[storageKeyForWrite];
                 uint32 maxHp = _getTeamMon(config, statePlayerIndex, stateMonIndex).stats.hp;
                 int32 hpDelta = _getMonState(config, statePlayerIndex, stateMonIndex).hpDelta;
                 if (hpDelta == CLEARED_MON_STATE_SENTINEL) {
@@ -3784,6 +3834,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     ///      are re-read each phase because moves and effects can add listeners mid-turn.
     /// @custom:solar-inline always
     function _runRoundPhase(
+        bytes32 battleKey,
         BattleConfig storage config,
         BattleData storage battle,
         uint256 rng,
@@ -3795,11 +3846,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         playerSwitchForTurnFlag = prevPlayerSwitchForTurnFlag;
         if (config.globalEffectsLength != 0) {
             playerSwitchForTurnFlag = _handleEffects(
-                config, battle, rng, 2, 2, step, EffectRunCondition.SkipIfGameOver, playerSwitchForTurnFlag
+                battleKey, config, battle, rng, 2, 2, step, EffectRunCondition.SkipIfGameOver, playerSwitchForTurnFlag
             );
         }
         if (_anyMonListensAt(config, step)) {
             playerSwitchForTurnFlag = _handleEffects(
+                battleKey,
                 config,
                 battle,
                 rng,
@@ -3810,6 +3862,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 playerSwitchForTurnFlag
             );
             playerSwitchForTurnFlag = _handleEffects(
+                battleKey,
                 config,
                 battle,
                 rng,
@@ -3826,6 +3879,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     ///      regen. Regen reads the move fresh because effects can rewrite it to a NO_OP mid-turn.
     /// @custom:solar-inline always
     function _runAfterMovePhase(
+        bytes32 battleKey,
         BattleConfig storage config,
         BattleData storage battle,
         uint256 rng,
@@ -3836,6 +3890,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         playerSwitchForTurnFlag = prevPlayerSwitchForTurnFlag;
         if (_anyMonListensAt(config, EffectStep.AfterMove)) {
             playerSwitchForTurnFlag = _handleEffects(
+                battleKey,
                 config,
                 battle,
                 rng,
@@ -3848,6 +3903,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         if (config.globalEffectsLength != 0) {
             playerSwitchForTurnFlag = _handleEffects(
+                battleKey,
                 config,
                 battle,
                 rng,
@@ -3874,6 +3930,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     /// @custom:solar-inline always
     function _handleEffects(
+        bytes32 battleKey,
         BattleConfig storage config,
         BattleData storage battle,
         uint256 rng,
@@ -3918,6 +3975,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         if (effectsCount > 0) {
             _runEffectsCore(
+                battleKey,
                 config,
                 rng,
                 effectIndex,
@@ -4386,7 +4444,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // RoundStart: global pass, then per-slot lists in current speed order (D29).
         uint256 gLen = config.globalEffectsLength;
         if (gLen != 0) {
-            _runEffectsForMon(config, battle, rng, 2, 2, 0, EffectStep.RoundStart, "", gLen);
+            _runEffectsForMon(battleKey, config, battle, rng, 2, 2, 0, EffectStep.RoundStart, "", gLen);
             if (battle.winnerIndex != 2) {
                 return 2;
             }
@@ -4434,12 +4492,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     ? _getMonEffectCount(config.packedP0EffectsCount, actorMon)
                     : _getMonEffectCount(config.packedP1EffectsCount, actorMon);
                 if (cnt > 0) {
-                    _runEffectsForMon(config, battle, rng, side, side, actorMon, EffectStep.AfterMove, "", cnt);
+                    _runEffectsForMon(
+                        battleKey, config, battle, rng, side, side, actorMon, EffectStep.AfterMove, "", cnt
+                    );
                 }
             }
             gLen = config.globalEffectsLength;
             if (gLen != 0) {
-                _runEffectsForMon(config, battle, rng, 2, side, actorMon, EffectStep.AfterMove, "", gLen);
+                _runEffectsForMon(battleKey, config, battle, rng, 2, side, actorMon, EffectStep.AfterMove, "", gLen);
             }
             if (battle.winnerIndex != 2) {
                 return 2;
@@ -4478,7 +4538,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // for every live active.
         gLen = config.globalEffectsLength;
         if (gLen != 0) {
-            _runEffectsForMon(config, battle, rng, 2, 2, 0, EffectStep.RoundEnd, "", gLen);
+            _runEffectsForMon(battleKey, config, battle, rng, 2, 2, 0, EffectStep.RoundEnd, "", gLen);
             if (battle.winnerIndex != 2) {
                 return 2;
             }
@@ -4776,7 +4836,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
 
             if (isInlineAttack) {
-                _inlineStandardAttack(config, rawMoveSlot, side, activeMon, tSlot >> 1, tMon, actionRng);
+                _inlineStandardAttack(battleKey, config, rawMoveSlot, side, activeMon, tSlot >> 1, tMon, actionRng);
             } else {
                 uint256 moveContext = actives;
                 if (rawMoveSlot & MOVE_CONTEXT_STATUS_LANES != 0) {
@@ -4889,12 +4949,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 : _getMonEffectCount(config.packedP1EffectsCount, currentActive);
             if (outCount > 0 && _monListensAt(config, side, currentActive, EffectStep.OnMonSwitchOut)) {
                 _runEffectsForMon(
-                    config, battle, rng, side, side, currentActive, EffectStep.OnMonSwitchOut, "", outCount
+                    battleKey, config, battle, rng, side, side, currentActive, EffectStep.OnMonSwitchOut, "", outCount
                 );
             }
             uint256 gLen = config.globalEffectsLength;
             if (gLen > 0) {
-                _runEffectsForMon(config, battle, rng, 2, side, currentActive, EffectStep.OnMonSwitchOut, "", gLen);
+                _runEffectsForMon(
+                    battleKey, config, battle, rng, 2, side, currentActive, EffectStep.OnMonSwitchOut, "", gLen
+                );
             }
         }
 
@@ -4904,11 +4966,15 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             ? _getMonEffectCount(config.packedP0EffectsCount, monToSwitchIndex)
             : _getMonEffectCount(config.packedP1EffectsCount, monToSwitchIndex);
         if (inCount > 0 && _monListensAt(config, side, monToSwitchIndex, EffectStep.OnMonSwitchIn)) {
-            _runEffectsForMon(config, battle, rng, side, side, monToSwitchIndex, EffectStep.OnMonSwitchIn, "", inCount);
+            _runEffectsForMon(
+                battleKey, config, battle, rng, side, side, monToSwitchIndex, EffectStep.OnMonSwitchIn, "", inCount
+            );
         }
         uint256 inGlobals = config.globalEffectsLength;
         if (inGlobals > 0) {
-            _runEffectsForMon(config, battle, rng, 2, side, monToSwitchIndex, EffectStep.OnMonSwitchIn, "", inGlobals);
+            _runEffectsForMon(
+                battleKey, config, battle, rng, 2, side, monToSwitchIndex, EffectStep.OnMonSwitchIn, "", inGlobals
+            );
         }
 
         if (battle.turnId != 0 && !_getMonState(config, side, monToSwitchIndex).isKnockedOut) {
@@ -5000,13 +5066,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             uint256 cnt = side == 0
                 ? _getMonEffectCount(config.packedP0EffectsCount, mon)
                 : _getMonEffectCount(config.packedP1EffectsCount, mon);
-            _runEffectsForMon(config, battle, rng, side, side, mon, step, "", cnt);
+            _runEffectsForMon(battleKey, config, battle, rng, side, side, mon, step, "", cnt);
         }
     }
 
     /// @dev The 2-slot effect loop: _runEffectsCore with an explicit mon and the real 4-lane
     ///      actives word, rebuilt per call — it must stay fresh across mid-pass switches.
     function _runEffectsForMon(
+        bytes32 battleKey,
         BattleConfig storage config,
         BattleData storage battle,
         uint256 rng,
@@ -5018,6 +5085,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 effectsCountHint
     ) internal {
         _runEffectsCore(
+            battleKey,
             config,
             rng,
             effectIndex,
@@ -5454,7 +5522,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             p0TeamIndex: data.p0TeamIndex,
             p1TeamIndex: data.p1TeamIndex,
             monStatusLanes: config.monStatusLanes,
-            playerEffectStepsByMon: config.playerEffectStepsByMon,
+            playerEffectStepsByMon: config.playerEffectStepsByMon & ~EFFECT_STEPS_KEEPER,
             p0Move: config.p0Move,
             p1Move: config.p1Move,
             globalEffects: globalEffects,

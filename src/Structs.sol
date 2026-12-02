@@ -180,8 +180,10 @@ struct BattleConfig {
     // previous battle's mode).
     uint8 battleMode; //   8
     // Slot 1: effect and boost counts, read together on most turns.
-    uint96 packedP0EffectsCount; // 6 (PLAYER_EFFECT_BITS) bits for up to 16 mons for p0
-    uint96 packedP1EffectsCount;
+    uint88 packedP0EffectsCount; // 6 (PLAYER_EFFECT_BITS) bits per mon; 8 mons use 48
+    uint88 packedP1EffectsCount;
+    // Always true once a battle has started: keeps the slot nonzero across the per-battle reset.
+    bool slot1Keeper;
     // Per-mon stat-boost source counts, 4 bits per mon (max 15 sources/mon — distinct callers).
     // MUST reset every startBattle (recycled keys).
     uint32 p0BoostCounts; //  32
@@ -193,6 +195,7 @@ struct BattleConfig {
     // Engine-owned: set in _addEffectInternal, cleared in _removeEffectAtSlot / startBattle's
     // consolidated reset.
     uint64 monStatusLanes; //  64
+    bool slot2Keeper; // Always true once a battle has started (see slot1Keeper).
     // Slot 3: only the legacy storage path reads the salts.
     uint104 p0Salt;
     uint104 p1Salt;
@@ -201,10 +204,11 @@ struct BattleConfig {
     MoveDecision p1Move;
     // Stored at startBattle so Engine.getBattle can passthrough to level/exp/facet getters.
     ITeamRegistry teamRegistry;
-    mapping(uint256 index => StoredMon) p0Team;
-    mapping(uint256 index => StoredMon) p1Team;
-    mapping(uint256 index => MonState) p0States;
-    mapping(uint256 index => MonState) p1States;
+    // Fixed lanes (8 = the Engine's team-size cap): a mon's slot is base + index, no hashing.
+    StoredMon[8] p0Team;
+    StoredMon[8] p1Team;
+    MonState[8] p0States;
+    MonState[8] p1States;
     mapping(uint256 => EffectInstance) globalEffects;
     mapping(uint256 => EffectInstance) p0Effects;
     mapping(uint256 => EffectInstance) p1Effects;
