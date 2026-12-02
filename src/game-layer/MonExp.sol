@@ -350,27 +350,6 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
         emit MovesAssigned(msg.sender, monIds_);
     }
 
-    /// @dev Resolve a mon's MOVES_PER_MON battle slots from its full lane-indexed catalog row and
-    /// an 8-bit selection bitmap. bitmap == 0 → default (first MOVES_PER_MON non-zero lanes); else
-    /// the set non-zero lanes in ascending order. Trailing slots stay 0 (Engine: "no move").
-    function _resolveBattleMoves(uint256[] memory fullRow, uint8 bitmap) internal view returns (uint256[] memory out) {
-        out = new uint256[](MOVES_PER_MON);
-        uint256 w;
-        for (uint256 lane; lane < fullRow.length && w < MOVES_PER_MON;) {
-            uint256 word = fullRow[lane];
-            bool take = bitmap == 0 ? true : (bitmap & uint8(1 << lane)) != 0;
-            if (take && word != 0) {
-                out[w] = word;
-                unchecked {
-                    ++w;
-                }
-            }
-            unchecked {
-                ++lane;
-            }
-        }
-    }
-
     // =====================================================================
     // Shared internals
     // =====================================================================

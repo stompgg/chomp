@@ -450,9 +450,8 @@ contract GachaTeamRegistry is
             }
         }
 
-        // Full lane-indexed (8-wide) catalog rows so the move resolver can map selection bit i to
-        // catalog lane i; abilities is one word per mon (0 = none).
-        (MonStats[] memory stats, uint256[][] memory fullMoves, uint256[] memory abilities) = _getTeamMonData(ids);
+        // Stats and one ability word per mon (0 = none); move lanes are read lazily below.
+        (MonStats[] memory stats, uint256[] memory abilities) = _getTeamMonData(ids);
 
         uint256 p0CpuFacets = p0IsCpu ? opponentTeamFacetsPacked[p0][p0TeamIndex] : 0;
         uint256 p1CpuFacets = p1IsCpu ? opponentTeamFacetsPacked[p1][p1TeamIndex] : 0;
@@ -490,12 +489,13 @@ contract GachaTeamRegistry is
                 ? uint8((p1CpuMoves >> (i * OPP_MOVE_BITS_PER_SLOT)) & OPP_MOVE_SLOT_MASK)
                 : _moveSelectionForMonCached(p1, ids[i + MONS_PER_TEAM], p1MoveBucket);
 
-            p0Team[i] =
-                Mon({stats: stats[i], ability: abilities[i], moves: _resolveBattleMoves(fullMoves[i], p0MoveSel)});
+            p0Team[i] = Mon({
+                stats: stats[i], ability: abilities[i], moves: _resolveCatalogMoves(ids[i], p0MoveSel, MOVES_PER_MON)
+            });
             p1Team[i] = Mon({
                 stats: stats[i + MONS_PER_TEAM],
                 ability: abilities[i + MONS_PER_TEAM],
-                moves: _resolveBattleMoves(fullMoves[i + MONS_PER_TEAM], p1MoveSel)
+                moves: _resolveCatalogMoves(ids[i + MONS_PER_TEAM], p1MoveSel, MOVES_PER_MON)
             });
             unchecked {
                 ++i;
@@ -511,7 +511,7 @@ contract GachaTeamRegistry is
     }
 
     /// @dev Reads a human player's stored move-selection bitmap for `monId`, caching the bucket
-    /// word. Returns the raw stored value (0 = unconfigured → _resolveBattleMoves applies default).
+    /// word. Returns the raw stored value (0 = unconfigured → _resolveCatalogMoves applies default).
     function _moveSelectionForMonCached(address player, uint256 monId, MoveBucketCache memory cache)
         private
         view
