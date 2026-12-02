@@ -225,7 +225,7 @@ fn opp_action_power(sim: &mut Sim, bk: B256, obs: Seat, rule: PowerRule, opp_mov
 fn write_word(sim: &mut Sim, bk: B256, phys: u64, mon_slot: usize, lane: usize, word: U256) {
     let cfg = sim.world.Engine.battleConfig.get_mut(&bk);
     let team = if phys == 0 { &mut cfg.p0Team } else { &mut cfg.p1Team };
-    team.get_mut(&U256::from(mon_slot as u64)).moves[lane] = word;
+    team[mon_slot].moves[lane] = word;
 }
 
 /// Apply a signed delta to one of a mon's MonState fields via direct storage (survives re-transpile;
@@ -235,11 +235,7 @@ fn write_word(sim: &mut Sim, bk: B256, phys: u64, mon_slot: usize, lane: usize, 
 /// it only writes a delta field (never a KO/skip flag), it can't create a forced-switch inconsistency.
 pub fn apply_mon_delta(sim: &mut Sim, bk: B256, phys: u64, mon_slot: usize, field: MonStateIndexName, amount: i32, lo: i32, hi: i32) {
     let cfg = sim.world.Engine.battleConfig.get_mut(&bk);
-    let st = if phys == 0 {
-        cfg.p0States.get_mut(&U256::from(mon_slot as u64))
-    } else {
-        cfg.p1States.get_mut(&U256::from(mon_slot as u64))
-    };
+    let st = if phys == 0 { &mut cfg.p0States[mon_slot] } else { &mut cfg.p1States[mon_slot] };
     // The index enum uses American spelling; the struct fields British — map explicitly.
     let slot: &mut i32 = match field {
         MonStateIndexName::Hp => &mut st.hpDelta,

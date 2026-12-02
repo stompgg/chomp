@@ -1662,6 +1662,28 @@ class TestGasOptRegressions(unittest.TestCase):
         output = TypeScriptCodeGenerator(registry).generate(ast)
         self.assertIn('new Array(3).fill(0n)', output)
 
+    def test_fixed_array_of_structs_default_builds_distinct_elements(self):
+        """S[N] struct fields need one object per element; fill() would alias a single one."""
+        source = """
+        struct Inner {
+            uint256 v;
+        }
+
+        struct Row {
+            Inner[4] items;
+        }
+
+        contract T {
+            mapping(uint256 => Row) internal rows;
+        }
+        """
+        ast = Parser(Lexer(source).tokenize()).parse()
+        registry = TypeRegistry()
+        registry.discover_from_ast(ast, 'Test.sol')
+        output = TypeScriptCodeGenerator(registry).generate(ast)
+        self.assertIn('Array.from({ length: 4 }, () => ', output)
+        self.assertNotIn('new Array(4).fill(', output)
+
     def test_overload_merge_handles_self_delegating_shorter_overload(self):
         """A shorter overload whose body just delegates to the longer one must contribute the
         delegated expression as the merged optional parameter's default (not undefined)."""
