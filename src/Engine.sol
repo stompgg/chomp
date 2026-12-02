@@ -5297,15 +5297,13 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     function _deductStamina(MonState storage state, int32 cost) private {
-        // Whole-word update: callers checked cost against current stamina, so this cannot overflow.
+        // Whole-word update. The subtraction stays checked: a move can report any stamina cost.
         uint256 word;
         assembly ("memory-safe") {
             word := sload(state.slot)
         }
         int32 staminaDelta = int32(uint32(word >> 32));
-        unchecked {
-            staminaDelta = (staminaDelta == CLEARED_MON_STATE_SENTINEL) ? -cost : staminaDelta - cost;
-        }
+        staminaDelta = (staminaDelta == CLEARED_MON_STATE_SENTINEL) ? -cost : staminaDelta - cost;
         word = (word & ~(uint256(0xFFFFFFFF) << 32)) | (uint256(uint32(staminaDelta)) << 32);
         assembly ("memory-safe") {
             sstore(state.slot, word)
