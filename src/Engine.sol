@@ -1205,6 +1205,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // via-IR merges the two into one SLOAD; the hook loop below is a storage barrier that
         // would otherwise force a second slot-0 read for the gate.
         uint8 battleMode = config.battleMode;
+        uint8 inlineRegenFlags = config.inlineRegenFlags;
         if ((hookStepsUnion & (1 << uint8(EngineHookStep.OnRoundStart))) != 0) {
             uint256 numHooks = config.engineHooksLength;
             for (uint256 i = 0; i < numHooks;) {
@@ -1265,9 +1266,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         // If only a single player has a move to submit, then we don't trigger any effects
         // (Basically this only handles switching mons for now)
-        if (battle.playerSwitchForTurnFlag == 0 || battle.playerSwitchForTurnFlag == 1) {
+        uint256 storedTurnFlag = battle.playerSwitchForTurnFlag;
+        if (storedTurnFlag == 0 || storedTurnFlag == 1) {
             // Get the player index that needs to switch for this turn
-            uint256 playerIndex = battle.playerSwitchForTurnFlag;
+            uint256 playerIndex = storedTurnFlag;
 
             // Run the move (trust that the validator only lets valid single player moves happen as a switch action)
             // Running the move will set the winner flag if valid
@@ -1306,8 +1308,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             uint256 rng;
             uint104 p0TurnSalt = p0Packed != 0 ? uint104(p0Packed) : config.p0Salt;
             uint104 p1TurnSalt = p1Packed != 0 ? uint104(p1Packed) : config.p1Salt;
-            // Read once: the flag also says whether rng needs the oracle's cold slot.
-            uint8 inlineRegenFlags = config.inlineRegenFlags;
             if (inlineRegenFlags & RNG_ORACLE_FLAG == 0) {
                 rng = uint256(keccak256(abi.encode(p0TurnSalt, p1TurnSalt)));
             } else {
@@ -3360,8 +3360,15 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // Handle shouldSkipTurn flag first and toggle it off if set
         uint256 activeMonIndex = _unpackActiveMonIndex(activesWord, playerIndex);
         MonState storage currentMonState = _getMonState(config, playerIndex, activeMonIndex);
-        bool shouldSkipTurn = currentMonState.shouldSkipTurn;
-        bool isKnockedOut = currentMonState.isKnockedOut;
+        // One word read serves both flags and the stamina check: only a staticcall can run
+        // before the deduction.
+        uint256 monWord;
+        assembly ("memory-safe") {
+            monWord := sload(currentMonState.slot)
+        }
+        bool shouldSkipTurn = (monWord >> 232) & 0xFF != 0;
+        bool isKnockedOut = (monWord >> 224) & 0xFF != 0;
+        int32 staminaDelta = int32(uint32(monWord >> 32));
         if (shouldSkipTurn) {
             currentMonState.shouldSkipTurn = false;
             // A forced-switch turn's coerced send-in is not an action the skip flag may eat.
@@ -3427,7 +3434,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
                 // Validate stamina
                 uint32 baseStamina = activeMon.stats.stamina;
-                int32 staminaDelta = currentMonState.staminaDelta;
                 int32 currentStamina = (staminaDelta == CLEARED_MON_STATE_SENTINEL)
                     ? int32(baseStamina)
                     : int32(baseStamina) + staminaDelta;
@@ -3450,7 +3456,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 // Re-validate stamina affordability at execution time
                 {
                     uint32 baseStamina = activeMon.stats.stamina;
-                    int32 staminaDelta = currentMonState.staminaDelta;
                     int256 effectiveDelta =
                         staminaDelta == CLEARED_MON_STATE_SENTINEL ? int256(0) : int256(staminaDelta);
                     uint256 currentStamina = uint256(int256(uint256(baseStamina)) + effectiveDelta);
