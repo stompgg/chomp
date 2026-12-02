@@ -5,7 +5,7 @@ set -e
 HERE="${0:A:h}"; ROOT="${0:A:h:h:h}"; cd "$ROOT"
 W="${GAS_WORK:-$(mktemp -d)}"; mkdir -p "$W"; PORT="${GAS_PORT:-8547}"
 export GAS_REPO="$ROOT" SCRATCH_STATE="$W/state.json"
-sed 's/^solc_version = .*/solc = "solar"/; s/^build_info = true/build_info = false\nfs_permissions = [{ access = "read-write", path = "\/" }]\ngas_snapshot_emit = false/' foundry.toml > "$W/foundry.toml"
+sed 's/^build_info = true/build_info = false\nfs_permissions = [{ access = "read-write", path = "\/" }]\ngas_snapshot_emit = false/' foundry.toml > "$W/foundry.toml"
 cp "$HERE/StateDump.t.sol.txt" test/ScratchFrameCensus.t.sol
 trap 'rm -f "$ROOT/test/ScratchFrameCensus.t.sol"; pkill -f "anvil --init $W/genesis.json" 2>/dev/null || true' EXIT
 FOUNDRY_CONFIG="$W/foundry.toml" FOUNDRY_OUT="$W/out" FOUNDRY_CACHE_PATH="$W/cache" \

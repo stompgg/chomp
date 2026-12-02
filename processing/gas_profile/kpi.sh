@@ -1,9 +1,9 @@
 #!/bin/zsh
-# Gas KPIs on optimized solar. Never writes snapshots. Deltas print against $GAS_WORK/base.json
+# Gas KPIs on the default profile. Never writes snapshots. Deltas print against $GAS_WORK/base.json
 # when it exists (copy last.json there to set a baseline).
 ROOT="${0:A:h:h:h}"; cd "$ROOT"
 d="${GAS_WORK:-$(mktemp -d)}"; mkdir -p "$d"
-FOUNDRY_SOLC=solar FOUNDRY_OUT="$d/out" FOUNDRY_CACHE_PATH="$d/cache" FOUNDRY_GAS_SNAPSHOT_EMIT=false FOUNDRY_BUILD_INFO=false \
+FOUNDRY_OUT="$d/out" FOUNDRY_CACHE_PATH="$d/cache" FOUNDRY_GAS_SNAPSHOT_EMIT=false FOUNDRY_BUILD_INFO=false \
   forge test --match-contract 'MainnetReplayGasTest|StartBattleGasTest|ProdPvPGasBenchmark|DoublesGasBenchmark' -vv > "$d/kpi.txt" 2>&1
 grep -E "^Error|FAIL|error\[" "$d/kpi.txt" | head -20
 python3 - "$d" <<'P'

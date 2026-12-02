@@ -1,6 +1,6 @@
 # Gas profiling
 
-- `kpi.sh`: gas KPIs on optimized solar (replays, floors, PvP, battle start, Engine size). Never
+- `kpi.sh`: gas KPIs on the default profile (replays, floors, PvP, battle start, Engine size). Never
   writes `snapshots/`. Set `GAS_WORK` to keep a work dir; copy its `last.json` to `base.json` to
   print deltas on later runs.
 - `trace.sh`: dumps chain state just before the reused mainnet replay batch, replays that one

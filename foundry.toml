@@ -1,5 +1,5 @@
 [profile.default]
-solc_version = '0.8.34'
+solc = 'solar'
 src = 'src'
 out = 'out'
 libs = ['lib']
@@ -17,18 +17,9 @@ ignored_error_codes = ["unused-param"]
 [lint]
 exclude_lints = ["unsafe-typecast", "unaliased-plain-import", "mixed-case-variable", "mixed-case-function", "asm-keccak256", "pascal-case-struct", "screaming-snake-case-immutable", "incorrect-shift", "named-struct-fields"]
 
-[profile.default.optimizer_details]
-constantOptimizer = true
-yul = true
-
-[profile.default.optimizer_details.yulDetails]
-stackAllocation = true
-
-# Fast correctness iteration for Engine-heavy changes. This deliberately does NOT produce
-# comparable gas numbers: keep the default profile for snapshots and final benchmarks.
-# Separate artifacts preserve both caches when switching profiles.
+# Unoptimized build for correctness iteration. Gas numbers from it are not comparable: use the
+# default profile for snapshots and benchmarks. Separate artifacts keep both caches.
 [profile.fast]
-solc = 'solar'
 out = 'out-fast'
 cache_path = 'cache-fast'
 optimizer = false
