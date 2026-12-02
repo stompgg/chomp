@@ -1,0 +1,161 @@
+diff -ruN src/Engine.sol src/Engine.sol
+--- src/Engine.sol	2026-12-01 16:28:35
++++ src/Engine.sol	2026-12-01 16:41:44
+@@ -274,19 +274,29 @@
+         // Clear previous battle's mon states by setting non-zero values to sentinel
+         // MonState packs into a single 256-bit slot (7 x int32 + 2 x bool = 240 bits)
+         // We use assembly to read/write the entire slot in one operation
+-        _clearMonStates(config.p0States, prevP0Size);
+-        _clearMonStates(config.p1States, prevP1Size);
++        bool cleanExit = config.monStatesCleared;
++        if (!cleanExit) {
++            _clearMonStates(config.p0States, prevP0Size);
++            _clearMonStates(config.p1States, prevP1Size);
++        }
+ 
+         // Store the battle config (update fields individually to preserve effects mapping slots).
+         // Slot 0's many fields (moveManager, koBitmaps, teamSizes, ...) are deferred to ONE
+         // consolidated block after the last external call — the getTeams/ruleset/hook calls are
+         // storage barriers that would otherwise split them into ~6 separate RMWs.
+-        config.packedP0EffectsCount = 0;
+-        config.slot1Keeper = true;
++        if (!cleanExit) {
++            config.packedP0EffectsCount = 0;
++            config.slot1Keeper = true;
++            config.packedP1EffectsCount = 0;
++            config.p0BoostCounts = 0;
++            config.p1BoostCounts = 0;
++            config.monStatusLanes = 0;
++            config.slot2Keeper = true;
++            config.playerEffectStepsByMon = EFFECT_STEPS_KEEPER;
++        }
+         if (address(config.rngOracle) != address(battle.rngOracle)) {
+             config.rngOracle = battle.rngOracle;
+         }
+-        config.packedP1EffectsCount = 0;
+         if (address(config.teamRegistry) != address(battle.teamRegistry)) {
+             config.teamRegistry = battle.teamRegistry;
+         }
+@@ -430,9 +440,9 @@
+         if (config.moveManager != battle.moveManager) {
+             config.moveManager = battle.moveManager;
+         }
++        config.monStatesCleared = false;
+         config.koBitmaps = 0;
+         config.globalKVCount = 0;
+-        config.p0BoostCounts = 0;
+         config.teamSizes = newTeamSizes;
+         config.inlineRegenFlags =
+             address(battle.rngOracle) == address(0) ? newRegenFlags : newRegenFlags | RNG_ORACLE_FLAG;
+@@ -447,10 +457,6 @@
+         config.p1Salt = 0;
+         config.engineHookStepsUnion = hookStepsUnion;
+         config.battleMode = battleMode;
+-        config.monStatusLanes = 0;
+-        config.slot2Keeper = true;
+-        config.p1BoostCounts = 0;
+-        config.playerEffectStepsByMon = EFFECT_STEPS_KEEPER;
+ 
+         if ((hookStepsUnion & (1 << uint8(EngineHookStep.OnBattleStart))) != 0) {
+             for (uint256 i = 0; i < numHooks;) {
+@@ -1542,6 +1548,22 @@
+             }
+         }
+ 
++        // Reset mon states now, while a batched game's slots are still warm.
++        {
++            uint256 sizes = config.teamSizes;
++            _clearMonStates(config.p0States, sizes & 0x0F);
++            _clearMonStates(config.p1States, sizes >> 4);
++            config.monStatesCleared = true;
++            _restDynamicSlots(config, 0, sizes & 0x0F);
++            _restDynamicSlots(config, 1, sizes >> 4);
++            config.packedP0EffectsCount = 0;
++            config.packedP1EffectsCount = 0;
++            config.p0BoostCounts = 0;
++            config.p1BoostCounts = 0;
++            config.monStatusLanes = 0;
++            config.playerEffectStepsByMon = EFFECT_STEPS_KEEPER;
++        }
++
+         // Free the key used for battle configs so other battles can use it
+         _freeStorageKey(battleKey, storageKey);
+         if (emitBattleComplete) {
+@@ -1549,6 +1571,27 @@
+         }
+     }
+ 
++    /// @dev Return one side's live effect headers and boost words to their resting values.
++    function _restDynamicSlots(BattleConfig storage config, uint256 side, uint256 teamSize) private {
++        uint256 packedCounts = side == 0 ? config.packedP0EffectsCount : config.packedP1EffectsCount;
++        mapping(uint256 => EffectInstance) storage effects = side == 0 ? config.p0Effects : config.p1Effects;
++        mapping(uint256 => bytes32) storage words = _boostWordsOf(config, side);
++        for (uint256 mon; mon < teamSize; ++mon) {
++            uint256 n = _getMonEffectCount(uint96(packedCounts), mon);
++            uint256 base = _getEffectSlotIndex(mon, 0);
++            for (uint256 i; i < n; ++i) {
++                EffectInstance storage e = effects[base + i];
++                assembly ("memory-safe") {
++                    sstore(e.slot, EFFECT_HEADER_REST)
++                }
++            }
++            n = _boostCountOf(config, side, mon);
++            for (uint256 i; i < n; ++i) {
++                words[mon * 16 + i] = BOOST_WORD_REST;
++            }
++        }
++    }
++
+     /**
+      * - Write functions for MonState, Effects, and GlobalKV
+      */
+@@ -1929,6 +1972,10 @@
+     // Bit 0 of each 16-bit lane in playerEffectStepsByMon.
+     uint256 private constant EFFECT_STEP_LANE_ONES = 0x0001000100010001000100010001000100010001000100010001000100010001;
+     uint256 private constant ALL_BOOST_LANES = 0x1F;
++    // Value every unused boost word and effect header rests at, so a whole-game tx that returns
++    // them there restores its originals.
++    bytes32 private constant BOOST_WORD_REST = bytes32(uint256(1));
++    uint256 private constant EFFECT_HEADER_REST = uint256(uint160(TOMBSTONE_ADDRESS));
+     uint16 private constant EFFECT_RESOLVER_METADATA_BIT = uint16(1) << 15;
+     uint256 private constant EFFECT_COMPACT_DATA_BITS = 78;
+     uint256 private constant EFFECT_COMPACT_DATA_MASK = (uint256(1) << EFFECT_COMPACT_DATA_BITS) - 1;
+@@ -2136,7 +2183,9 @@
+             );
+         }
+ 
+-        eff.effect = IEffect(TOMBSTONE_ADDRESS);
++        assembly ("memory-safe") {
++            sstore(eff.slot, EFFECT_HEADER_REST)
++        }
+         if (targetIndex == 2) {
+             uint256 len = config.globalEffectsLength;
+             uint256 newLen = len;
+@@ -2348,6 +2397,7 @@
+             if (i != last) {
+                 words[baseSlot + i] = words[baseSlot + last];
+             }
++            words[baseSlot + last] = BOOST_WORD_REST;
+             _setBoostCountOf(config, targetIndex, monIndex, last);
+             _applyBoostLanes(config, targetIndex, monIndex, last, StatBoostLib.laneMask(uint256(w)));
+             return;
+@@ -2495,6 +2545,7 @@
+             if (i != kept) {
+                 words[baseSlot + i] = words[baseSlot + kept];
+             }
++            words[baseSlot + kept] = BOOST_WORD_REST;
+         }
+         if (kept == count) {
+             return; // nothing expired: no writes, no telescope
+diff -ruN src/Structs.sol src/Structs.sol
+--- src/Structs.sol	2026-12-01 16:28:35
++++ src/Structs.sol	2026-12-01 16:40:17
+@@ -179,6 +179,8 @@
+     // BATTLE_MODE_* (0 = singles); rewritten every startBattle (recycled storage must never leak a
+     // previous battle's mode).
+     uint8 battleMode; //   8
++    // Set at game over once mon states were reset while warm, so the next start skips the clear.
++    bool monStatesCleared; //   8
+     // Slot 1: effect and boost counts, read together on most turns.
+     uint88 packedP0EffectsCount; // 6 (PLAYER_EFFECT_BITS) bits per mon; 8 mons use 48
+     uint88 packedP1EffectsCount;

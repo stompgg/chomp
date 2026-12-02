@@ -1,0 +1,51 @@
+diff -ruN src/Engine.sol src/Engine.sol
+--- src/Engine.sol	2026-12-01 16:28:35
++++ src/Engine.sol	2026-12-01 16:32:44
+@@ -274,8 +274,10 @@
+         // Clear previous battle's mon states by setting non-zero values to sentinel
+         // MonState packs into a single 256-bit slot (7 x int32 + 2 x bool = 240 bits)
+         // We use assembly to read/write the entire slot in one operation
+-        _clearMonStates(config.p0States, prevP0Size);
+-        _clearMonStates(config.p1States, prevP1Size);
++        if (!config.monStatesCleared) {
++            _clearMonStates(config.p0States, prevP0Size);
++            _clearMonStates(config.p1States, prevP1Size);
++        }
+ 
+         // Store the battle config (update fields individually to preserve effects mapping slots).
+         // Slot 0's many fields (moveManager, koBitmaps, teamSizes, ...) are deferred to ONE
+@@ -430,6 +432,7 @@
+         if (config.moveManager != battle.moveManager) {
+             config.moveManager = battle.moveManager;
+         }
++        config.monStatesCleared = false;
+         config.koBitmaps = 0;
+         config.globalKVCount = 0;
+         config.p0BoostCounts = 0;
+@@ -1540,6 +1543,14 @@
+             unchecked {
+                 ++i;
+             }
++        }
++
++        // Reset mon states now, while a batched game's slots are still warm.
++        {
++            uint256 sizes = config.teamSizes;
++            _clearMonStates(config.p0States, sizes & 0x0F);
++            _clearMonStates(config.p1States, sizes >> 4);
++            config.monStatesCleared = true;
+         }
+ 
+         // Free the key used for battle configs so other battles can use it
+diff -ruN src/Structs.sol src/Structs.sol
+--- src/Structs.sol	2026-12-01 16:28:35
++++ src/Structs.sol	2026-12-01 16:32:44
+@@ -179,6 +179,8 @@
+     // BATTLE_MODE_* (0 = singles); rewritten every startBattle (recycled storage must never leak a
+     // previous battle's mode).
+     uint8 battleMode; //   8
++    // Set at game over once mon states were reset while warm, so the next start skips the clear.
++    bool monStatesCleared; //   8
+     // Slot 1: effect and boost counts, read together on most turns.
+     uint88 packedP0EffectsCount; // 6 (PLAYER_EFFECT_BITS) bits per mon; 8 mons use 48
+     uint88 packedP1EffectsCount;

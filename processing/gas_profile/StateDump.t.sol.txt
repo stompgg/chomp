@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0
+pragma solidity ^0.8.0;
+
+import {MainnetReplayGasTest} from "./MainnetReplayGasTest.t.sol";
+import {console} from "forge-std/console.sol";
+
+// Template copied into test/ by trace.sh and removed afterwards.
+contract ScratchFrameCensus is MainnetReplayGasTest {
+    function test_scratchState() public {
+        vm.warp(vm.getBlockTimestamp() + 1);
+        bytes32 key1 = _startBattle();
+        vm.warp(vm.getBlockTimestamp() + 1);
+        _replayOneTx(key1, true);
+        bytes32 key2 = _startBattle();
+        engine.resetCallContext();
+        console.log("META engine", address(engine));
+        console.log("META from", address(mgr));
+        console.log("META battleKey", vm.toString(key2));
+        console.log("META storageKey", vm.toString(engine.getStorageKey(key2)));
+        console.log("META ts", vm.getBlockTimestamp() + 1);
+        console.log("META data", vm.toString(abi.encodeCall(engine.executeBatchedTurns, (key2, _entries()))));
+        vm.dumpState(vm.envString("SCRATCH_STATE"));
+    }
+}

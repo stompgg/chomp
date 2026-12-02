@@ -1,0 +1,84 @@
+diff -ruN src/Engine.sol src/Engine.sol
+--- src/Engine.sol	2026-12-01 16:28:35
++++ src/Engine.sol	2026-12-01 16:37:04
+@@ -3667,9 +3667,9 @@
+         // Run the effect and get result
+         bytes32 updatedExtraData;
+         bool removeAfterRun;
+-        if (round == EffectStep.AfterMove && usesResolver) {
++        if (usesResolver && (round == EffectStep.AfterMove || round == EffectStep.RoundEnd)) {
+             (updatedExtraData, removeAfterRun) =
+-                _executeResolvedEffect(config, effect, rng, data, playerIndex, monIndex, round, activesPacked);
++                _executeResolvedEffect(battleKey, config, effect, rng, data, playerIndex, monIndex, round, activesPacked);
+         } else {
+             (updatedExtraData, removeAfterRun) = _executeEffectHook(
+                 config, battleKey, effect, rng, data, playerIndex, monIndex, round, extraEffectsData, activesPacked
+@@ -3685,6 +3685,7 @@
+     }
+ 
+     function _executeResolvedEffect(
++        bytes32 battleKey,
+         BattleConfig storage config,
+         IEffect effect,
+         uint256 rng,
+@@ -3697,7 +3698,7 @@
+         uint256 command;
+         (updatedExtraData, removeAfterRun, command) = IEffectResolver(address(effect))
+             .resolveEffect(round, rng, data, playerIndex, monIndex, _freshHookContext(config, round, activesPacked));
+-        _applyEffectCommand(command);
++        _applyEffectCommand(battleKey, config, effect, command);
+     }
+ 
+     /// @dev Builds the dispatch-time portion shared by the legacy hook path and resolver prototype.
+@@ -3725,7 +3726,9 @@
+         return activesPacked;
+     }
+ 
+-    function _applyEffectCommand(uint256 command) private {
++    function _applyEffectCommand(bytes32 battleKey, BattleConfig storage config, IEffect effect, uint256 command)
++        private
++    {
+         uint256 op = uint8(command);
+         if (op == 0) {
+             return;
+@@ -3736,12 +3739,16 @@
+             _clearMonStatus(targetIndex, monIndex, uint8(command >> 24));
+         } else if (op == EffectCommandLib.OP_ADD_EFFECT) {
+             _addEffectInternal(
+-                battleKeyForWrite,
+-                battleConfig[storageKeyForWrite],
++                battleKey,
++                config,
+                 targetIndex,
+                 monIndex,
+                 IEffect(address(uint160(command >> 24))),
+                 bytes32(0)
++            );
++        } else if (op == EffectCommandLib.OP_DEAL_DAMAGE) {
++            _dealDamageInternal(
++                battleKey, config, targetIndex, monIndex, int32(uint32(command >> 24)), uint256(uint160(address(effect)))
+             );
+         }
+     }
+diff -ruN src/effects/EffectCommandLib.sol src/effects/EffectCommandLib.sol
+--- src/effects/EffectCommandLib.sol	2026-12-01 16:28:29
++++ src/effects/EffectCommandLib.sol	2026-12-01 16:37:04
+@@ -7,6 +7,7 @@
+ library EffectCommandLib {
+     uint256 internal constant OP_CLEAR_STATUS = 1;
+     uint256 internal constant OP_ADD_EFFECT = 2;
++    uint256 internal constant OP_DEAL_DAMAGE = 3;
+ 
+     function clearStatus(uint256 targetIndex, uint256 monIndex, uint256 statusClass)
+         internal
+@@ -14,6 +15,10 @@
+         returns (uint256)
+     {
+         return OP_CLEAR_STATUS | (targetIndex << 8) | (monIndex << 16) | (statusClass << 24);
++    }
++
++    function dealDamage(uint256 targetIndex, uint256 monIndex, int32 damage) internal pure returns (uint256) {
++        return OP_DEAL_DAMAGE | (targetIndex << 8) | (monIndex << 16) | (uint256(uint32(damage)) << 24);
+     }
+ 
+     function addEffect(uint256 targetIndex, uint256 monIndex, IEffect effect) internal pure returns (uint256) {
