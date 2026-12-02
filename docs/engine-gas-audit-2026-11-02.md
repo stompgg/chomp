@@ -8,8 +8,6 @@ work rather than local tidying. See `PLAN_ENGINE_GAS_REWRITE.md` for the rewrite
 
 All A/Bs ran in scratch copies. Only the six fixes under "Applied" reached `src/`.
 
-This builds on `docs/engine-gas-audit-2026-09-05.md`. Its negative results still stand.
-
 ## Method
 
 Forge 1.9.0, solar 0.3.0-dev (`a2b44354`), default profile (`optimizer_runs` 3000), isolate
