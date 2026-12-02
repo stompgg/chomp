@@ -2612,7 +2612,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             newDelta = -int32(baseHp); // past fully-dead; the exact magnitude carries no meaning
         }
         monState.hpDelta = newDelta;
-        if (newDelta + int32(baseHp) <= 0) {
+        if (int256(newDelta) + int256(int32(baseHp)) <= 0) {
             monState.isKnockedOut = true;
             _setMonKO(config, playerIndex, monIndex);
             koOccurredFlag = 1;
@@ -5241,10 +5241,21 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     /// matching the external StaminaRegen effect path, which goes through updateMonState.
     function _inlineRegenStaminaForMon(BattleConfig storage config, uint256 playerIndex, uint256 monIndex) private {
         MonState storage monState = playerIndex == 0 ? config.p0States[monIndex] : config.p1States[monIndex];
-        if (monState.staminaDelta >= 0) {
+        // Whole-word update: a negative delta plus one cannot overflow.
+        uint256 word;
+        assembly ("memory-safe") {
+            word := sload(monState.slot)
+        }
+        int32 staminaDelta = int32(uint32(word >> 32));
+        if (staminaDelta >= 0) {
             return;
         }
-        monState.staminaDelta += 1;
+        unchecked {
+            word = (word & ~(uint256(0xFFFFFFFF) << 32)) | (uint256(uint32(staminaDelta + 1)) << 32);
+        }
+        assembly ("memory-safe") {
+            sstore(monState.slot, word)
+        }
         // Exact lane skips unrelated mons without loading their effect count.
         if (_monListensAt(config, playerIndex, monIndex, EffectStep.OnUpdateMonState)) {
             _runEffectsPipeline(
@@ -5267,7 +5278,19 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     function _deductStamina(MonState storage state, int32 cost) private {
-        state.staminaDelta = (state.staminaDelta == CLEARED_MON_STATE_SENTINEL) ? -cost : state.staminaDelta - cost;
+        // Whole-word update: callers checked cost against current stamina, so this cannot overflow.
+        uint256 word;
+        assembly ("memory-safe") {
+            word := sload(state.slot)
+        }
+        int32 staminaDelta = int32(uint32(word >> 32));
+        unchecked {
+            staminaDelta = (staminaDelta == CLEARED_MON_STATE_SENTINEL) ? -cost : staminaDelta - cost;
+        }
+        word = (word & ~(uint256(0xFFFFFFFF) << 32)) | (uint256(uint32(staminaDelta)) << 32);
+        assembly ("memory-safe") {
+            sstore(state.slot, word)
+        }
     }
 
     function _emitMonMoves(
