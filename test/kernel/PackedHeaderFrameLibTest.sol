@@ -104,7 +104,7 @@ contract PackedHeaderFrameHarness {
         }
         if (wordIndex < 2) return battleSlot + wordIndex;
         if (wordIndex < 8) return configSlot + wordIndex - 2;
-        if (wordIndex == 8) return configSlot + 18;
+        if (wordIndex == 8) return configSlot + 125;
         revert();
     }
 }

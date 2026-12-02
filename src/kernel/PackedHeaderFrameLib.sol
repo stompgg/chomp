@@ -5,7 +5,7 @@ import {BattleConfig, BattleData} from "../Structs.sol";
 
 /// @notice Lazy memory frame for the persistent packed battle headers.
 /// @dev Word indices 0..1 are BattleData; 2..7 are BattleConfig offsets 0..5; index 8 is
-///      BattleConfig offset 18 (`playerEffectStepsByMon`). This prototype deliberately exposes
+///      BattleConfig offset 125 (`playerEffectStepsByMon`). This prototype deliberately exposes
 ///      raw words: typed accessors can be generated once the routing experiment fixes the schema.
 library PackedHeaderFrameLib {
     uint256 internal constant WORD_COUNT = 9;
@@ -148,7 +148,7 @@ library PackedHeaderFrameLib {
     function _storageSlot(Frame memory frame, uint256 wordIndex) private pure returns (uint256 slot) {
         if (wordIndex < 2) return frame.battleBaseSlot + wordIndex;
         if (wordIndex < 8) return frame.configBaseSlot + wordIndex - 2;
-        if (wordIndex == 8) return frame.configBaseSlot + 18;
+        if (wordIndex == 8) return frame.configBaseSlot + 125;
         revert HeaderWordOutOfBounds();
     }
 

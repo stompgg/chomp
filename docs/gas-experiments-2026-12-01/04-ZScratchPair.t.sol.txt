@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: AGPL-3.0
+pragma solidity ^0.8.0;
+
+import "../src/Constants.sol";
+import "../src/Enums.sol";
+import "../src/Structs.sol";
+
+import {IEngine} from "../src/IEngine.sol";
+import {BasicEffect} from "../src/effects/BasicEffect.sol";
+import {EffectCommandLib} from "../src/effects/EffectCommandLib.sol";
+import {IEffect} from "../src/effects/IEffect.sol";
+import {IEffectResolver} from "../src/effects/IEffectResolver.sol";
+import {BurnStatus} from "../src/effects/status/BurnStatus.sol";
+import {IMoveResolver} from "../src/moves/IMoveResolver.sol";
+import {MoveCommandLib} from "../src/moves/MoveCommandLib.sol";
+import {MoveSlotLib} from "../src/moves/MoveSlotLib.sol";
+import {StandardAttack} from "../src/moves/StandardAttack.sol";
+import {ATTACK_PARAMS} from "../src/moves/StandardAttackStructs.sol";
+import {ITypeCalculator} from "../src/types/ITypeCalculator.sol";
+import {InlineMoveParityTest} from "./InlineMoveParityTest.sol";
+import {StatBoostsMove} from "./mocks/StatBoostsMove.sol";
+import {console} from "forge-std/console.sol";
+
+contract ZAttackResolver is IMoveResolver {
+    function resolveMove(uint32, int32, uint256, uint256, uint256, uint256, uint16, uint256)
+        external
+        pure
+        returns (uint256 command, uint32 nextContinuation)
+    {
+        command = MoveCommandLib.attack(
+            60, 100, uint8(DEFAULT_VOL), Type.Air, MoveClass.Physical, uint8(DEFAULT_CRIT_RATE), 0, IEffect(address(0))
+        );
+        nextContinuation = 0;
+    }
+}
+
+contract ZTickHook is BasicEffect {
+    function name() external pure returns (string memory) {
+        return "z";
+    }
+
+    function getStepsBitmap() external pure override returns (uint32) {
+        return 0x04 | ALWAYS_APPLIES_BIT;
+    }
+
+    function onRoundEnd(IEngine engine, bytes32, uint256, bytes32 extraData, uint256 targetIndex, uint256 monIndex, uint256)
+        external
+        override
+        returns (bytes32, bool)
+    {
+        engine.dealDamage(targetIndex, monIndex, 7);
+        return (extraData, false);
+    }
+}
+
+contract ZTickResolver is BasicEffect, IEffectResolver {
+    function name() external pure returns (string memory) {
+        return "z";
+    }
+
+    function getStepsBitmap() external pure override returns (uint32) {
+        return (uint32(1) << 31) | 0x04 | ALWAYS_APPLIES_BIT;
+    }
+
+    function resolveEffect(EffectStep, uint256, bytes32 extraData, uint256 targetIndex, uint256 monIndex, uint256)
+        external
+        pure
+        returns (bytes32, bool, uint256)
+    {
+        return (extraData, false, EffectCommandLib.dealDamage(targetIndex, monIndex, 7));
+    }
+}
+
+// SCRATCH: same mechanic through the inline path and through an external contract with callbacks.
+contract ZScratchPair is InlineMoveParityTest {
+    function _mon(uint256 move0) internal pure returns (Mon[] memory team) {
+        Mon memory mon = Mon({
+            stats: MonStats({
+                hp: 50000,
+                stamina: 10,
+                speed: 10,
+                attack: 100,
+                defense: 100,
+                specialAttack: 100,
+                specialDefense: 100,
+                type1: Type.Yang,
+                type2: Type.None
+            }),
+            moves: new uint256[](4),
+            ability: 0
+        });
+        mon.moves[0] = move0;
+        mon.moves[1] = move0;
+        mon.moves[2] = move0;
+        mon.moves[3] = move0;
+        team = new Mon[](1);
+        team[0] = mon;
+    }
+
+    function _measuredTurn(bytes32 battleKey, uint8 aliceMove, uint8 bobMove, uint16 aliceExtra)
+        internal
+        returns (uint256 gasUsed)
+    {
+        uint104 salt = 0;
+        uint256 turnId = engine.getTurnIdForBattleState(battleKey);
+        if (turnId % 2 == 0) {
+            bytes32 moveHash = keccak256(abi.encodePacked(aliceMove, salt, aliceExtra));
+            vm.startPrank(ALICE);
+            commitManager.commitMove(battleKey, moveHash);
+            vm.startPrank(BOB);
+            commitManager.revealMove(battleKey, bobMove, salt, 0, false);
+            vm.startPrank(ALICE);
+            uint256 g0 = gasleft();
+            commitManager.revealMove(battleKey, aliceMove, salt, aliceExtra, true);
+            gasUsed = g0 - gasleft();
+        } else {
+            bytes32 moveHash = keccak256(abi.encodePacked(bobMove, salt, uint16(0)));
+            vm.startPrank(BOB);
+            commitManager.commitMove(battleKey, moveHash);
+            vm.startPrank(ALICE);
+            commitManager.revealMove(battleKey, aliceMove, salt, aliceExtra, false);
+            vm.startPrank(BOB);
+            uint256 g0 = gasleft();
+            commitManager.revealMove(battleKey, bobMove, salt, 0, true);
+            gasUsed = g0 - gasleft();
+        }
+        vm.stopPrank();
+        engine.resetCallContext();
+    }
+
+    function _run(string memory label, uint256 word, uint16 extra) internal {
+        Mon[] memory team = _mon(word);
+        bytes32 battleKey = _startBattleInline(team, team);
+        _doSwitchTurn(battleKey);
+        uint256 a = _measuredTurn(battleKey, 0, uint8(NO_OP_MOVE_INDEX), extra);
+        uint256 b = _measuredTurn(battleKey, 0, uint8(NO_OP_MOVE_INDEX), extra);
+        uint256 c = _measuredTurn(battleKey, 0, uint8(NO_OP_MOVE_INDEX), extra);
+        uint256 rest = _measuredTurn(battleKey, uint8(NO_OP_MOVE_INDEX), uint8(NO_OP_MOVE_INDEX), 0);
+        uint256 rest2 = _measuredTurn(battleKey, uint8(NO_OP_MOVE_INDEX), uint8(NO_OP_MOVE_INDEX), 0);
+        console.log(string.concat("ZPAIR ", label, " move turns"), a, b, c);
+        console.log(string.concat("ZPAIR ", label, " rest turns after"), rest, rest2);
+        int32 hp = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
+        console.log(string.concat("ZPAIR ", label, " bob hp delta"), uint256(uint32(-hp)));
+    }
+
+    function _attackParams(uint32 power, uint32 stam, MoveClass cls, Type t, uint32 effAcc, IEffect eff)
+        internal
+        pure
+        returns (ATTACK_PARAMS memory)
+    {
+        return ATTACK_PARAMS({
+            BASE_POWER: power,
+            STAMINA_COST: stam,
+            ACCURACY: 100,
+            PRIORITY: DEFAULT_PRIORITY,
+            MOVE_TYPE: t,
+            EFFECT_ACCURACY: effAcc,
+            MOVE_CLASS: cls,
+            CRIT_RATE: DEFAULT_CRIT_RATE,
+            VOLATILITY: DEFAULT_VOL,
+            NAME: "z",
+            EFFECT: eff
+        });
+    }
+
+    function test_pairPlainAttack() public {
+        _run("attack inline  ", _packMove(60, 0, 0, 10, 1, 0, address(0)), 0);
+        StandardAttack ext = new StandardAttack(
+            address(this),
+            ITypeCalculator(address(0)),
+            _attackParams(60, 1, MoveClass.Physical, Type.Air, 0, IEffect(address(0)))
+        );
+        _run("attack deployed", MoveSlotLib.packDeployed(address(ext), 1, DEFAULT_PRIORITY), 0);
+    }
+
+    function test_pairAttackWithBurn() public {
+        BurnStatus burn = new BurnStatus();
+        _run("atk+burn inline  ", _packMove(50, 1, 0, 4, 1, 100, address(burn)), 0);
+        StandardAttack ext = new StandardAttack(
+            address(this), ITypeCalculator(address(0)), _attackParams(50, 1, MoveClass.Special, Type.Fire, 100, burn)
+        );
+        _run("atk+burn deployed", MoveSlotLib.packDeployed(address(ext), 1, DEFAULT_PRIORITY), 0);
+    }
+
+    function test_statBoostMoveExternal() public {
+        StatBoostsMove m = new StatBoostsMove();
+        // payload: boost 10% of Attack (stat index 3) on own mon 0
+        uint16 extra = uint16((10 << 5) | (uint256(uint8(MonStateIndexName.Attack)) << 2) | 0);
+        _run("statboost deployed", MoveSlotLib.packDeployed(address(m), 0, DEFAULT_PRIORITY), extra);
+    }
+
+    function test_burnTickHookVsCommand() public {
+        ZTickHook hook = new ZTickHook();
+        _run("tick hook    ", _packMove(0, 1, 0, 4, 1, 100, address(hook)), 0);
+        ZTickResolver res = new ZTickResolver();
+        _run("tick command ", _packMove(0, 1, 0, 4, 1, 100, address(res)), 0);
+    }
+
+    function test_pairAttackResolver() public {
+        ZAttackResolver r = new ZAttackResolver();
+        _run("attack resolver", MoveSlotLib.packDeployed(address(r), 1, DEFAULT_PRIORITY) | MOVE_RESOLVER_TAG, 0);
+    }
+}

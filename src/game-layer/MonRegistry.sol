@@ -316,19 +316,44 @@ abstract contract MonRegistry is ITeamRegistry, Ownable {
     function _getTeamMonData(uint256[] memory ids)
         internal
         view
-        returns (MonStats[] memory stats, uint256[][] memory fullMoves, uint256[] memory abilities)
+        returns (MonStats[] memory stats, uint256[] memory abilities)
     {
         uint256 len = ids.length;
         stats = new MonStats[](len);
-        fullMoves = new uint256[][](len);
         abilities = new uint256[](len);
         for (uint256 i; i < len;) {
             uint256 monId = ids[i];
             stats[i] = monStats[monId];
-            fullMoves[i] = _catalogMoveLanes(monId);
             abilities[i] = monAbility[monId];
             unchecked {
                 ++i;
+            }
+        }
+    }
+
+    /// @dev A mon's battle moves from its catalog row and an 8-bit selection bitmap: bitmap == 0
+    ///      takes the first `maxMoves` non-zero lanes, else the set non-zero lanes in ascending
+    ///      order. Reads only the lanes it takes and stops once full; trailing slots stay 0.
+    function _resolveCatalogMoves(uint256 monId, uint8 bitmap, uint256 maxMoves)
+        internal
+        view
+        returns (uint256[] memory out)
+    {
+        uint256[CATALOG_MOVE_LANES] storage row = monMoveRows[monId];
+        out = new uint256[](maxMoves);
+        uint256 w;
+        for (uint256 lane; lane < CATALOG_MOVE_LANES && w < maxMoves;) {
+            if (bitmap == 0 || (bitmap & uint8(1 << lane)) != 0) {
+                uint256 word = row[lane];
+                if (word != 0) {
+                    out[w] = word;
+                    unchecked {
+                        ++w;
+                    }
+                }
+            }
+            unchecked {
+                ++lane;
             }
         }
     }

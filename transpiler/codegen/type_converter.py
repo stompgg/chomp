@@ -179,7 +179,10 @@ class TypeConverter(BaseGenerator):
                 # Build a TypeName for the element type (strip array info)
                 element_sol_type = TypeName(name=sol_name, is_mapping=False) if sol_name else None
                 element_default = self.default_value(element_ts_type, element_sol_type)
-                return f'new Array({size}).fill({element_default})'
+                # fill() would alias one object across every element; only primitives may share.
+                if element_ts_type in ('bigint', 'boolean', 'number', 'string'):
+                    return f'new Array({size}).fill({element_default})'
+                return f'Array.from({{ length: {size} }}, () => {element_default})'
 
         # Primitives
         if ts_type == 'bigint':

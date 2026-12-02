@@ -24,10 +24,10 @@ FOUNDRY_PROFILE=fast forge test           # Run all tests
 FOUNDRY_PROFILE=fast forge test -vvv      # Run tests with verbose output
 ```
 
-Engine edits invalidate most of the production-profile dependency graph. For correctness-only
-iteration, use the separate fast profile and a narrow path; it compiles with solar (bundled with
-Foundry), keeps via-IR, disables optimization/build-info, enables sparse compilation, and uses a
-separate cache. The default profile stays on solc for gas snapshots and deployment:
+Both profiles compile with solar (bundled with Foundry); solc is no longer used and the Engine
+does not compile under it (stack too deep). The default profile is the optimized via-IR build used
+for gas snapshots and deployment. The fast profile disables optimization and build-info, enables
+sparse compilation and keeps a separate cache, for correctness iteration on a narrow path:
 
 ```bash
 FOUNDRY_PROFILE=fast forge test --match-path test/EngineTest.sol
@@ -410,7 +410,7 @@ How it works:
 
 - `BattleData` and `BattleConfig` are stored per battle key (derived from player addresses)
 - `MonState` tracks deltas from base stats (hpDelta, staminaDelta, etc.). The 5 stat deltas are written only by the inlined stat-boost path (see "Stat Boosts"); other deltas via `updateMonState`.
-- Effects stored in per-mon mappings with stride-based indexing (64 slots per mon). Stat-boost sources live in dedicated per-mon boost-word mappings (`p0/p1BoostWords` + packed counts), not the effect mappings.
+- Per-mon team data and `MonState` live in fixed 8-lane arrays (`p0Team`/`p1Team`/`p0States`/`p1States`; a mon's slot is base + index, and a mon index of 8 or more reverts). Effects stay in per-mon mappings with stride-based indexing (64 slots per mon). Stat-boost sources live in dedicated per-mon boost-word mappings (`p0/p1BoostWords` + packed counts), not the effect mappings.
 - Heavy use of bit packing for gas efficiency (KO bitmaps, effect counts, active mon indices)
 - Battle mode is a `uint8` in `BattleConfig.battleMode` (mirrored to `BattleData.isTwoSlotMode`/`isMultiMode`). Slot-0 active lanes pack into `BattleData.activeMonIndex` (side 0 = low byte, side 1 = high byte); 2-slot modes add slot-1 lanes in `activeMonExt`. Multi's extra seats (p2/p3) live in `multiSeats[battleKey]` (`MultiSeatData`), written only when `battleMode == MULTI`.
 - Transient storage used for per-transaction state (`battleKeyForWrite`, `tempRNG`, in-flight `PreDamage`)
@@ -423,7 +423,7 @@ How it works:
 - AGPL-3.0 license header on all files
 - Pragma: `^0.8.0`
 - Imports: Use named imports (`import {Foo} from "path"`) - `sort_imports = true` in formatter
-- Optimizer: 10000 runs with via-IR enabled (bounded to cap deployed bytecode size; runs above ~1e6 saturate)
+- Optimizer: 3000 runs with via-IR enabled (bounded to cap deployed bytecode size; runs above ~1e6 saturate)
 - Constants: `SCREAMING_SNAKE_CASE` (though lint excludes this check)
 - Move indices: 0-3 for regular moves (stored +1 to avoid zero ambiguity), 125 = switch, 126 = no-op
 - State sentinel: `CLEARED_MON_STATE_SENTINEL = type(int32).max - 1`
@@ -498,4 +498,7 @@ CSV-to-code mapping notes:
 - Effect step bitmaps avoid calling effects at steps they don't use
 - `MappingAllocator` for efficient storage slot management
 - Transient storage for per-call state to avoid unnecessary SLOADs/SSTOREs
-- Optimizer runs set to 10000 with via-IR; deploy gas, not EIP-170, is the binding size constraint
+- Optimizer runs set to 3000 with via-IR; deploy gas, not EIP-170, is the binding size constraint
+- The header words that battle start resets (effect/boost counts, status lanes, effect steps) carry keeper flags (`slot1Keeper`, `slot2Keeper`, `EFFECT_STEPS_KEEPER`) so they never return to zero on a recycled key; `getBattle` masks the steps keeper
+- State-changing Engine callbacks (`dealDamage`, `addEffect`, `addStatBoost`, …) return `true` so callers skip the contract-existence probe emitted before calls with no return data
+- `processing/gas_profile/` has the solar KPI runner and the opcode-trace profiler; judge gas changes there, one change per measurement
