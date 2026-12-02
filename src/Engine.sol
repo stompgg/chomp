@@ -1650,6 +1650,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     function updateMonState(uint256 playerIndex, uint256 monIndex, MonStateIndexName stateVarIndex, int32 valueToAdd)
         external
+        returns (bool)
     {
         if (battleKeyForWrite == bytes32(0)) {
             revert NoWriteAllowed();
@@ -1662,6 +1663,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             revert StatRequiresStatBoost();
         }
         _updateMonStateInternal(playerIndex, monIndex, stateVarIndex, valueToAdd);
+        return true;
     }
 
     function _isEffectRegistered(BattleConfig storage config, uint256 playerIndex, uint256 monIndex, address effectAddr)
@@ -1876,15 +1878,19 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    function addEffect(uint256 targetIndex, uint256 monIndex, IEffect effect, bytes32 extraData) external {
+    function addEffect(uint256 targetIndex, uint256 monIndex, IEffect effect, bytes32 extraData)
+        external
+        returns (bool)
+    {
         bytes32 battleKey = battleKeyForWrite;
         if (battleKey == bytes32(0)) {
             revert NoWriteAllowed();
         }
         _addEffectInternal(battleKey, battleConfig[storageKeyForWrite], targetIndex, monIndex, effect, extraData);
+        return true;
     }
 
-    function editEffect(uint256 targetIndex, uint256 effectIndex, bytes32 newExtraData) external {
+    function editEffect(uint256 targetIndex, uint256 effectIndex, bytes32 newExtraData) external returns (bool) {
         bytes32 battleKey = battleKeyForWrite;
         if (battleKey == bytes32(0)) {
             revert NoWriteAllowed();
@@ -1902,14 +1908,16 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
 
         _setEffectData(effectInstance, newExtraData);
+        return true;
     }
 
-    function removeEffect(uint256 targetIndex, uint256 monIndex, uint256 indexToRemove) public {
+    function removeEffect(uint256 targetIndex, uint256 monIndex, uint256 indexToRemove) public returns (bool) {
         bytes32 battleKey = battleKeyForWrite;
         if (battleKey == bytes32(0)) {
             revert NoWriteAllowed();
         }
         _removeEffectAtSlot(battleConfig[storageKeyForWrite], battleKey, targetIndex, monIndex, indexToRemove);
+        return true;
     }
 
     /// @dev Bit offset of a mon's 4-bit status-class nibble in monStatusLanes (stride 8/side).
@@ -2220,35 +2228,38 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 monIndex,
         StatBoostToApply[] calldata statBoostsToApply,
         StatBoostFlag boostFlag
-    ) external {
+    ) external returns (bool) {
         if (battleKeyForWrite == bytes32(0)) {
             revert NoWriteAllowed();
         }
         uint168 key = StatBoostLib.generateKeyNoSalt(targetIndex, monIndex, msg.sender);
         _addStatBoostWithKey(targetIndex, monIndex, statBoostsToApply, boostFlag == StatBoostFlag.Perm, key);
+        return true;
     }
 
     /// @notice Remove the msg.sender-keyed stat-boost source of the given permanence (if any) and
     ///         recompute the mon's boosted stats.
-    function removeStatBoost(uint256 targetIndex, uint256 monIndex, StatBoostFlag boostFlag) external {
+    function removeStatBoost(uint256 targetIndex, uint256 monIndex, StatBoostFlag boostFlag) external returns (bool) {
         if (battleKeyForWrite == bytes32(0)) {
             revert NoWriteAllowed();
         }
         uint168 key = StatBoostLib.generateKeyNoSalt(targetIndex, monIndex, msg.sender);
         _removeStatBoostWithKey(targetIndex, monIndex, key, boostFlag == StatBoostFlag.Perm);
+        return true;
     }
 
     /// @notice Remove every stat-boost source on a mon and reset its stats to base values.
-    function clearAllStatBoosts(uint256 targetIndex, uint256 monIndex) external {
+    function clearAllStatBoosts(uint256 targetIndex, uint256 monIndex) external returns (bool) {
         if (battleKeyForWrite == bytes32(0)) {
             revert NoWriteAllowed();
         }
         BattleConfig storage config = battleConfig[storageKeyForWrite];
         if (_boostCountOf(config, targetIndex, monIndex) == 0) {
-            return;
+            return true;
         }
         _setBoostCountOf(config, targetIndex, monIndex, 0);
         _applyBoostLanes(config, targetIndex, monIndex, 0, ALL_BOOST_LANES);
+        return true;
     }
 
     function _getStatBoostBaseStats(BattleConfig storage config, uint256 targetIndex, uint256 monIndex)
@@ -2503,11 +2514,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         _applyBoostLanes(config, targetIndex, monIndex, kept, StatBoostLib.laneMask(expired));
     }
 
-    function setGlobalKV(uint64 key, uint192 value) external {
+    function setGlobalKV(uint64 key, uint192 value) external returns (bool) {
         if (battleKeyForWrite == bytes32(0)) {
             revert NoWriteAllowed();
         }
         _setGlobalKV(key, value);
+        return true;
     }
 
     /// @dev Internal globalKV writer (assumes caller has gated on battleKeyForWrite). Shared by the
@@ -2631,20 +2643,22 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    function dealDamage(uint256 playerIndex, uint256 monIndex, int32 damage) external {
+    function dealDamage(uint256 playerIndex, uint256 monIndex, int32 damage) external returns (bool) {
         bytes32 battleKey = battleKeyForWrite;
         if (battleKey == bytes32(0)) {
             revert NoWriteAllowed();
         }
         BattleConfig storage config = battleConfig[storageKeyForWrite];
         _dealDamageInternal(battleKey, config, playerIndex, monIndex, damage, uint256(uint160(msg.sender)));
+        return true;
     }
 
-    function setPreDamage(int32 value) external {
+    function setPreDamage(int32 value) external returns (bool) {
         if (battleKeyForWrite == bytes32(0)) {
             revert NoWriteAllowed();
         }
         tempPreDamage = value;
+        return true;
     }
 
     function _dispatchStandardAttackInternal(
@@ -3020,7 +3034,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     /// @notice Slot-addressed pivot for 2-slot battles (self-switch and force-out moves resolve
     ///         their slot via TargetLib.slotOfMon). Applies the same silent-no-op legality gates
     ///         as the scheduler's switch action; the end-of-turn flag recompute covers the rest.
-    function switchActiveMonForSlot(uint256 playerIndex, uint256 slotIndex, uint256 monToSwitchIndex) external {
+    function switchActiveMonForSlot(uint256 playerIndex, uint256 slotIndex, uint256 monToSwitchIndex)
+        external
+        returns (bool)
+    {
         bytes32 battleKey = battleKeyForWrite;
         if (battleKey == bytes32(0)) {
             revert NoWriteAllowed();
@@ -3028,6 +3045,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         BattleConfig storage config = battleConfig[storageKeyForWrite];
         BattleData storage battle = battleData[battleKey];
         _switchActiveMonForSlotInternal(playerIndex, slotIndex, monToSwitchIndex, config, battle);
+        return true;
     }
 
     function _switchActiveMonForSlotInternal(
@@ -3055,7 +3073,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         _handleSlotSwitch(battleKey, config, battle, absSlot, monToSwitchIndex, currentActive);
     }
 
-    function switchActiveMon(uint256 playerIndex, uint256 monToSwitchIndex) external {
+    function switchActiveMon(uint256 playerIndex, uint256 monToSwitchIndex) external returns (bool) {
         bytes32 battleKey = battleKeyForWrite;
         if (battleKey == bytes32(0)) {
             revert NoWriteAllowed();
@@ -3065,9 +3083,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // the singles-shaped call cannot say which slot leaves, so it no-ops like any other
         // invalid switch rather than corrupting a lane.
         if (battle.isTwoSlotMode) {
-            return;
+            return true;
         }
         _switchActiveMonSingles(battleKey, battleConfig[storageKeyForWrite], battle, playerIndex, monToSwitchIndex);
+        return true;
     }
 
     function _switchActiveMonSingles(

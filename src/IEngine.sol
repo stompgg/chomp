@@ -12,30 +12,34 @@ interface IEngine {
     function battleKeyForWrite() external view returns (bytes32);
     function tempRNG() external view returns (uint256);
 
+    // State-changing callbacks return true: with return data the caller skips the
+    // contract-existence probe emitted before calls that return nothing.
+
     // PreDamage threading: hooks read the running damage from their packed hook context
     // (TargetLib.hookPreDamage) and call setPreDamage to mutate it.
-    function setPreDamage(int32 value) external;
+    function setPreDamage(int32 value) external returns (bool);
 
     // State mutating effects
     function updateMatchmakers(address[] memory makersToAdd, address[] memory makersToRemove) external;
     function startBattle(Battle memory battle) external;
     function updateMonState(uint256 playerIndex, uint256 monIndex, MonStateIndexName stateVarIndex, int32 valueToAdd)
-        external;
-    function addEffect(uint256 targetIndex, uint256 monIndex, IEffect effect, bytes32 extraData) external;
-    function removeEffect(uint256 targetIndex, uint256 monIndex, uint256 effectIndex) external;
+        external
+        returns (bool);
+    function addEffect(uint256 targetIndex, uint256 monIndex, IEffect effect, bytes32 extraData) external returns (bool);
+    function removeEffect(uint256 targetIndex, uint256 monIndex, uint256 effectIndex) external returns (bool);
     function clearMonStatus(uint256 targetIndex, uint256 monIndex, uint256 expectedClass) external returns (bool);
-    function editEffect(uint256 targetIndex, uint256 effectIndex, bytes32 newExtraData) external;
-    function setGlobalKV(uint64 key, uint192 value) external;
+    function editEffect(uint256 targetIndex, uint256 effectIndex, bytes32 newExtraData) external returns (bool);
+    function setGlobalKV(uint64 key, uint192 value) external returns (bool);
     // Inlined stat boosts (formerly the StatBoosts effect contract). Keyed by msg.sender.
     function addStatBoost(
         uint256 targetIndex,
         uint256 monIndex,
         StatBoostToApply[] calldata statBoostsToApply,
         StatBoostFlag boostFlag
-    ) external;
-    function removeStatBoost(uint256 targetIndex, uint256 monIndex, StatBoostFlag boostFlag) external;
-    function clearAllStatBoosts(uint256 targetIndex, uint256 monIndex) external;
-    function dealDamage(uint256 playerIndex, uint256 monIndex, int32 damage) external;
+    ) external returns (bool);
+    function removeStatBoost(uint256 targetIndex, uint256 monIndex, StatBoostFlag boostFlag) external returns (bool);
+    function clearAllStatBoosts(uint256 targetIndex, uint256 monIndex) external returns (bool);
+    function dealDamage(uint256 playerIndex, uint256 monIndex, int32 damage) external returns (bool);
     function dispatchStandardAttack(
         uint256 attackerPlayerIndex,
         uint256 attackerMonIndex,
@@ -75,7 +79,7 @@ interface IEngine {
         uint256 rng,
         uint256 critRate
     ) external returns (int32 totalDamage);
-    function switchActiveMon(uint256 playerIndex, uint256 monToSwitchIndex) external;
+    function switchActiveMon(uint256 playerIndex, uint256 monToSwitchIndex) external returns (bool);
     function setMove(bytes32 battleKey, uint256 playerIndex, uint8 moveIndex, uint104 salt, uint16 extraData) external;
     function execute(bytes32 battleKey) external returns (address winner);
     function executeWithMoves(
@@ -102,7 +106,9 @@ interface IEngine {
         uint8 moveIndex,
         uint16 extraData
     ) external;
-    function switchActiveMonForSlot(uint256 playerIndex, uint256 slotIndex, uint256 monToSwitchIndex) external;
+    function switchActiveMonForSlot(uint256 playerIndex, uint256 slotIndex, uint256 monToSwitchIndex)
+        external
+        returns (bool);
     function getMoveDecisionForSlot(bytes32 battleKey, uint256 playerIndex, uint256 slotIndex)
         external
         view
