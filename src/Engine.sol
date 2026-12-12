@@ -2661,6 +2661,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return true;
     }
 
+    /// @custom:solar-inline always
     function _dispatchStandardAttackInternal(
         bytes32 battleKey,
         BattleConfig storage config,
@@ -3569,6 +3570,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     /// @dev The effect-iteration protocol shared by singles (_runEffects) and 2-slot
     ///      (_runEffectsForMon): dirty-count re-reads, tombstone skips, and the hoisted step
     ///      filter live ONLY here.
+    /// @custom:solar-inline always
     function _runEffectsCore(
         bytes32 battleKey,
         BattleConfig storage config,
@@ -4093,6 +4095,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return rng % 2;
     }
 
+    /// @custom:solar-inline always
     function _getMovePriority(
         BattleConfig storage config,
         bytes32 battleKey,
