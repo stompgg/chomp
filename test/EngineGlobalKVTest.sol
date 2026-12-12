@@ -233,6 +233,24 @@ contract EngineGlobalKVTest is Test, BattleHelper {
         assertGt(uint256(engine.getGlobalKV(battleKey2, uint64(KEY_A))), 0, "battle 2 value is live");
     }
 
+    /// A battle that ends in the block it started frees its storage key; the next battle on that
+    /// key in the same block gets a later start time and must not see its values.
+    function test_sameBlockRecycleDoesNotLeak() public {
+        bytes32 battleKey1 = _initBattle();
+        _aliceWrites(battleKey1, KEY_A);
+        assertGt(uint256(engine.getGlobalKV(battleKey1, uint64(KEY_A))), 0, "battle 1 wrote a value");
+        (BattleConfigView memory view1,) = engine.getBattle(battleKey1);
+        bytes32 storageKey = engine.getStorageKey(battleKey1);
+        vm.prank(ALICE);
+        engine.forfeit(battleKey1);
+
+        bytes32 battleKey2 = _startSecondBattle();
+        assertEq(engine.getStorageKey(battleKey2), storageKey, "battle 2 must reuse battle 1's storage key");
+        (BattleConfigView memory view2,) = engine.getBattle(battleKey2);
+        assertGt(uint256(view2.startTimestamp), uint256(view1.startTimestamp), "start time must increase");
+        assertEq(uint256(engine.getGlobalKV(battleKey2, uint64(KEY_A))), 0, "battle 1's value must not leak");
+    }
+
     // ==================== Gas regression ====================
 
     /// Test 16: Re-writing a key in a subsequent battle at the same storageKey costs less gas

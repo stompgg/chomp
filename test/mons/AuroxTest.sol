@@ -756,7 +756,6 @@ contract AuroxTest is Test, BattleHelper {
         int32 aliceHpDelta = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertTrue(aliceHpDelta <= -80, "Alice should have taken at least 80 damage");
 
-        // Warp time to avoid GameStartsAndEndsSameBlock error
         vm.warp(vm.getBlockTimestamp() + 1);
 
         // Turn 2: Alice uses BullRush (goes first due to higher speed), Bob does nothing

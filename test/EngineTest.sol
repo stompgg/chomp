@@ -236,7 +236,6 @@ contract EngineTest is Test, BattleHelper {
 
         bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
 
-        // Advance time to avoid GameStartsAndEndsSameBlock error
         vm.warp(vm.getBlockTimestamp() + 1);
 
         // First move of the game has to be selecting their mons (both index 0)
@@ -394,7 +393,6 @@ contract EngineTest is Test, BattleHelper {
 
         bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
 
-        // Advance time to avoid GameStartsAndEndsSameBlock error
         vm.warp(vm.getBlockTimestamp() + 1);
 
         // First move of the game has to be selecting their mons (both index 0)
@@ -472,7 +470,6 @@ contract EngineTest is Test, BattleHelper {
 
         bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
 
-        // Advance time to avoid GameStartsAndEndsSameBlock error
         vm.warp(vm.getBlockTimestamp() + 1);
 
         // First move of the game has to be selecting their mons (both index 0)
@@ -563,7 +560,6 @@ contract EngineTest is Test, BattleHelper {
 
         bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
 
-        // Advance time to avoid GameStartsAndEndsSameBlock error
         vm.warp(vm.getBlockTimestamp() + 1);
 
         // First move of the game has to be selecting their mons (both index 0)
@@ -995,7 +991,6 @@ contract EngineTest is Test, BattleHelper {
 
         bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
 
-        // Advance time to avoid GameStartsAndEndsSameBlock error
         vm.warp(vm.getBlockTimestamp() + 1);
 
         // First move of the game has to be selecting their mons (both index 0)
@@ -1200,7 +1195,6 @@ contract EngineTest is Test, BattleHelper {
 
         bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
 
-        // Advance time to avoid GameStartsAndEndsSameBlock error
         vm.warp(vm.getBlockTimestamp() + 1);
 
         // First move of the game has to be selecting their mons (both index 0)
@@ -1955,7 +1949,6 @@ contract EngineTest is Test, BattleHelper {
 
         bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
 
-        // Advance time to avoid GameStartsAndEndsSameBlock error
         vm.warp(vm.getBlockTimestamp() + 1);
 
         // First move of the game has to be selecting their mons (both index 0)
@@ -2469,12 +2462,12 @@ contract EngineTest is Test, BattleHelper {
         engine.forfeit(battleKey);
     }
 
-    function test_forfeitRevertsSameBlockAsStart() public {
+    function test_forfeitInStartBlock() public {
         bytes32 battleKey = _startDummyBattleWithTwoMons();
 
         vm.startPrank(ALICE);
-        vm.expectRevert(Engine.GameStartsAndEndsSameBlock.selector);
         engine.forfeit(battleKey);
+        assertEq(engine.getWinner(battleKey), BOB, "forfeit in the start block settles the battle");
     }
 
     // Helper function, creates a battle with two mons each for Alice and Bob

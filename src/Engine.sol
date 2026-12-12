@@ -76,7 +76,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     error MovesNotSet();
     error InvalidBattleConfig();
     error GameAlreadyOver();
-    error GameStartsAndEndsSameBlock();
     error NotPlayerInBattle();
     error BattleNotStarted();
     error NotTwoPlayerTurn();
@@ -438,7 +437,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             address(battle.rngOracle) == address(0) ? newRegenFlags : newRegenFlags | RNG_ORACLE_FLAG;
         config.globalEffectsLength = newGlobalEffectsLength;
         config.engineHooksLength = uint8(numHooks);
-        config.startTimestamp = uint40(block.timestamp);
+        // Strictly increasing per storage key, even when battles reuse it within one second: the
+        // value also tags this battle's global key-value entries.
+        uint40 previousStart = config.startTimestamp;
+        config.startTimestamp = block.timestamp > previousStart ? uint40(block.timestamp) : previousStart + 1;
         // --- Salts, hook step union and mode ---
         // Salts are only written by the legacy setMove storage path and never cleared at game
         // over; reset them so a recycled key cannot leak the previous battle's salts in.
@@ -492,6 +494,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // here at the entrypoint, not inside the per-turn _executeInternal body.
         winner = _executeInternal(battleKey, storageKey, true, true, false);
         emit EngineExecute(battleKey);
+        _clearWriteContext();
     }
 
     /// @notice Combined setMove + setMove + execute for gas optimization
@@ -529,6 +532,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         winner = _executeInternal(battleKey, storageKey, true, true, false);
         emit EngineExecute(battleKey);
+        _clearWriteContext();
     }
 
     /// @notice Combined single-player setMove + execute for forced switch turns
@@ -563,6 +567,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         winner = _executeInternal(battleKey, storageKey, true, true, false);
         emit EngineExecute(battleKey);
+        _clearWriteContext();
     }
 
     function executeBatchedTurns(bytes32 battleKey, uint256[] calldata entries)
@@ -635,6 +640,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (winner != address(0)) {
             emit BattleCompleteWithBatchTurns(battleKey, _packBatchPayload(entries, executed, winner));
         }
+        _clearWriteContext();
     }
 
     /// @dev Packs the BattleCompleteWithBatchTurns payload: [winner 20B | 19B/turn ...]. Each turn is
@@ -746,6 +752,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // buffered turns were already announced at their own submitTurnMoves.
         emit MovesSubmitted(battleKey, bytes32(packed));
         _drainBufferThenExecute(battleKey, storageKey, packed);
+        _clearWriteContext();
     }
 
     /// @notice Drain every currently buffered turn in one tx. Permissionless — entries were already
@@ -756,6 +763,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         } else {
             _drainBuffer(battleKey, _getStorageKey(battleKey));
         }
+        _clearWriteContext();
     }
 
     /// @dev Validate a dual-signed submission (built-in manager, game live, committer == msg.sender,
@@ -927,6 +935,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _validateAndPackSlotTurn(battleKey, committerSidePacked, revealerSidePacked, r, vs);
         emit SlotMovesSubmitted(battleKey, side0, side1);
         _drainSlotBufferThenExecute(battleKey, storageKey, side0, side1);
+        _clearWriteContext();
     }
 
     /// @dev VIEW — no state writes: the caller decides whether to buffer or execute, as in
@@ -1439,16 +1448,18 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    /// @notice Clears transient storage that otherwise persists across multiple execute()/executeWithMoves()
-    /// calls within the same transaction. Intended for foundry test harnesses that dispatch multiple turns
-    /// in one test function (the EVM's per-tx transient-clear doesn't fire between `vm.prank`-delimited
-    /// calls). Zero-cost in production since every call is its own tx and transient auto-clears at tx end.
-    /// @dev Also clears `battleKeyForWrite` / `storageKeyForWrite` so view getters that fall back to the
-    /// persistent `battleKeyToStorageKey` mapping (e.g. `getBattle` for ended battles) behave the same in
-    /// tests as on a fresh-tx production call. Any subsequent `execute()` re-sets both at entry, and the
-    /// in-`execute` readers (StatBoosts, etc.) run after that — so this is safe to call between turns.
-    /// Note: this loses `setMove`'s `isForCurrentBattle` cache hit (Engine.sol:1454) on the next setMove,
-    /// adding one warm SLOAD per call. Production never calls this so the regression is test-only.
+    /// @dev Ends write access when an execute entrypoint returns: later calls in the same
+    ///      transaction must not be able to mutate the battle or inherit its turn moves.
+    function _clearWriteContext() private {
+        battleKeyForWrite = bytes32(0);
+        storageKeyForWrite = bytes32(0);
+        _turnP0Packed = 0;
+        _turnP1Packed = 0;
+        tempRNG = 0;
+    }
+
+    /// @notice Clears the per-turn transients that outlive an execute call within one transaction. Test
+    ///         harnesses call it between turns; execute entrypoints already clear the write context.
     function resetCallContext() external {
         _turnP0Packed = 0;
         _turnP1Packed = 0;
@@ -1477,7 +1488,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         bytes32 storageKey = _getStorageKey(battleKey);
         storageKeyForWrite = storageKey;
         BattleConfig storage config = battleConfig[storageKey];
-        if (block.timestamp - config.startTimestamp > MAX_BATTLE_DURATION) {
+        if (block.timestamp > uint256(config.startTimestamp) + MAX_BATTLE_DURATION) {
             // Award p0, matching the BattleComplete(p0) event _handleGameOver emits. Setting
             // winnerIndex is required: _handleGameOver itself never writes it, so without this the
             // battle would stay winnerIndex==2 (commit manager would never see it as complete).
@@ -1529,9 +1540,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         bytes32 storageKey = storageKeyForWrite;
         BattleConfig storage config = battleConfig[storageKey];
 
-        if (block.timestamp == config.startTimestamp) {
-            revert GameStartsAndEndsSameBlock();
-        }
 
         for (uint256 i = 0; i < config.engineHooksLength;) {
             if ((config.engineHooks[i].stepsBitmap & (1 << uint8(EngineHookStep.OnBattleEnd))) != 0) {
@@ -2527,12 +2535,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     function _setGlobalKV(uint64 key, uint192 value) private {
         bytes32 storageKey = storageKeyForWrite;
         BattleConfig storage config = battleConfig[storageKey];
-        uint40 timestamp = config.startTimestamp;
+        uint64 tag = uint64(config.startTimestamp);
 
-        // "Never written in THIS battle" ⇔ stored timestamp ≠ current battle's timestamp.
-        // Covers both first-ever write (packed == 0) and first-write after storageKey reuse.
-        uint64 existingTs = uint64(uint256(globalKV[storageKey][key]) >> 192);
-        if (existingTs != uint64(timestamp)) {
+        // Start times strictly increase per storage key, so a lane tagged with any other value was
+        // written by an earlier battle on this key.
+        uint64 existingTag = uint64(uint256(globalKV[storageKey][key]) >> 192);
+        if (existingTag != tag) {
             uint256 idx = config.globalKVCount;
             uint256 slotIdx = idx >> 2;
             uint256 shift = (idx & 3) * 64;
@@ -2545,8 +2553,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
         }
 
-        // Pack timestamp (upper 64 bits) with value (lower 192 bits)
-        globalKV[storageKey][key] = bytes32((uint256(timestamp) << 192) | uint256(value));
+        globalKV[storageKey][key] = bytes32((uint256(tag) << 192) | uint256(value));
     }
 
     /// @notice Check if the KO'd player's team is fully wiped and lock in the winner immediately
@@ -4163,6 +4170,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         _turnP1Packed = _packSideTurn(side1Packed);
         winner = _executeInternal(battleKey, storageKey, false, true, true);
         emit EngineExecute(battleKey);
+        _clearWriteContext();
     }
 
     /// @dev Wire word -> transient word: apply MOVE_INDEX_OFFSET + IS_REAL_TURN_BIT per lane and
@@ -4214,6 +4222,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (winner != address(0)) {
             emit BattleCompleteWithBatchSlotTurns(battleKey, _packBatchSlotPayload(entries, executed, winner));
         }
+        _clearWriteContext();
     }
 
     /// @dev Packs the BattleCompleteWithBatchSlotTurns payload: [winner 20B | 25B/turn], each
@@ -5906,14 +5915,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return _getGlobalKVValue(_resolveStorageKey(battleKey), key);
     }
 
-    /// @dev Internal timestamp-gated globalKV reader. Returns 0 for stale values left over from a
-    ///      prior battle that reused this storageKey. Shared by getGlobalKV and the inlined
-    ///      stat-boost snapshot path.
+    /// @dev Returns 0 for a lane written by an earlier battle on this storage key.
     function _getGlobalKVValue(bytes32 storageKey, uint64 key) private view returns (uint192) {
         bytes32 packed = globalKV[storageKey][key];
-        uint64 storedTimestamp = uint64(uint256(packed) >> 192);
-        uint64 currentTimestamp = uint64(battleConfig[storageKey].startTimestamp);
-        if (storedTimestamp != currentTimestamp) {
+        if (uint64(uint256(packed) >> 192) != uint64(battleConfig[storageKey].startTimestamp)) {
             return 0;
         }
         return uint192(uint256(packed));
