@@ -46,8 +46,8 @@ import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 ///         via the generated per-mon deployX() recipes + the log's per-turn moveIndex/salt/extraData,
 ///         run through LEGACY (per-turn execute), BUILT-IN (turn-by-turn submits + drain), and ONE-TX
 ///         (CPU batch). Asserts byte-equal end state (equivalence) across all three.
-///         Gas accounting is production-faithful per tx: TX_BASE (21000 intrinsic) + the EIP-2028
-///         calldata cost (16/4 per byte) + on-chain execution. The ABI encode is done OUTSIDE the
+///         Gas is per transaction: isolate mode already charges the 21,000 base and calldata on
+///         each bracketed call. The ABI encode is done OUTSIDE the
 ///         measured bracket and the call is dispatched low-level (see _measuredCall) because in prod the
 ///         relayer/wallet encodes off-chain — measuring it would over-count paths with larger structs.
 ///         Every path is measured on COLD slots (fresh storageKey) and again on REUSED slots.
@@ -68,7 +68,6 @@ contract RealMonReplayGasTest is
 {
     uint256 constant P0_PK = 0xA11CE;
     uint256 constant P1_PK = 0xB0B;
-    uint256 constant TX_BASE = 21000;
     address p0;
     address p1;
 
@@ -292,19 +291,15 @@ contract RealMonReplayGasTest is
         vm.cool(address(mgr));
     }
 
-    /// @dev EIP-2028 calldata cost: 16 gas per non-zero byte, 4 per zero byte. This is the real
-    ///      top-level-tx cost the flat TX_BASE (21000 intrinsic) omits. Execution here far exceeds the
-    ///      EIP-7623 floor, so the standard token cost applies.
+    /// @dev EIP-2028 calldata cost: 16 gas per non-zero byte, 4 per zero byte.
     function _calldataCost(bytes memory cd) internal pure returns (uint256 cost) {
         for (uint256 i; i < cd.length; i++) {
             cost += cd[i] == bytes1(0) ? 4 : 16;
         }
     }
 
-    /// @dev Prod-faithful per-tx gas = on-chain execution + calldata bytes. The ABI encode is done by
-    ///      the CALLER, OUTSIDE this bracket, because in prod the relayer/wallet encodes off-chain — so we
-    ///      measure only the low-level call (CALL + the callee's decode + logic) and add the real calldata
-    ///      cost. Cold-starts storage first (per-tx cold slots). Add `+ TX_BASE` once per tx at the call site.
+    /// @dev One transaction's gas. The ABI encode is done by the caller, outside this bracket: the
+    ///      relayer or wallet encodes off-chain. Cold-starts storage first.
     function _measuredCall(address target, address sender, bytes memory cd, bool measure)
         internal
         returns (uint256 gasUsed)
@@ -318,7 +313,7 @@ contract RealMonReplayGasTest is
         uint256 raw = g0 - gasleft();
         require(ok, "measured call reverted");
         if (measure) {
-            gasUsed = raw + _calldataCost(cd);
+            gasUsed = raw;
         }
     }
 
@@ -444,13 +439,13 @@ contract RealMonReplayGasTest is
         // ---- LEGACY (per-turn execute via external mgr) ----
         bytes32 lKey1 = _startBattle();
         vm.warp(vm.getBlockTimestamp() + 1);
-        uint256 legacyCold = _runLegacy(lKey1, plan, true) + plan.length * TX_BASE;
+        uint256 legacyCold = _runLegacy(lKey1, plan, true);
         bytes32 legacyState = _stateHash(lKey1);
         _endViaTimeout(lKey1);
         bytes32 lKey2 = _startBattle();
         require(engine.getStorageKey(lKey1) == engine.getStorageKey(lKey2), "legacy storageKey reuse");
         vm.warp(vm.getBlockTimestamp() + 1);
-        uint256 legacyReused = _runLegacy(lKey2, plan, true) + plan.length * TX_BASE;
+        uint256 legacyReused = _runLegacy(lKey2, plan, true);
 
         // ---- BUILT-IN BATCHED (in-Engine buffer: turn-by-turn submits, single drain; emits the same
         //      per-turn MonMoves + a final BattleComplete as legacy) ----
@@ -460,14 +455,14 @@ contract RealMonReplayGasTest is
         bytes32 inKey1 = _startBattleBuiltIn();
         vm.warp(vm.getBlockTimestamp() + 1);
         (uint256 inSubmitCold, uint256 inExecCold) = _runBuiltIn(inKey1, plan, true);
-        uint256 builtInCold = inSubmitCold + inExecCold + plan.length * TX_BASE;
+        uint256 builtInCold = inSubmitCold + inExecCold;
         bytes32 builtInState = _stateHash(inKey1);
         _endViaTimeout(inKey1);
         bytes32 inKey2 = _startBattleBuiltIn();
         require(engine.getStorageKey(inKey1) == engine.getStorageKey(inKey2), "built-in storageKey reuse");
         vm.warp(vm.getBlockTimestamp() + 1);
         (uint256 inSubmitReused, uint256 inExecReused) = _runBuiltIn(inKey2, plan, true);
-        uint256 builtInReused = inSubmitReused + inExecReused + plan.length * TX_BASE;
+        uint256 builtInReused = inSubmitReused + inExecReused;
 
         assertEq(legacyState, builtInState, "legacy and built-in must reach identical end state");
 
@@ -477,13 +472,13 @@ contract RealMonReplayGasTest is
         registry.setTeam(p1, _buildTeam(P1_IDS, _p1Stats()));
         bytes32 oKey1 = _startBattle();
         vm.warp(vm.getBlockTimestamp() + 1);
-        uint256 oneTxCold = _runOneTx(oKey1, plan, true) + TX_BASE;
+        uint256 oneTxCold = _runOneTx(oKey1, plan, true);
         bytes32 oneTxState = _stateHash(oKey1);
         _endViaTimeout(oKey1);
         bytes32 oKey2 = _startBattle();
         require(engine.getStorageKey(oKey1) == engine.getStorageKey(oKey2), "one-tx storageKey reuse");
         vm.warp(vm.getBlockTimestamp() + 1);
-        uint256 oneTxReused = _runOneTx(oKey2, plan, true) + TX_BASE;
+        uint256 oneTxReused = _runOneTx(oKey2, plan, true);
 
         assertEq(legacyState, oneTxState, "legacy and one-tx must reach identical end state");
 

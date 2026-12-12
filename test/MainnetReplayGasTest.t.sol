@@ -75,12 +75,12 @@ contract MainnetReplayGasTest is
 {
     uint256 constant P0_PK = 0xA11CE;
     uint256 constant P1_PK = 0xB0B;
-    uint256 constant TX_BASE = 21000;
     address p0;
     address p1;
 
     Engine engine;
     SignedCommitManager mgr;
+    uint256 lastMegaEthGas; // MegaETH-priced gas of the latest _measuredTx
     SignedMatchmaker maker;
     GachaTeamRegistry gachaReg;
     TestTeamRegistry registry;
@@ -286,23 +286,25 @@ contract MainnetReplayGasTest is
         maker.startGame(offer, 0, seatSigs);
     }
 
-    /// @dev Prod-faithful per-tx gas = on-chain exec + EIP-2028 calldata. The ABI encode is done by
-    ///      the caller OUTSIDE the bracket (the relayer encodes off-chain); cold-starts storage first.
-    function _replayOneTx(bytes32 battleKey, bool measure) internal returns (uint256 execGas) {
-        uint256[] memory entries = _entries();
-        bytes memory cd = abi.encodeCall(engine.executeBatchedTurns, (battleKey, entries));
-        if (measure) {
+    /// @dev One transaction's gas; isolate mode already includes the base and calldata. The same
+    ///      transaction at MegaETH prices lands in `lastMegaEthGas`. The ABI encode stays outside
+    ///      the bracket: the relayer encodes off-chain.
+    function _measuredTx(bytes memory cd, bool cool) internal returns (uint256 execGas) {
+        if (cool) {
             vm.cool(address(engine));
         }
+        vm.recordLogs();
         vm.prank(address(mgr));
         uint256 g0 = gasleft();
         (bool ok,) = address(engine).call(cd);
-        uint256 raw = g0 - gasleft();
-        require(ok, "replay reverted");
-        if (measure) {
-            execGas = raw + _calldataCost(cd) + TX_BASE;
-        }
+        execGas = g0 - gasleft();
+        require(ok, "measured tx reverted");
+        lastMegaEthGas = execGas + _megaEthExtra(cd, vm.getRecordedLogs());
         engine.resetCallContext();
+    }
+
+    function _replayOneTx(bytes32 battleKey, bool cool) internal returns (uint256 execGas) {
+        return _measuredTx(abi.encodeCall(engine.executeBatchedTurns, (battleKey, _entries())), cool);
     }
 
     /// @dev Recorded analog of `_replayOneTx`. State-diff collection perturbs Foundry's raw gas
@@ -317,12 +319,6 @@ contract MainnetReplayGasTest is
         require(ok, "recorded replay reverted");
         accesses = vm.stopAndReturnStateDiff();
         engine.resetCallContext();
-    }
-
-    function _calldataCost(bytes memory cd) internal pure returns (uint256 cost) {
-        for (uint256 i; i < cd.length; i++) {
-            cost += cd[i] == bytes1(0) ? 4 : 16;
-        }
     }
 
     function _recordReplayCensus(
@@ -734,21 +730,9 @@ contract MainnetReplayGasTest is
         e[19] = sideWord(3, 4096, 2, 4096, 0);
     }
 
-    function _replayDoublesOneTx(bytes32 battleKey, bool measure) private returns (uint256 execGas) {
-        uint256[] memory entries = _firstDoublesReplayEntries();
-        bytes memory cd = abi.encodeCall(engine.executeBatchedSlotTurns, (battleKey, entries));
-        if (measure) {
-            vm.cool(address(engine));
-        }
-        vm.prank(address(mgr));
-        uint256 g0 = gasleft();
-        (bool ok,) = address(engine).call(cd);
-        uint256 raw = g0 - gasleft();
-        require(ok, "doubles replay reverted");
-        if (measure) {
-            execGas = raw + _calldataCost(cd) + TX_BASE;
-        }
-        engine.resetCallContext();
+    function _replayDoublesOneTx(bytes32 battleKey, bool cool) private returns (uint256 execGas) {
+        bytes memory cd = abi.encodeCall(engine.executeBatchedSlotTurns, (battleKey, _firstDoublesReplayEntries()));
+        return _measuredTx(cd, cool);
     }
 
     function _replayDoublesRecorded(bytes32 battleKey) private returns (Vm.AccountAccess[] memory accesses) {
@@ -811,13 +795,7 @@ contract MainnetReplayGasTest is
     }
 
     function _execBatch(bytes32 battleKey, uint256[] memory entries) internal returns (uint256 raw) {
-        bytes memory cd = abi.encodeCall(engine.executeBatchedTurns, (battleKey, entries));
-        vm.prank(address(mgr));
-        uint256 g0 = gasleft();
-        (bool ok,) = address(engine).call(cd);
-        raw = g0 - gasleft();
-        require(ok, "batch reverted");
-        engine.resetCallContext();
+        raw = _measuredTx(abi.encodeCall(engine.executeBatchedTurns, (battleKey, entries)), false);
     }
 
     function test_noopFloor_batchedExecute() public {
@@ -889,15 +867,19 @@ contract MainnetReplayGasTest is
         uint256[] memory entries = _entries();
         uint256[] memory one = new uint256[](1);
         uint256 total;
+        uint256 megaEthTotal;
         for (uint256 i; i < entries.length; ++i) {
             one[0] = entries[i];
             vm.cool(address(engine));
             total += _execBatch(key2, one);
+            megaEthTotal += lastMegaEthGas;
         }
         require(engine.getWinner(key2) != address(0), "per-turn replay must reach game over");
 
         vm.snapshotValue("MainnetReplay_PerTurnTx_rawGas", total);
+        vm.snapshotValue("MainnetReplay_PerTurnTx_megaEthGas", megaEthTotal);
         console.log("PER-TURN replay (one tx per turn) rawGas :", total);
+        console.log("PER-TURN replay (one tx per turn) megaEthGas :", megaEthTotal);
     }
 
     function test_mainnetReplay_batchedExecute() public {
@@ -907,6 +889,7 @@ contract MainnetReplayGasTest is
         bytes32 key1 = _startBattle();
         vm.warp(vm.getBlockTimestamp() + 1);
         uint256 virginGas = _replayOneTx(key1, true);
+        uint256 virginMegaEthGas = lastMegaEthGas;
         address winner1 = engine.getWinner(key1);
         require(winner1 != address(0), "replay must reach game over (faithful)");
 
@@ -916,6 +899,7 @@ contract MainnetReplayGasTest is
         require(engine.getStorageKey(key1) == engine.getStorageKey(key2), "storageKey must be reused");
         vm.warp(vm.getBlockTimestamp() + 1);
         uint256 reusedGas = _replayOneTx(key2, true);
+        uint256 reusedMegaEthGas = lastMegaEthGas;
         require(engine.getWinner(key2) != address(0), "reused replay must also reach game over");
 
         // State-diff recording perturbs Foundry's raw gas scalar, so collect the census on a
@@ -933,6 +917,10 @@ contract MainnetReplayGasTest is
         console.log("=== MAINNET replay (27 batched turns), prod config (inline regen) ===");
         console.log("  VIRGIN storageKey (cold, first battle) execGas :", virginGas);
         console.log("  REUSED storageKey (steady state)       execGas :", reusedGas);
+        console.log("  VIRGIN storageKey at MegaETH prices            :", virginMegaEthGas);
+        console.log("  REUSED storageKey at MegaETH prices            :", reusedMegaEthGas);
+        vm.snapshotValue("MainnetReplay_Virgin_megaEthGas", virginMegaEthGas);
+        vm.snapshotValue("MainnetReplay_Reused_megaEthGas", reusedMegaEthGas);
         console.log("  virgin - reused (recycling saving)             :", virginGas - reusedGas);
         console.log(
             "  player effect header/data reads                :",
@@ -979,6 +967,8 @@ contract MainnetReplayGasTest is
         require(engine.getStorageKey(key2) == recycledStorageKey, "doubles storageKey must be reused");
         vm.warp(vm.getBlockTimestamp() + 1);
         uint256 reusedGas = _replayDoublesOneTx(key2, true);
+        vm.snapshotValue("MainnetDoublesReplay1_Reused_megaEthGas", lastMegaEthGas);
+        console.log("  DOUBLES reused at MegaETH prices               :", lastMegaEthGas);
         assertEq(engine.getTurnIdForBattleState(key2), 10, "all reused doubles turns execute");
         _finishIncompleteReplay(key2);
 

@@ -12,6 +12,9 @@ cbor_metadata = false
 sparse_mode = false
 build_info = true
 via_ir = true
+# Each top-level test call runs as its own transaction, so bracketed gas already includes the
+# 21,000 base and calldata. The gas tests rely on this.
+isolate = true
 ignored_error_codes = ["unused-param"]
 
 [lint]

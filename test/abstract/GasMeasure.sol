@@ -23,6 +23,13 @@ abstract contract GasMeasure is CommonBase {
     // facts, not production constants. Keep them test-only: the census tests assert the
     // expected reads are non-zero, so a layout change fails loudly instead of silently
     // emitting a misleading zero. See `forge inspect Engine storage-layout`.
+    // MegaETH charges on top of standard EVM gas; checked against mainnet receipts 2026-12-11.
+    uint256 internal constant MEGAETH_INTRINSIC_EXTRA = 39_000;
+    uint256 internal constant MEGAETH_CALLDATA_NONZERO_EXTRA = 160;
+    uint256 internal constant MEGAETH_CALLDATA_ZERO_EXTRA = 40;
+    uint256 internal constant MEGAETH_LOG_TOPIC_EXTRA = 3_750;
+    uint256 internal constant MEGAETH_LOG_BYTE_EXTRA = 80;
+
     uint256 private constant ENGINE_BATTLE_CONFIG_ROOT = 7;
     uint256 private constant CONFIG_P0_STATES_OFFSET = 103;
     uint256 private constant CONFIG_P1_STATES_OFFSET = 111;
@@ -131,6 +138,18 @@ abstract contract GasMeasure is CommonBase {
     /// @dev Classify a state-diff window as ONE transaction: first touch of a slot is cold,
     ///      subsequent touches warm. Call once per prod-tx-equivalent unit (e.g. once per turn)
     ///      so cold/warm reflects a fresh cold-start access list.
+    /// @dev What a MegaETH receipt adds to one transaction's standard EVM gas.
+    function _megaEthExtra(bytes memory cd, Vm.Log[] memory logs) internal pure returns (uint256 extra) {
+        extra = MEGAETH_INTRINSIC_EXTRA;
+        for (uint256 i; i < cd.length; i++) {
+            extra += cd[i] == bytes1(0) ? MEGAETH_CALLDATA_ZERO_EXTRA : MEGAETH_CALLDATA_NONZERO_EXTRA;
+        }
+        for (uint256 i; i < logs.length; i++) {
+            Vm.Log memory l = logs[i];
+            extra += l.topics.length * MEGAETH_LOG_TOPIC_EXTRA + l.data.length * MEGAETH_LOG_BYTE_EXTRA;
+        }
+    }
+
     function _tally(Vm.AccountAccess[] memory accesses) internal view returns (Tally memory t) {
         // Size the dedup scratch to the actual access count in THIS window (not a fixed large
         // array), so calling _tally once per turn doesn't blow up cumulative memory across a battle.

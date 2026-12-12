@@ -502,3 +502,4 @@ CSV-to-code mapping notes:
 - The header words that battle start resets (effect/boost counts, status lanes, effect steps) carry keeper flags (`slot1Keeper`, `slot2Keeper`, `EFFECT_STEPS_KEEPER`) so they never return to zero on a recycled key; `getBattle` masks the steps keeper
 - State-changing Engine callbacks (`dealDamage`, `addEffect`, `addStatBoost`, …) return `true` so callers skip the contract-existence probe emitted before calls with no return data
 - `processing/gas_profile/` has the solar KPI runner and the opcode-trace profiler; judge gas changes there, one change per measurement
+- Gas tests run with `isolate = true`, so a bracketed top-level call already includes the 21,000 base and calldata. `*_megaEthGas` snapshot values and the KPI runner's `mega_*` rows price the same transactions at MegaETH rates (60,000 intrinsic, 176/44 per nonzero/zero calldata byte, 4,125 per log topic, 88 per log byte)
