@@ -404,7 +404,6 @@ contract GachaTest is Test, BattleHelper {
         bytes32 battleKey =
             _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks, address(commitManager));
 
-        // Advance time to avoid GameStartsAndEndsSameBlock error
         vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
 
         // Alice commits switching to mon index 0

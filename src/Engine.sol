@@ -76,7 +76,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     error MovesNotSet();
     error InvalidBattleConfig();
     error GameAlreadyOver();
-    error GameStartsAndEndsSameBlock();
     error NotPlayerInBattle();
     error BattleNotStarted();
     error NotTwoPlayerTurn();
@@ -438,7 +437,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             address(battle.rngOracle) == address(0) ? newRegenFlags : newRegenFlags | RNG_ORACLE_FLAG;
         config.globalEffectsLength = newGlobalEffectsLength;
         config.engineHooksLength = uint8(numHooks);
-        config.startTimestamp = uint40(block.timestamp);
+        // Strictly increasing per storage key, even when battles reuse it within one second: the
+        // value also tags this battle's global key-value entries.
+        uint40 previousStart = config.startTimestamp;
+        config.startTimestamp = block.timestamp > previousStart ? uint40(block.timestamp) : previousStart + 1;
         // --- Salts, hook step union and mode ---
         // Salts are only written by the legacy setMove storage path and never cleared at game
         // over; reset them so a recycled key cannot leak the previous battle's salts in.
@@ -1486,7 +1488,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         bytes32 storageKey = _getStorageKey(battleKey);
         storageKeyForWrite = storageKey;
         BattleConfig storage config = battleConfig[storageKey];
-        if (block.timestamp - config.startTimestamp > MAX_BATTLE_DURATION) {
+        if (block.timestamp > uint256(config.startTimestamp) + MAX_BATTLE_DURATION) {
             // Award p0, matching the BattleComplete(p0) event _handleGameOver emits. Setting
             // winnerIndex is required: _handleGameOver itself never writes it, so without this the
             // battle would stay winnerIndex==2 (commit manager would never see it as complete).
@@ -1538,9 +1540,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         bytes32 storageKey = storageKeyForWrite;
         BattleConfig storage config = battleConfig[storageKey];
 
-        if (block.timestamp == config.startTimestamp) {
-            revert GameStartsAndEndsSameBlock();
-        }
 
         for (uint256 i = 0; i < config.engineHooksLength;) {
             if ((config.engineHooks[i].stepsBitmap & (1 << uint8(EngineHookStep.OnBattleEnd))) != 0) {
@@ -2536,12 +2535,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     function _setGlobalKV(uint64 key, uint192 value) private {
         bytes32 storageKey = storageKeyForWrite;
         BattleConfig storage config = battleConfig[storageKey];
-        uint40 timestamp = config.startTimestamp;
+        uint64 tag = uint64(config.startTimestamp);
 
-        // "Never written in THIS battle" ⇔ stored timestamp ≠ current battle's timestamp.
-        // Covers both first-ever write (packed == 0) and first-write after storageKey reuse.
-        uint64 existingTs = uint64(uint256(globalKV[storageKey][key]) >> 192);
-        if (existingTs != uint64(timestamp)) {
+        // Start times strictly increase per storage key, so a lane tagged with any other value was
+        // written by an earlier battle on this key.
+        uint64 existingTag = uint64(uint256(globalKV[storageKey][key]) >> 192);
+        if (existingTag != tag) {
             uint256 idx = config.globalKVCount;
             uint256 slotIdx = idx >> 2;
             uint256 shift = (idx & 3) * 64;
@@ -2554,8 +2553,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
         }
 
-        // Pack timestamp (upper 64 bits) with value (lower 192 bits)
-        globalKV[storageKey][key] = bytes32((uint256(timestamp) << 192) | uint256(value));
+        globalKV[storageKey][key] = bytes32((uint256(tag) << 192) | uint256(value));
     }
 
     /// @notice Check if the KO'd player's team is fully wiped and lock in the winner immediately
@@ -5914,14 +5912,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return _getGlobalKVValue(_resolveStorageKey(battleKey), key);
     }
 
-    /// @dev Internal timestamp-gated globalKV reader. Returns 0 for stale values left over from a
-    ///      prior battle that reused this storageKey. Shared by getGlobalKV and the inlined
-    ///      stat-boost snapshot path.
+    /// @dev Returns 0 for a lane written by an earlier battle on this storage key.
     function _getGlobalKVValue(bytes32 storageKey, uint64 key) private view returns (uint192) {
         bytes32 packed = globalKV[storageKey][key];
-        uint64 storedTimestamp = uint64(uint256(packed) >> 192);
-        uint64 currentTimestamp = uint64(battleConfig[storageKey].startTimestamp);
-        if (storedTimestamp != currentTimestamp) {
+        if (uint64(uint256(packed) >> 192) != uint64(battleConfig[storageKey].startTimestamp)) {
             return 0;
         }
         return uint192(uint256(packed));
