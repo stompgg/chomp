@@ -4645,9 +4645,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     ) private returns (uint256 best, uint256 newSpeeds) {
         best = NO_SLOT;
         newSpeeds = cachedSpeeds;
-        uint256 bestPrio;
-        uint256 bestSpeed;
-        uint256 bestJitter;
+        uint256 bestRank;
         uint256 dirtyMask;
         if (pick == 0) {
             dirtyMask = 0xF;
@@ -4684,18 +4682,13 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     }
                 }
                 if (candidate) {
-                    uint256 prio = (lockedPriorities >> (s << 5)) & 0xFFFFFFFF;
-                    // 64-bit jitter lanes: wide enough that exact ties (which would favor the
-                    // lower slot) effectively never happen.
-                    uint256 jitter = uint64(h >> (s << 6));
-                    if (
-                        best == NO_SLOT || prio > bestPrio
-                            || (prio == bestPrio && (speed > bestSpeed || (speed == bestSpeed && jitter > bestJitter)))
-                    ) {
+                    // One word orders by (priority, speed, jitter); a strict compare keeps the lower
+                    // slot on an exact tie. 64-bit jitter makes such ties effectively never happen.
+                    uint256 rank = (((lockedPriorities >> (s << 5)) & 0xFFFFFFFF) << 128) | (speed << 64)
+                        | uint64(h >> (s << 6));
+                    if (best == NO_SLOT || rank > bestRank) {
                         best = s;
-                        bestPrio = prio;
-                        bestSpeed = speed;
-                        bestJitter = jitter;
+                        bestRank = rank;
                     }
                 }
             }
@@ -5063,17 +5056,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             uint256 remaining = candidateMask & ~doneMask;
             while (pick < 4 && remaining != 0) {
                 uint256 best = NO_SLOT;
-                uint256 bestSpeed;
-                uint256 bestJitter;
+                uint256 bestRank;
                 uint256 h = uint256(keccak256(abi.encode(rng, pickBase + pick)));
                 for (uint256 s; s < 4;) {
                     if (remaining & (1 << s) != 0) {
-                        uint256 speed = uint64(speeds >> (s << 6));
-                        uint256 jitter = uint64(h >> (s << 6));
-                        if (best == NO_SLOT || speed > bestSpeed || (speed == bestSpeed && jitter > bestJitter)) {
+                        uint256 rank = (uint256(uint64(speeds >> (s << 6))) << 64) | uint64(h >> (s << 6));
+                        if (best == NO_SLOT || rank > bestRank) {
                             best = s;
-                            bestSpeed = speed;
-                            bestJitter = jitter;
+                            bestRank = rank;
                         }
                     }
                     unchecked {
