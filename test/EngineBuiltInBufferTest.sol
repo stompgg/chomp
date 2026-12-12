@@ -52,6 +52,17 @@ contract EngineBuiltInBufferTest is SignedCommitManagerTestBase, BatchHelper {
 
     // ----------------------------- functional -----------------------------
 
+    /// @dev Once an execute call returns, a later call in the same transaction must not be able to
+    ///      write battle state: a permissionless drain followed by a direct KO.
+    function test_builtIn_noWritesAfterExecuteReturns() public {
+        bytes32 battleKey = _startBuiltIn();
+        _submit(battleKey, 0, SWITCH_MOVE_INDEX, 0, 1, SWITCH_MOVE_INDEX, 0, 2, false);
+        WriteAfterExecute attacker = new WriteAfterExecute();
+        vm.expectRevert(abi.encodeWithSignature("NoWriteAllowed()"));
+        attacker.drainThenKO(engine, battleKey);
+    }
+
+
     function test_builtIn_happyPath_bufferThenDrain() public {
         bytes32 battleKey = _startBuiltIn();
         // Turn 0: both switch in mon 0 (buffer only).
@@ -200,5 +211,12 @@ contract EngineBuiltInBufferTest is SignedCommitManagerTestBase, BatchHelper {
         // First submit of the fresh battle resolves to the derived turn 0 (no stale numBuffered leaked).
         _submit(key2, 0, SWITCH_MOVE_INDEX, 0, 1, SWITCH_MOVE_INDEX, 0, 2, true);
         assertEq(engine.getTurnIdForBattleState(key2), 1, "battle 2 turn 0 executed cleanly");
+    }
+}
+
+contract WriteAfterExecute {
+    function drainThenKO(Engine engine, bytes32 battleKey) external {
+        engine.executeBuffered(battleKey);
+        engine.updateMonState(0, 0, MonStateIndexName.IsKnockedOut, 1);
     }
 }

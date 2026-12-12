@@ -492,6 +492,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // here at the entrypoint, not inside the per-turn _executeInternal body.
         winner = _executeInternal(battleKey, storageKey, true, true, false);
         emit EngineExecute(battleKey);
+        _clearWriteContext();
     }
 
     /// @notice Combined setMove + setMove + execute for gas optimization
@@ -529,6 +530,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         winner = _executeInternal(battleKey, storageKey, true, true, false);
         emit EngineExecute(battleKey);
+        _clearWriteContext();
     }
 
     /// @notice Combined single-player setMove + execute for forced switch turns
@@ -563,6 +565,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         winner = _executeInternal(battleKey, storageKey, true, true, false);
         emit EngineExecute(battleKey);
+        _clearWriteContext();
     }
 
     function executeBatchedTurns(bytes32 battleKey, uint256[] calldata entries)
@@ -635,6 +638,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (winner != address(0)) {
             emit BattleCompleteWithBatchTurns(battleKey, _packBatchPayload(entries, executed, winner));
         }
+        _clearWriteContext();
     }
 
     /// @dev Packs the BattleCompleteWithBatchTurns payload: [winner 20B | 19B/turn ...]. Each turn is
@@ -746,6 +750,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // buffered turns were already announced at their own submitTurnMoves.
         emit MovesSubmitted(battleKey, bytes32(packed));
         _drainBufferThenExecute(battleKey, storageKey, packed);
+        _clearWriteContext();
     }
 
     /// @notice Drain every currently buffered turn in one tx. Permissionless — entries were already
@@ -756,6 +761,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         } else {
             _drainBuffer(battleKey, _getStorageKey(battleKey));
         }
+        _clearWriteContext();
     }
 
     /// @dev Validate a dual-signed submission (built-in manager, game live, committer == msg.sender,
@@ -927,6 +933,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _validateAndPackSlotTurn(battleKey, committerSidePacked, revealerSidePacked, r, vs);
         emit SlotMovesSubmitted(battleKey, side0, side1);
         _drainSlotBufferThenExecute(battleKey, storageKey, side0, side1);
+        _clearWriteContext();
     }
 
     /// @dev VIEW — no state writes: the caller decides whether to buffer or execute, as in
@@ -1439,16 +1446,18 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    /// @notice Clears transient storage that otherwise persists across multiple execute()/executeWithMoves()
-    /// calls within the same transaction. Intended for foundry test harnesses that dispatch multiple turns
-    /// in one test function (the EVM's per-tx transient-clear doesn't fire between `vm.prank`-delimited
-    /// calls). Zero-cost in production since every call is its own tx and transient auto-clears at tx end.
-    /// @dev Also clears `battleKeyForWrite` / `storageKeyForWrite` so view getters that fall back to the
-    /// persistent `battleKeyToStorageKey` mapping (e.g. `getBattle` for ended battles) behave the same in
-    /// tests as on a fresh-tx production call. Any subsequent `execute()` re-sets both at entry, and the
-    /// in-`execute` readers (StatBoosts, etc.) run after that — so this is safe to call between turns.
-    /// Note: this loses `setMove`'s `isForCurrentBattle` cache hit (Engine.sol:1454) on the next setMove,
-    /// adding one warm SLOAD per call. Production never calls this so the regression is test-only.
+    /// @dev Ends write access when an execute entrypoint returns: later calls in the same
+    ///      transaction must not be able to mutate the battle or inherit its turn moves.
+    function _clearWriteContext() private {
+        battleKeyForWrite = bytes32(0);
+        storageKeyForWrite = bytes32(0);
+        _turnP0Packed = 0;
+        _turnP1Packed = 0;
+        tempRNG = 0;
+    }
+
+    /// @notice Clears the per-turn transients that outlive an execute call within one transaction. Test
+    ///         harnesses call it between turns; execute entrypoints already clear the write context.
     function resetCallContext() external {
         _turnP0Packed = 0;
         _turnP1Packed = 0;
@@ -4160,6 +4169,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         _turnP1Packed = _packSideTurn(side1Packed);
         winner = _executeInternal(battleKey, storageKey, false, true, true);
         emit EngineExecute(battleKey);
+        _clearWriteContext();
     }
 
     /// @dev Wire word -> transient word: apply MOVE_INDEX_OFFSET + IS_REAL_TURN_BIT per lane and
@@ -4211,6 +4221,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (winner != address(0)) {
             emit BattleCompleteWithBatchSlotTurns(battleKey, _packBatchSlotPayload(entries, executed, winner));
         }
+        _clearWriteContext();
     }
 
     /// @dev Packs the BattleCompleteWithBatchSlotTurns payload: [winner 20B | 25B/turn], each
