@@ -25,6 +25,7 @@ import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 import {BattleHelper} from "../abstract/BattleHelper.sol";
 import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
 import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
+import {ForceSwitchMove} from "../mocks/ForceSwitchMove.sol";
 import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
 // Xmon moves and abilities
@@ -1046,7 +1047,7 @@ contract XmonTest is Test, BattleHelper {
         assertTrue(immediateOnly > 0, "Immediate hit should deal damage");
 
         // The follow-up is one-shot: it fired at round end and removed itself.
-        (bool stillArmed,,) = engine.getEffectData(battleKey, 0, 0, address(oldVengeance));
+        (bool stillArmed,,) = engine.getEffectData(battleKey, 2, 0, address(oldVengeance));
         assertFalse(stillArmed, "Old Vengeance effect should not persist past its turn");
 
         // Turn 2: Alice uses Old Vengeance, Bob spends 3 stamina -> immediate hit + 3 follow-ups.
@@ -1055,5 +1056,81 @@ contract XmonTest is Test, BattleHelper {
         int32 turn2Damage = bobAfterT1 - bobAfterT2; // this turn's HP loss (immediate + 3 hits)
 
         assertTrue(turn2Damage > immediateOnly, "More opponent stamina spent -> more Old Vengeance hits");
+    }
+
+    /// @dev Two-mon Alice (Old Vengeance first) against Bob, whose move 1 is `bobMove`. Turn 1:
+    ///      Alice casts, Bob rests. Turn 2: Alice casts, Bob answers with `bobMove`. Returns Bob's
+    ///      HP loss in each turn.
+    function _oldVengeanceTwoTurns(uint256 bobMove, uint32 aliceHp, uint16 bobExtra)
+        internal
+        returns (int32 turn1Damage, int32 turn2Damage)
+    {
+        OldVengeance oldVengeance = new OldVengeance(ITypeCalculator(address(typeCalc)));
+        uint256[] memory aliceMoves = new uint256[](1);
+        aliceMoves[0] = uint256(uint160(address(oldVengeance)));
+        uint256[] memory bobMoves = new uint256[](2);
+        bobMoves[0] = uint256(uint160(address(oldVengeance)));
+        bobMoves[1] = bobMove;
+
+        Mon memory aliceMon = _createMon();
+        aliceMon.moves = aliceMoves;
+        aliceMon.stats.hp = aliceHp;
+        aliceMon.stats.stamina = 10;
+        Mon[] memory aliceTeam = new Mon[](2);
+        aliceTeam[0] = aliceMon;
+        aliceTeam[1] = aliceMon;
+
+        Mon memory bobMon = _createMon();
+        bobMon.moves = bobMoves;
+        bobMon.stats.hp = 100000;
+        bobMon.stats.stamina = 10;
+        Mon[] memory bobTeam = new Mon[](2);
+        bobTeam[0] = bobMon;
+        bobTeam[1] = bobMon;
+
+        defaultRegistry.setTeam(ALICE, aliceTeam);
+        defaultRegistry.setTeam(BOB, bobTeam);
+        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        _commitRevealExecuteForAliceAndBob(
+            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
+        );
+
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        int32 bobAfterT1 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, bobExtra);
+        int32 bobAfterT2 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
+        turn1Damage = -bobAfterT1;
+        turn2Damage = bobAfterT1 - bobAfterT2;
+    }
+
+    // The follow-up still lands when the opponent's answer forces Xmon out.
+    function test_oldVengeanceFollowUpSurvivesCasterForcedOut() public {
+        ForceSwitchMove forceOut = new ForceSwitchMove(
+            ForceSwitchMove.Args({TYPE: Type.Cosmic, STAMINA_COST: 3, PRIORITY: DEFAULT_PRIORITY})
+        );
+        // extraData payload: bit 0 = side to switch (Alice = 0), bits 1+ = mon index 1.
+        (int32 single, int32 withFollowUp) = _oldVengeanceTwoTurns(uint256(uint160(address(forceOut))), 1000, 2);
+        assertGt(withFollowUp, single * 2, "3 follow-up hits must land after Xmon is forced out");
+    }
+
+    // The follow-up still lands when the opponent's answer KOs Xmon.
+    function test_oldVengeanceFollowUpSurvivesCasterKO() public {
+        StandardAttack ko = attackFactory.createAttack(
+            ATTACK_PARAMS({
+                BASE_POWER: 255,
+                STAMINA_COST: 3,
+                ACCURACY: 100,
+                PRIORITY: DEFAULT_PRIORITY,
+                MOVE_TYPE: Type.Cosmic,
+                EFFECT_ACCURACY: 0,
+                MOVE_CLASS: MoveClass.Physical,
+                CRIT_RATE: 0,
+                VOLATILITY: 0,
+                NAME: "KO",
+                EFFECT: IEffect(address(0))
+            })
+        );
+        (int32 single, int32 withFollowUp) = _oldVengeanceTwoTurns(uint256(uint160(address(ko))), 1, 0);
+        assertGt(withFollowUp, single * 2, "3 follow-up hits must land after Xmon is KO'd");
     }
 }
