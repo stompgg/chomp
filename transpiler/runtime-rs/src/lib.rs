@@ -566,6 +566,15 @@ impl<K: Eq + Hash + Clone, V: Clone + Default> Mapping<K, V> {
         self.inner.get(key).cloned().unwrap_or_default()
     }
 
+    /// Read through a borrow: `f` sees the stored value (or the zero value) without cloning it.
+    #[inline]
+    pub fn read<R>(&self, key: &K, f: impl FnOnce(&V) -> R) -> R {
+        match self.inner.get(key) {
+            Some(v) => f(v),
+            None => f(&V::default()),
+        }
+    }
+
     /// Writable access: materializes the zero value on first touch.
     pub fn get_mut(&mut self, key: &K) -> &mut V {
         self.inner.entry(key.clone()).or_default()

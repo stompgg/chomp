@@ -511,6 +511,41 @@ class TestWholeSlotAccess(unittest.TestCase):
         self.assertNotIn('BigInt((battle as any))', ts)
 
 
+class TestRustMappingReads(unittest.TestCase):
+    """Rust mapping reads borrow the entry instead of cloning the whole value."""
+
+    SRC = """
+    pragma solidity ^0.8.0;
+    struct Cfg { uint64 startTimestamp; uint8 mode; }
+    contract Toy {
+        mapping(bytes32 => Cfg) cfgs;
+        mapping(bytes32 => mapping(uint64 => bytes32)) kv;
+        function ts(bytes32 k) external view returns (uint64) { return cfgs[k].startTimestamp; }
+        function val(bytes32 k, uint64 i) external view returns (bytes32) { return kv[k][i]; }
+        function whole(bytes32 k) external view returns (Cfg memory) { return cfgs[k]; }
+    }
+    """
+
+    def _rust(self):
+        from transpiler.codegen_rs.generator import RustCodeGenerator
+        from transpiler.codegen_rs.symbols import RustSymbols
+
+        ast = Parser(Lexer(self.SRC).tokenize()).parse()
+        symbols = RustSymbols.build({'Toy': ast})
+        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'})
+        symbols.compute_needs_world()
+        return RustCodeGenerator(symbols, 'Toy').generate(ast)
+
+    def test_field_read_borrows_the_entry(self):
+        self.assertIn('world.Toy.cfgs.read(&(k), |__v| __v.startTimestamp.clone())', self._rust())
+
+    def test_nested_mapping_read_borrows_the_inner_mapping(self):
+        self.assertIn('world.Toy.kv.read(&(k), |__v| __v.get(&(i)))', self._rust())
+
+    def test_whole_value_read_still_clones(self):
+        self.assertIn('return world.Toy.cfgs.get(&(k));', self._rust())
+
+
 class TestYulTokenizer(unittest.TestCase):
     """Test the Yul tokenizer."""
 

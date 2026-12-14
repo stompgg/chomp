@@ -485,14 +485,33 @@ class RustExpressionGenerator:
             code, base_t = self.emit_typed(base)
             return f'U256::from({code}.len())', UINT256
 
-        code, base_t = self.emit_typed(base)
         result_t = self._infer.infer(access)
+        if isinstance(base, IndexAccess):
+            entry_t = self._infer.infer(base.base)
+            if entry_t.kind == 'mapping':
+                # `m[k].field`: borrow the entry and clone only the field, not the whole value.
+                container = self._emit_mapping_base(base.base)
+                key = self.emit(base.index, entry_t.key or UNKNOWN)
+                return f'{container}.read(&({key}), |__v| __v.{rust_ident(member)}.clone())', result_t
+
+        code, base_t = self.emit_typed(base)
         return f'{code}.{rust_ident(member)}', result_t
 
     def _emit_index(self, access: IndexAccess):
         base_t = self._infer.infer(access.base)
         result_t = self._infer.infer(access)
         if base_t.kind == 'mapping':
+            if isinstance(access.base, IndexAccess):
+                outer_t = self._infer.infer(access.base.base)
+                if outer_t.kind == 'mapping':
+                    # `m[k1][k2]`: borrow the inner mapping instead of cloning it. A key that
+                    # touches `world` keeps the clone, so it cannot run under the borrow.
+                    container = self._emit_mapping_base(access.base.base)
+                    key1 = self.emit(access.base.index, outer_t.key or UNKNOWN)
+                    key2 = self.emit(access.index, base_t.key or UNKNOWN)
+                    if 'world' in key2:
+                        return f'{container}.get(&({key1})).get(&({key2}))', result_t
+                    return f'{container}.read(&({key1}), |__v| __v.get(&({key2})))', result_t
             # Value read: clone (Solidity storage->memory copy). Place
             # contexts go through emit_place instead.
             base_code = self._emit_mapping_base(access.base)
