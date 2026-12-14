@@ -15,6 +15,11 @@ Score it against a ladder of built-in opponents!
 Requires `python3` (3.11+) and a Rust toolchain. The engine is generated from the Solidity
 source rather than committed, which is why there's a build step.
 
+For long runs, `./bench.sh pgo` builds profile-guided binaries into
+`transpiler/rs-output/target-pgo/use/release` (~3 min; ~25% fewer instructions, same results).
+It needs an `llvm-profdata` matching rustc's LLVM (`rustup component add llvm-tools`, or
+`brew install llvm` for Homebrew rust).
+
 ## Writing a bot
 
 Copy [`transpiler/strategies-rs/src/example_bot.rs`](transpiler/strategies-rs/src/example_bot.rs).
