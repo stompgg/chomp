@@ -42,6 +42,8 @@ class RustCodeGenerationContext:
     # Storage locals bound to helper calls / reference params of storage type:
     # plain `&mut T` bindings; uses read through `(*name)` like ref params.
     storage_ref_locals: Set[str] = field(default_factory=set)
+    # Deferred-selector marker -> closure slot names its assignments emitted.
+    sel_slots: Dict[str, List[str]] = field(default_factory=dict)
     # Whether the function being emitted takes `world: &mut World`.
     current_fn_needs_world: bool = False
     # Whether it returns a storage reference (`-> &mut T`).
@@ -117,6 +119,7 @@ class RustCodeGenerationContext:
         self.alias_map = {}
         self.storage_locals = {}
         self.storage_ref_locals = set()
+        self.sel_slots = {}
         self.current_fn_needs_world = False
         self.current_defining_container = ''
         self.in_constructor = False

@@ -962,8 +962,8 @@ class RustExpressionGenerator:
     def _forwarded_selector(self, arg: Expression) -> Optional[str]:
         """Pass an existing selector straight through, or None to build one.
 
-        A selector-lowered parameter is already a `&dyn Fn`; a deferred local
-        is a `Box<dyn Fn>` that only needs reborrowing.
+        A selector-lowered parameter or a deferred local is already a
+        `&dyn Fn`; the deferred local is reborrowed.
         """
         if not isinstance(arg, Identifier):
             return None

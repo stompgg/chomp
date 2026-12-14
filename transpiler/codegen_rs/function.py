@@ -12,6 +12,7 @@ from ..parser.ast_nodes import (
 )
 from .soltypes import SolType, UNKNOWN
 from .rust_types import rust_ident
+from .statement import fill_sel_slots
 
 if TYPE_CHECKING:
     from .context import RustCodeGenerationContext
@@ -235,7 +236,7 @@ class RustFunctionGenerator:
         lines.append('')
         self._stmt.named_returns = []
         self._stmt.return_types = []
-        return '\n'.join(lines)
+        return fill_sel_slots('\n'.join(lines), self._ctx.sel_slots)
 
 
 def _unused(*_a):

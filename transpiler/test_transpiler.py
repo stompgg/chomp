@@ -546,6 +546,43 @@ class TestRustMappingReads(unittest.TestCase):
         self.assertIn('return world.Toy.cfgs.get(&(k));', self._rust())
 
 
+class TestRustDeferredStorageSelector(unittest.TestCase):
+    """A storage local bound in branches selects through stack closures, not boxed ones."""
+
+    SRC = """
+    pragma solidity ^0.8.0;
+    struct Eff { address effect; bytes32 data; }
+    contract Toy {
+        mapping(uint256 => Eff) a;
+        mapping(uint256 => Eff) b;
+        function pick(bool c, uint256 k) external returns (bytes32) {
+            Eff storage e;
+            if (c) { e = a[k]; } else { e = b[k]; }
+            e.data = bytes32(uint256(1));
+            return e.data;
+        }
+    }
+    """
+
+    def _rust(self):
+        from transpiler.codegen_rs.generator import RustCodeGenerator
+        from transpiler.codegen_rs.symbols import RustSymbols
+
+        ast = Parser(Lexer(self.SRC).tokenize()).parse()
+        symbols = RustSymbols.build({'Toy': ast})
+        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'})
+        symbols.compute_needs_world()
+        return RustCodeGenerator(symbols, 'Toy').generate(ast)
+
+    def test_one_slot_per_assignment_declared_with_the_local(self):
+        out = self._rust()
+        self.assertIn("let e_sel0; let e_sel1; let mut e_sel: &dyn for<'w> Fn(&'w mut World) -> &'w mut Eff;", out)
+        self.assertIn('e_sel0 = crate::world::sel(move |world: &mut World| &mut (*world.Toy.a.get_mut(&(__k', out)
+        self.assertIn('e_sel = &e_sel1;', out)
+        self.assertNotIn('Box::new', out)
+        self.assertNotIn('selslots', out)
+
+
 class TestYulTokenizer(unittest.TestCase):
     """Test the Yul tokenizer."""
 

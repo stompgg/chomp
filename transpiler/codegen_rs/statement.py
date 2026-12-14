@@ -213,19 +213,23 @@ class RustStatementGenerator:
             if self._ctx.current_fn_needs_world:
                 # Shape 3b: in a world-taking fn a held `&mut` would conflict
                 # with any later world call while the local is live. Bind a
-                # boxed selector closure instead; branch assignments install
-                # it, every use re-derives the place from world.
+                # selector closure instead; branch assignments install it,
+                # every use re-derives the place from world. Each assignment
+                # gets its own stack slot (declared here once the function is
+                # done, see `sel_slots`), so no closure is boxed.
+                marker = self._ctx.fresh_temp('selslots')
+                self._ctx.sel_slots[marker] = []
                 self._ctx.storage_locals[name] = {
                     'place': f'(*{rust_ident(name)}_sel(&mut *world))',
                     'key': None,
-                    'root': ('!deferred_sel', t, None),
+                    'root': ('!deferred_sel', t, marker),
                 }
                 self._ctx.current_local_vars.add(name)
                 if decl.type_name is not None:
                     self._ctx.var_types[name] = decl.type_name
                 return (
-                    f'{self.ind()}let mut {rust_ident(name)}_sel: '
-                    f"Box<dyn for<'w> Fn(&'w mut World) -> &'w mut {rust_t}>;"
+                    f'{self.ind()}{sel_slots_marker(marker)}let mut {rust_ident(name)}_sel: '
+                    f"&dyn for<'w> Fn(&'w mut World) -> &'w mut {rust_t};"
                 )
             self._ctx.storage_ref_locals.add(name)
             return f'{self.ind()}let mut {rust_ident(name)}: &mut {rust_t};'
@@ -613,11 +617,15 @@ class RustStatementGenerator:
             hoists: list = []
             place, _ = self._expr.emit_place(expr.right, hoists)
             name = rust_ident(expr.left.name)
+            slots = self._ctx.sel_slots[self._ctx.storage_locals[expr.left.name]['root'][2]]
+            slot = f'{name}_sel{len(slots)}'
+            slots.append(slot)
             lines = [f'{self.ind()}{h}' for h in hoists]
             lines.append(
-                f'{self.ind()}{name}_sel = Box::new(crate::world::sel('
-                f'move |world: &mut World| &mut {place}));'
+                f'{self.ind()}{slot} = crate::world::sel('
+                f'move |world: &mut World| &mut {place});'
             )
+            lines.append(f'{self.ind()}{name}_sel = &{slot};')
             return '\n'.join(lines)
 
         # Deferred storage-ref local being (re)bound to a storage place:
@@ -996,3 +1004,15 @@ def _contains_continue(stmt: Statement) -> bool:
         return stmt.false_body is not None and _contains_continue(stmt.false_body)
     # for/while/do-while own their continues
     return False
+
+
+def sel_slots_marker(marker: str) -> str:
+    """Placeholder for a deferred selector's slot declarations, filled by `fill_sel_slots`."""
+    return f'/*{marker}*/'
+
+
+def fill_sel_slots(code: str, sel_slots: dict) -> str:
+    """Declare each deferred selector's per-assignment closure slots where the local was declared."""
+    for marker, slots in sel_slots.items():
+        code = code.replace(sel_slots_marker(marker), ''.join(f'let {s}; ' for s in slots))
+    return code
