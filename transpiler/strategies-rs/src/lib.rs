@@ -18,6 +18,11 @@
 
 #![allow(non_snake_case)] // engine call sites keep Solidity spelling
 
+// Allocator choice only affects speed, never results.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub mod bot;
 pub mod example_bot;
 pub mod bots;

@@ -15,3 +15,8 @@ chomp-engine = { path = "../engine" }
 chomp-rt = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[features]
+# Faster global allocator for the arena binaries; --no-default-features restores the system one.
+default = ["mimalloc"]
