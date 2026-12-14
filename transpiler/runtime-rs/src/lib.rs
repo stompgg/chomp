@@ -16,7 +16,6 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::ptr::NonNull;
 
 pub use alloy_primitives::{Address, B256, I256, U256};
 
@@ -579,32 +578,34 @@ impl std::hash::Hasher for FxHasher {
 
 type FxBuild = std::hash::BuildHasherDefault<FxHasher>;
 
-/// Hash map with a one-entry cache of the last key looked up: engine code re-indexes the same
-/// storage key statement after statement, so most lookups skip hashing entirely.
+/// Storage mapping: a key -> slot index plus a slab of values. Removed slots keep their stale
+/// value for reuse, so forking a battle can `clone_from` into recycled storage and disposing one
+/// moves nothing. A one-entry cache of the last resolved key skips hashing for the common case of
+/// engine code re-indexing the same storage key statement after statement.
+#[derive(Debug)]
 pub struct Mapping<K: Eq + Hash + Copy, V: Clone + Default> {
-    inner: HashMap<K, V, FxBuild>,
-    // Points into `inner`; cleared by every insert/remove, since only those can move values.
-    last: Cell<Option<(K, NonNull<V>)>>,
+    index: HashMap<K, u32, FxBuild>,
+    slots: Vec<V>,
+    free: Vec<u32>,
+    last: Cell<Option<(K, u32)>>,
 }
-
-// SAFETY: `last` only ever points into the map's own storage, which moves with it.
-unsafe impl<K: Eq + Hash + Copy + Send, V: Clone + Default + Send> Send for Mapping<K, V> {}
 
 impl<K: Eq + Hash + Copy, V: Clone + Default> Clone for Mapping<K, V> {
     fn clone(&self) -> Self {
-        Mapping { inner: self.inner.clone(), last: Cell::new(None) }
+        Mapping { index: self.index.clone(), slots: self.slots.clone(), free: self.free.clone(), last: Cell::new(None) }
+    }
+
+    fn clone_from(&mut self, src: &Self) {
+        self.index.clone_from(&src.index);
+        self.slots.clone_from(&src.slots);
+        self.free.clone_from(&src.free);
+        self.last.set(None);
     }
 }
 
 impl<K: Eq + Hash + Copy, V: Clone + Default> Default for Mapping<K, V> {
     fn default() -> Self {
-        Mapping { inner: HashMap::default(), last: Cell::new(None) }
-    }
-}
-
-impl<K: Eq + Hash + Copy + std::fmt::Debug, V: Clone + Default + std::fmt::Debug> std::fmt::Debug for Mapping<K, V> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Mapping").field("inner", &self.inner).finish()
+        Mapping { index: HashMap::default(), slots: Vec::new(), free: Vec::new(), last: Cell::new(None) }
     }
 }
 
@@ -613,12 +614,33 @@ impl<K: Eq + Hash + Copy, V: Clone + Default> Mapping<K, V> {
         Self::default()
     }
 
+    /// Slot holding `key`, if present.
     #[inline]
-    fn cached(&self, key: &K) -> Option<NonNull<V>> {
-        match self.last.get() {
-            Some((k, p)) if k == *key => Some(p),
-            _ => None,
+    fn slot_of(&self, key: &K) -> Option<usize> {
+        if let Some((k, i)) = self.last.get() {
+            if k == *key {
+                return Some(i as usize);
+            }
         }
+        let i = *self.index.get(key)?;
+        self.last.set(Some((*key, i)));
+        Some(i as usize)
+    }
+
+    /// Bind `key` to a free slot (a recycled one keeps its stale value) and return it.
+    #[cold]
+    #[inline(never)]
+    fn claim_slot(&mut self, key: K) -> usize {
+        let i = match self.free.pop() {
+            Some(i) => i,
+            None => {
+                self.slots.push(V::default());
+                (self.slots.len() - 1) as u32
+            }
+        };
+        self.index.insert(key, i);
+        self.last.set(Some((key, i)));
+        i as usize
     }
 
     /// Read: missing keys are Solidity zero values.
@@ -629,12 +651,8 @@ impl<K: Eq + Hash + Copy, V: Clone + Default> Mapping<K, V> {
     /// Read through a borrow: `f` sees the stored value (or the zero value) without cloning it.
     #[inline]
     pub fn read<R>(&self, key: &K, f: impl FnOnce(&V) -> R) -> R {
-        if let Some(p) = self.cached(key) {
-            // SAFETY: `&self` excludes writers, and the pointer is valid until the next insert/remove.
-            return f(unsafe { p.as_ref() });
-        }
-        match self.inner.get(key) {
-            Some(v) => f(v),
+        match self.slot_of(key) {
+            Some(i) => f(&self.slots[i]),
             None => f(&V::default()),
         }
     }
@@ -642,38 +660,52 @@ impl<K: Eq + Hash + Copy, V: Clone + Default> Mapping<K, V> {
     /// Writable access: materializes the zero value on first touch.
     #[inline]
     pub fn get_mut(&mut self, key: &K) -> &mut V {
-        if let Some(mut p) = self.cached(key) {
-            // SAFETY: `&mut self` makes this the only live borrow; the pointer came from a mutable borrow.
-            return unsafe { p.as_mut() };
-        }
-        let p = match self.inner.get_mut(key) {
-            Some(v) => NonNull::from(v),
-            None => return self.insert_zero(key),
+        let i = match self.slot_of(key) {
+            Some(i) => i,
+            None => {
+                let i = self.claim_slot(*key);
+                self.slots[i] = V::default();
+                i
+            }
         };
-        self.last.set(Some((*key, p)));
-        // SAFETY: as above; `p` was just derived from `&mut self.inner`.
-        unsafe { &mut *p.as_ptr() }
-    }
-
-    /// Miss path kept out of line so hits don't pay for building a large zero value.
-    #[cold]
-    #[inline(never)]
-    fn insert_zero(&mut self, key: &K) -> &mut V {
-        self.last.set(None);
-        let v = self.inner.entry(*key).or_default();
-        self.last.set(Some((*key, NonNull::from(&mut *v))));
-        v
+        &mut self.slots[i]
     }
 
     pub fn set(&mut self, key: K, value: V) {
-        self.last.set(None);
-        self.inner.insert(key, value);
+        let i = match self.slot_of(&key) {
+            Some(i) => i,
+            None => self.claim_slot(key),
+        };
+        self.slots[i] = value;
     }
 
-    /// `delete mapping[key]`
+    /// `self[dst] = self[src]`, cloning into `dst`'s existing (or recycled) storage.
+    pub fn clone_entry(&mut self, src: &K, dst: K) {
+        let Some(s) = self.slot_of(src) else {
+            self.set(dst, V::default());
+            return;
+        };
+        let d = match self.slot_of(&dst) {
+            Some(d) => d,
+            None => self.claim_slot(dst),
+        };
+        if s == d {
+            return;
+        }
+        let (lo, hi) = self.slots.split_at_mut(s.max(d));
+        if s < d {
+            hi[0].clone_from(&lo[s]);
+        } else {
+            lo[d].clone_from(&hi[0]);
+        }
+    }
+
+    /// `delete mapping[key]`: the slot is recycled, its stale value overwritten on reuse.
     pub fn remove(&mut self, key: &K) {
-        self.last.set(None);
-        self.inner.remove(key);
+        if let Some(i) = self.index.remove(key) {
+            self.free.push(i);
+            self.last.set(None);
+        }
     }
 }
 
@@ -839,6 +871,26 @@ mod tests {
         m.remove(&U256::from(1u8));
         assert_eq!(m.get(&U256::from(1u8)), 0);
         assert_eq!(m.read(&U256::from(5u8), |v| *v), 5);
+    }
+
+    #[test]
+    fn mapping_recycles_removed_slots_as_zero_or_clones() {
+        let mut m: Mapping<u64, Vec<u8>> = Mapping::new();
+        m.set(1, vec![1, 2, 3]);
+        m.set(2, vec![9]);
+        m.remove(&1);
+        // A recycled slot reads as zero on first touch, never as its stale value.
+        assert!(m.get_mut(&3).is_empty());
+        m.remove(&3);
+        m.clone_entry(&2, 4);
+        assert_eq!(m.get(&4), vec![9]);
+        m.clone_entry(&4, 2);
+        m.clone_entry(&7, 2);
+        assert!(m.get(&2).is_empty());
+        m.set(2, vec![5]);
+        m.clone_entry(&2, 4);
+        assert_eq!(m.get(&4), vec![5]);
+        assert_eq!(m.get(&1), Vec::<u8>::new());
     }
 
     #[test]

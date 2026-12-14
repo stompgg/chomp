@@ -89,9 +89,9 @@ class RustDefinitionGenerator:
         all_copy = all(self._types.is_copy(t) for _, t in fields)
         has_mapping = any(t.kind == 'mapping' for _, t in fields)
 
-        derives = ['Clone', 'Debug']
-        if all_copy:
-            derives.insert(1, 'Copy')
+        # Non-Copy structs get a hand-written Clone whose clone_from reuses the destination's
+        # storage field by field (forks clone battle state into recycled mapping slots).
+        derives = ['Clone', 'Copy', 'Debug'] if all_copy else ['Debug']
         if not has_mapping:
             derives.append('PartialEq')
 
@@ -113,6 +113,24 @@ class RustDefinitionGenerator:
             lines.append(f'    pub {SLOT0_FREE_FIELD}: U256,')
         lines.append('}')
         lines.append('')
+        if not all_copy:
+            names = [rust_ident(f) for f, _ in fields]
+            if overlay is not None:
+                names.append(SLOT0_FREE_FIELD)
+            lines.append(f'impl Clone for {name} {{')
+            lines.append('    fn clone(&self) -> Self {')
+            lines.append('        Self {')
+            for n in names:
+                lines.append(f'            {n}: self.{n}.clone(),')
+            lines.append('        }')
+            lines.append('    }')
+            lines.append('')
+            lines.append('    fn clone_from(&mut self, src: &Self) {')
+            for n in names:
+                lines.append(f'        self.{n}.clone_from(&src.{n});')
+            lines.append('    }')
+            lines.append('}')
+            lines.append('')
         lines.append(f'impl Default for {name} {{')
         lines.append('    fn default() -> Self {')
         lines.append('        Self {')

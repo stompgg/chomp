@@ -583,6 +583,34 @@ class TestRustDeferredStorageSelector(unittest.TestCase):
         self.assertNotIn('selslots', out)
 
 
+class TestRustStructClone(unittest.TestCase):
+    """Non-Copy structs clone_from field by field so forks reuse destination storage."""
+
+    SRC = """
+    pragma solidity ^0.8.0;
+    struct Small { uint64 a; bytes32 b; }
+    struct Big { uint64 a; Small[2] lanes; mapping(uint256 => Small) m; }
+    contract Toy {
+        mapping(bytes32 => Big) bigs;
+        function a(bytes32 k) external view returns (uint64) { return bigs[k].a; }
+    }
+    """
+
+    def test_clone_from_is_field_wise_and_copy_structs_derive(self):
+        from transpiler.codegen_rs.generator import RustCodeGenerator
+        from transpiler.codegen_rs.symbols import RustSymbols
+
+        ast = Parser(Lexer(self.SRC).tokenize()).parse()
+        symbols = RustSymbols.build({'Toy': ast})
+        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'})
+        symbols.compute_needs_world()
+        out = RustCodeGenerator(symbols, 'Toy').generate(ast)
+        self.assertIn('#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Small', out)
+        self.assertIn('#[derive(Debug)]\npub struct Big', out)
+        self.assertIn('impl Clone for Big {', out)
+        self.assertIn('        self.lanes.clone_from(&src.lanes);\n        self.m.clone_from(&src.m);', out)
+
+
 class TestRustKeccakOfEncode(unittest.TestCase):
     """`keccak256(abi.encode(...))` hashes the tokens directly instead of a heap-built encoding."""
 

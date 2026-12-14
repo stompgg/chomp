@@ -384,14 +384,10 @@ impl Sim {
         let fork = self.next_fork_key();
         let world = &mut self.world;
         let sk = Engine::_getStorageKey(world, src);
-        let data = world.Engine.battleData.get(&src);
-        world.Engine.battleData.set(fork, data);
-        let cfg = world.Engine.battleConfig.get(&sk);
-        world.Engine.battleConfig.set(fork, cfg);
-        let kv = world.Engine.globalKV.get(&sk);
-        world.Engine.globalKV.set(fork, kv);
-        let slots = world.Engine.globalKVKeySlots.get(&sk);
-        world.Engine.globalKVKeySlots.set(fork, slots);
+        world.Engine.battleData.clone_entry(&src, fork);
+        world.Engine.battleConfig.clone_entry(&sk, fork);
+        world.Engine.globalKV.clone_entry(&sk, fork);
+        world.Engine.globalKVKeySlots.clone_entry(&sk, fork);
         fork
     }
 
