@@ -475,6 +475,20 @@ pub fn abi_encode(tokens: &[Token]) -> Vec<u8> {
     out
 }
 
+const ABI_STACK_WORDS: usize = 8;
+
+/// `keccak256(abi.encode(...))`; all-static encodings of up to 8 words skip the heap buffer.
+pub fn keccak256_abi(tokens: &[Token]) -> B256 {
+    if tokens.len() > ABI_STACK_WORDS || tokens.iter().any(Token::is_dynamic) {
+        return keccak256(&abi_encode(tokens));
+    }
+    let mut buf = [0u8; 32 * ABI_STACK_WORDS];
+    for (word, t) in buf.chunks_exact_mut(32).zip(tokens) {
+        word.copy_from_slice(&t.head_word());
+    }
+    keccak256(&buf[..32 * tokens.len()])
+}
+
 /// Head word `i` of an ABI encoding, for `abi.decode` over static tuples
 /// (every element one 32-byte head slot). Solidity reverts when the data is
 /// shorter than the head — the panic mirrors that.
@@ -716,6 +730,17 @@ mod tests {
         assert_eq!(&h[192..256], &format!("{:064x}", 6));
         assert_eq!(&h[256..268], hex("EFFECT".as_bytes()));
         assert!(h[268..].chars().all(|c| c == '0'));
+    }
+
+    #[test]
+    fn keccak256_abi_matches_heap_encoding() {
+        let word = |i: u64| Token::Uint(U256::from(i) << 200usize, 256);
+        for n in 0..=9u64 {
+            let tokens: Vec<Token> = (0..n).map(word).collect();
+            assert_eq!(keccak256_abi(&tokens), keccak256(&abi_encode(&tokens)), "{n} words");
+        }
+        let mixed = [Token::Int(I256::MINUS_ONE, 32), Token::Bool(true), Token::Str("x".to_string())];
+        assert_eq!(keccak256_abi(&mixed), keccak256(&abi_encode(&mixed)));
     }
 
     #[test]

@@ -583,6 +583,30 @@ class TestRustDeferredStorageSelector(unittest.TestCase):
         self.assertNotIn('selslots', out)
 
 
+class TestRustKeccakOfEncode(unittest.TestCase):
+    """`keccak256(abi.encode(...))` hashes the tokens directly instead of a heap-built encoding."""
+
+    SRC = """
+    pragma solidity ^0.8.0;
+    contract Toy {
+        function h(uint256 a, uint8 b) external pure returns (bytes32) { return keccak256(abi.encode(a, b)); }
+        function p(uint256 a) external pure returns (bytes32) { return keccak256(abi.encodePacked(a)); }
+    }
+    """
+
+    def test_encode_is_fused_and_packed_is_not(self):
+        from transpiler.codegen_rs.generator import RustCodeGenerator
+        from transpiler.codegen_rs.symbols import RustSymbols
+
+        ast = Parser(Lexer(self.SRC).tokenize()).parse()
+        symbols = RustSymbols.build({'Toy': ast})
+        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'})
+        symbols.compute_needs_world()
+        out = RustCodeGenerator(symbols, 'Toy').generate(ast)
+        self.assertIn('rt::keccak256_abi(&[rt::Token::Uint(a, 256), rt::Token::Uint(U256::from(b), 8)])', out)
+        self.assertIn('rt::keccak256(&rt::abi_encode_packed(', out)
+
+
 class TestYulTokenizer(unittest.TestCase):
     """Test the Yul tokenizer."""
 

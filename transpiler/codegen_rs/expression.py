@@ -847,6 +847,13 @@ class RustExpressionGenerator:
             self._ctx.warn(f'{fn} with {len(call.arguments)} args')
             return f'unimplemented!("{fn} arity")'
         arg = call.arguments[0]
+        if fn == 'rt::keccak256' and isinstance(arg, FunctionCall) \
+                and isinstance(arg.function, MemberAccess) and arg.function.member == 'encode' \
+                and isinstance(arg.function.expression, Identifier) \
+                and arg.function.expression.name == 'abi':
+            # Hash the encoding without materializing it as a Vec.
+            tokens = ', '.join(self._abi_token(a) for a in arg.arguments)
+            return f'rt::keccak256_abi(&[{tokens}])'
         t = self._infer.infer(arg)
         code = self.emit(arg, t)
         if t.kind == 'bytes':
