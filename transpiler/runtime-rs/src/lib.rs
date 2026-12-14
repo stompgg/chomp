@@ -426,18 +426,25 @@ impl Token {
         }
     }
 
-    fn tail_bytes(&self) -> Vec<u8> {
-        let data: &[u8] = match self {
+    fn tail_data(&self) -> &[u8] {
+        match self {
             Token::Str(s) => s.as_bytes(),
             Token::Bytes(b) => b.as_slice(),
             _ => unreachable!("static token has no tail"),
-        };
-        let mut out = Vec::with_capacity(32 + data.len().div_ceil(32) * 32);
+        }
+    }
+
+    /// Encoded tail size: length word plus the 32-byte-padded payload (0 for static tokens).
+    fn tail_len(&self) -> usize {
+        if self.is_dynamic() { 32 + self.tail_data().len().div_ceil(32) * 32 } else { 0 }
+    }
+
+    fn write_tail(&self, out: &mut Vec<u8>) {
+        let data = self.tail_data();
         out.extend_from_slice(&U256::from(data.len()).to_be_bytes::<32>());
         out.extend_from_slice(data);
         let pad = data.len().div_ceil(32) * 32 - data.len();
-        out.extend(std::iter::repeat(0u8).take(pad));
-        out
+        out.resize(out.len() + pad, 0);
     }
 }
 
@@ -446,19 +453,24 @@ impl Token {
 /// length-prefixed, 32-byte-padded payload in the tail.
 pub fn abi_encode(tokens: &[Token]) -> Vec<u8> {
     let head_len = 32 * tokens.len();
-    let mut head: Vec<u8> = Vec::with_capacity(head_len);
-    let mut tail: Vec<u8> = Vec::new();
+    let tail_len: usize = tokens.iter().map(Token::tail_len).sum();
+    // One exact-size allocation: heads first, then the tails they point at.
+    let mut out: Vec<u8> = Vec::with_capacity(head_len + tail_len);
+    let mut offset = head_len;
     for t in tokens {
         if t.is_dynamic() {
-            let offset = head_len + tail.len();
-            head.extend_from_slice(&U256::from(offset).to_be_bytes::<32>());
-            tail.extend_from_slice(&t.tail_bytes());
+            out.extend_from_slice(&U256::from(offset).to_be_bytes::<32>());
+            offset += t.tail_len();
         } else {
-            head.extend_from_slice(&t.head_word());
+            out.extend_from_slice(&t.head_word());
         }
     }
-    head.extend_from_slice(&tail);
-    head
+    for t in tokens {
+        if t.is_dynamic() {
+            t.write_tail(&mut out);
+        }
+    }
+    out
 }
 
 /// Head word `i` of an ABI encoding, for `abi.decode` over static tuples
@@ -655,6 +667,26 @@ mod tests {
         assert_eq!(&h[192..256], &format!("{:064x}", 6));
         assert_eq!(&h[256..268], hex("EFFECT".as_bytes()));
         assert!(h[268..].chars().all(|c| c == '0'));
+    }
+
+    #[test]
+    fn abi_encode_two_dynamic_tokens() {
+        // abi.encode("a", uint256(5), bytes(33 x 0xff)): offsets 0x60 and 0xa0, second tail padded to 64.
+        let enc = abi_encode(&[
+            Token::Str("a".to_string()),
+            Token::Uint(U256::from(5u8), 256),
+            Token::Bytes(vec![0xff; 33]),
+        ]);
+        assert_eq!(enc.len(), 96 + 64 + 96);
+        let h = hex(&enc);
+        assert_eq!(&h[0..64], &format!("{:064x}", 0x60));
+        assert_eq!(&h[64..128], &format!("{:064x}", 5));
+        assert_eq!(&h[128..192], &format!("{:064x}", 0xa0));
+        assert_eq!(&h[192..256], &format!("{:064x}", 1));
+        assert_eq!(&h[256..320], format!("61{}", "0".repeat(62)));
+        assert_eq!(&h[320..384], &format!("{:064x}", 33));
+        assert_eq!(&h[384..450], "ff".repeat(33));
+        assert!(h[450..].chars().all(|c| c == '0'));
     }
 
     #[test]
