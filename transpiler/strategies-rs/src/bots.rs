@@ -37,6 +37,7 @@ pub const DOUBLES_HARD: &str = "doubles-hard";
 pub const DOUBLES_SEARCH: &str = "doubles-search";
 pub const DOUBLES_SPARSE: &str = "doubles-sparse";
 pub const DOUBLES_SPARSE_LEAN: &str = "doubles-sparse-lean";
+pub const DOUBLES_SPARSE_SHIPPED: &str = "doubles-sparse-shipped";
 
 /// Every registered bot, in ladder order (weakest first).
 pub const NAMES: &[&str] =
@@ -50,6 +51,7 @@ pub const DOUBLES_NAMES: &[&str] = &[
     DOUBLES_SEARCH,
     DOUBLES_SEARCH_D1,
     DOUBLES_SEARCH_D2,
+    DOUBLES_SPARSE_SHIPPED,
     DOUBLES_SPARSE,
     DOUBLES_SPARSE_LEAN,
 ];
@@ -89,14 +91,15 @@ pub struct DoublesSearchBot {
 
 /// Sparse depth-2: d1 guidance matrix, then a top-K beam deepened to d2.
 pub struct DoublesSparseBot {
-    lean: bool,
+    name: &'static str,
+    cfg: doubles::SparseCfg,
     eval: DoublesEvalW,
     move_used_bitmap: u32,
 }
 
 impl Bot for DoublesSparseBot {
     fn name(&self) -> &'static str {
-        if self.lean { DOUBLES_SPARSE_LEAN } else { DOUBLES_SPARSE }
+        self.name
     }
     fn modes(&self) -> &'static [BattleMode] {
         DOUBLES_ONLY
@@ -106,7 +109,7 @@ impl Bot for DoublesSparseBot {
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let bk = ctx.sim.battle_key;
-        let cfg = if self.lean { doubles::SPARSE_LEAN } else { doubles::SPARSE_DEFAULT };
+        let cfg = self.cfg;
         let (a, b) = doubles::search_side_moves_sparse(
             ctx.sim, bk, ctx.seat.cpu, &self.eval, cfg, &mut self.move_used_bitmap,
         );
@@ -380,11 +383,13 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             eval: cfg.doubles_eval,
             move_used_bitmap: 0,
         })),
-        DOUBLES_SPARSE => {
-            Some(Box::new(DoublesSparseBot { lean: false, eval: cfg.doubles_eval, move_used_bitmap: 0 }))
-        }
-        DOUBLES_SPARSE_LEAN => {
-            Some(Box::new(DoublesSparseBot { lean: true, eval: cfg.doubles_eval, move_used_bitmap: 0 }))
+        DOUBLES_SPARSE | DOUBLES_SPARSE_LEAN | DOUBLES_SPARSE_SHIPPED => {
+            let (bot_name, shape) = match name {
+                DOUBLES_SPARSE => (DOUBLES_SPARSE, doubles::SPARSE_DEFAULT),
+                DOUBLES_SPARSE_LEAN => (DOUBLES_SPARSE_LEAN, doubles::SPARSE_LEAN),
+                _ => (DOUBLES_SPARSE_SHIPPED, doubles::SPARSE_SHIPPED),
+            };
+            Some(Box::new(DoublesSparseBot { name: bot_name, cfg: shape, eval: cfg.doubles_eval, move_used_bitmap: 0 }))
         }
         _ => None,
     }

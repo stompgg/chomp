@@ -82,6 +82,9 @@ fn main() {
 
     let mode = arg(&args, "--mode").unwrap_or_else(|| "singles".to_string());
     let games = arg_u(&args, "--games", 2000) as usize;
+    // --vs a,b replaces the published ladder with specific registered opponents.
+    let opponents: Option<Vec<&'static str>> = arg(&args, "--vs")
+        .map(|v| v.split(',').map(|n| bots::parse(n).expect("--vs: unknown bot")).collect());
     let seed = arg_u(&args, "--seed", 0xbeefcafe) as u32;
     let seed_base = arg_u(&args, "--seed-base", 10_000) as u32;
     let default_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
@@ -98,10 +101,10 @@ fn main() {
     let started = std::time::Instant::now();
     let rows = if mode == "doubles" {
         eprintln!("bench[doubles]: {bot} · {games} games/opponent · seed {seed:#x}");
-        bench_doubles(&roster, bot, DOUBLES_LADDER, games, seed, seed_base, threads)
+        bench_doubles(&roster, bot, &opponents.unwrap_or_else(|| DOUBLES_LADDER.to_vec()), games, seed, seed_base, threads)
     } else {
         eprintln!("bench[singles/{}]: {bot} · {games} games/opponent · seed {seed:#x}", info.label());
-        bench_singles(&roster, bot, SINGLES_LADDER, games, seed, seed_base, threads, info)
+        bench_singles(&roster, bot, &opponents.unwrap_or_else(|| SINGLES_LADDER.to_vec()), games, seed, seed_base, threads, info)
     };
     print_rows(bot, &rows, started.elapsed().as_secs_f64());
 }
