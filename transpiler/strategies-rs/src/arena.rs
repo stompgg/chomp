@@ -587,7 +587,7 @@ mod tests {
         let roster = load_roster(&chomp_root());
         let pairs = [(crate::bots::GREEDY, crate::bots::GREEDY)];
         let (plain, _) = build_specs_full(&roster, 300, 0xbeefcafe, 10_000, &pairs, false, Field::None);
-        let (rot, _) = build_specs_full(&roster, 300, 0xbeefcafe, 10_000, &pairs, true);
+        let (rot, _) = build_specs_full(&roster, 300, 0xbeefcafe, 10_000, &pairs, true, Field::None);
 
         for (a, b) in plain.iter().zip(rot.iter()) {
             assert_eq!(a.p0_ids, b.p0_ids, "rotation must not disturb the p0 draft");

@@ -520,7 +520,6 @@ mod tests {
                 p1_team: team.clone(),
                 p0_ids: ids.clone(),
                 p1_ids: ids.clone(),
-                field: crate::sim::Field::None,
                 p0_difficulty: Difficulty::Hard,
                 p1_difficulty: Difficulty::Hard,
                 p0_bot: name,
