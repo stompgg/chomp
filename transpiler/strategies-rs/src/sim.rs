@@ -142,6 +142,8 @@ pub struct Sim {
     /// Per-battle fork counter (keys are map identities scoped to THIS
     /// world, so no cross-Sim coordination is needed).
     fork_counter: u64,
+    /// Forks ever created, never restored — a search cost meter.
+    forks_made: u64,
 }
 
 /// executeWithMoves's transient packing (Engine.sol): storedIndex offset
@@ -281,7 +283,7 @@ impl Sim {
         let sk = Engine::_getStorageKey(&mut world, battle_key);
         let ts = world.Engine.battleConfig.get_mut(&sk).teamSizes;
         let team_sizes = ((ts & 0x0f) as usize, (ts >> 4) as usize);
-        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode, fork_counter: 0 }
+        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode, fork_counter: 0, forks_made: 0 }
     }
 
     /// winnerIndex off the live battle data (2 = battle still running).
@@ -314,6 +316,9 @@ impl Sim {
     }
     pub fn set_fork_counter(&mut self, v: u64) {
         self.fork_counter = v;
+    }
+    pub fn forks_made(&self) -> u64 {
+        self.forks_made
     }
 
     /// Engine-side legality check at a fresh-tx boundary. Every TS
@@ -368,6 +373,7 @@ impl Sim {
     /// keccak battle key in practice (mirrors the TS forward-model's scheme).
     fn next_fork_key(&mut self) -> B256 {
         self.fork_counter += 1;
+        self.forks_made += 1;
         let mut b = [0u8; 32];
         b[0] = 0xf0;
         b[1] = 0xfc;
