@@ -576,7 +576,19 @@ impl<K: Eq + Hash + Clone, V: Clone + Default> Mapping<K, V> {
     }
 
     /// Writable access: materializes the zero value on first touch.
+    #[inline]
     pub fn get_mut(&mut self, key: &K) -> &mut V {
+        if let Some(v) = self.inner.get_mut(key) {
+            // SAFETY: the hit borrow is returned directly; the raw pointer only sidesteps NLL's conditional-return limitation.
+            return unsafe { &mut *(v as *mut V) };
+        }
+        self.insert_zero(key)
+    }
+
+    /// Miss path kept out of line so hits don't pay for building a large zero value.
+    #[cold]
+    #[inline(never)]
+    fn insert_zero(&mut self, key: &K) -> &mut V {
         self.inner.entry(key.clone()).or_default()
     }
 
