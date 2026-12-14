@@ -335,9 +335,52 @@ pub fn hex_bytes(s: &str) -> Vec<u8> {
 // Hashing
 // ---------------------------------------------------------------------------
 
-#[inline(always)]
+const KECCAK_MEMO_SLOTS: usize = 4096;
+const KECCAK_MEMO_MAX_INPUT: usize = 192;
+
+/// Direct-mapped keccak cache: a slot hits only when its stored input equals the query byte for
+/// byte, so results are exact. Search forks rehash the same inputs (salt-0 turn rng, constant keys).
+struct KeccakMemo {
+    len: Box<[u8]>,
+    input: Box<[[u8; KECCAK_MEMO_MAX_INPUT]]>,
+    output: Box<[B256]>,
+}
+
+thread_local! {
+    static KECCAK_MEMO: std::cell::RefCell<KeccakMemo> = std::cell::RefCell::new(KeccakMemo {
+        len: vec![u8::MAX; KECCAK_MEMO_SLOTS].into_boxed_slice(),
+        input: vec![[0u8; KECCAK_MEMO_MAX_INPUT]; KECCAK_MEMO_SLOTS].into_boxed_slice(),
+        output: vec![B256::ZERO; KECCAK_MEMO_SLOTS].into_boxed_slice(),
+    });
+}
+
+#[inline]
+fn keccak_memo_slot(bytes: &[u8]) -> usize {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ bytes.len() as u64;
+    for chunk in bytes.chunks(8) {
+        let mut word = [0u8; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    (h >> 52) as usize & (KECCAK_MEMO_SLOTS - 1)
+}
+
 pub fn keccak256(bytes: &[u8]) -> B256 {
-    alloy_primitives::keccak256(bytes)
+    if bytes.len() >= KECCAK_MEMO_MAX_INPUT {
+        return alloy_primitives::keccak256(bytes);
+    }
+    let slot = keccak_memo_slot(bytes);
+    KECCAK_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if memo.len[slot] as usize == bytes.len() && memo.input[slot][..bytes.len()] == *bytes {
+            return memo.output[slot];
+        }
+        let out = alloy_primitives::keccak256(bytes);
+        memo.len[slot] = bytes.len() as u8;
+        memo.input[slot][..bytes.len()].copy_from_slice(bytes);
+        memo.output[slot] = out;
+        out
+    })
 }
 
 pub fn sha256(bytes: &[u8]) -> B256 {
@@ -559,6 +602,19 @@ mod tests {
             format!("{}", keccak256(&enc)),
             "0xb10e2d527612073b26eecdfd717e6a320cf44b4afac2b0732d9fcbe2b7fa0cf6"
         );
+    }
+
+    #[test]
+    fn keccak_memo_matches_uncached_hash() {
+        // Enough distinct inputs to force slot collisions, each hashed twice in interleaved order.
+        let inputs: Vec<Vec<u8>> = (0..20_000u32)
+            .map(|i| (0..(i % 200) as usize).map(|j| (i as usize * 31 + j * 7) as u8).collect())
+            .collect();
+        for _ in 0..2 {
+            for x in &inputs {
+                assert_eq!(keccak256(x), alloy_primitives::keccak256(x));
+            }
+        }
     }
 
     #[test]
