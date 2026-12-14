@@ -84,6 +84,29 @@ pub const DEFAULT_WEIGHTS: Weights = [
 ];
 
 
+/// The singles Hell evaluator munch ships: saturating boost and stamina lanes in place of the
+/// linear ones, outcome-fitted weights, and the speed / KO-threat / race / bench-stamina lanes.
+pub const HELL_WEIGHTS: Weights = [
+    1.0,  // F_HP
+    55.0, // F_KO
+    1.1,  // F_MATCHUP
+    0.0,  // F_STAMINA
+    0.0,  // F_STAT_DELTA
+    30.0, // F_SKIP
+    0.0,  // F_STATUS
+    0.0,  // F_STARVED
+    10.5, // F_BENCH_STAM
+    21.7, // F_SPEED
+    14.8, // F_THREAT
+    0.0,  // F_ACTIVE_HP
+    8.2,  // F_RACE
+    0.0,  // F_HP_END
+    0.0,  // F_KO_RATIO
+    0.0,  // F_STAM_CONCAVE
+    34.0, // F_STAT_SAT
+    8.3,  // F_STAM_SAT
+];
+
 /// hp% (0..100) for a slot — pure-view.
 fn hp_percent(mon: &MonSnap) -> f64 {
     if mon.max_hp <= 0 {

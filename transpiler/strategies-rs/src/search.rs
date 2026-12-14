@@ -77,7 +77,7 @@ pub struct SearchOpts {
     pub stall_veto: Option<Mv>,
 }
 
-/// Depth and shape munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
+/// Depth, shape and loop breaker munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
 /// default `SearchOpts` is full-width with no beam — an idealized search no player ever faces —
 /// so any claim about the live CPU has to be measured against this, not against that.
 pub const MUNCH_SINGLES_DEPTH: u32 = 3;
@@ -93,8 +93,8 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     salt_samples: 0,
     interior_peek: false,
     opp_mean_w: 0.0,
-    stall_break: 0,
-    stall_any: false,
+    stall_break: 3,
+    stall_any: true,
     stall_veto: None,
 };
 

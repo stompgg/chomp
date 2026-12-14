@@ -6,7 +6,7 @@
 
 use crate::arena::build_specs_full;
 use crate::bots;
-use crate::evaluator::{Weights, DEFAULT_WEIGHTS, N_FEATURES};
+use crate::evaluator::{Weights, DEFAULT_WEIGHTS, HELL_WEIGHTS, N_FEATURES};
 use crate::game::{run_games, GameSpec};
 use crate::roster::{self, Roster};
 use crate::search::{SearchOpts, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
@@ -24,11 +24,11 @@ pub struct HellCfg {
 impl HellCfg {
     /// The singles Hell CPU as munch ships it.
     pub fn shipped() -> Self {
-        HellCfg { weights: DEFAULT_WEIGHTS, depth: MUNCH_SINGLES_DEPTH, opts: MUNCH_SINGLES, peek: true }
+        HellCfg { weights: HELL_WEIGHTS, depth: MUNCH_SINGLES_DEPTH, opts: MUNCH_SINGLES, peek: true }
     }
 
-    /// Shipped config edited by space/semicolon-separated tokens: `d=N beam=N int=N deep=N
-    /// settle=N salts=N rank=0|1 peek blind ip mean=X fN=X w=a,b,...`.
+    /// Shipped config edited by space/semicolon-separated tokens: `legacy d=N beam=N int=N
+    /// deep=N settle=N salts=N rank=0|1 peek blind ip mean=X stall=N stallany fN=X w=a,b,...`.
     pub fn parse(spec: &str) -> Self {
         let mut c = Self::shipped();
         for tok in spec.split(|ch| ch == ';' || ch == ' ').map(str::trim).filter(|t| !t.is_empty()) {
@@ -44,6 +44,12 @@ impl HellCfg {
                 "stallany" => c.opts.stall_any = true,
                 "salts" => c.opts.salt_samples = v.parse().expect("salts="),
                 "rank" => c.opts.rank_capped = v != "0",
+                "legacy" => {
+                    // The singles Hell as shipped before the saturating eval and stall breaker.
+                    c.weights = DEFAULT_WEIGHTS;
+                    c.opts.stall_break = 0;
+                    c.opts.stall_any = false;
+                }
                 "peek" => c.peek = true,
                 "blind" => c.peek = false,
                 "ip" => c.opts.interior_peek = true,
@@ -77,6 +83,7 @@ impl Pilot {
         match name {
             "hell-blind" => Pilot::Hell(HellCfg { peek: false, ..HellCfg::shipped() }),
             "hell" => Pilot::Hell(HellCfg::shipped()),
+            "hell-legacy-blind" => Pilot::Hell(HellCfg { peek: false, ..HellCfg::parse("legacy") }),
             n => Pilot::Bot(bots::parse(n).unwrap_or_else(|| panic!("unknown opponent {n}"))),
         }
     }

@@ -389,7 +389,7 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
         NOPEEK => Some(Box::new(NoPeekBot { weights: w, worst_case: false })),
         NOPEEK_WC => Some(Box::new(NoPeekBot { weights: w, worst_case: true })),
         SEARCH_SHIPPED => Some(Box::new(SearchBot {
-            weights: w,
+            weights: crate::evaluator::HELL_WEIGHTS,
             depth: crate::search::MUNCH_SINGLES_DEPTH,
             peek: true,
             mixed: cfg.search_mixed,
