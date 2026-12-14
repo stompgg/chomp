@@ -1,0 +1,6 @@
+### f4=0 f16=50 f3=0 f17=2 stall=3 stallany f1=55 f2=1.1 f17=8.3 f16=34 f8=10.5 f9=21.7 f10=14.8 f12=8.2
+    opponent drafts            cand            base    diff (paired) draws c/b   diff draw=loss   secs
+      greedy   2000   95.1% ± 0.7    91.3% ± 0.9    +3.8 ± 1.0pt   30/256    +6.7 ± 1.2pt     50
+   heuristic   2000   95.2% ± 0.7    93.4% ± 0.8    +1.8 ± 0.9pt    2/36     +2.2 ± 1.0pt     31
+      nopeek   2000   93.3% ± 0.8    89.9% ± 0.9    +3.4 ± 1.1pt   19/110    +4.5 ± 1.2pt     45
+   search-d1   2000   90.8% ± 0.9    83.2% ± 1.2    +7.7 ± 1.2pt   48/469   +12.9 ± 1.5pt     76

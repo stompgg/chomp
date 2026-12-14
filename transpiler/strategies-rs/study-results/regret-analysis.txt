@@ -1,0 +1,160 @@
+decisions sampled (turn>0): 3773; contested (not decided): 2567
+ regret>=0.15: 1364 (36.2% of all, 53.1% of contested)
+ regret>=0.25: 979 (25.9% of all, 38.1% of contested)
+ regret>=0.4: 646 (17.1% of all, 25.2% of contested)
+mean regret all 0.166 contested 0.241
+
+== by chosen category
+
+key                                          n   big   big%  meanreg share_of_total_regret
+status                                    1435   487  33.9%    0.202    46.4%
+rest                                       871   178  20.4%    0.161    22.4%
+attack                                     682   145  21.3%    0.137    14.9%
+switch                                     536   126  23.5%    0.139    11.9%
+custom0                                    249    43  17.3%    0.111     4.4%
+
+== by (chosen -> best) category, regret>=0.25 only counted in big
+
+key                                          n   big   big%  meanreg share_of_total_regret
+('status', 'switch')                       516   259  50.2%    0.325    26.8%
+('status', 'status')                       437    20   4.6%    0.032     2.2%
+('rest', 'switch')                         436    66  15.1%    0.116     8.1%
+('rest', 'status')                         342   107  31.3%    0.251    13.7%
+('status', 'custom0')                      273    86  31.5%    0.128     5.6%
+('switch', 'switch')                       224    58  25.9%    0.143     5.1%
+('attack', 'status')                       216    37  17.1%    0.101     3.5%
+('attack', 'attack')                       191    20  10.5%    0.064     1.9%
+('attack', 'switch')                       184    74  40.2%    0.276     8.1%
+('switch', 'status')                       135    31  23.0%    0.138     3.0%
+('status', 'attack')                       105    34  32.4%    0.276     4.6%
+('status', 'rest')                         104    88  84.6%    0.432     7.2%
+('custom0', 'custom0')                     100     3   3.0%    0.018     0.3%
+('switch', 'attack')                        92    18  19.6%    0.125     1.8%
+('custom0', 'switch')                       87    28  32.2%    0.186     2.6%
+('attack', 'custom0')                       70    10  14.3%    0.079     0.9%
+('rest', 'rest')                            61     0   0.0%    0.000     0.0%
+('switch', 'custom0')                       60    14  23.3%    0.130     1.2%
+('custom0', 'attack')                       26     4  15.4%    0.147     0.6%
+('custom0', 'status')                       26     6  23.1%    0.166     0.7%
+('switch', 'rest')                          25     5  20.0%    0.171     0.7%
+('attack', 'rest')                          21     4  19.0%    0.145     0.5%
+('rest', 'attack')                          20     5  25.0%    0.167     0.5%
+('rest', 'custom0')                         12     0   0.0%    0.022     0.0%
+('custom0', 'rest')                         10     2  20.0%    0.148     0.2%
+
+== by phase (live,oplive)
+
+key                                          n   big   big%  meanreg share_of_total_regret
+(4, 4)                                    1812   572  31.6%    0.207    60.0%
+(4, 3)                                     614   155  25.2%    0.157    15.4%
+(3, 4)                                     385   105  27.3%    0.150     9.3%
+(4, 2)                                     315    56  17.8%    0.093     4.7%
+(3, 2)                                     189    19  10.1%    0.065     2.0%
+(3, 3)                                     111    25  22.5%    0.134     2.4%
+(4, 1)                                     100     3   3.0%    0.027     0.4%
+(2, 3)                                      61    32  52.5%    0.435     4.2%
+(2, 4)                                      52     0   0.0%    0.032     0.3%
+(3, 1)                                      40     3   7.5%    0.075     0.5%
+(2, 2)                                      31     6  19.4%    0.111     0.5%
+(2, 1)                                      20     1   5.0%    0.053     0.2%
+(1, 4)                                      14     0   0.0%    0.000     0.0%
+(1, 2)                                      12     2  16.7%    0.083     0.2%
+(1, 3)                                       9     0   0.0%    0.007     0.0%
+(1, 1)                                       8     0   0.0%    0.023     0.0%
+
+== by stamina
+
+key                                          n   big   big%  meanreg share_of_total_regret
+5                                         1633   568  34.8%    0.219    57.3%
+2                                          582   105  18.0%    0.140    13.0%
+3                                          574   146  25.4%    0.151    13.9%
+1                                          464    63  13.6%    0.079     5.8%
+4                                          453    93  20.5%    0.125     9.0%
+6                                           27     4  14.8%    0.127     0.5%
+7                                           11     0   0.0%    0.035     0.1%
+9                                            7     0   0.0%    0.031     0.0%
+8                                            6     0   0.0%    0.081     0.1%
+15                                           4     0   0.0%    0.101     0.1%
+16                                           3     0   0.0%    0.093     0.0%
+14                                           2     0   0.0%    0.110     0.0%
+12                                           2     0   0.0%    0.110     0.0%
+11                                           1     0   0.0%    0.000     0.0%
+10                                           1     0   0.0%    0.125     0.0%
+13                                           1     0   0.0%    0.047     0.0%
+18                                           1     0   0.0%    0.031     0.0%
+0                                            1     0   0.0%    0.000     0.0%
+
+== by opponent
+
+key                                          n   big   big%  meanreg share_of_total_regret
+search-d1                                 1509   383  25.4%    0.157    38.0%
+hell-blind                                1201   341  28.4%    0.175    33.6%
+nopeek                                    1063   255  24.0%    0.167    28.4%
+
+== by result
+
+key                                          n   big   big%  meanreg share_of_total_regret
+W                                         2115   402  19.0%    0.119    40.3%
+D                                         1194   436  36.5%    0.229    43.7%
+L                                          464   141  30.4%    0.216    16.0%
+
+== chosen move (status/custom0 only)
+
+key                                          n   big   big%  meanreg share_of_total_regret
+Chill Out                                  326    95  29.1%    0.241    24.7%
+Deadlift                                   235    42  17.9%    0.118     8.8%
+Get Slippery                               142    57  40.1%    0.306    13.7%
+Loop                                       112     3   2.7%    0.016     0.6%
+Holy Molt                                  111    46  41.4%    0.212     7.4%
+Snack Break                                106    83  78.3%    0.233     7.8%
+Renormalize                                104    96  92.3%    0.488    16.0%
+Honey Bribe                                 86    11  12.8%    0.097     2.6%
+Gachachacha                                 55     6  10.9%    0.073     1.3%
+Unbounded Strike                            54     8  14.8%    0.106     1.8%
+Contagious Slumber                          49    15  30.6%    0.160     2.5%
+Initialize                                  34    11  32.4%    0.174     1.9%
+Rock Pull                                   31     8  25.8%    0.130     1.3%
+Heat Beacon                                 27     2   7.4%    0.070     0.6%
+Somniphobia                                 26     3  11.5%    0.087     0.7%
+Brightback                                  25     3  12.0%    0.088     0.7%
+Sneak Attack                                24     6  25.0%    0.138     1.0%
+Grand Respite                               18     5  27.8%    0.221     1.2%
+Mega Star Blast                             18     2  11.1%    0.075     0.4%
+Nine Nine Nine                              17     8  47.1%    0.274     1.5%
+Iron Wall                                   15     6  40.0%    0.180     0.9%
+Chain Expansion                             13     2  15.4%    0.069     0.3%
+Triple Think                                13     3  23.1%    0.197     0.8%
+Deep Freeze                                  8     4  50.0%    0.215     0.5%
+Guest Feature                                8     0   0.0%    0.023     0.1%
+Chronoffense                                 8     1  12.5%    0.129     0.3%
+Gilded Recovery                              8     4  50.0%    0.275     0.7%
+Hard Reset                                   5     0   0.0%    0.012     0.0%
+Eternal Grudge                               3     0   0.0%    0.000     0.0%
+Summon Storm                                 3     0   0.0%    0.036     0.0%
+
+== best move when big regret
+  ('switch', 'switch') 485
+  ('status', 'Honey Bribe') 115
+  ('rest', 'rest') 99
+  ('custom0', 'Gachachacha') 80
+  ('attack', 'Water Claw') 18
+  ('status', 'Holy Molt') 13
+  ('attack', 'Volatile Punch') 9
+  ('status', 'Eternal Grudge') 9
+  ('custom0', 'Q5') 7
+  ('status', 'Gilded Recovery') 7
+  ('status', 'Chain Expansion') 7
+  ('status', 'Chill Out') 7
+  ('status', 'Heat Beacon') 6
+  ('status', 'Triple Think') 6
+  ('status', 'Iron Wall') 6
+  ('attack', 'Vital Siphon') 6
+  ('status', 'Loop') 5
+  ('attack', 'Blow') 5
+  ('attack', 'Big Bite') 5
+  ('attack', 'Cloud Strike') 5
+  ('attack', 'Round Trip') 5
+  ('custom0', 'Unbounded Strike') 4
+  ('custom0', 'Brightback') 4
+  ('status', 'Hard Reset') 4
+  ('custom0', 'Rock Pull') 4
