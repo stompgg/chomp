@@ -47,7 +47,10 @@ members = ["engine", "runtime", "strategies"]
 #
 # Build-knob notes (measured on the 3,000-game batch workload): lto = "fat"
 # was within noise of "thin" at 2x the link time, and -C target-cpu=native
-# was ~25% SLOWER on the virtualized build box — neither is worth baking in.
+# was ~25% SLOWER on the virtualized build box and a no-op on an M1 Pro
+# (identical instructions retired; the darwin target already defaults to
+# apple-m1) — neither is worth baking in. `./bench.sh pgo` builds
+# profile-guided binaries (~25% fewer instructions) for long runs.
 [profile.release]
 overflow-checks = true
 lto = "thin"
