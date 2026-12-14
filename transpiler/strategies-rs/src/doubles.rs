@@ -688,6 +688,58 @@ fn hint_first(list: &mut [Joint], hint: Option<Joint>) {
     }
 }
 
+/// The depth-1 joint matrix's top `k_rows` rows by (value desc, index asc), plus every cell it forked
+/// (`INFINITY` = never forked). A row is abandoned once its running minimum ranks at or below the
+/// k-th completed row, so the selection is exactly the full matrix's.
+fn guide_matrix(
+    sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW, my: &[Joint], opp: &[Joint], k_rows: usize,
+) -> (Vec<Vec<f64>>, Vec<(f64, usize)>) {
+    let k_rows = k_rows.max(1);
+    let mut k = NO_KILLERS;
+    let mut cells = vec![vec![f64::INFINITY; opp.len()]; my.len()];
+    let mut col_order: Vec<usize> = (0..opp.len()).collect();
+    let mut rows: Vec<usize> = (0..my.len()).collect();
+    let mut top: Vec<(f64, usize)> = Vec::with_capacity(k_rows + 1);
+    for r in 0..rows.len() {
+        let i = rows[r];
+        let mut row_val = f64::INFINITY;
+        let mut abandoned = false;
+        for &j in &col_order {
+            if cells[i][j] == f64::INFINITY {
+                let child = fork_joint(sim, bk, cpu_side, my[i], opp[j]);
+                cells[i][j] = search_value(sim, child, cpu_side, 0, w, f64::NEG_INFINITY, f64::INFINITY, &mut k);
+                sim.dispose_fork(child);
+            }
+            row_val = row_val.min(cells[i][j]);
+            if top.len() >= k_rows {
+                let (bv, bi) = top[k_rows - 1];
+                if row_val < bv || (row_val == bv && i > bi) {
+                    abandoned = true;
+                    break;
+                }
+            }
+        }
+        if r == 0 {
+            // Replies scan in the first row's threat order; the other rows then scan best-first by
+            // their cell against the top threat, a cell each of them forks first anyway.
+            col_order.sort_by(|&a, &b| cells[i][a].total_cmp(&cells[i][b]));
+            let c0 = col_order[0];
+            for &i2 in &rows[1..] {
+                let child = fork_joint(sim, bk, cpu_side, my[i2], opp[c0]);
+                cells[i2][c0] = search_value(sim, child, cpu_side, 0, w, f64::NEG_INFINITY, f64::INFINITY, &mut k);
+                sim.dispose_fork(child);
+            }
+            rows[1..].sort_by(|&a, &b| cells[b][c0].total_cmp(&cells[a][c0]));
+        }
+        if !abandoned {
+            top.push((row_val, i));
+            top.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            top.truncate(k_rows);
+        }
+    }
+    (cells, top)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn search_value_capped(
     sim: &mut Sim,
@@ -926,6 +978,10 @@ fn search_side_moves_inner(
     let opp_side = 1 - cpu_side;
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
     let mut opp = side_joint(sim, bk, opp_side, 0);
+    if depth == 1 {
+        let (_, top) = guide_matrix(sim, bk, cpu_side, w, &my, &opp, 1);
+        return my[top[0].1];
+    }
     let mut k = NO_KILLERS;
     let mut best = my.first().copied().unwrap_or((NO_OP_MOVE, NO_OP_MOVE));
     let mut best_val = f64::NEG_INFINITY;
@@ -1009,50 +1065,15 @@ fn sparse_inner(
         return search_side_moves_inner(sim, bk, cpu_side, 1, w, move_used_bitmap);
     }
 
-    // Phase 1: the d1 guidance matrix, with two beam prunes that keep selection EXACT: a row
-    // whose running minimum drops to/below the k-th best completed row value can never enter
-    // the beam, and columns scan in the first row's threat order so minima are hit early.
+    // Phase 1: the d1 guidance matrix selects the beam exactly.
     let opp_side = 1 - cpu_side;
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
     let opp = side_joint(sim, bk, opp_side, 0);
-    let mut cells = vec![vec![f64::INFINITY; opp.len()]; my.len()];
-    let mut row_val = vec![f64::INFINITY; my.len()];
-    let mut full = vec![false; my.len()];
-    let mut col_order: Vec<usize> = (0..opp.len()).collect();
-    let mut top_vals: Vec<f64> = Vec::new();
-    let mut k = NO_KILLERS;
-    for (i, &mine) in my.iter().enumerate() {
-        let bound = if top_vals.len() >= cfg.k_my { top_vals[cfg.k_my - 1] } else { f64::NEG_INFINITY };
-        let mut abandoned = false;
-        for &j in &col_order {
-            let child = fork_joint(sim, bk, cpu_side, mine, opp[j]);
-            let v = search_value(sim, child, cpu_side, 0, w, f64::NEG_INFINITY, f64::INFINITY, &mut k);
-            sim.dispose_fork(child);
-            cells[i][j] = v;
-            if v < row_val[i] {
-                row_val[i] = v;
-            }
-            if row_val[i] <= bound {
-                abandoned = true;
-                break;
-            }
-        }
-        if abandoned {
-            continue;
-        }
-        full[i] = true;
-        top_vals.push(row_val[i]);
-        top_vals.sort_by(|a, b| b.total_cmp(a));
-        top_vals.truncate(cfg.k_my);
-        if i == 0 {
-            col_order.sort_by(|&a, &b| cells[0][a].total_cmp(&cells[0][b]));
-        }
-    }
+    let (cells, top) = guide_matrix(sim, bk, cpu_side, w, &my, &opp, cfg.k_my);
 
     // Phase 2: deepen the top rows, each against its own worst d1 replies first.
-    let mut order: Vec<usize> = (0..my.len()).filter(|&i| full[i]).collect();
-    order.sort_by(|&a, &b| row_val[b].total_cmp(&row_val[a]));
-    order.truncate(cfg.k_my.max(1));
+    let order: Vec<usize> = top.iter().map(|&(_, i)| i).collect();
+    let mut k = NO_KILLERS;
     let mut best = my[order[0]]; // the d1 argmax survives as the floor
     let mut best_val = f64::NEG_INFINITY;
     for &i in &order {
