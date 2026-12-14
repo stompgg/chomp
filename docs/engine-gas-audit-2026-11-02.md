@@ -73,7 +73,7 @@ tests are not a compiler audit.
 ## How real games are played
 
 Taken from the event payloads of the 2,474 singles turns in the 86 mainnet CPU batches in
-`test/fixtures/gas-audit/mainnet-2026-09-05.json`.
+`test/fixtures/gas-audit/mainnet-2026-09-05.json` (since removed; `processing/sample_engine_gas.py` can recollect it).
 
 | Both sides' actions | Share of turns |
 |---|---:|
