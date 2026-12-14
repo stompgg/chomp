@@ -40,7 +40,7 @@ fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
 
 const LANES: [&str; N_FEATURES] = [
     "hp", "ko", "matchup", "stamina", "statdelta", "skip", "status", "starved", "benchstam", "speed", "threat",
-    "activehp", "race", "hpend", "koratio", "stamconc",
+    "activehp", "race", "hpend", "koratio", "stamconc", "statsat", "stamsat",
 ];
 
 /// Move category for the acting side's active mon.
@@ -398,6 +398,24 @@ fn fit(rows: Vec<Row>, l2: f64) {
     let train: Vec<&Row> = rows.iter().filter(|r| r.game % 5 != 0).collect();
     let test: Vec<&Row> = rows.iter().filter(|r| r.game % 5 == 0).collect();
     println!("positions: train {} test {}", train.len(), test.len());
+    for thr in [2.0f64, 5.0, 50.0] {
+        let nr = rows.iter().filter(|r| r.f[4].abs() > thr).count();
+        let mut gs: Vec<usize> = rows.iter().filter(|r| r.f[4].abs() > thr).map(|r| r.game).collect();
+        gs.dedup();
+        gs.sort();
+        gs.dedup();
+        let ng = rows.iter().map(|r| r.game).max().unwrap_or(0) + 1;
+        println!("  |statdelta| > {thr}: {:.1}% of positions, {} of {} games", nr as f64 / rows.len() as f64 * 100.0, gs.len(), ng);
+    }
+    for j in 0..N_FEATURES {
+        let v: Vec<f64> = rows.iter().map(|r| r.f[j]).collect();
+        let n = v.len() as f64;
+        let m = v.iter().sum::<f64>() / n;
+        let sd = (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / n).sqrt();
+        let nz = v.iter().filter(|x| **x != 0.0).count();
+        let (mn, mx) = v.iter().fold((f64::MAX, f64::MIN), |a, &x| (a.0.min(x), a.1.max(x)));
+        println!("  lane {:<10} sd {:>10.3} min {:>12.3} max {:>12.3} nonzero {:.1}%", LANES[j], sd, mn, mx, nz as f64 / n * 100.0);
+    }
     let base: Vec<usize> = (0..6).collect();
     // Default weights with one fitted temperature.
     let dw: Vec<f64> = base.iter().map(|&j| DEFAULT_WEIGHTS[j]).collect();
@@ -591,6 +609,33 @@ fn main() {
             regret(&roster, specs, threads, arg_u(&args, "--rollouts", 16) as u32, arg_u(&args, "--sample", 3) as u32, &opp_names, rb)
         }
         "list" => list(&specs, threads, &opp_names),
+        "probe" => {
+            use chomp_engine::Enums::MonStateIndexName as I;
+            use chomp_strategies::view::{mon_state, mon_value};
+            let book = roster::address_book();
+            let mut shown = 0;
+            for (gi, (spec, _, _)) in specs.iter().enumerate().take(300) {
+                play_game_hooked(spec, &book, false, |sim, t, mv, _| {
+                    if shown > 12 || mv[0].is_none() || mv[1].is_none() { return; }
+                    for cpu in [0u8, 1] {
+                        let seat = Seat { cpu };
+                        let bk = sim.battle_key;
+                        let (_, a) = active_mon_indices(sim, seat, bk);
+                        let st = mon_state(sim, seat, bk, VCPU, a, I::Stamina);
+                        let sv = mon_value(sim, seat, bk, VCPU, a, I::Stamina);
+                        let at = mon_state(sim, seat, bk, VCPU, a, I::Attack);
+                        let sp = mon_state(sim, seat, bk, VCPU, a, I::Speed);
+                        if st > 3 || sv > 10 {
+                            let ids = if cpu == 0 { &spec.p0_ids } else { &spec.p1_ids };
+                            let m = mv[cpu as usize].unwrap();
+                            let mn = if m.move_index < 4 { roster.move_name(ids[a], m.move_index) } else { format!("{}", m.move_index) };
+                            println!("g{gi} t{t} side{cpu} {} stamina value {sv} delta {st} atk delta {at} spd delta {sp} move {mn}", roster.mon_name(ids[a]));
+                            shown += 1;
+                        }
+                    }
+                });
+            }
+        }
         "narrate" => {
             let i = arg_u(&args, "--index", 0) as usize;
             let (s, h, _) = &specs[i];

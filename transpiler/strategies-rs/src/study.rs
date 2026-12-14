@@ -109,6 +109,9 @@ pub struct Paired {
     /// Per draft: candidate score minus baseline score, over its two seat orientations
     /// (win 1, draw 0.5), halved into win-rate units.
     pub diffs: Vec<f64>,
+    /// The same with a draw scored as a loss: production stalls end on the duration timeout,
+    /// which awards the human (p0).
+    pub diffs_dl: Vec<f64>,
     pub cand_score: f64,
     pub base_score: f64,
     pub cand_draws: u32,
@@ -140,12 +143,21 @@ impl Paired {
     }
     /// 95% half-width of the paired mean difference.
     pub fn diff_ci(&self) -> f64 {
-        let n = self.diffs.len() as f64;
+        Self::ci_of(&self.diffs)
+    }
+    pub fn diff_dl(&self) -> f64 {
+        self.diffs_dl.iter().sum::<f64>() / self.diffs_dl.len().max(1) as f64
+    }
+    pub fn diff_dl_ci(&self) -> f64 {
+        Self::ci_of(&self.diffs_dl)
+    }
+    fn ci_of(d: &[f64]) -> f64 {
+        let n = d.len() as f64;
         if n < 2.0 {
             return 0.0;
         }
-        let m = self.diff();
-        let var = self.diffs.iter().map(|d| (d - m) * (d - m)).sum::<f64>() / (n - 1.0);
+        let m = d.iter().sum::<f64>() / n;
+        let var = d.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n - 1.0);
         1.96 * (var / n).sqrt()
     }
 }
@@ -196,25 +208,28 @@ pub fn paired_ab(
     let mut r = Paired { drafts, ..Default::default() };
     for d in 0..drafts {
         let base_i = d * 4;
-        let mut c = 0.0;
-        let mut b = 0.0;
+        let (mut c, mut b, mut cd, mut bd) = (0.0, 0.0, 0.0, 0.0);
         for k in 0..4 {
             let seat = if k % 2 == 0 { 1u8 } else { 0u8 };
             let (s, draw, err) = score(&out[base_i + k], seat);
             if err {
                 r.errors += 1;
             }
+            let sdl = if draw { 0.0 } else { s };
             if k < 2 {
                 c += s;
+                cd += sdl;
                 r.cand_draws += draw as u32;
             } else {
                 b += s;
+                bd += sdl;
                 r.base_draws += draw as u32;
             }
         }
         r.cand_score += c;
         r.base_score += b;
         r.diffs.push((c - b) / 2.0);
+        r.diffs_dl.push((cd - bd) / 2.0);
     }
     r
 }

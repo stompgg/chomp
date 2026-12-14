@@ -49,7 +49,13 @@ pub const F_HP_END: usize = 13;
 pub const F_KO_RATIO: usize = 14;
 /// Σ min(stamina, 3) over every live mon, cpu minus opp — concave stamina value.
 pub const F_STAM_CONCAVE: usize = 15;
-pub const N_FEATURES: usize = 16;
+/// Saturating stat boosts: Σ over the five stats of clamp(ln(boosted / base), ±ln 4), cpu
+/// minus opp — each multiplicative step is worth the same and stacking beyond 4x is worth
+/// nothing more (the linear lane grows without bound under compounding boosts).
+pub const F_STAT_SAT: usize = 16;
+/// Active stamina clamped to [0, 5] (stamina can be farmed past the base 5), cpu minus opp.
+pub const F_STAM_SAT: usize = 17;
+pub const N_FEATURES: usize = 18;
 
 /// A weight per feature lane.
 pub type Weights = [f64; N_FEATURES];
@@ -73,6 +79,8 @@ pub const DEFAULT_WEIGHTS: Weights = [
     0.0,   // F_HP_END
     0.0,   // F_KO_RATIO
     0.0,   // F_STAM_CONCAVE
+    0.0,   // F_STAT_SAT
+    0.0,   // F_STAM_SAT
 ];
 
 
@@ -152,6 +160,15 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
             let opp_starved = mon_current_stamina(sim, seat, bk, VOPP, view.opp_active) <= 1;
             f[F_STARVED] = (opp_starved as i64 - cpu_starved as i64) as f64;
         }
+        if w[F_STAT_SAT] != 0.0 {
+            f[F_STAT_SAT] = stat_sat_score(sim, seat, bk, VCPU, view.cpu_active)
+                - stat_sat_score(sim, seat, bk, VOPP, view.opp_active);
+        }
+        if w[F_STAM_SAT] != 0.0 {
+            let c = mon_current_stamina(sim, seat, bk, VCPU, view.cpu_active).clamp(0, 5);
+            let o = mon_current_stamina(sim, seat, bk, VOPP, view.opp_active).clamp(0, 5);
+            f[F_STAM_SAT] = (c - o) as f64;
+        }
         if w[F_SPEED] != 0.0 {
             let c = mon_current_speed(sim, seat, bk, VCPU, view.cpu_active);
             let o = mon_current_speed(sim, seat, bk, VOPP, view.opp_active);
@@ -192,7 +209,7 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
                 if m.ko {
                     continue;
                 }
-                let st = mon_current_stamina(sim, seat, bk, vp, i).max(0);
+                let st = mon_current_stamina(sim, seat, bk, vp, i).clamp(0, 5);
                 concave += st.min(3) as f64;
                 if i != active {
                     bench += st as f64;
@@ -206,6 +223,28 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
         f[F_STAM_CONCAVE] = cc - oc;
     }
     f
+}
+
+/// Σ clamp(ln(1 + delta/base), ±ln 4) over the five combat stats of one mon.
+fn stat_sat_score(sim: &mut Sim, seat: Seat, bk: chomp_rt::B256, vp: u8, mon: usize) -> f64 {
+    use chomp_engine::Enums::MonStateIndexName as I;
+    let stats = crate::view::mon_stats(sim, seat, bk, vp, mon);
+    let cap = 4.0f64.ln();
+    let mut score = 0.0f64;
+    for (base, idx) in [
+        (stats.attack, I::Attack),
+        (stats.defense, I::Defense),
+        (stats.specialAttack, I::SpecialAttack),
+        (stats.specialDefense, I::SpecialDefense),
+        (stats.speed, I::Speed),
+    ] {
+        if base == 0 {
+            continue;
+        }
+        let ratio = 1.0 + crate::view::mon_state(sim, seat, bk, vp, mon, idx) as f64 / base as f64;
+        score += ratio.max(1e-3).ln().clamp(-cap, cap);
+    }
+    score
 }
 
 /// Best deterministic damage `vp`'s active can deal the other active this turn with a move

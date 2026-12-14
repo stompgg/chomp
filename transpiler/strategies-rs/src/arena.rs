@@ -827,7 +827,7 @@ pub fn doubles_paired_ab(
     let out = run_doubles_games(&specs, &book, threads);
     let mut r = crate::study::Paired { drafts, ..Default::default() };
     for d in 0..drafts {
-        let (mut c, mut b) = (0.0, 0.0);
+        let (mut c, mut b, mut cd, mut bd) = (0.0, 0.0, 0.0, 0.0);
         for k in 0..4 {
             let seat = if k % 2 == 0 { 1u8 } else { 0u8 };
             let o = &out[d * 4 + k];
@@ -837,17 +837,21 @@ pub fn doubles_paired_ab(
                 None => 0.5,
             };
             let draw = o.winner_side.is_none();
+            let sdl = if draw { 0.0 } else { s };
             if k < 2 {
                 c += s;
+                cd += sdl;
                 r.cand_draws += draw as u32;
             } else {
                 b += s;
+                bd += sdl;
                 r.base_draws += draw as u32;
             }
         }
         r.cand_score += c;
         r.base_score += b;
         r.diffs.push((c - b) / 2.0);
+        r.diffs_dl.push((cd - bd) / 2.0);
     }
     r
 }

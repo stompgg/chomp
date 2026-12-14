@@ -56,15 +56,15 @@ fn main() {
     });
     let roster = load_roster(&root);
     eprintln!("cand {} {:?}\nbase {} {:?}", cand.bot, cand.eval, base.bot, base.eval);
-    println!("{:>18} {:>6} {:>15} {:>15} {:>16} {:>9} {:>6}", "opponent", "drafts", "cand", "base", "diff (paired)", "draws c/b", "secs");
+    println!("{:>18} {:>6} {:>15} {:>15} {:>16} {:>9} {:>16} {:>6}", "opponent", "drafts", "cand", "base", "diff (paired)", "draws c/b", "diff draw=loss", "secs");
     for o in opps.split(',') {
         let t = std::time::Instant::now();
         let opp = parse(&format!("bot={o}"));
         let r = doubles_paired_ab(&roster, cand, base, opp, games, seed, seed_base, threads);
         println!(
-            "{:>18} {:>6} {:>6.1}% ±{:>4.1}  {:>6.1}% ±{:>4.1}  {:>+6.1} ±{:>4.1}pt {:>4}/{:<4} {:>6.0}",
+            "{:>18} {:>6} {:>6.1}% ±{:>4.1}  {:>6.1}% ±{:>4.1}  {:>+6.1} ±{:>4.1}pt {:>4}/{:<4} {:>+6.1} ±{:>4.1}pt {:>6.0}",
             o, r.drafts, r.cand_rate() * 100.0, r.cand_ci() * 100.0, r.base_rate() * 100.0, r.base_ci() * 100.0,
-            r.diff() * 100.0, r.diff_ci() * 100.0, r.cand_draws, r.base_draws, t.elapsed().as_secs_f64()
+            r.diff() * 100.0, r.diff_ci() * 100.0, r.cand_draws, r.base_draws, r.diff_dl() * 100.0, r.diff_dl_ci() * 100.0, t.elapsed().as_secs_f64()
         );
     }
 }
