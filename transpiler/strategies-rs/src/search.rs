@@ -270,7 +270,21 @@ impl<'a> Node<'a> {
 /// candidate lists (0 = full width). Fail-soft alpha-beta: a value outside `(alpha, beta)` is
 /// only a bound on the side it fell, which is all the caller reads. The mean-blend model needs
 /// exact child values, so it searches children with an open window and returns exact values.
-fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64, beta: f64) -> f64 {
+/// Per-remaining-depth move-ordering hints shared by sibling nodes: the CPU row that last won a
+/// node and the opponent reply that last refuted a row. Ordering never changes a node's value.
+type Killers = [[Option<Mv>; 2]; MAX_DEPTH as usize + 1];
+
+/// Move `hint` to the front of `list` if present, keeping the others in order.
+fn hint_first(list: &mut [Option<Mv>], hint: Option<Mv>) {
+    if hint.is_none() {
+        return;
+    }
+    if let Some(p) = list.iter().position(|m| *m == hint) {
+        list[..=p].rotate_right(1);
+    }
+}
+
+fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64, beta: f64, k: &mut Killers) -> f64 {
     let view = capture_view(sim, seat, key);
     let cpu_alive = view.p1.len() as i64 - (view.cpu_ko & 0xff).count_ones() as i64;
     let opp_alive = view.p0.len() as i64 - (view.opp_ko & 0xff).count_ones() as i64;
@@ -302,7 +316,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
                 let mut col_best = f64::NEG_INFINITY;
                 for a in &my {
                     let child = step(sim, seat, key, *a, *o);
-                    col_best = col_best.max(value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY));
+                    col_best = col_best.max(value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY, k));
                     sim.dispose_fork(child);
                 }
                 sum += col_best;
@@ -315,7 +329,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
             let (mut worst, mut sum) = (f64::INFINITY, 0.0f64);
             for o in &opp {
                 let child = step(sim, seat, key, *a, *o);
-                let v = value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY);
+                let v = value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY, k);
                 sim.dispose_fork(child);
                 sum += v;
                 worst = worst.min(v);
@@ -333,7 +347,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
             for a in &my {
                 let lo = col_best.max(alpha);
                 let child = step(sim, seat, key, *a, *o);
-                let v = value(sim, seat, child, n, depth - 1, lo, hi);
+                let v = value(sim, seat, child, n, depth - 1, lo, hi, k);
                 sim.dispose_fork(child);
                 if v > col_best {
                     col_best = v;
@@ -351,23 +365,33 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
         }
         return worst;
     }
+    let (mut my, mut opp) = (my, opp);
+    let d = depth as usize;
+    hint_first(&mut my, k[d][0]);
+    hint_first(&mut opp, k[d][1]);
     let mut best = f64::NEG_INFINITY;
     for a in &my {
         let mut worst = f64::INFINITY;
-        for o in &opp {
+        let mut refute = 0usize;
+        for (j, o) in opp.iter().enumerate() {
             let lo = best.max(alpha);
             let child = step(sim, seat, key, *a, *o);
-            let v = value(sim, seat, child, n, depth - 1, lo, worst.min(beta));
+            let v = value(sim, seat, child, n, depth - 1, lo, worst.min(beta), k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
+                refute = j;
             }
             if worst <= lo {
                 break; // row can no longer beat the best row (or the caller's floor)
             }
         }
+        // The reply that refuted this row is tried first against the next.
+        opp[..=refute].rotate_right(1);
+        k[d][1] = opp[0];
         if worst > best {
             best = worst;
+            k[d][0] = *a;
         }
         if best >= beta {
             break; // the caller already holds a reply at or below this
@@ -488,6 +512,7 @@ fn decide_inner(
         return Mv { move_index: NO_OP_INDEX, extra_data: 0 };
     }
 
+    let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
     let (my, opp_full) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
     let my = apply_vetoes(sim, seat, view, my, opts);
     let my = match opts.stall_veto {
@@ -513,7 +538,7 @@ fn decide_inner(
             let mut worst = f64::INFINITY;
             for o in &opp {
                 let child = step(sim, seat, key, *a, *o);
-                let v = value(sim, seat, child, &Node::new(w, 0, opts.guide_actions, 0, opts), depth - 2, bound, worst);
+                let v = value(sim, seat, child, &Node::new(w, 0, opts.guide_actions, 0, opts), depth - 2, bound, worst, &mut k);
                 sim.dispose_fork(child);
                 if v < worst {
                     worst = v;
@@ -548,7 +573,7 @@ fn decide_inner(
                     acc += value(
                         sim, seat, child,
                         &Node::new(w, opts.settle_rounds, opts.int_actions, opts.int_actions_deep, opts),
-                        depth - 1, lo, hi,
+                        depth - 1, lo, hi, &mut k,
                     );
                     sim.dispose_fork(child);
                 }
@@ -577,7 +602,7 @@ fn decide_inner(
         for (i, a) in my.iter().enumerate() {
             for (j, o) in opp.iter().enumerate() {
                 let child = step(sim, seat, key, *a, *o);
-                grid[i][j] = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, f64::NEG_INFINITY, f64::INFINITY);
+                grid[i][j] = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, f64::NEG_INFINITY, f64::INFINITY, &mut k);
                 sim.dispose_fork(child);
             }
         }
@@ -602,7 +627,7 @@ fn decide_inner(
         let mut worst = f64::INFINITY;
         for o in &opp {
             let child = step(sim, seat, key, *a, *o);
-            let v = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, best_val, worst);
+            let v = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, best_val, worst, &mut k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;

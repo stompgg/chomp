@@ -666,8 +666,26 @@ fn forced_joint_model(sim: &mut Sim, bk: B256, side: u8, mask: u32, slots: &[u32
 /// deterministically and recursed WITHOUT consuming depth (they don't burn horizon; the chain is
 /// bounded by roster size / the terminal check).
 /// Fail-soft alpha-beta: a value outside `(alpha, beta)` is only a bound on the side it fell.
-fn search_value(sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, w: &DoublesEvalW, alpha: f64, beta: f64) -> f64 {
-    search_value_capped(sim, bk, cpu_side, depth, w, MAX_DAMAGING, MAX_STATUS, alpha, beta)
+fn search_value(
+    sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, w: &DoublesEvalW, alpha: f64, beta: f64, k: &mut Killers,
+) -> f64 {
+    search_value_capped(sim, bk, cpu_side, depth, w, MAX_DAMAGING, MAX_STATUS, alpha, beta, k)
+}
+
+type Joint = (SlotMove, SlotMove);
+
+/// Per-remaining-depth move-ordering hints shared by sibling nodes: the joint that last won a node
+/// and the opponent joint that last refuted a row. Ordering never changes a node's value.
+type Killers = [[Option<Joint>; 2]; 8];
+
+const NO_KILLERS: Killers = [[None; 2]; 8];
+
+/// Move `hint` to the front of `list` if present, keeping the others in order.
+fn hint_first(list: &mut [Joint], hint: Option<Joint>) {
+    let Some(h) = hint else { return };
+    if let Some(p) = list.iter().position(|m| *m == h) {
+        list[..=p].rotate_right(1);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -681,6 +699,7 @@ fn search_value_capped(
     max_status: usize,
     alpha: f64,
     beta: f64,
+    k: &mut Killers,
 ) -> f64 {
     if let Some(v) = terminal(sim, bk, cpu_side, depth) {
         return v;
@@ -698,7 +717,7 @@ fn search_value_capped(
             return doubles_eval(sim, bk, cpu_side, w); // no legal resolution — don't loop
         }
         let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-        let v = search_value_capped(sim, child, cpu_side, depth, w, max_dmg, max_status, alpha, beta);
+        let v = search_value_capped(sim, child, cpu_side, depth, w, max_dmg, max_status, alpha, beta, k);
         sim.dispose_fork(child);
         return v;
     }
@@ -711,7 +730,7 @@ fn search_value_capped(
         for (i, &mine) in my.iter().enumerate() {
             for (j, &theirs) in opp.iter().enumerate() {
                 let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-                g[i][j] = search_value_capped(sim, child, cpu_side, depth - 1, w, max_dmg, max_status, f64::NEG_INFINITY, f64::INFINITY);
+                g[i][j] = search_value_capped(sim, child, cpu_side, depth - 1, w, max_dmg, max_status, f64::NEG_INFINITY, f64::INFINITY, k);
                 sim.dispose_fork(child);
             }
         }
@@ -727,23 +746,33 @@ fn search_value_capped(
             })
             .fold(f64::NEG_INFINITY, f64::max);
     }
+    let (mut my, mut opp) = (my, opp);
+    let d = (depth as usize).min(k.len() - 1);
+    hint_first(&mut my, k[d][0]);
+    hint_first(&mut opp, k[d][1]);
     let mut best = f64::NEG_INFINITY;
     for &mine in &my {
         let mut worst = f64::INFINITY;
-        for &theirs in &opp {
+        let mut refute = 0usize;
+        for (j, &theirs) in opp.iter().enumerate() {
             let lo = best.max(alpha);
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value_capped(sim, child, cpu_side, depth - 1, w, max_dmg, max_status, lo, worst.min(beta));
+            let v = search_value_capped(sim, child, cpu_side, depth - 1, w, max_dmg, max_status, lo, worst.min(beta), k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
+                refute = j;
             }
             if worst <= lo {
                 break; // argmax-invariant row prune (doubles enumeration is rng-free)
             }
         }
+        opp[..=refute].rotate_right(1);
+        // The reply that refuted this row is tried first against the next.
+        k[d][1] = Some(opp[0]);
         if worst > best {
             best = worst;
+            k[d][0] = Some(mine);
         }
         if best >= beta {
             break; // the caller already holds a reply at or below this
@@ -817,19 +846,26 @@ fn search_side_moves_inner(
             v
         };
         let my = lead_pairs(team_size_of(sim, bk, cpu_side));
-        let opp = lead_pairs(team_size_of(sim, bk, 1 - cpu_side));
+        let mut opp = lead_pairs(team_size_of(sim, bk, 1 - cpu_side));
+        let mut k = NO_KILLERS;
         let mut best = (sw(0), sw(1));
         let mut best_val = f64::NEG_INFINITY;
         for &mine in &my {
             let mut worst = f64::INFINITY;
-            for &theirs in &opp {
+            let mut refute = 0usize;
+            for (j, &theirs) in opp.iter().enumerate() {
                 let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-                let v = search_value(sim, child, cpu_side, depth.saturating_sub(1), w, best_val, worst);
+                let v = search_value(sim, child, cpu_side, depth.saturating_sub(1), w, best_val, worst, &mut k);
                 sim.dispose_fork(child);
                 if v < worst {
                     worst = v;
+                    refute = j;
+                }
+                if worst <= best_val {
+                    break; // this pair can no longer win the argmax
                 }
             }
+            opp[..=refute].rotate_right(1);
             if worst > best_val {
                 best_val = worst;
                 best = mine;
@@ -871,11 +907,12 @@ fn search_side_moves_inner(
             combos.push((NO_OP_MOVE, NO_OP_MOVE));
         }
         let theirs = forced_joint_model(sim, bk, 1 - cpu_side, mask, &slots);
+        let mut k = NO_KILLERS;
         let mut best = combos[0];
         let mut best_val = f64::NEG_INFINITY;
         for &mine in &combos {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, depth, w, best_val, f64::INFINITY);
+            let v = search_value(sim, child, cpu_side, depth, w, best_val, f64::INFINITY, &mut k);
             sim.dispose_fork(child);
             if v > best_val {
                 best_val = v;
@@ -888,22 +925,27 @@ fn search_side_moves_inner(
     let depth = depth.max(1);
     let opp_side = 1 - cpu_side;
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
-    let opp = side_joint(sim, bk, opp_side, 0);
+    let mut opp = side_joint(sim, bk, opp_side, 0);
+    let mut k = NO_KILLERS;
     let mut best = my.first().copied().unwrap_or((NO_OP_MOVE, NO_OP_MOVE));
     let mut best_val = f64::NEG_INFINITY;
     for &mine in &my {
         let mut worst = f64::INFINITY;
-        for &theirs in &opp {
+        let mut refute = 0usize;
+        for (j, &theirs) in opp.iter().enumerate() {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, depth - 1, w, best_val, worst);
+            let v = search_value(sim, child, cpu_side, depth - 1, w, best_val, worst, &mut k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
+                refute = j;
             }
             if worst <= best_val {
                 break; // this joint can no longer win the argmax — prune
             }
         }
+        // The reply that refuted this joint is tried first against the next.
+        opp[..=refute].rotate_right(1);
         if worst > best_val {
             best_val = worst;
             best = mine;
@@ -978,12 +1020,13 @@ fn sparse_inner(
     let mut full = vec![false; my.len()];
     let mut col_order: Vec<usize> = (0..opp.len()).collect();
     let mut top_vals: Vec<f64> = Vec::new();
+    let mut k = NO_KILLERS;
     for (i, &mine) in my.iter().enumerate() {
         let bound = if top_vals.len() >= cfg.k_my { top_vals[cfg.k_my - 1] } else { f64::NEG_INFINITY };
         let mut abandoned = false;
         for &j in &col_order {
             let child = fork_joint(sim, bk, cpu_side, mine, opp[j]);
-            let v = search_value(sim, child, cpu_side, 0, w, f64::NEG_INFINITY, f64::INFINITY);
+            let v = search_value(sim, child, cpu_side, 0, w, f64::NEG_INFINITY, f64::INFINITY, &mut k);
             sim.dispose_fork(child);
             cells[i][j] = v;
             if v < row_val[i] {
@@ -1019,7 +1062,7 @@ fn sparse_inner(
         let mut worst = f64::INFINITY;
         for &j in &cols {
             let child = fork_joint(sim, bk, cpu_side, my[i], opp[j]);
-            let v = search_value_capped(sim, child, cpu_side, 1, w, cfg.int_dmg, cfg.int_status, best_val, worst);
+            let v = search_value_capped(sim, child, cpu_side, 1, w, cfg.int_dmg, cfg.int_status, best_val, worst, &mut k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
