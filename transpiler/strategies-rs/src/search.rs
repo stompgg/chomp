@@ -221,10 +221,12 @@ fn leaf_score(sim: &mut Sim, seat: Seat, key: B256, w: &Weights, settle_rounds: 
 }
 
 /// Recursive maximin value of the position at `key`, CPU-perspective. `int_cap` bounds
-/// interior candidate lists (0 = full width).
+/// interior candidate lists (0 = full width). Fail-soft alpha-beta: a value outside
+/// `(alpha, beta)` is only a bound on the side it fell, which is all the caller reads.
+#[allow(clippy::too_many_arguments)]
 fn value(
     sim: &mut Sim, seat: Seat, key: B256, w: &Weights, depth: u32, settle_rounds: u32, int_cap: usize,
-    int_cap_deep: usize, rank: bool,
+    int_cap_deep: usize, rank: bool, alpha: f64, beta: f64,
 ) -> f64 {
     let view = capture_view(sim, seat, key);
     let cpu_alive = view.p1.len() as i64 - (view.cpu_ko & 0xff).count_ones() as i64;
@@ -253,18 +255,24 @@ fn value(
     for a in &my {
         let mut worst = f64::INFINITY;
         for o in &opp {
+            let lo = best.max(alpha);
             let child = step(sim, seat, key, *a, *o);
-            let v = value(sim, seat, child, w, depth - 1, settle_rounds, int_cap, int_cap_deep, rank);
+            let v = value(
+                sim, seat, child, w, depth - 1, settle_rounds, int_cap, int_cap_deep, rank, lo, worst.min(beta),
+            );
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
             }
-            if worst <= best {
-                break; // row can no longer beat the best row — argmax-invariant prune
+            if worst <= lo {
+                break; // row can no longer beat the best row (or the caller's floor)
             }
         }
         if worst > best {
             best = worst;
+        }
+        if best >= beta {
+            break; // the caller already holds a reply at or below this
         }
     }
     best
@@ -393,21 +401,36 @@ fn decide_inner(
     // rows at full depth with lean interiors + settlement. The guidance argmax is always
     // in the beam, and the final pick is the argmax among deepened rows only.
     if opts.beam_k > 0 && depth >= 2 && !mixed {
+        // A row at or below the K-th best completed row can never enter the beam (the stable
+        // sort keeps the earlier of equal rows), so its guidance value only needs to be a bound.
+        let beam_k = opts.beam_k.max(1);
+        let mut top_vals: Vec<f64> = Vec::with_capacity(beam_k + 1);
         let mut guided: Vec<(usize, f64)> = Vec::with_capacity(my.len());
         for (i, a) in my.iter().enumerate() {
+            let bound = if top_vals.len() >= beam_k { top_vals[beam_k - 1] } else { f64::NEG_INFINITY };
             let mut worst = f64::INFINITY;
             for o in &opp {
                 let child = step(sim, seat, key, *a, *o);
-                let v = value(sim, seat, child, w, depth - 2, 0, opts.guide_actions, 0, opts.rank_capped);
+                let v = value(
+                    sim, seat, child, w, depth - 2, 0, opts.guide_actions, 0, opts.rank_capped, bound, worst,
+                );
                 sim.dispose_fork(child);
                 if v < worst {
                     worst = v;
                 }
+                if worst <= bound {
+                    break;
+                }
+            }
+            if worst > bound {
+                top_vals.push(worst);
+                top_vals.sort_by(|a, b| b.total_cmp(a));
+                top_vals.truncate(beam_k);
             }
             guided.push((i, worst));
         }
         guided.sort_by(|a, b| b.1.total_cmp(&a.1));
-        guided.truncate(opts.beam_k.max(1));
+        guided.truncate(beam_k);
 
         let mut best = my[guided[0].0].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
         let mut best_val = f64::NEG_INFINITY;
@@ -417,12 +440,14 @@ fn decide_inner(
             for o in &opp {
                 // Mean over sampled salts: under a field the row's value is a distribution,
                 // and picking one salt is picking the roll rather than pricing it.
+                // A mean of bounds is not a bound, so only a single sample searches windowed.
+                let (lo, hi) = if samples == 1 { (best_val, worst) } else { (f64::NEG_INFINITY, f64::INFINITY) };
                 let mut acc = 0.0f64;
                 for s in 0..samples {
                     let child = step_salt(sim, seat, key, my[i], *o, sample_salt(s));
                     acc += value(
                         sim, seat, child, w, depth - 1, opts.settle_rounds,
-                        opts.int_actions, opts.int_actions_deep, opts.rank_capped,
+                        opts.int_actions, opts.int_actions_deep, opts.rank_capped, lo, hi,
                     );
                     sim.dispose_fork(child);
                 }
@@ -451,7 +476,10 @@ fn decide_inner(
         for (i, a) in my.iter().enumerate() {
             for (j, o) in opp.iter().enumerate() {
                 let child = step(sim, seat, key, *a, *o);
-                grid[i][j] = value(sim, seat, child, w, depth - 1, opts.settle_rounds, 0, 0, opts.rank_capped);
+                grid[i][j] = value(
+                    sim, seat, child, w, depth - 1, opts.settle_rounds, 0, 0, opts.rank_capped,
+                    f64::NEG_INFINITY, f64::INFINITY,
+                );
                 sim.dispose_fork(child);
             }
         }
@@ -476,7 +504,9 @@ fn decide_inner(
         let mut worst = f64::INFINITY;
         for o in &opp {
             let child = step(sim, seat, key, *a, *o);
-            let v = value(sim, seat, child, w, depth - 1, opts.settle_rounds, 0, 0, opts.rank_capped);
+            let v = value(
+                sim, seat, child, w, depth - 1, opts.settle_rounds, 0, 0, opts.rank_capped, best_val, worst,
+            );
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;

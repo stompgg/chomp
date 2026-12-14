@@ -600,10 +600,12 @@ fn forced_joint_model(sim: &mut Sim, bk: B256, side: u8, mask: u32, slots: &[u32
 /// Recursive maximin value at `bk`, cpu_side-perspective. Forced half-turns are resolved
 /// deterministically and recursed WITHOUT consuming depth (they don't burn horizon; the chain is
 /// bounded by roster size / the terminal check).
-fn search_value(sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, w: &DoublesEvalW) -> f64 {
-    search_value_capped(sim, bk, cpu_side, depth, w, MAX_DAMAGING, MAX_STATUS)
+/// Fail-soft alpha-beta: a value outside `(alpha, beta)` is only a bound on the side it fell.
+fn search_value(sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, w: &DoublesEvalW, alpha: f64, beta: f64) -> f64 {
+    search_value_capped(sim, bk, cpu_side, depth, w, MAX_DAMAGING, MAX_STATUS, alpha, beta)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_value_capped(
     sim: &mut Sim,
     bk: B256,
@@ -612,6 +614,8 @@ fn search_value_capped(
     w: &DoublesEvalW,
     max_dmg: usize,
     max_status: usize,
+    alpha: f64,
+    beta: f64,
 ) -> f64 {
     if let Some(v) = terminal(sim, bk, cpu_side, depth) {
         return v;
@@ -629,7 +633,7 @@ fn search_value_capped(
             return doubles_eval(sim, bk, cpu_side, w); // no legal resolution — don't loop
         }
         let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-        let v = search_value_capped(sim, child, cpu_side, depth, w, max_dmg, max_status);
+        let v = search_value_capped(sim, child, cpu_side, depth, w, max_dmg, max_status, alpha, beta);
         sim.dispose_fork(child);
         return v;
     }
@@ -640,18 +644,22 @@ fn search_value_capped(
     for &mine in &my {
         let mut worst = f64::INFINITY;
         for &theirs in &opp {
+            let lo = best.max(alpha);
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value_capped(sim, child, cpu_side, depth - 1, w, max_dmg, max_status);
+            let v = search_value_capped(sim, child, cpu_side, depth - 1, w, max_dmg, max_status, lo, worst.min(beta));
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
             }
-            if worst <= best {
+            if worst <= lo {
                 break; // argmax-invariant row prune (doubles enumeration is rng-free)
             }
         }
         if worst > best {
             best = worst;
+        }
+        if best >= beta {
+            break; // the caller already holds a reply at or below this
         }
     }
     best
@@ -729,7 +737,7 @@ fn search_side_moves_inner(
             let mut worst = f64::INFINITY;
             for &theirs in &opp {
                 let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-                let v = search_value(sim, child, cpu_side, depth.saturating_sub(1), w);
+                let v = search_value(sim, child, cpu_side, depth.saturating_sub(1), w, best_val, worst);
                 sim.dispose_fork(child);
                 if v < worst {
                     worst = v;
@@ -780,7 +788,7 @@ fn search_side_moves_inner(
         let mut best_val = f64::NEG_INFINITY;
         for &mine in &combos {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, depth, w);
+            let v = search_value(sim, child, cpu_side, depth, w, best_val, f64::INFINITY);
             sim.dispose_fork(child);
             if v > best_val {
                 best_val = v;
@@ -800,7 +808,7 @@ fn search_side_moves_inner(
         let mut worst = f64::INFINITY;
         for &theirs in &opp {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, depth - 1, w);
+            let v = search_value(sim, child, cpu_side, depth - 1, w, best_val, worst);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
@@ -886,7 +894,7 @@ fn sparse_inner(
         let mut abandoned = false;
         for &j in &col_order {
             let child = fork_joint(sim, bk, cpu_side, mine, opp[j]);
-            let v = search_value(sim, child, cpu_side, 0, w);
+            let v = search_value(sim, child, cpu_side, 0, w, f64::NEG_INFINITY, f64::INFINITY);
             sim.dispose_fork(child);
             cells[i][j] = v;
             if v < row_val[i] {
@@ -922,7 +930,7 @@ fn sparse_inner(
         let mut worst = f64::INFINITY;
         for &j in &cols {
             let child = fork_joint(sim, bk, cpu_side, my[i], opp[j]);
-            let v = search_value_capped(sim, child, cpu_side, 1, w, cfg.int_dmg, cfg.int_status);
+            let v = search_value_capped(sim, child, cpu_side, 1, w, cfg.int_dmg, cfg.int_status, best_val, worst);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
