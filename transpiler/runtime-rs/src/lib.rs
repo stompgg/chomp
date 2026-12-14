@@ -13,8 +13,10 @@
 //!   `keccak256`/`sha256` return `B256`. Golden vectors in the tests below
 //!   pin these against values computed by solc/viem.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::ptr::NonNull;
 
 pub use alloy_primitives::{Address, B256, I256, U256};
 
@@ -563,24 +565,60 @@ impl std::hash::Hasher for FxHasher {
 
 type FxBuild = std::hash::BuildHasherDefault<FxHasher>;
 
-#[derive(Clone, Debug, Default)]
-pub struct Mapping<K: Eq + Hash + Clone, V: Clone + Default> {
+/// Hash map with a one-entry cache of the last key looked up: engine code re-indexes the same
+/// storage key statement after statement, so most lookups skip hashing entirely.
+pub struct Mapping<K: Eq + Hash + Copy, V: Clone + Default> {
     inner: HashMap<K, V, FxBuild>,
+    // Points into `inner`; cleared by every insert/remove, since only those can move values.
+    last: Cell<Option<(K, NonNull<V>)>>,
 }
 
-impl<K: Eq + Hash + Clone, V: Clone + Default> Mapping<K, V> {
+// SAFETY: `last` only ever points into the map's own storage, which moves with it.
+unsafe impl<K: Eq + Hash + Copy + Send, V: Clone + Default + Send> Send for Mapping<K, V> {}
+
+impl<K: Eq + Hash + Copy, V: Clone + Default> Clone for Mapping<K, V> {
+    fn clone(&self) -> Self {
+        Mapping { inner: self.inner.clone(), last: Cell::new(None) }
+    }
+}
+
+impl<K: Eq + Hash + Copy, V: Clone + Default> Default for Mapping<K, V> {
+    fn default() -> Self {
+        Mapping { inner: HashMap::default(), last: Cell::new(None) }
+    }
+}
+
+impl<K: Eq + Hash + Copy + std::fmt::Debug, V: Clone + Default + std::fmt::Debug> std::fmt::Debug for Mapping<K, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mapping").field("inner", &self.inner).finish()
+    }
+}
+
+impl<K: Eq + Hash + Copy, V: Clone + Default> Mapping<K, V> {
     pub fn new() -> Self {
-        Mapping { inner: HashMap::default() }
+        Self::default()
+    }
+
+    #[inline]
+    fn cached(&self, key: &K) -> Option<NonNull<V>> {
+        match self.last.get() {
+            Some((k, p)) if k == *key => Some(p),
+            _ => None,
+        }
     }
 
     /// Read: missing keys are Solidity zero values.
     pub fn get(&self, key: &K) -> V {
-        self.inner.get(key).cloned().unwrap_or_default()
+        self.read(key, V::clone)
     }
 
     /// Read through a borrow: `f` sees the stored value (or the zero value) without cloning it.
     #[inline]
     pub fn read<R>(&self, key: &K, f: impl FnOnce(&V) -> R) -> R {
+        if let Some(p) = self.cached(key) {
+            // SAFETY: `&self` excludes writers, and the pointer is valid until the next insert/remove.
+            return f(unsafe { p.as_ref() });
+        }
         match self.inner.get(key) {
             Some(v) => f(v),
             None => f(&V::default()),
@@ -590,26 +628,37 @@ impl<K: Eq + Hash + Clone, V: Clone + Default> Mapping<K, V> {
     /// Writable access: materializes the zero value on first touch.
     #[inline]
     pub fn get_mut(&mut self, key: &K) -> &mut V {
-        if let Some(v) = self.inner.get_mut(key) {
-            // SAFETY: the hit borrow is returned directly; the raw pointer only sidesteps NLL's conditional-return limitation.
-            return unsafe { &mut *(v as *mut V) };
+        if let Some(mut p) = self.cached(key) {
+            // SAFETY: `&mut self` makes this the only live borrow; the pointer came from a mutable borrow.
+            return unsafe { p.as_mut() };
         }
-        self.insert_zero(key)
+        let p = match self.inner.get_mut(key) {
+            Some(v) => NonNull::from(v),
+            None => return self.insert_zero(key),
+        };
+        self.last.set(Some((*key, p)));
+        // SAFETY: as above; `p` was just derived from `&mut self.inner`.
+        unsafe { &mut *p.as_ptr() }
     }
 
     /// Miss path kept out of line so hits don't pay for building a large zero value.
     #[cold]
     #[inline(never)]
     fn insert_zero(&mut self, key: &K) -> &mut V {
-        self.inner.entry(key.clone()).or_default()
+        self.last.set(None);
+        let v = self.inner.entry(*key).or_default();
+        self.last.set(Some((*key, NonNull::from(&mut *v))));
+        v
     }
 
     pub fn set(&mut self, key: K, value: V) {
+        self.last.set(None);
         self.inner.insert(key, value);
     }
 
     /// `delete mapping[key]`
     pub fn remove(&mut self, key: &K) {
+        self.last.set(None);
         self.inner.remove(key);
     }
 }
@@ -747,6 +796,24 @@ mod tests {
         assert_eq!(m.get(&U256::from(9u8)), 3);
         m.remove(&U256::from(9u8));
         assert_eq!(m.get(&U256::from(9u8)), 0);
+    }
+
+    #[test]
+    fn mapping_cache_survives_growth_and_clone() {
+        let mut m: Mapping<U256, u64> = Mapping::new();
+        *m.get_mut(&U256::from(1u8)) = 7;
+        // Growth rehashes the table; the cached pointer must not survive it.
+        for i in 2..200u64 {
+            m.set(U256::from(i), i);
+            assert_eq!(m.get(&U256::from(1u8)), 7);
+        }
+        let c = m.clone();
+        *m.get_mut(&U256::from(1u8)) = 9;
+        assert_eq!(c.get(&U256::from(1u8)), 7);
+        assert_eq!(m.get(&U256::from(1u8)), 9);
+        m.remove(&U256::from(1u8));
+        assert_eq!(m.get(&U256::from(1u8)), 0);
+        assert_eq!(m.read(&U256::from(5u8), |v| *v), 5);
     }
 
     #[test]
