@@ -4,7 +4,7 @@
 //!
 //! Tokens: bot=NAME wboost=X wbench=X nash=N mean=X gate=0|1 wstatus=X wskip=X.
 
-use chomp_strategies::arena::{doubles_paired_ab, DoublesSideCfg};
+use chomp_strategies::arena::{doubles_paired_ab, doubles_probe, DoublesSideCfg};
 use chomp_strategies::bots;
 use chomp_strategies::doubles::DoublesEvalW;
 use chomp_strategies::roster::load_roster;
@@ -58,6 +58,22 @@ fn main() {
     let roster = load_roster(&root);
     eprintln!("cand {} {:?}\nbase {} {:?}", cand.bot, cand.eval, base.bot, base.eval);
     println!("{:>18} {:>6} {:>15} {:>15} {:>16} {:>9} {:>16} {:>6}", "opponent", "drafts", "cand", "base", "diff (paired)", "draws c/b", "diff draw=loss", "secs");
+    if args.iter().any(|a| a == "--probe") {
+        for o in opps.split(',') {
+            let rows = doubles_probe(&roster, cand, parse(&format!("bot={o}")), games, seed, seed_base, threads);
+            let n = rows.len() as f64;
+            let draws = rows.iter().filter(|r| r.0.is_none()).count();
+            let wins = rows.iter().filter(|r| r.0 == Some(true)).count();
+            let turns: f64 = rows.iter().map(|r| r.1 as f64).sum::<f64>() / n;
+            let frac = |f: &dyn Fn(&(Option<bool>, u32, f64, i64)) -> bool| rows.iter().filter(|r| f(r)).count() as f64 / n * 100.0;
+            println!(
+                "{o:>22}: {} games  cand wins {:.1}%  draws {draws} ({:.1}%)  avg turns {turns:.1}  |boost|>2 {:.1}%  >5 {:.1}%  >50 {:.1}%  stamina>5 {:.1}%  >10 {:.1}%",
+                rows.len(), wins as f64 / n * 100.0, draws as f64 / n * 100.0,
+                frac(&|r| r.2 > 2.0), frac(&|r| r.2 > 5.0), frac(&|r| r.2 > 50.0), frac(&|r| r.3 > 5), frac(&|r| r.3 > 10)
+            );
+        }
+        return;
+    }
     for o in opps.split(',') {
         let t = std::time::Instant::now();
         let opp = parse(&format!("bot={o}"));

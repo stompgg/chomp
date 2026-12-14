@@ -1112,6 +1112,15 @@ fn decide_side(sim: &mut Sim, bot: &mut dyn Bot, side: u8, rng: &mut JsRng) -> [
 /// Play one doubles game: each turn both sides pick their two slot moves (greedy CPU at the spec's
 /// difficulty), the moves are packed per side, and the turn executes via `execute_slot_turn`.
 pub fn play_doubles_game(spec: &DoublesSpec, book: &HashMap<String, Address>) -> DoublesOutcome {
+    play_doubles_game_hooked(spec, book, |_, _| {})
+}
+
+/// [`play_doubles_game`] with a callback before each turn executes: `(sim, turn)`.
+pub fn play_doubles_game_hooked(
+    spec: &DoublesSpec,
+    book: &HashMap<String, Address>,
+    mut hook: impl FnMut(&mut Sim, u32),
+) -> DoublesOutcome {
     let (mut rng0, mut rng1, mut salt_rng) = (
         derive(spec.seed, STREAM_P0),
         derive(spec.seed, STREAM_P1),
@@ -1138,11 +1147,38 @@ pub fn play_doubles_game(spec: &DoublesSpec, book: &HashMap<String, Address>) ->
         let salt1 = random_salt(&mut salt_rng);
         let side0 = pack_side(p0a.move_index, p0a.extra_data, p0b.move_index, p0b.extra_data, salt0);
         let side1 = pack_side(p1a.move_index, p1a.extra_data, p1b.move_index, p1b.extra_data, salt1);
+        hook(&mut sim, t);
         sim.execute_slot_turn(side0, side1);
     }
 
     let fw = sim.winner_index();
     DoublesOutcome { winner_side: if fw != 2 { Some(fw) } else { None }, turns: spec.max_turns }
+}
+
+/// Per-game doubles eval-lane extremes: the largest |Σ delta/base| over live actives and the largest
+/// live-mon stamina seen at any turn.
+pub fn doubles_lane_extremes(spec: &DoublesSpec, book: &HashMap<String, Address>) -> (DoublesOutcome, f64, i64) {
+    let (mut max_boost, mut max_stam) = (0.0f64, 0i64);
+    let out = play_doubles_game_hooked(spec, book, |sim, _| {
+        let bk = sim.battle_key;
+        let slots = active_slots(sim, bk);
+        for side in 0..2u8 {
+            let ko = ko_bitmap(sim, bk, side);
+            for &abs in &side_slots(side) {
+                let mon = slots[abs];
+                if mon == EMPTY_LANE || ko & (1 << mon) != 0 {
+                    continue;
+                }
+                max_boost = max_boost.max(stat_delta_score(sim, OBS, bk, side, mon as usize).abs());
+            }
+            for i in 0..team_size_of(sim, bk, side) {
+                if ko & (1 << i) == 0 {
+                    max_stam = max_stam.max(mon_current_stamina(sim, OBS, bk, side, i));
+                }
+            }
+        }
+    });
+    (out, max_boost, max_stam)
 }
 
 fn run_one_doubles(spec: &DoublesSpec, book: &HashMap<String, Address>) -> DoublesOutcome {

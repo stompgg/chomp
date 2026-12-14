@@ -855,3 +855,47 @@ pub fn doubles_paired_ab(
     }
     r
 }
+
+/// Doubles lane diagnostic: `cfg` against `opp` with the config on each side of every draft.
+/// Per game: (config won? Some(true/false), None on a draw), turns, max |boost|, max stamina.
+pub fn doubles_probe(
+    roster: &Roster,
+    cfg: DoublesSideCfg,
+    opp: DoublesSideCfg,
+    drafts: usize,
+    wseed: u32,
+    seed_base: u32,
+    threads: usize,
+) -> Vec<(Option<bool>, u32, f64, i64)> {
+    let book = roster::address_book();
+    let mut rng = Wrand::new(wseed);
+    let mut specs = Vec::with_capacity(drafts * 2);
+    for i in 0..drafts {
+        let (t0, i0) = draw_built_team(roster, &mut rng);
+        let (t1, i1) = draw_built_team(roster, &mut rng);
+        specs.push((doubles_spec(seed_base.wrapping_add(i as u32), t0.clone(), i0.clone(), opp, t1.clone(), i1.clone(), cfg), 1u8));
+        specs.push((doubles_spec(seed_base.wrapping_add(i as u32), t0, i0, cfg, t1, i1, opp), 0u8));
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out = std::sync::Mutex::new(vec![None; specs.len()]);
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= specs.len() {
+                    break;
+                }
+                let (spec, seat) = &specs[i];
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::doubles::doubles_lane_extremes(spec, &book)
+                }));
+                let row = match r {
+                    Ok((o, b, s)) => (o.winner_side.map(|w| w == *seat), o.turns, b, s),
+                    Err(_) => (None, 0, 0.0, 0),
+                };
+                out.lock().unwrap()[i] = Some(row);
+            });
+        }
+    });
+    out.into_inner().unwrap().into_iter().map(|r| r.unwrap()).collect()
+}
