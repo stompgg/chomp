@@ -40,6 +40,7 @@ impl HellCfg {
                 "deep" => c.opts.int_actions_deep = v.parse().expect("deep="),
                 "guide" => c.opts.guide_actions = v.parse().expect("guide="),
                 "settle" => c.opts.settle_rounds = v.parse().expect("settle="),
+                "stall" => c.opts.stall_break = v.parse().expect("stall="),
                 "salts" => c.opts.salt_samples = v.parse().expect("salts="),
                 "rank" => c.opts.rank_capped = v != "0",
                 "peek" => c.peek = true,

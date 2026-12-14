@@ -268,6 +268,27 @@ pub struct SearchBot {
     opts: crate::search::SearchOpts,
     window: [Option<Mv>; 6],
     window_at: usize,
+    /// Position signatures of recent decisions and the action taken at each.
+    history: Vec<(u64, Mv)>,
+}
+
+/// Cheap position signature: actives, every mon's HP and both actives' stamina.
+fn position_sig(ctx: &mut DecisionCtx<'_>) -> u64 {
+    let v = ctx.singles_view();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |x: i64| {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    };
+    mix(v.cpu_active as i64);
+    mix(v.opp_active as i64);
+    for m in v.p0.iter().chain(v.p1.iter()) {
+        mix(m.hp);
+    }
+    let bk = v.bk;
+    mix(crate::view::mon_current_stamina(ctx.sim, ctx.seat, bk, crate::view::VCPU, v.cpu_active));
+    mix(crate::view::mon_current_stamina(ctx.sim, ctx.seat, bk, crate::view::VOPP, v.opp_active));
+    h
 }
 
 impl Bot for SearchBot {
@@ -281,8 +302,22 @@ impl Bot for SearchBot {
     fn reset(&mut self) {
         self.window = [None; 6];
         self.window_at = 0;
+        self.history.clear();
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
+        let mut stall_veto = None;
+        if self.opts.stall_break > 0 {
+            let sig = position_sig(ctx);
+            let k = self.opts.stall_break as usize;
+            let n = self.history.len();
+            if n >= k && self.history[n - k..].iter().all(|(s, _)| *s == sig) {
+                let view = ctx.singles_view();
+                if crate::evaluator::score_state(ctx.sim, ctx.seat, view, &self.weights) > 0.0 {
+                    stall_veto = Some(self.history[n - 1].1);
+                }
+            }
+            self.history.push((sig, Mv { move_index: NO_OP_INDEX, extra_data: 0 }));
+        }
         if let Some(pm) = ctx.peek {
             self.window[self.window_at % 6] = Some(pm);
             self.window_at += 1;
@@ -297,8 +332,8 @@ impl Bot for SearchBot {
             .max()
             .unwrap_or(0) as u32;
         let pm = ctx.peek.unwrap_or_else(|| Mv { move_index: 0, extra_data: 0 });
-        let opts = crate::search::SearchOpts { opp_streak: streak, ..self.opts };
-        Action::Single(search::decide_with(
+        let opts = crate::search::SearchOpts { opp_streak: streak, stall_veto, ..self.opts };
+        let mv = search::decide_with(
             ctx.sim,
             ctx.seat,
             ctx.singles_view(),
@@ -309,7 +344,11 @@ impl Bot for SearchBot {
             self.mixed,
             ctx.rng,
             &opts,
-        ))
+        );
+        if let Some(last) = self.history.last_mut() {
+            last.1 = mv;
+        }
+        Action::Single(mv)
     }
 }
 
@@ -330,6 +369,7 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             opts: cfg.search_opts,
             window: [None; 6],
             window_at: 0,
+            history: Vec::new(),
         }));
     }
     let w = cfg.weights;
@@ -349,6 +389,7 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             opts: crate::search::MUNCH_SINGLES,
             window: [None; 6],
             window_at: 0,
+            history: Vec::new(),
         })),
         SEARCH_D1 | SEARCH_D2 => Some(Box::new(SearchBot {
             weights: w,
@@ -358,6 +399,7 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             opts: cfg.search_opts,
             window: [None; 6],
             window_at: 0,
+            history: Vec::new(),
         })),
         DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 => Some(Box::new(DoublesSearchBot {
             depth: if name == DOUBLES_SEARCH_D1 { 1 } else { 2 },
@@ -372,6 +414,7 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             opts: cfg.search_opts,
             window: [None; 6],
             window_at: 0,
+            history: Vec::new(),
         })),
         DOUBLES_EASY => Some(Box::new(DoublesGreedyBot { name: DOUBLES_EASY, difficulty: Difficulty::Easy })),
         DOUBLES_MEDIUM => {

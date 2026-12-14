@@ -327,6 +327,13 @@ pub struct DoublesEvalW {
     /// Exclude KO'd actives from the per-active terms — a corpse holds its lane (and stat deltas)
     /// until the forced switch, but its stamina/boosts/status are worth nothing.
     pub gate_ko: bool,
+    /// Per stamina point held by a live BENCHED mon (benched mons never regenerate).
+    pub w_bench_stam: f64,
+    /// Interior opponent model: 0 = maximin; N = the Nash value of the interior joint grid
+    /// from N regret-matching iterations (the simultaneous-move backup; disables the prune).
+    pub interior_nash: u32,
+    /// Weight on the opponent's mean reply at interior nodes, blended with the worst case.
+    pub opp_mean_w: f64,
 }
 
 impl Default for DoublesEvalW {
@@ -348,6 +355,9 @@ impl DoublesEvalW {
             w_status: 0.0,
             w_skip: 0.0,
             gate_ko: false,
+            w_bench_stam: 0.0,
+            interior_nash: 0,
+            opp_mean_w: 0.0,
         }
     }
 }
@@ -407,12 +417,60 @@ fn doubles_eval(sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW) -> f64 
     let slots = active_slots(sim, bk);
     let (my_stam, my_boost, my_status, my_skip) = side_active_terms(sim, bk, cpu_side, &slots, w, my_ko);
     let (op_stam, op_boost, op_status, op_skip) = side_active_terms(sim, bk, opp_side, &slots, w, op_ko);
-    w.w_hp * hp
+    let bench_stam = if w.w_bench_stam != 0.0 {
+        let mut side_bench = |side: u8, ts: usize, ko: u32| -> f64 {
+            let [a0, a1] = side_slots(side);
+            (0..ts)
+                .filter(|&i| ko & (1 << i) == 0 && slots[a0] != i as u32 && slots[a1] != i as u32)
+                .map(|i| mon_current_stamina(sim, OBS, bk, side, i).max(0) as f64)
+                .sum()
+        };
+        side_bench(cpu_side, cpu_ts, my_ko) - side_bench(opp_side, opp_ts, op_ko)
+    } else {
+        0.0
+    };
+    let base = w.w_hp * hp
         + w.w_ko * ko
         + w.w_stamina * (my_stam - op_stam)
         + w.w_boost * (my_boost - op_boost)
         + w.w_status * (op_status - my_status)
-        + w.w_skip * (op_skip - my_skip)
+        + w.w_skip * (op_skip - my_skip);
+    if w.w_bench_stam != 0.0 { base + w.w_bench_stam * bench_stam } else { base }
+}
+
+/// Value of the zero-sum matrix game `g` (row payoff) by simultaneous regret matching: the
+/// average strategies converge to equilibrium, and their cross payoff is the game value.
+fn nash_value(g: &[Vec<f64>], iters: u32) -> f64 {
+    let (n, m) = (g.len(), g[0].len());
+    let positive = |r: &[f64]| -> Vec<f64> {
+        let sum: f64 = r.iter().map(|&x| x.max(0.0)).sum();
+        if sum > 0.0 { r.iter().map(|&x| x.max(0.0) / sum).collect() } else { vec![1.0 / r.len() as f64; r.len()] }
+    };
+    let (mut rr, mut cr) = (vec![0.0f64; n], vec![0.0f64; m]);
+    let (mut ra, mut ca) = (vec![0.0f64; n], vec![0.0f64; m]);
+    for _ in 0..iters {
+        let (rs, cs) = (positive(&rr), positive(&cr));
+        let ru: Vec<f64> = (0..n).map(|i| (0..m).map(|j| cs[j] * g[i][j]).sum()).collect();
+        let cu: Vec<f64> = (0..m).map(|j| (0..n).map(|i| rs[i] * -g[i][j]).sum()).collect();
+        let rv: f64 = (0..n).map(|i| rs[i] * ru[i]).sum();
+        let cv: f64 = (0..m).map(|j| cs[j] * cu[j]).sum();
+        for i in 0..n {
+            rr[i] += ru[i] - rv;
+            ra[i] += rs[i];
+        }
+        for j in 0..m {
+            cr[j] += cu[j] - cv;
+            ca[j] += cs[j];
+        }
+    }
+    let (sr, sc): (f64, f64) = (ra.iter().sum(), ca.iter().sum());
+    let mut v = 0.0;
+    for i in 0..n {
+        for j in 0..m {
+            v += ra[i] / sr * ca[j] / sc * g[i][j];
+        }
+    }
+    v
 }
 
 /// Terminal value if a side is fully KO'd, else None. Mate-distance discounted:
@@ -640,6 +698,28 @@ fn search_value_capped(
     let opp_side = 1 - cpu_side;
     let my = side_joint_capped(sim, bk, cpu_side, max_dmg, max_status, 0);
     let opp = side_joint_capped(sim, bk, opp_side, max_dmg, max_status, 0);
+    if w.interior_nash > 0 || w.opp_mean_w != 0.0 {
+        // Full grid: the Nash value or the mean blend needs every cell.
+        let mut g = vec![vec![0.0f64; opp.len()]; my.len()];
+        for (i, &mine) in my.iter().enumerate() {
+            for (j, &theirs) in opp.iter().enumerate() {
+                let child = fork_joint(sim, bk, cpu_side, mine, theirs);
+                g[i][j] = search_value_capped(sim, child, cpu_side, depth - 1, w, max_dmg, max_status, f64::NEG_INFINITY, f64::INFINITY);
+                sim.dispose_fork(child);
+            }
+        }
+        if w.interior_nash > 0 {
+            return nash_value(&g, w.interior_nash);
+        }
+        return g
+            .iter()
+            .map(|r| {
+                let mn = r.iter().cloned().fold(f64::INFINITY, f64::min);
+                let mean = r.iter().sum::<f64>() / r.len() as f64;
+                (1.0 - w.opp_mean_w) * mn + w.opp_mean_w * mean
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+    }
     let mut best = f64::NEG_INFINITY;
     for &mine in &my {
         let mut worst = f64::INFINITY;

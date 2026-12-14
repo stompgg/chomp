@@ -67,6 +67,11 @@ pub struct SearchOpts {
     /// Weight on the opponent's MEAN reply at interior nodes, blended with the worst case
     /// (0 = pure worst case). A nonzero weight disables the interior prune.
     pub opp_mean_w: f64,
+    /// Stall breaker: once the position has repeated this many consecutive decisions with the
+    /// CPU ahead on the static eval, the bot vetoes its last root action. 0 = off.
+    pub stall_break: u32,
+    /// The root action vetoed this decision (set by the bot from its history).
+    pub stall_veto: Option<Mv>,
 }
 
 /// Depth and shape munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
@@ -85,6 +90,8 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     salt_samples: 0,
     interior_peek: false,
     opp_mean_w: 0.0,
+    stall_break: 0,
+    stall_veto: None,
 };
 
 /// Hard cap on search depth (ruled 2026-07-12).
@@ -479,6 +486,10 @@ fn decide_inner(
 
     let (my, opp_full) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
     let my = apply_vetoes(sim, seat, view, my, opts);
+    let my = match opts.stall_veto {
+        Some(v) if my.iter().any(|m| *m != Some(v)) => my.into_iter().filter(|m| *m != Some(v)).collect(),
+        _ => my,
+    };
     // Peek-at-root: the opponent's move IS revealed this turn (`pm`) → best-respond to it (a single
     // opponent action), maximin only deeper. Without peek, the full no-peek grid at the root too.
     let opp = if peek && view.switch_flag != 1 { vec![Some(pm)] } else { opp_full };

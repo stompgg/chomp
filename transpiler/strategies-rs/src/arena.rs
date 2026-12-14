@@ -799,3 +799,55 @@ pub fn bench_doubles(
         })
         .collect()
 }
+
+/// Doubles paired A/B: candidate and baseline each pilot both sides of every draft against
+/// `opp` on the same teams and seed. Per-draft differences give the paired interval.
+pub fn doubles_paired_ab(
+    roster: &Roster,
+    cand: DoublesSideCfg,
+    base: DoublesSideCfg,
+    opp: DoublesSideCfg,
+    drafts: usize,
+    wseed: u32,
+    seed_base: u32,
+    threads: usize,
+) -> crate::study::Paired {
+    let book = roster::address_book();
+    let mut rng = Wrand::new(wseed);
+    let mut specs = Vec::with_capacity(drafts * 4);
+    for i in 0..drafts {
+        let (t0, i0) = draw_built_team(roster, &mut rng);
+        let (t1, i1) = draw_built_team(roster, &mut rng);
+        for cfg in [cand, base] {
+            // Config under test on side 1, then on side 0; teams stay on their sides.
+            specs.push(doubles_spec(seed_base.wrapping_add(i as u32), t0.clone(), i0.clone(), opp, t1.clone(), i1.clone(), cfg));
+            specs.push(doubles_spec(seed_base.wrapping_add(i as u32), t0.clone(), i0.clone(), cfg, t1.clone(), i1.clone(), opp));
+        }
+    }
+    let out = run_doubles_games(&specs, &book, threads);
+    let mut r = crate::study::Paired { drafts, ..Default::default() };
+    for d in 0..drafts {
+        let (mut c, mut b) = (0.0, 0.0);
+        for k in 0..4 {
+            let seat = if k % 2 == 0 { 1u8 } else { 0u8 };
+            let o = &out[d * 4 + k];
+            let s = match o.winner_side {
+                Some(w) if w == seat => 1.0,
+                Some(_) => 0.0,
+                None => 0.5,
+            };
+            let draw = o.winner_side.is_none();
+            if k < 2 {
+                c += s;
+                r.cand_draws += draw as u32;
+            } else {
+                b += s;
+                r.base_draws += draw as u32;
+            }
+        }
+        r.cand_score += c;
+        r.base_score += b;
+        r.diffs.push((c - b) / 2.0);
+    }
+    r
+}

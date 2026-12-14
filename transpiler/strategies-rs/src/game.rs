@@ -209,6 +209,18 @@ fn decide_turn(
 }
 
 pub fn play_game(spec: &GameSpec, book: &HashMap<String, Address>, trace: bool) -> GameOutcome {
+    play_game_hooked(spec, book, trace, |_, _, _, _| {})
+}
+
+/// [`play_game`] with a callback after both seats decide and before the turn executes:
+/// `(sim, turn, [p0, p1] moves, [p0, p1] salts)`. The callback may fork the live state but
+/// must restore `sim.battle_key` and dispose what it creates.
+pub fn play_game_hooked(
+    spec: &GameSpec,
+    book: &HashMap<String, Address>,
+    trace: bool,
+    mut hook: impl FnMut(&mut Sim, u32, [Option<Mv>; 2], [u128; 2]),
+) -> GameOutcome {
     let mut rngs = GameRngs::new(spec.seed);
     let mut sim = Sim::new_with_field(
         spec.mons_per_team,
@@ -245,6 +257,9 @@ pub fn play_game(spec: &GameSpec, book: &HashMap<String, Address>, trace: bool) 
         // Salt only for an acting side, p0 before p1.
         let p0_salt = if p0_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
         let p1_salt = if p1_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
+        let fc = sim.fork_counter();
+        hook(&mut sim, t, [p0_move, p1_move], [p0_salt, p1_salt]);
+        sim.set_fork_counter(fc);
         sim.execute_turn(
             p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX),
             p0_salt,
@@ -261,6 +276,59 @@ pub fn play_game(spec: &GameSpec, book: &HashMap<String, Address>, trace: bool) 
     } else {
         GameOutcome { winner_seat: None, turns: spec.max_turns, trace: traces }
     }
+}
+
+/// Play the battle at the sim's live key to the end from its current state with two fresh
+/// bots, on a scratch fork: returns the winning PHYSICAL seat (None on the turn cap). The
+/// live state, battle key and fork counter are restored.
+pub fn rollout_from(
+    sim: &mut Sim,
+    pilots: [(BotName, BotConfig); 2],
+    peek_seat: Option<u8>,
+    seed: u32,
+    max_turns: u32,
+) -> Option<u8> {
+    let live = sim.battle_key;
+    let fc = sim.fork_counter();
+    let ts = sim.world.env.block_timestamp;
+    let fork = sim.snapshot(live);
+    sim.battle_key = fork;
+    let mut rngs = GameRngs::new(seed);
+    let build = |name: BotName, cfg: BotConfig| bots::build(name, cfg).unwrap_or_else(|| panic!("unknown bot {name:?}"));
+    let mut seats = [
+        SeatState { seat: Seat { cpu: 0 }, bot: build(pilots[0].0, pilots[0].1), last_own_move: Mv { move_index: 0, extra_data: 0 } },
+        SeatState { seat: Seat { cpu: 1 }, bot: build(pilots[1].0, pilots[1].1), last_own_move: Mv { move_index: 0, extra_data: 0 } },
+    ];
+    let mut result = None;
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        for _ in 0..max_turns {
+            let w = sim.world.Engine.battleData.get(&sim.battle_key).winnerIndex;
+            if w != 2 {
+                return Some(w);
+            }
+            let bk = sim.battle_key;
+            let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
+            let [m0, m1] = decide_turn(sim, &mut seats, &mut rngs, peek_seat, [flag != 1, flag != 0]);
+            let s0 = if m0.is_some() { random_salt(&mut rngs.salt) } else { 0 };
+            let s1 = if m1.is_some() { random_salt(&mut rngs.salt) } else { 0 };
+            sim.execute_turn(
+                m0.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), s0, m0.map(|m| m.extra_data).unwrap_or(0),
+                m1.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), s1, m1.map(|m| m.extra_data).unwrap_or(0),
+            );
+        }
+        let w = sim.world.Engine.battleData.get(&sim.battle_key).winnerIndex;
+        if w != 2 { Some(w) } else { None }
+    }));
+    if let Ok(w) = r {
+        result = w;
+    } else {
+        sim.world.reset_transient();
+    }
+    sim.battle_key = live;
+    sim.world.env.block_timestamp = ts;
+    sim.dispose_fork(fork);
+    sim.set_fork_counter(fc);
+    result
 }
 
 /// Re-run one game printing the turn-by-turn story (each side's active mon, HP, chosen move) — the
