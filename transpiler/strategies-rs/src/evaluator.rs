@@ -226,7 +226,7 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
 }
 
 /// Σ clamp(ln(1 + delta/base), ±ln 4) over the five combat stats of one mon.
-fn stat_sat_score(sim: &mut Sim, seat: Seat, bk: chomp_rt::B256, vp: u8, mon: usize) -> f64 {
+pub fn stat_sat_score(sim: &mut Sim, seat: Seat, bk: chomp_rt::B256, vp: u8, mon: usize) -> f64 {
     use chomp_engine::Enums::MonStateIndexName as I;
     let stats = crate::view::mon_stats(sim, seat, bk, vp, mon);
     let cap = 4.0f64.ln();

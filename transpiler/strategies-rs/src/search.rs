@@ -70,6 +70,9 @@ pub struct SearchOpts {
     /// Stall breaker: once the position has repeated this many consecutive decisions with the
     /// CPU ahead on the static eval, the bot vetoes its last root action. 0 = off.
     pub stall_break: u32,
+    /// Break loops whatever the static eval says (production: a stall ends on the duration
+    /// timeout, which the human wins).
+    pub stall_any: bool,
     /// The root action vetoed this decision (set by the bot from its history).
     pub stall_veto: Option<Mv>,
 }
@@ -91,6 +94,7 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     interior_peek: false,
     opp_mean_w: 0.0,
     stall_break: 0,
+    stall_any: false,
     stall_veto: None,
 };
 

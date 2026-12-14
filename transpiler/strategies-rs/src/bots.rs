@@ -307,13 +307,20 @@ impl Bot for SearchBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let mut stall_veto = None;
         if self.opts.stall_break > 0 {
+            // A position that keeps recurring (any cycle period) within the recent window is a
+            // loop: veto the action taken the last time it occurred.
             let sig = position_sig(ctx);
             let k = self.opts.stall_break as usize;
             let n = self.history.len();
-            if n >= k && self.history[n - k..].iter().all(|(s, _)| *s == sig) {
-                let view = ctx.singles_view();
-                if crate::evaluator::score_state(ctx.sim, ctx.seat, view, &self.weights) > 0.0 {
-                    stall_veto = Some(self.history[n - 1].1);
+            let window = &self.history[n.saturating_sub(12)..];
+            let seen = window.iter().filter(|(s, _)| *s == sig).count();
+            if seen >= k {
+                let ahead = self.opts.stall_any || {
+                    let view = ctx.singles_view();
+                    crate::evaluator::score_state(ctx.sim, ctx.seat, view, &self.weights) > 0.0
+                };
+                if ahead {
+                    stall_veto = window.iter().rev().find(|(s, _)| *s == sig).map(|(_, m)| *m);
                 }
             }
             self.history.push((sig, Mv { move_index: NO_OP_INDEX, extra_data: 0 }));

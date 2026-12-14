@@ -35,6 +35,7 @@ fn parse(spec: &str) -> DoublesSideCfg {
             "nash" => c.eval.interior_nash = v.parse().unwrap(),
             "mean" => c.eval.opp_mean_w = v.parse().unwrap(),
             "gate" => c.eval.gate_ko = v != "0",
+            "sat" => c.eval.boost_sat = true,
             _ => panic!("unknown token {tok:?}"),
         }
     }

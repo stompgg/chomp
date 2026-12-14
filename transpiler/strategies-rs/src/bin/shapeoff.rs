@@ -40,6 +40,7 @@ const SHIPPED: SearchOpts = SearchOpts {
     interior_peek: false,
     opp_mean_w: 0.0,
     stall_break: 0,
+    stall_any: false,
     stall_veto: None,
 };
 

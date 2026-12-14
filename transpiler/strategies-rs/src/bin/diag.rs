@@ -434,17 +434,18 @@ fn fit(rows: Vec<Row>, l2: f64) {
         let hp = coef[0];
         lanes.iter().zip(coef).map(|(&j, c)| format!("{}={:.2}", LANES[j], c / hp)).collect::<Vec<_>>().join(" ")
     };
+    let base: Vec<usize> = vec![0, 1, 2, 17, 16];
     let c = logit_fit(&train, &base, l2);
     println!("fit base6: test {:.4}  [{}]", logloss(&test, &base, &c), show(&base, &c));
     let ll_base = logloss(&test, &base, &c);
-    for extra in 6..N_FEATURES {
+    for extra in [5usize, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
         let mut lanes = base.clone();
         lanes.push(extra);
         let c = logit_fit(&train, &lanes, l2);
         let ll = logloss(&test, &lanes, &c);
         println!("  +{:<10} test {:.4} (Δ {:+.4})  [{}]", LANES[extra], ll, ll - ll_base, show(&lanes, &c));
     }
-    let all: Vec<usize> = (0..N_FEATURES).collect();
+    let all: Vec<usize> = vec![0, 1, 2, 17, 16, 6, 8, 9, 10, 12, 15];
     let c = logit_fit(&train, &all, l2);
     println!("fit all: test {:.4} (Δ {:+.4})\n  [{}]", logloss(&test, &all, &c), logloss(&test, &all, &c) - ll_base, show(&all, &c));
     // Phase split: early (both sides >=3 live) vs late.

@@ -334,6 +334,8 @@ pub struct DoublesEvalW {
     pub interior_nash: u32,
     /// Weight on the opponent's mean reply at interior nodes, blended with the worst case.
     pub opp_mean_w: f64,
+    /// Score boosts as Σ clamp(ln(boosted/base), ±ln 4) instead of the unbounded Σ delta/base.
+    pub boost_sat: bool,
 }
 
 impl Default for DoublesEvalW {
@@ -358,6 +360,7 @@ impl DoublesEvalW {
             w_bench_stam: 0.0,
             interior_nash: 0,
             opp_mean_w: 0.0,
+            boost_sat: false,
         }
     }
 }
@@ -391,7 +394,11 @@ fn side_active_terms(sim: &mut Sim, bk: B256, side: u8, slots: &[u32; 4], w: &Do
         }
         stam += mon_current_stamina(sim, OBS, bk, side, mon as usize) as f64;
         if w.w_boost != 0.0 {
-            boost += stat_delta_score(sim, OBS, bk, side, mon as usize);
+            boost += if w.boost_sat {
+                crate::evaluator::stat_sat_score(sim, OBS, bk, side, mon as usize)
+            } else {
+                stat_delta_score(sim, OBS, bk, side, mon as usize)
+            };
         }
         if w.w_status != 0.0
             && Engine::getMonStatusClass(&mut sim.world, bk, U256::from(side), U256::from(mon)) != U256::from(0u64)
