@@ -60,6 +60,13 @@ pub struct SearchOpts {
     /// derived from the turn rng — with one salt the search plans on a stamina/status/drag
     /// outcome it does not actually control.
     pub salt_samples: u32,
+    /// Interior opponent model when the CPU peeks every turn (production Hell): the opponent
+    /// commits first and the CPU best-responds, so an interior node is valued min-over-opponent
+    /// of max-over-CPU instead of the blind maximin. Off = maximin at every interior node.
+    pub interior_peek: bool,
+    /// Weight on the opponent's MEAN reply at interior nodes, blended with the worst case
+    /// (0 = pure worst case). A nonzero weight disables the interior prune.
+    pub opp_mean_w: f64,
 }
 
 /// Depth and shape munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
@@ -76,6 +83,8 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     int_actions_deep: 2,
     rank_capped: true,
     salt_samples: 0,
+    interior_peek: false,
+    opp_mean_w: 0.0,
 };
 
 /// Hard cap on search depth (ruled 2026-07-12).
@@ -220,14 +229,37 @@ fn leaf_score(sim: &mut Sim, seat: Seat, key: B256, w: &Weights, settle_rounds: 
     score
 }
 
-/// Recursive maximin value of the position at `key`, CPU-perspective. `int_cap` bounds
-/// interior candidate lists (0 = full width). Fail-soft alpha-beta: a value outside
-/// `(alpha, beta)` is only a bound on the side it fell, which is all the caller reads.
-#[allow(clippy::too_many_arguments)]
-fn value(
-    sim: &mut Sim, seat: Seat, key: B256, w: &Weights, depth: u32, settle_rounds: u32, int_cap: usize,
-    int_cap_deep: usize, rank: bool, alpha: f64, beta: f64,
-) -> f64 {
+/// Per-search interior-node shape, threaded through the recursion.
+#[derive(Clone, Copy)]
+struct Node<'a> {
+    w: &'a Weights,
+    settle_rounds: u32,
+    int_cap: usize,
+    int_cap_deep: usize,
+    rank: bool,
+    interior_peek: bool,
+    opp_mean_w: f64,
+}
+
+impl<'a> Node<'a> {
+    fn new(w: &'a Weights, settle_rounds: u32, int_cap: usize, int_cap_deep: usize, opts: &SearchOpts) -> Self {
+        Node {
+            w,
+            settle_rounds,
+            int_cap,
+            int_cap_deep,
+            rank: opts.rank_capped,
+            interior_peek: opts.interior_peek,
+            opp_mean_w: opts.opp_mean_w,
+        }
+    }
+}
+
+/// Recursive value of the position at `key`, CPU-perspective. `int_cap` bounds interior
+/// candidate lists (0 = full width). Fail-soft alpha-beta: a value outside `(alpha, beta)` is
+/// only a bound on the side it fell, which is all the caller reads. The mean-blend model needs
+/// exact child values, so it searches children with an open window and returns exact values.
+fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64, beta: f64) -> f64 {
     let view = capture_view(sim, seat, key);
     let cpu_alive = view.p1.len() as i64 - (view.cpu_ko & 0xff).count_ones() as i64;
     let opp_alive = view.p0.len() as i64 - (view.opp_ko & 0xff).count_ones() as i64;
@@ -246,20 +278,75 @@ fn value(
         return if winner == VCPU { WIN + depth as f64 } else { LOSS - depth as f64 };
     }
     if depth == 0 {
-        return leaf_score(sim, seat, key, w, settle_rounds);
+        return leaf_score(sim, seat, key, n.w, n.settle_rounds);
     }
 
-    let cap = if depth >= 2 || int_cap_deep == 0 { int_cap } else { int_cap_deep };
-    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, cap, rank);
+    let cap = if depth >= 2 || n.int_cap_deep == 0 { n.int_cap } else { n.int_cap_deep };
+    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, cap, n.rank);
+    if n.opp_mean_w != 0.0 {
+        let blend = |worst: f64, sum: f64, k: usize| (1.0 - n.opp_mean_w) * worst + n.opp_mean_w * sum / k as f64;
+        if n.interior_peek {
+            let (mut worst, mut sum) = (f64::INFINITY, 0.0f64);
+            for o in &opp {
+                let mut col_best = f64::NEG_INFINITY;
+                for a in &my {
+                    let child = step(sim, seat, key, *a, *o);
+                    col_best = col_best.max(value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY));
+                    sim.dispose_fork(child);
+                }
+                sum += col_best;
+                worst = worst.min(col_best);
+            }
+            return blend(worst, sum, opp.len());
+        }
+        let mut best = f64::NEG_INFINITY;
+        for a in &my {
+            let (mut worst, mut sum) = (f64::INFINITY, 0.0f64);
+            for o in &opp {
+                let child = step(sim, seat, key, *a, *o);
+                let v = value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY);
+                sim.dispose_fork(child);
+                sum += v;
+                worst = worst.min(v);
+            }
+            best = best.max(blend(worst, sum, opp.len()));
+        }
+        return best;
+    }
+    if n.interior_peek {
+        // The opponent commits, the CPU answers: min over columns of each column's best row.
+        let mut worst = f64::INFINITY;
+        for o in &opp {
+            let hi = worst.min(beta);
+            let mut col_best = f64::NEG_INFINITY;
+            for a in &my {
+                let lo = col_best.max(alpha);
+                let child = step(sim, seat, key, *a, *o);
+                let v = value(sim, seat, child, n, depth - 1, lo, hi);
+                sim.dispose_fork(child);
+                if v > col_best {
+                    col_best = v;
+                }
+                if col_best >= hi {
+                    break; // the opponent already holds a column at or below this
+                }
+            }
+            if col_best < worst {
+                worst = col_best;
+            }
+            if worst <= alpha {
+                break; // the caller already holds a better row
+            }
+        }
+        return worst;
+    }
     let mut best = f64::NEG_INFINITY;
     for a in &my {
         let mut worst = f64::INFINITY;
         for o in &opp {
             let lo = best.max(alpha);
             let child = step(sim, seat, key, *a, *o);
-            let v = value(
-                sim, seat, child, w, depth - 1, settle_rounds, int_cap, int_cap_deep, rank, lo, worst.min(beta),
-            );
+            let v = value(sim, seat, child, n, depth - 1, lo, worst.min(beta));
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
@@ -411,9 +498,7 @@ fn decide_inner(
             let mut worst = f64::INFINITY;
             for o in &opp {
                 let child = step(sim, seat, key, *a, *o);
-                let v = value(
-                    sim, seat, child, w, depth - 2, 0, opts.guide_actions, 0, opts.rank_capped, bound, worst,
-                );
+                let v = value(sim, seat, child, &Node::new(w, 0, opts.guide_actions, 0, opts), depth - 2, bound, worst);
                 sim.dispose_fork(child);
                 if v < worst {
                     worst = v;
@@ -446,8 +531,9 @@ fn decide_inner(
                 for s in 0..samples {
                     let child = step_salt(sim, seat, key, my[i], *o, sample_salt(s));
                     acc += value(
-                        sim, seat, child, w, depth - 1, opts.settle_rounds,
-                        opts.int_actions, opts.int_actions_deep, opts.rank_capped, lo, hi,
+                        sim, seat, child,
+                        &Node::new(w, opts.settle_rounds, opts.int_actions, opts.int_actions_deep, opts),
+                        depth - 1, lo, hi,
                     );
                     sim.dispose_fork(child);
                 }
@@ -476,10 +562,7 @@ fn decide_inner(
         for (i, a) in my.iter().enumerate() {
             for (j, o) in opp.iter().enumerate() {
                 let child = step(sim, seat, key, *a, *o);
-                grid[i][j] = value(
-                    sim, seat, child, w, depth - 1, opts.settle_rounds, 0, 0, opts.rank_capped,
-                    f64::NEG_INFINITY, f64::INFINITY,
-                );
+                grid[i][j] = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, f64::NEG_INFINITY, f64::INFINITY);
                 sim.dispose_fork(child);
             }
         }
@@ -504,9 +587,7 @@ fn decide_inner(
         let mut worst = f64::INFINITY;
         for o in &opp {
             let child = step(sim, seat, key, *a, *o);
-            let v = value(
-                sim, seat, child, w, depth - 1, opts.settle_rounds, 0, 0, opts.rank_capped, best_val, worst,
-            );
+            let v = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, best_val, worst);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;

@@ -41,6 +41,7 @@ pub mod override_cpu;
 pub mod replay;
 pub mod search;
 pub mod shared;
+pub mod study;
 pub mod sim;
 pub mod teams;
 pub mod view;

@@ -130,6 +130,7 @@ fn main() {
             int_actions_deep: arg_u(&args, "--int-deep", 0) as usize,
             rank_capped: args.iter().any(|a| a == "--rank-capped"),
             salt_samples: arg_u(&args, "--salts", 0) as u32,
+            ..Default::default()
         };
         let started = std::time::Instant::now();
         let wr = eval_weights_winrate(
