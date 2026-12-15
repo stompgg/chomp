@@ -197,6 +197,8 @@ class SolidityToTypeScriptTranspiler:
             runtime_replacement_classes=self.config.runtime_replacement_classes,
             runtime_replacement_mixins=self.config.runtime_replacement_mixins,
             runtime_replacement_methods=self.config.runtime_replacement_methods,
+            number_typing_level=self.config.number_typing_level,
+            bigint_methods=self.config.bigint_methods,
         )
         return generator.generate(ast)
 

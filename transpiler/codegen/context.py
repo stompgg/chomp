@@ -73,6 +73,11 @@ class CodeGenerationContext:
     external_structs_used: Dict[str, str] = field(default_factory=dict)
     viem_imports_used: Set[str] = field(default_factory=set)
 
+    # Number typing (numeric.py): analysis level (0 = off) and methods whose signatures stay bigint
+    number_typing_level: int = 0
+    bigint_methods: Set[str] = field(default_factory=set)
+    current_nfunc: Optional[object] = None
+
     # Flags
     _in_base_constructor_args: bool = False
 

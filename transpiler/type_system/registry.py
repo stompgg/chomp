@@ -32,6 +32,12 @@ class TypeRegistry:
         # resolve constant-sized fixed arrays at transpile time (avoids a Structs<->Constants
         # import cycle that a symbolic reference would create).
         self.constant_values: dict = {}
+        # Constant initializers and declared types, for transpile-time range analysis:
+        # file-level by name, contract-level per contract.
+        self.constant_defs: Dict[str, tuple] = {}
+        self.contract_constant_defs: Dict[str, Dict[str, tuple]] = {}
+        # Enum name -> member names in declaration order.
+        self.enum_members: Dict[str, List[str]] = {}
 
         self.interfaces: Set[str] = set()
         self.contracts: Set[str] = set()
@@ -108,12 +114,15 @@ class TypeRegistry:
         # Top-level enums
         for enum in ast.enums:
             self.enums.add(enum.name)
+            self.enum_members[enum.name] = list(enum.members)
 
         # Top-level constants
         for const in ast.constants:
             if const.mutability == 'constant':
                 self.constants.add(const.name)
                 self._record_constant_value(const)
+                if const.initial_value is not None:
+                    self.constant_defs[const.name] = (const.initial_value, const.type_name)
 
         # Contracts, interfaces, libraries
         for contract in ast.contracts:
@@ -170,6 +179,7 @@ class TypeRegistry:
             # Contract-local enums
             for enum in contract.enums:
                 self.enums.add(enum.name)
+                self.enum_members[enum.name] = list(enum.members)
 
             # Methods and return types
             methods = set()
@@ -197,6 +207,9 @@ class TypeRegistry:
                     self.constants.add(var.name)
                     const_vars.add(var.name)
                     self._record_constant_value(var)
+                    if var.initial_value is not None:
+                        self.contract_constant_defs.setdefault(name, {})[var.name] = (
+                            var.initial_value, var.type_name)
                 if var.visibility == 'public' and var.mutability not in ('constant', 'immutable'):
                     self.known_public_state_vars.add(var.name)
                     # Track public mappings specifically for getter method generation
@@ -213,6 +226,10 @@ class TypeRegistry:
         self.struct_defs.update(other.struct_defs)
         self.enums.update(other.enums)
         self.constants.update(other.constants)
+        self.constant_defs.update(other.constant_defs)
+        for name, defs in other.contract_constant_defs.items():
+            self.contract_constant_defs.setdefault(name, {}).update(defs)
+        self.enum_members.update(other.enum_members)
         self.interfaces.update(other.interfaces)
         self.contracts.update(other.contracts)
         self.libraries.update(other.libraries)

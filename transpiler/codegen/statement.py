@@ -36,6 +36,7 @@ from ..parser.ast_nodes import (
     MemberAccess,
     Identifier,
     FunctionCall,
+    TupleExpression,
     VariableDeclaration,
 )
 
@@ -160,7 +161,66 @@ class StatementGenerator(BaseGenerator):
                 main_expr = f'{self.indent()}{self._expr.generate(expr)};'
                 return init_line + '\n' + main_expr
 
-        return f'{self.indent()}{self._expr.generate(expr)};'
+        tuple_lines = self._num_tuple_assignment(expr)
+        if tuple_lines is not None:
+            return tuple_lines
+        return f'{self.indent()}{self._expr.gen_effect(expr)};'
+
+    # -- number-typed tuple targets ------------------------------------------------------------
+
+    def _source_reprs(self, src, n: int):
+        """Per-component (is_num, range) of a tuple-valued source, or None if not a call."""
+        nf = getattr(src, '_nfunc', None) if isinstance(src, FunctionCall) else None
+        rngs = getattr(src, '_ncomp_rngs', None) or [None] * n
+        if nf is not None and len(nf.ret_num) == n:
+            return [(nf.ret_num[i], rngs[i]) for i in range(n)]
+        return [(False, rngs[i]) for i in range(n)]
+
+    def _convert_component(self, code: str, src_num: bool, dst_num: bool, r) -> str:
+        if src_num == dst_num:
+            return code
+        if dst_num:
+            return self._expr.big_code_to_num(code, r)
+        return self._expr.num_code_to_big(code, r)
+
+    def _temp_name(self) -> str:
+        n = getattr(self._ctx, '_ntemp', 0)
+        self._ctx._ntemp = n + 1
+        return f'__t{n}'
+
+    def _num_tuple_assignment(self, expr) -> Optional[str]:
+        """`(a, b) = src` where a target's representation differs from the source's."""
+        if not (isinstance(expr, BinaryOperation) and expr.operator == '='
+                and isinstance(expr.left, TupleExpression)):
+            return None
+        comps = expr.left.components
+        dst = [bool(getattr(getattr(c, '_nvar', None), 'num', False)) if isinstance(c, Identifier)
+               else False for c in comps]
+        if isinstance(expr.right, TupleExpression) and len(expr.right.components) == len(comps):
+            if not any(dst):
+                return None
+            parts = [self._expr.gen_num(r) if d else self._expr.generate(r)
+                     for d, r in zip(dst, expr.right.components)]
+            names = ', '.join(self._expr.generate(c) if c is not None and not d else
+                              (c.name if c is not None else '') for c, d in zip(comps, dst))
+            return f'{self.indent()}[{names}] = [{", ".join(parts)}];'
+        src = self._source_reprs(expr.right, len(comps))
+        if all(sn == d for (sn, _), d, c in zip(src, dst, comps) if c is not None):
+            if not any(dst):
+                return None
+            names = ', '.join(c.name if c is not None and d else
+                              (self._expr.generate(c) if c is not None else '')
+                              for c, d in zip(comps, dst))
+            return f'{self.indent()}[{names}] = {self._expr.generate(expr.right)};'
+        t = self._temp_name()
+        lines = [f'{self.indent()}const {t} = {self._expr.generate(expr.right)};']
+        for i, (c, d) in enumerate(zip(comps, dst)):
+            if c is None:
+                continue
+            target = c.name if d else self._expr.generate(c)
+            sn, r = src[i]
+            lines.append(f'{self.indent()}{target} = {self._convert_component(f"{t}[{i}]", sn, d, r)};')
+        return '\n'.join(lines)
 
     def _generate_nested_mapping_init(self, access: IndexAccess) -> str:
         """Generate initialization for nested mapping intermediate keys."""
@@ -205,6 +265,8 @@ class StatementGenerator(BaseGenerator):
         # If there's only one actual declaration and no None entries, use simple let
         if len(stmt.declarations) == 1 and stmt.declarations[0] is not None:
             decl = stmt.declarations[0]
+            if getattr(getattr(decl, '_nvar', None), 'num', False):
+                return f'{self.indent()}let {decl.name}: number = {self._num_init(stmt.initial_value)};'
             ts_type = self._type_converter.solidity_type_to_ts(decl.type_name)
             if stmt.initial_value:
                 # Check if this is a storage reference to a struct in a mapping
@@ -232,6 +294,21 @@ class StatementGenerator(BaseGenerator):
             return f'{self.indent()}let {decl.name}: {ts_type}{init};'
         else:
             # Tuple declaration
+            decls = stmt.declarations
+            dst = [bool(getattr(getattr(d, '_nvar', None), 'num', False)) if d else False for d in decls]
+            if any(dst) and stmt.initial_value is not None:
+                src = self._source_reprs(stmt.initial_value, len(decls))
+                if any(sn != d for (sn, _), d, dd in zip(src, dst, decls) if dd is not None):
+                    t = self._temp_name()
+                    lines = [f'{self.indent()}const {t} = {self._expr.generate(stmt.initial_value)};']
+                    for i, (d, isn) in enumerate(zip(decls, dst)):
+                        if d is None:
+                            continue
+                        sn, r = src[i]
+                        ts = 'number' if isn else self._type_converter.solidity_type_to_ts(d.type_name)
+                        lines.append(f'{self.indent()}let {d.name}: {ts} = '
+                                     f'{self._convert_component(f"{t}[{i}]", sn, isn, r)};')
+                    return '\n'.join(lines)
             names = ', '.join([d.name if d else '' for d in stmt.declarations])
             init = self._expr.generate(stmt.initial_value) if stmt.initial_value else ''
 
@@ -255,6 +332,16 @@ class StatementGenerator(BaseGenerator):
             # `let`, not `const` — Solidity permits reassigning tuple-destructured locals
             # (e.g. Engine._concatTeams onto getTeams results), matching the single-decl policy.
             return f'{self.indent()}let [{names}] = {init};'
+
+    def _num_init(self, init) -> str:
+        """Initializer of a number-typed local (mapping reads keep their zero default)."""
+        if init is None:
+            return '0'
+        if getattr(init, '_nk', None) in ('num', 'lit'):
+            return self._expr.gen_num(init)
+        code = self._type_converter.add_mapping_default(
+            init, 'bigint', self._expr.generate(init), None)
+        return self._expr.big_code_to_num(code, getattr(init, '_nr', None))
 
     def _get_storage_init_statement(
         self,
@@ -422,16 +509,19 @@ class StatementGenerator(BaseGenerator):
                     if decl.type_name:
                         self._ctx.var_types[decl.name] = decl.type_name
                 ts_type = self._type_converter.solidity_type_to_ts(decl.type_name)
-                if stmt.init.initial_value:
-                    init_val = self._expr.generate(stmt.init.initial_value)
+                if getattr(getattr(decl, '_nvar', None), 'num', False):
+                    init = f'let {decl.name}: number = {self._num_init(stmt.init.initial_value)}'
                 else:
-                    init_val = self._type_converter.default_value(ts_type)
-                init = f'let {decl.name}: {ts_type} = {init_val}'
+                    if stmt.init.initial_value:
+                        init_val = self._expr.generate(stmt.init.initial_value)
+                    else:
+                        init_val = self._type_converter.default_value(ts_type)
+                    init = f'let {decl.name}: {ts_type} = {init_val}'
             else:
                 init = self._expr.generate(stmt.init.expression)
 
         cond = self._expr.generate(stmt.condition) if stmt.condition else ''
-        post = self._expr.generate(stmt.post) if stmt.post else ''
+        post = self._expr.gen_effect(stmt.post) if stmt.post else ''
 
         lines.append(f'{self.indent()}for ({init}; {cond}; {post}) {{')
         self.indent_level += 1
@@ -470,8 +560,28 @@ class StatementGenerator(BaseGenerator):
     def generate_return_statement(self, stmt: ReturnStatement) -> str:
         """Generate TypeScript code for a return statement."""
         if stmt.expression:
+            nf = getattr(self._ctx, 'current_nfunc', None)
+            if nf is not None and any(nf.ret_num):
+                return self._num_return(nf, stmt.expression)
             return f'{self.indent()}return {self._expr.generate(stmt.expression)};'
         return f'{self.indent()}return;'
+
+    def _num_return(self, nf, e) -> str:
+        n = len(nf.ret_num)
+        if n == 1:
+            return f'{self.indent()}return {self._expr.gen_num(e)};'
+        if isinstance(e, TupleExpression) and len(e.components) == n:
+            parts = [self._expr.gen_num(c) if nf.ret_num[i] else self._expr.generate(c)
+                     for i, c in enumerate(e.components)]
+            return f'{self.indent()}return [{", ".join(parts)}];'
+        src = self._source_reprs(e, n)
+        if all(sn == d for (sn, _), d in zip(src, nf.ret_num)):
+            return f'{self.indent()}return {self._expr.generate(e)};'
+        t = self._temp_name()
+        parts = [self._convert_component(f'{t}[{i}]', src[i][0], nf.ret_num[i], src[i][1])
+                 for i in range(n)]
+        return (f'{self.indent()}const {t} = {self._expr.generate(e)};\n'
+                f'{self.indent()}return [{", ".join(parts)}];')
 
     # =========================================================================
     # DELETE
@@ -479,6 +589,8 @@ class StatementGenerator(BaseGenerator):
 
     def generate_delete_statement(self, stmt: DeleteStatement) -> str:
         """Generate TypeScript code for a delete statement."""
+        if getattr(getattr(stmt.expression, '_nvar', None), 'num', False):
+            return f'{self.indent()}{stmt.expression.name} = 0;'
         expr = self._expr.generate(stmt.expression)
         default_value = self._type_converter.delete_default(stmt.expression)
         if default_value is not None:

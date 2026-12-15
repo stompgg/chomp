@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 from .base import BaseGenerator
 from .context import RESERVED_JS_METHODS
 from .type_converter import TypeConverter
+from .numeric import BI_TABLE, parse_int_type
 from ..type_system.mappings import get_type_max, get_type_min
 from ..parser.ast_nodes import (
     Expression,
@@ -104,6 +105,13 @@ class ExpressionGenerator(BaseGenerator):
         """
         if expr is None:
             return ''
+
+        nk = getattr(expr, '_nk', None)
+        if nk == 'num':
+            return self._num_to_big(expr)
+        if nk == 'lit' and not isinstance(expr, Literal):
+            v = expr._nv
+            return f'{v}n' if v >= 0 else f'({v}n)'
 
         if isinstance(expr, Literal):
             return self.generate_literal(expr)
@@ -239,6 +247,12 @@ class ExpressionGenerator(BaseGenerator):
             null_safe = self._generate_null_safe_address_comparison(op)
             if null_safe:
                 return null_safe
+
+        if getattr(op, '_ncmp', False):
+            return f'{self.gen_num(op.left)} {op.operator} {self.gen_num(op.right)}'
+        num_assign = self._num_assignment(op)
+        if num_assign is not None:
+            return num_assign
 
         left = self.generate(op.left)
         right = self.generate(op.right)
@@ -385,7 +399,14 @@ class ExpressionGenerator(BaseGenerator):
             if result is not None:
                 return result
 
-        args = ', '.join([self.generate(a) for a in call.arguments])
+        nf = getattr(call, '_nfunc', None)
+        if nf is not None and any(nf.param_num):
+            args = ', '.join([
+                self.gen_num(a) if i < len(nf.param_num) and nf.param_num[i] else self.generate(a)
+                for i, a in enumerate(call.arguments)
+            ])
+        else:
+            args = ', '.join([self.generate(a) for a in call.arguments])
 
         # Handle special function calls
         if isinstance(call.function, Identifier):
@@ -708,6 +729,12 @@ class ExpressionGenerator(BaseGenerator):
     def generate_index_access(self, access: IndexAccess) -> str:
         """Generate TypeScript code for index access (arrays and mappings)."""
         base = self.generate(access.base)
+        if getattr(access.index, '_nk', None) == 'num':
+            is_array, is_numeric_keyed_mapping = self._type_converter.index_access_kind(access)
+            if is_numeric_keyed_mapping:
+                return f'{base}[__ik({self.gen_num(access.index)})]'
+            if is_array:
+                return f'{base}[{self.gen_num(access.index)}]'
         index = self.generate(access.index)
 
         # Resolve the container at this access depth. For nested access like
@@ -916,3 +943,142 @@ class ExpressionGenerator(BaseGenerator):
             'uint8', 'uint16', 'uint24', 'uint32',
         }
         return type_name in small_int_types
+
+    # =========================================================================
+    # NUMBER REPRESENTATION (annotations from numeric.py)
+    # =========================================================================
+
+    @staticmethod
+    def _num_lit(v: int) -> str:
+        return str(v) if v >= 0 else f'({v})'
+
+    def gen_num(self, expr: Expression) -> str:
+        """`expr` as a JS number; the range analysis proved the conversion exact."""
+        nk = getattr(expr, '_nk', None)
+        if nk == 'lit':
+            return self._num_lit(expr._nv)
+        if nk == 'num':
+            return self._emit_num(expr)
+        return self.big_code_to_num(self.generate(expr), getattr(expr, '_nr', None))
+
+    @staticmethod
+    def big_code_to_num(code: str, r) -> str:
+        if r is None or not r.safe:
+            raise AssertionError(f'number conversion of an unbounded value: {code}')
+        if r.trusted:
+            return f'__nchk({code}, {r.lo}, {r.hi})'
+        return f'Number({code})'
+
+    @staticmethod
+    def num_code_to_big(code: str, r) -> str:
+        if r is not None and r.within(0, BI_TABLE - 1):
+            return f'__BI[{code}]'
+        return f'BigInt({code})'
+
+    def _num_to_big(self, expr: Expression) -> str:
+        return self.num_code_to_big(self._emit_num(expr), getattr(expr, '_nr', None))
+
+    def gen_effect(self, expr: Expression) -> str:
+        """An expression in statement position: number-native nodes skip the bigint box."""
+        if getattr(expr, '_nk', None) == 'num':
+            return self._emit_num(expr)
+        return self.generate(expr)
+
+    def _num_assignment(self, op: BinaryOperation) -> Optional[str]:
+        """Assignment to a number-typed local, or None when the target is not one."""
+        if op.operator not in ('=', '+=', '-=', '*=', '/=', '%=', '|=', '&=', '^=', '<<=', '>>='):
+            return None
+        target = op.left
+        v = getattr(target, '_nvar', None) if isinstance(target, Identifier) else None
+        if v is None or not v.num:
+            return None
+        name = target.name
+        if op.operator == '=':
+            return f'{name} = {self.gen_num(op.right)}'
+        bop = op.operator[:-1]
+        mode = getattr(op, '_nmode', None)
+        if mode is None:
+            # Exact in bigint, and the result lies in the variable's (number-safe) range.
+            big = f'(BigInt({name}) {bop} {self.generate(op.right)})'
+            return f'{name} = {self.big_code_to_num(big, getattr(op, "_nr", None))}'
+        right = self.gen_num(op.right)
+        if bop == '/':
+            return f'{name} = Math.trunc({name} / {right})'
+        if mode == 'shlmul':
+            return f'{name} = {name} * {2 ** op.right._nr.lo}'
+        if mode == 'shrdiv':
+            return f'{name} = Math.floor({name} / {2 ** op.right._nr.lo})'
+        if mode == 'ushr':
+            return f'{name} = {name} >>> {right}'
+        return f'{name} {op.operator} {right}'
+
+    def _emit_num(self, expr: Expression) -> str:
+        if isinstance(expr, Identifier):
+            return expr.name
+        if isinstance(expr, BinaryOperation):
+            bt = getattr(expr, '_nbittest', None)
+            if bt is not None:
+                return f'__bit({self.gen_num(bt[0])}, {self.gen_num(bt[1])})'
+            o = expr.operator
+            mode = getattr(expr, '_nmode', 'plain')
+            left = self.gen_num(expr.left)
+            if mode == 'shlmul':
+                return f'({left} * {2 ** expr.right._nr.lo})'
+            if mode == 'shrdiv':
+                return f'Math.floor({left} / {2 ** expr.right._nr.lo})'
+            right = self.gen_num(expr.right)
+            if o == '/':
+                return f'Math.trunc({left} / {right})'
+            if mode == 'ushr':
+                return f'({left} >>> {right})'
+            return f'({left} {o} {right})'
+        if isinstance(expr, UnaryOperation):
+            o = expr.operator
+            if o in ('++', '--'):
+                name = expr.operand.name
+                return f'({o}{name})' if expr.is_prefix else f'({name}{o})'
+            return f'({o}{self.gen_num(expr.operand)})'
+        if isinstance(expr, TernaryOperation):
+            cond = self.generate(expr.condition)
+            return (f'({cond} ? {self.gen_num(expr.true_expression)} : '
+                    f'{self.gen_num(expr.false_expression)})')
+        if isinstance(expr, TupleExpression):
+            return self.gen_num(expr.components[0])
+        if isinstance(expr, MemberAccess):
+            if isinstance(expr.expression, Identifier) and expr.expression.name == 'this':
+                base = 'this'
+            else:
+                base = self.generate(expr.expression)
+            return f'{base}.{expr.member}'
+        if isinstance(expr, (FunctionCall, TypeCast)):
+            nf = getattr(expr, '_nfunc', None)
+            if nf is not None:
+                return self._generate_plain_call(expr)
+            if isinstance(expr, TypeCast):
+                tname, inner = expr.type_name.name, expr.expression
+            else:
+                tname, inner = expr.function.name, expr.arguments[0]
+            signed, bits = parse_int_type(tname)
+            mode = expr._ncast
+            if mode == 'enum':
+                code = self.generate(inner)
+                return f'({code} & {(1 << bits) - 1})' if bits < 32 else code
+            x = self.gen_num(inner)
+            if mode == 'id':
+                return x
+            if mode == 'mask':
+                return f'({x} & {(1 << bits) - 1})'
+            if mode == 'sext':
+                if bits == 32:
+                    return f'({x} | 0)'
+                return f'(({x} << {32 - bits}) >> {32 - bits})'
+        raise AssertionError(f'no number form for {type(expr).__name__}')
+
+    def _generate_plain_call(self, call: FunctionCall) -> str:
+        """A call to an analyzed in-contract function, args in each parameter's representation."""
+        saved = call._nk
+        del call._nk
+        try:
+            return self.generate_function_call(call)
+        finally:
+            call._nk = saved

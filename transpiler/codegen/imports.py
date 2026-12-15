@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 RUNTIME_PROVIDED = frozenset({
     'keccak256', 'encodePacked', 'encodeAbiParameters', 'decodeAbiParameters', '__ik',
     '__lazyRecord', '__lazyZeroRecord', '__lazyRecordOf', '__keccakWord', '__keccakAbiWord', '__addrWord',
+    '__BI', '__nchk', '__bit',
 })
 
 

@@ -48,6 +48,8 @@ class TypeScriptCodeGenerator:
         runtime_replacement_classes: Optional[Set[str]] = None,
         runtime_replacement_mixins: Optional[Dict[str, str]] = None,
         runtime_replacement_methods: Optional[Dict[str, Set[str]]] = None,
+        number_typing_level: int = 0,
+        bigint_methods: Optional[Set[str]] = None,
     ):
         """
         Initialize the code generator.
@@ -70,6 +72,8 @@ class TypeScriptCodeGenerator:
             runtime_replacement_methods=runtime_replacement_methods or {},
         )
 
+        self._ctx.number_typing_level = number_typing_level
+        self._ctx.bigint_methods = set(bigint_methods or ())
         self._registry = registry
 
         # Initialize specialized generators
@@ -145,7 +149,8 @@ class TypeScriptCodeGenerator:
         for viem_fn in ('keccak256', 'encodePacked', 'encodeAbiParameters',
                         'decodeAbiParameters', 'parseAbiParameters', 'stringToHex',
                         '__ik', '__lazyRecord', '__lazyZeroRecord', '__lazyRecordOf',
-                        '__keccakWord', '__keccakAbiWord', '__addrWord'):
+                        '__keccakWord', '__keccakAbiWord', '__addrWord',
+                        '__BI', '__nchk', '__bit'):
             if viem_fn in content:
                 self._ctx.viem_imports_used.add(viem_fn)
 

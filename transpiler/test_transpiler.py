@@ -1945,6 +1945,194 @@ class TestCalldataSlices(unittest.TestCase):
         self.assertNotIn('data[0].slice', plain)
 
 
+class TestNumberTyping(unittest.TestCase):
+    """numeric.py: provably small integers run on JS numbers; everything else stays bigint."""
+
+    STRUCTS = '''
+        struct S { uint16 packed; int32 delta; uint256 wide; }
+    '''
+
+    def _gen(self, body: str, level: int = 3, bigint_methods=()) -> str:
+        source = self.STRUCTS + 'contract C {\n' + body + '\n}'
+        registry = TypeRegistry()
+        registry.discover_from_source(source)
+        ast = Parser(Lexer(source).tokenize()).parse()
+        gen = TypeScriptCodeGenerator(registry, number_typing_level=level,
+                                      bigint_methods=set(bigint_methods))
+        return gen.generate(ast)
+
+    def test_bounded_loop_counter_is_number(self):
+        out = self._gen('''
+            function f(uint256 m) public pure returns (uint256 acc) {
+                for (uint256 s; s < 4;) { acc += m >> (s << 6); unchecked { ++s; } }
+            }''', level=1)
+        self.assertIn('for (let s: number = 0; s < 4; )', out)
+        # The counter crosses into bigint arithmetic through the small-int table.
+        self.assertIn('__BI[(s << 6)]', out)
+
+    def test_unbounded_loop_counter_stays_bigint(self):
+        out = self._gen('''
+            function f(uint256 n) public pure returns (uint256 acc) {
+                for (uint256 i; i < n; ++i) { acc += i; }
+            }''', level=1)
+        self.assertIn('let i: bigint = 0n', out)
+
+    def test_level_one_leaves_other_locals_bigint(self):
+        out = self._gen('''
+            function f(uint256 x) public pure returns (uint256) {
+                uint256 lane = x & 0xff;
+                return lane + 1;
+            }''', level=1)
+        self.assertIn('let lane: bigint', out)
+
+    def test_masked_local_is_number_and_returns_bigint(self):
+        out = self._gen('''
+            function f(uint256 x) public pure returns (uint256) {
+                uint256 lane = (x >> 8) & 0xff;
+                return lane + 1;
+            }''', level=2)
+        self.assertIn('let lane: number = Number((x >> 8n) & 0xffn);', out)
+        # A public return stays bigint: the sum converts back at the boundary.
+        self.assertIn('return __BI[(lane + 1)];', out)
+
+    def test_checked_overflow_possible_stays_bigint(self):
+        # uint8 + uint8 can exceed 255: Solidity reverts, so no number path may claim it.
+        out = self._gen('''
+            function f(uint256 x, uint256 y) public pure returns (uint8) {
+                uint8 a = uint8(x);
+                uint8 b = uint8(y);
+                uint8 c = a + b;
+                return c;
+            }''', level=2)
+        self.assertIn('let a: number', out)
+        self.assertIn('let c: bigint', out)
+        self.assertNotIn('(a + b)', out)
+
+    def test_unchecked_wrap_possible_stays_bigint(self):
+        out = self._gen('''
+            function f(uint256 x) public pure returns (uint256 r) {
+                uint256 lane = x & 0xff;
+                unchecked { r = lane - 1; }
+            }''', level=2)
+        # lane - 1 can be -1, which wraps under `unchecked`: the subtraction stays bigint.
+        self.assertIn('let r: bigint', out)
+        self.assertIn('r = (__BI[lane] - 1n);', out)
+
+    def test_division_by_possible_zero_stays_bigint(self):
+        out = self._gen('''
+            function f(uint256 x) public pure returns (uint256) {
+                uint256 a = x & 0xff;
+                uint256 b = (x >> 8) & 0xff;
+                uint256 q = a / b;
+                return q;
+            }''', level=2)
+        self.assertNotIn('Math.trunc(a / b)', out)
+        nonzero = self._gen('''
+            function f(uint256 x) public pure returns (uint256) {
+                uint256 a = x & 0xff;
+                uint256 q = a / 3;
+                return q;
+            }''', level=2)
+        self.assertIn('Math.trunc(a / 3)', nonzero)
+
+    def test_trusted_field_range_is_checked_on_conversion(self):
+        out = self._gen('''
+            S s;
+            function f() public view returns (uint256) {
+                uint256 p = s.packed;
+                int256 d = s.delta;
+                return p + uint256(d >= 0 ? d : -d);
+            }''', level=2)
+        self.assertIn('let p: number = __nchk(this.s.packed, 0, 65535);', out)
+        self.assertIn('let d: number = __nchk(this.s.delta, -2147483648, 2147483647);', out)
+
+    def test_wide_field_stays_bigint(self):
+        out = self._gen('''
+            S s;
+            function f() public view returns (uint256) {
+                uint256 w = s.wide;
+                return w;
+            }''', level=2)
+        self.assertIn('let w: bigint', out)
+
+    def test_storage_write_converts_back_to_bigint(self):
+        out = self._gen('''
+            S s;
+            function f(uint256 x) public {
+                uint256 lane = x & 0xffff;
+                s.packed = uint16(lane);
+            }''', level=2)
+        self.assertIn('this.s.packed = (BigInt(lane));', out)
+
+    def test_private_signature_specialized_from_call_sites(self):
+        out = self._gen('''
+            function _lane(uint256 w, uint256 slot) private pure returns (uint256) {
+                return (w >> (slot << 3)) & 0xff;
+            }
+            function f(uint256 w) public pure returns (uint256 acc) {
+                for (uint256 s; s < 4; ++s) { acc += _lane(w, s); }
+            }''', level=3)
+        self.assertIn('_lane(w: bigint, slot: number): number {', out)
+        self.assertIn('this._lane(w, s)', out)
+
+    def test_bigint_methods_keep_their_signature(self):
+        out = self._gen('''
+            function _lane(uint256 w, uint256 slot) private pure returns (uint256) {
+                return (w >> (slot << 3)) & 0xff;
+            }
+            function f(uint256 w) public pure returns (uint256 acc) {
+                for (uint256 s; s < 4; ++s) { acc += _lane(w, s); }
+            }''', level=3, bigint_methods={'_lane'})
+        self.assertIn('_lane(w: bigint, slot: bigint): bigint {', out)
+        self.assertIn('this._lane(w, __BI[s])', out)
+
+    def test_public_signature_never_specialized(self):
+        out = self._gen('''
+            function g(uint256 slot) public pure returns (uint256) { return slot & 3; }
+            function f() public pure returns (uint256) { return g(1); }
+        ''', level=3)
+        self.assertIn('g(slot: bigint): bigint {', out)
+
+    def test_bit_test_with_unbounded_shift(self):
+        out = self._gen('''
+            function f(uint256 w, uint256 b) public pure returns (bool) {
+                uint256 mask = w & 0xffff;
+                uint256 bit = b & 0x3ff;
+                return mask & (1 << bit) != 0;
+            }''', level=2)
+        self.assertIn('__bit(mask, bit) != 0', out)
+
+    def test_constants_fold_to_literals(self):
+        out = self._gen('''
+            uint256 constant LANE_BITS = 8;
+            uint256 constant MASK = (1 << LANE_BITS) - 1;
+            function f(uint256 x) public pure returns (uint256) { return x & MASK; }
+        ''', level=1)
+        self.assertIn('return x & 255n;', out)
+
+    def test_tuple_destructure_converts_mismatched_components(self):
+        out = self._gen('''
+            function _pair(uint256 w) private pure returns (uint256, uint256) {
+                return (w & 0xff, w);
+            }
+            function f(uint256 w) public pure returns (uint256) {
+                (uint256 lo, uint256 all) = _pair(w);
+                all = all + w;
+                return lo + all;
+            }''', level=3)
+        self.assertIn('_pair(w: bigint): [number, bigint]', out)
+        self.assertIn('let [lo, all] = this._pair(w);', out)
+
+    def test_assembly_locals_stay_bigint(self):
+        out = self._gen('''
+            function f(uint256 x) public pure returns (uint256) {
+                uint256 lane = x & 0xff;
+                assembly { lane := add(lane, 1) }
+                return lane;
+            }''', level=2)
+        self.assertIn('let lane: bigint', out)
+
+
 if __name__ == '__main__':
     # Run tests with verbosity
     unittest.main(verbosity=2)

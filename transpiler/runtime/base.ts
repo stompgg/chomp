@@ -112,6 +112,26 @@ export function __ik(v: bigint | number): string {
 }
 
 // =============================================================================
+// NUMBER-TYPED INTEGERS (transpiler/codegen/numeric.py)
+// =============================================================================
+// Integers the transpiler proved small run on JS numbers; these helpers cross the boundary.
+
+/** `BigInt(i)` for 0 <= i < 1024, without the conversion call. */
+export const __BI: readonly bigint[] = Array.from({ length: 1024 }, (_, i) => BigInt(i));
+
+/** A bigint whose declared type bounds it to [lo, hi], as a number; outside it the EVM reverted. */
+export function __nchk(v: bigint, lo: number, hi: number): number {
+  const n = Number(v);
+  if (n < lo || n > hi) throw new Error(`integer ${v} outside its declared range [${lo}, ${hi}]`);
+  return n;
+}
+
+/** `x & (1 << b)` for 0 <= x < 2^31 and any b >= 0 (JS shifts take b mod 32). */
+export function __bit(x: number, b: number): number {
+  return b < 32 ? x & (1 << b) : 0;
+}
+
+// =============================================================================
 // LAZY RECORDS (Solidity mappings)
 // =============================================================================
 // An unwritten mapping key reads as the value type's zero. The record is a plain object whose

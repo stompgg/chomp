@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from ..type_system import TypeRegistry
 
 from .base import BaseGenerator
+from .numeric import NumericAnalyzer
 from ..parser.ast_nodes import (
     ContractDefinition,
     StateVariableDeclaration,
@@ -143,6 +144,9 @@ class ContractGenerator(BaseGenerator):
 
         # Setup contract context
         self._setup_contract_context(contract)
+        if self._ctx.number_typing_level > 0:
+            NumericAnalyzer(contract, self._registry, self._ctx.bigint_methods,
+                            self._ctx.number_typing_level).run()
 
         # SCREAMING_SNAKE upper-case of the contract name — shared by the
         # METHODS array (emitted after the class) and the ARG_NAMES const

@@ -157,11 +157,15 @@ class FunctionGenerator(BaseGenerator):
                 if r.type_name:
                     self._ctx.var_types[r.name] = r.type_name
 
+        nf = getattr(func, '_nfunc', None)
+        self._ctx.current_nfunc = nf
+        self._ctx._ntemp = 0
         params = ', '.join([
-            f'{self._generate_param_name(p, i)}: {self._type_converter.solidity_type_to_ts(p.type_name)}'
+            f'{self._generate_param_name(p, i)}: '
+            f'{"number" if nf is not None and nf.param_num[i] else self._type_converter.solidity_type_to_ts(p.type_name)}'
             for i, p in enumerate(func.parameters)
         ])
-        return_type = self._generate_return_type(func.return_parameters)
+        return_type = self._generate_return_type(func.return_parameters, nf)
 
         visibility = self._get_visibility_modifier(func.visibility)
         static_prefix = self._get_static_modifier()
@@ -192,14 +196,18 @@ class FunctionGenerator(BaseGenerator):
         named_return_vars = []
         for r in func.return_parameters:
             if r.name:
-                ts_type = self._type_converter.solidity_type_to_ts(r.type_name)
-                default_val = self._type_converter.default_value(ts_type)
-                lines.append(f'{self.indent()}let {r.name}: {ts_type} = {default_val};')
+                if getattr(getattr(r, '_nvar', None), 'num', False):
+                    lines.append(f'{self.indent()}let {r.name}: number = 0;')
+                else:
+                    ts_type = self._type_converter.solidity_type_to_ts(r.type_name)
+                    default_val = self._type_converter.default_value(ts_type)
+                    lines.append(f'{self.indent()}let {r.name}: {ts_type} = {default_val};')
                 named_return_vars.append(r.name)
 
         if func.body:
             for stmt in func.body.statements:
                 lines.append(self._stmt.generate(stmt))
+        self._ctx.current_nfunc = None
 
         # Add implicit return for named return parameters
         if named_return_vars and func.body:
@@ -472,13 +480,15 @@ class FunctionGenerator(BaseGenerator):
             for n, p in zip(names, func.parameters)
         )
 
-    def _generate_return_type(self, params: List[VariableDeclaration]) -> str:
+    def _generate_return_type(self, params: List[VariableDeclaration], nf=None) -> str:
         """Generate return type from return parameters."""
         if not params:
             return 'void'
+        types = ['number' if nf is not None and nf.ret_num[i]
+                 else self._type_converter.solidity_type_to_ts(p.type_name)
+                 for i, p in enumerate(params)]
         if len(params) == 1:
-            return self._type_converter.solidity_type_to_ts(params[0].type_name)
-        types = [self._type_converter.solidity_type_to_ts(p.type_name) for p in params]
+            return types[0]
         return f'[{", ".join(types)}]'
 
     def _all_paths_return(self, statements: List[Statement]) -> bool:
