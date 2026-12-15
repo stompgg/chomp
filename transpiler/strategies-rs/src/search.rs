@@ -84,6 +84,25 @@ pub struct SearchOpts {
     /// Root target enumeration: a move that takes a team-slot target (self-mon / opponent-mon
     /// input) is offered once per valid target instead of one arbitrary pick.
     pub root_targets: bool,
+    /// Additive root-row bias in eval units, by action: move slots 0-3, any switch (4), rest (5).
+    /// Added to a row's maximin value AFTER the search, so it steers the pick between rows
+    /// without changing what any row is worth deeper down (persona intents, favourite move).
+    /// All-zero = the shipped search, byte-identical.
+    pub root_bias: [f64; 6],
+    /// Opponent model that never switches voluntarily: the opponent's candidate list drops
+    /// switches at every node where it has a regular choice (forced replacements keep them).
+    /// A "bench amnesia" blind spot; it also shrinks the tree.
+    pub opp_no_switch: bool,
+}
+
+/// Root bias of one candidate (see `SearchOpts::root_bias`).
+fn row_bias(opts: &SearchOpts, a: &Option<Mv>) -> f64 {
+    match a {
+        Some(m) if m.move_index < 4 => opts.root_bias[m.move_index as usize],
+        Some(m) if m.move_index == crate::view::SWITCH_MOVE_INDEX => opts.root_bias[4],
+        Some(m) if m.move_index == NO_OP_INDEX => opts.root_bias[5],
+        _ => 0.0,
+    }
 }
 
 /// Depth, shape and loop breaker munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
@@ -108,6 +127,8 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     stall_veto: None,
     dominance_veto: true,
     root_targets: true,
+    root_bias: [0.0; 6],
+    opp_no_switch: false,
 };
 
 /// Hard cap on search depth (ruled 2026-07-12).
@@ -200,7 +221,7 @@ fn step_salt(sim: &mut Sim, seat: Seat, key: B256, my: Option<Mv>, opp: Option<M
 /// The two sides' action lists at `key` given the (virtual) switch flag:
 /// 0 = opp-only acts, 1 = CPU-only acts, 2 = both. A non-acting side is `[None]`.
 fn action_lists(
-    sim: &mut Sim, seat: Seat, key: B256, flag: u8, cap: usize, rank: bool,
+    sim: &mut Sim, seat: Seat, key: B256, flag: u8, cap: usize, rank: bool, opp_no_switch: bool,
 ) -> (Vec<Option<Mv>>, Vec<Option<Mv>>) {
     let my = if flag != 0 {
         candidates(sim, seat, key, cap, rank).into_iter().map(Some).collect::<Vec<_>>()
@@ -209,7 +230,15 @@ fn action_lists(
     };
     let opp = if flag != 1 {
         let opp_seat = Seat { cpu: 1 - seat.cpu };
-        candidates(sim, opp_seat, key, cap, rank).into_iter().map(Some).collect::<Vec<_>>()
+        let mut c = candidates(sim, opp_seat, key, cap, rank);
+        // Only a free choice (both act) drops switches: a forced replacement IS a switch.
+        if opp_no_switch && flag == 2 {
+            let kept: Vec<Mv> = c.iter().copied().filter(|m| m.move_index != crate::view::SWITCH_MOVE_INDEX).collect();
+            if !kept.is_empty() {
+                c = kept;
+            }
+        }
+        c.into_iter().map(Some).collect::<Vec<_>>()
     } else {
         vec![None]
     };
@@ -262,6 +291,7 @@ struct Node<'a> {
     rank: bool,
     interior_peek: bool,
     opp_mean_w: f64,
+    opp_no_switch: bool,
 }
 
 impl<'a> Node<'a> {
@@ -274,6 +304,7 @@ impl<'a> Node<'a> {
             rank: opts.rank_capped,
             interior_peek: opts.interior_peek,
             opp_mean_w: opts.opp_mean_w,
+            opp_no_switch: opts.opp_no_switch,
         }
     }
 }
@@ -319,7 +350,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
     }
 
     let cap = if depth >= 2 || n.int_cap_deep == 0 { n.int_cap } else { n.int_cap_deep };
-    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, cap, n.rank);
+    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, cap, n.rank, n.opp_no_switch);
     if n.opp_mean_w != 0.0 {
         let blend = |worst: f64, sum: f64, k: usize| (1.0 - n.opp_mean_w) * worst + n.opp_mean_w * sum / k as f64;
         if n.interior_peek {
@@ -618,7 +649,7 @@ fn decide_inner(
     }
 
     let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
-    let (my, opp_full) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
+    let (my, opp_full) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped, opts.opp_no_switch);
     let my = apply_vetoes(sim, seat, view, my, opts);
     // Peek-at-root: the opponent's move IS revealed this turn (`pm`) → best-respond to it (a single
     // opponent action), maximin only deeper. Without peek, the full no-peek grid at the root too.
@@ -658,7 +689,9 @@ fn decide_inner(
         let mut top_vals: Vec<f64> = Vec::with_capacity(beam_k + 1);
         let mut guided: Vec<(usize, f64)> = Vec::with_capacity(my.len());
         for (i, a) in my.iter().enumerate() {
-            let bound = if top_vals.len() >= beam_k { top_vals[beam_k - 1] } else { f64::NEG_INFINITY };
+            // Rows compare as worst + bias, so this row's prune bound shifts down by its bias.
+            let bias = row_bias(opts, a);
+            let bound = if top_vals.len() >= beam_k { top_vals[beam_k - 1] } else { f64::NEG_INFINITY } - bias;
             let mut worst = f64::INFINITY;
             for o in &opp {
                 let child = step(sim, seat, key, *a, *o);
@@ -672,11 +705,11 @@ fn decide_inner(
                 }
             }
             if worst > bound {
-                top_vals.push(worst);
+                top_vals.push(worst + bias);
                 top_vals.sort_by(|a, b| b.total_cmp(a));
                 top_vals.truncate(beam_k);
             }
-            guided.push((i, worst));
+            guided.push((i, worst + bias));
         }
         guided.sort_by(|a, b| b.1.total_cmp(&a.1));
         guided.truncate(beam_k);
@@ -685,12 +718,14 @@ fn decide_inner(
         let mut best_val = f64::NEG_INFINITY;
         let samples = opts.salt_samples.max(1);
         for &(i, _) in &guided {
+            let bias = row_bias(opts, &my[i]);
+            let floor = best_val - bias;
             let mut worst = f64::INFINITY;
             for o in &opp {
                 // Mean over sampled salts: under a field the row's value is a distribution,
                 // and picking one salt is picking the roll rather than pricing it.
                 // A mean of bounds is not a bound, so only a single sample searches windowed.
-                let (lo, hi) = if samples == 1 { (best_val, worst) } else { (f64::NEG_INFINITY, f64::INFINITY) };
+                let (lo, hi) = if samples == 1 { (floor, worst) } else { (f64::NEG_INFINITY, f64::INFINITY) };
                 let mut acc = 0.0f64;
                 for s in 0..samples {
                     let child = step_salt(sim, seat, key, my[i], *o, sample_salt(s));
@@ -705,12 +740,12 @@ fn decide_inner(
                 if v < worst {
                     worst = v;
                 }
-                if worst <= best_val {
+                if worst <= floor {
                     break; // argmax-invariant row prune
                 }
             }
-            if worst > best_val {
-                best_val = worst;
+            if worst > floor {
+                best_val = worst + bias;
                 if let Some(m) = my[i] {
                     best = m;
                 }
@@ -726,7 +761,8 @@ fn decide_inner(
         for (i, a) in my.iter().enumerate() {
             for (j, o) in opp.iter().enumerate() {
                 let child = step(sim, seat, key, *a, *o);
-                grid[i][j] = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, f64::NEG_INFINITY, f64::INFINITY, &mut k);
+                grid[i][j] = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, f64::NEG_INFINITY, f64::INFINITY, &mut k)
+                    + row_bias(opts, a);
                 sim.dispose_fork(child);
             }
         }
@@ -748,20 +784,22 @@ fn decide_inner(
     let mut best = my[0].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
     let mut best_val = f64::NEG_INFINITY;
     for a in &my {
+        let bias = row_bias(opts, a);
+        let floor = best_val - bias;
         let mut worst = f64::INFINITY;
         for o in &opp {
             let child = step(sim, seat, key, *a, *o);
-            let v = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, best_val, worst, &mut k);
+            let v = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, floor, worst, &mut k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
             }
-            if worst <= best_val {
+            if worst <= floor {
                 break; // this action can no longer win the argmax — prune
             }
         }
-        if worst > best_val {
-            best_val = worst;
+        if worst > floor {
+            best_val = worst + bias;
             if let Some(m) = a {
                 best = *m;
             }
