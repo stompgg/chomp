@@ -168,7 +168,7 @@ fn main() {
                     label,
                     opp_name,
                     if kos > 0 { " KO!" } else { "" },
-                    if died { " (Mulong KO'd)" } else { "" }
+                    if died { " (KO'd)" } else { "" }
                 ));
             }
         });
