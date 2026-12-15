@@ -115,10 +115,12 @@ fn main() {
                             let [p0a, p1a] = mk((mv.move_index, mv.extra_data));
                             let fa = sim.apply_hypothetical(p0a, p1a);
                             let sa = signature(sim, fa, Some((vp, active)));
+                            let sta_chosen = mon_current_stamina(sim, OBS, fa, vp, active);
                             sim.dispose_fork(fa);
                             let [p0b, p1b] = mk((126, 0));
                             let fb = sim.apply_hypothetical(p0b, p1b);
                             let sb = signature(sim, fb, Some((vp, active)));
+                            let sta_rest = mon_current_stamina(sim, OBS, fb, vp, active);
                             sim.dispose_fork(fb);
                             let wasted = sa == sb;
                             let mut cause = 0u8;
@@ -156,8 +158,9 @@ fn main() {
                                     3 => e.dmg_noop += 1,
                                     _ => {
                                         e.status_noop += 1;
-                                        let base = roster.mon_by_id(id).map(|m| m.stats.stamina as i64).unwrap_or(5);
-                                        if mon_current_stamina(sim, OBS, bk, vp, active) < base {
+                                        // Costly = resting would actually have ended the turn with more
+                                        // stamina (regen caps at max, so a cheap no-op near max is free).
+                                        if sta_rest > sta_chosen {
                                             e.status_noop_costly += 1;
                                         }
                                     }

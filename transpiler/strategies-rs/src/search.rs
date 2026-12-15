@@ -480,6 +480,84 @@ pub fn decide(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights,
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Diagnostic: each root row's guidance value computed in ISOLATION — fresh killer table, full
+/// (-inf, +inf) window — so it is the row's exact value at that shape, independent of which rows
+/// were searched before it. Same row set and node shape as the beam's guidance pass.
+pub fn isolated_guidance(
+    sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights, depth: u32, opts: &SearchOpts,
+) -> Vec<(Option<Mv>, f64)> {
+    let saved_fc = sim.fork_counter();
+    let key = view.bk;
+    let depth = depth.clamp(1, MAX_DEPTH);
+    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
+    let my = apply_vetoes(sim, seat, view, my, opts);
+    let mut out = Vec::new();
+    for a in &my {
+        let mut worst = f64::INFINITY;
+        for o in &opp {
+            let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
+            let child = step(sim, seat, key, *a, *o);
+            let v = value(
+                sim, seat, child, &Node::new(w, 0, opts.guide_actions, 0, opts), depth.saturating_sub(2),
+                f64::NEG_INFINITY, f64::INFINITY, &mut k,
+            );
+            sim.dispose_fork(child);
+            worst = worst.min(v);
+        }
+        out.push((*a, worst));
+    }
+    sim.set_fork_counter(saved_fc);
+    out
+}
+
+/// Diagnostic: each root row's FULL-depth value in isolation (fresh killers, full window), with
+/// the shipped interior caps (`full_width = false`) or with every interior node full-width.
+pub fn isolated_deep(
+    sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights, depth: u32, opts: &SearchOpts, full_width: bool,
+) -> Vec<(Option<Mv>, f64)> {
+    let saved_fc = sim.fork_counter();
+    let key = view.bk;
+    let depth = depth.clamp(1, MAX_DEPTH);
+    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
+    let my = apply_vetoes(sim, seat, view, my, opts);
+    let (ia, iad) = if full_width { (0, 0) } else { (opts.int_actions, opts.int_actions_deep) };
+    let mut out = Vec::new();
+    for a in &my {
+        let mut worst = f64::INFINITY;
+        for o in &opp {
+            let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
+            let child = step(sim, seat, key, *a, *o);
+            let v = value(
+                sim, seat, child, &Node::new(w, opts.settle_rounds, ia, iad, opts), depth - 1,
+                f64::NEG_INFINITY, f64::INFINITY, &mut k,
+            );
+            sim.dispose_fork(child);
+            worst = worst.min(v);
+        }
+        out.push((*a, worst));
+    }
+    sim.set_fork_counter(saved_fc);
+    out
+}
+
+/// Root-row value trace for diagnostics: `(action, phase, value)` per evaluated root row, where
+/// phase 0 = beam guidance value, 1 = deepened value, 2 = plain maximin value. Off (None) unless a
+/// caller installs a Vec; the search only pushes, never reads it.
+pub mod trace {
+    use crate::view::Mv;
+    use std::cell::RefCell;
+    thread_local! {
+        pub static ROOT: RefCell<Option<Vec<(Option<Mv>, u8, f64)>>> = const { RefCell::new(None) };
+    }
+    pub fn push(a: Option<Mv>, phase: u8, v: f64) {
+        ROOT.with(|r| {
+            if let Some(t) = r.borrow_mut().as_mut() {
+                t.push((a, phase, v));
+            }
+        });
+    }
+}
+
 pub fn decide_with(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, mixed: bool,
     rng: &mut JsRng, opts: &SearchOpts,
@@ -552,6 +630,7 @@ fn decide_inner(
                 top_vals.sort_by(|a, b| b.total_cmp(a));
                 top_vals.truncate(beam_k);
             }
+            trace::push(*a, 0, worst);
             guided.push((i, worst));
         }
         guided.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -585,6 +664,7 @@ fn decide_inner(
                     break; // argmax-invariant row prune
                 }
             }
+            trace::push(my[i], 1, worst);
             if worst > best_val {
                 best_val = worst;
                 if let Some(m) = my[i] {
@@ -636,6 +716,7 @@ fn decide_inner(
                 break; // this action can no longer win the argmax — prune
             }
         }
+        trace::push(*a, 2, worst);
         if worst > best_val {
             best_val = worst;
             if let Some(m) = a {
