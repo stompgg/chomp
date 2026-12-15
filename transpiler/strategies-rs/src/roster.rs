@@ -121,6 +121,25 @@ pub fn addr_to_word(a: Address) -> U256 {
     U256::from_be_bytes::<32>(b)
 }
 
+/// Deployed move word for a contract whose source opts into the status-lanes move context
+/// (`@move-context: status-lanes`, e.g. Heat Beacon, Grave Affliction). Mirrors
+/// processing/generateSolidity.py:deployed_move_meta — without the capability bit the Engine
+/// never packs status lanes into the move's context, so `TargetLib.hookStatusClass` reads 0 and
+/// the move's status-gated branch can never fire. Stamina/priority nibbles stay 0xF (dynamic):
+/// the Engine reads them live from the contract, the same values the generator would freeze.
+fn deployed_word(a: Address, sol_source: Option<&str>) -> U256 {
+    let base = addr_to_word(a);
+    match sol_source {
+        Some(src) if src.contains("@move-context: status-lanes") => {
+            base | (U256::from(1u64) << 160) // MOVE_META_TAG
+                | (U256::from(1u64) << 161) // MOVE_CONTEXT_STATUS_LANES
+                | (U256::from(0xFu64) << 236) // stamina: dynamic
+                | (U256::from(0xFu64) << 244) // priority: dynamic
+        }
+        _ => base,
+    }
+}
+
 #[derive(Clone)]
 pub struct CatalogMove {
     pub word: U256,
@@ -322,7 +341,8 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
         for (mv_name, unlock, params) in moves_for(&name) {
             let contract = move_name_to_contract(&mv_name);
             let word = if is_deployed(&contract) {
-                addr_to_word(addr_of(&contract))
+                let sol = fs::read_to_string(src_mons.join(&mon_dir).join(format!("{contract}.sol"))).ok();
+                deployed_word(addr_of(&contract), sol.as_deref())
             } else {
                 let json_path = src_mons.join(&mon_dir).join(format!("{contract}.json"));
                 match fs::read_to_string(&json_path) {
