@@ -44,9 +44,6 @@ const SHIPPED: SearchOpts = SearchOpts {
     stall_veto: None,
     dominance_veto: false,
     root_targets: false,
-    root_bias: [0.0; 6],
-    opp_no_switch: false,
-    noop_veto: 0,
 };
 
 fn shape(int_actions: usize, guide_actions: usize, int_deep: usize, settle: u32) -> SearchOpts {

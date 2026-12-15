@@ -1,114 +1,128 @@
-//! Plan-committed persona CPU (prototype): the shipped singles search, steered by an INTENT that
-//! the bot commits to until something surprising happens, with human-shaped BLIND SPOTS as the
-//! difficulty dial.
+//! Play-style CPUs (prototype): a tolerance band over the PEEKING shipped Hell search.
 //!
-//! - **Intents** are evaluator-weight overlays plus an additive root bias (`SearchOpts::root_bias`)
-//!   on top of `search-shipped`'s depth/beam shape, so a persona decision costs no more than a
-//!   shipped one. `Sweep` = set up once on a fresh entry, then attack and keep the boosts; `Trade`
-//!   = value damage and KOs, don't bank stamina or pivot.
-//! - **Commitment** (hysteresis): the intent is re-chosen only on a re-plan trigger — either active
-//!   changes, the own active loses more than [`SURPRISE_HP_PCT`] of its HP inside one plan, or its
-//!   boosts are wiped. Between triggers the plan stands even if the selector would now say otherwise.
-//! - **Blind spots** distort the model the search plans with (weights / opponent candidate list),
-//!   never the action itself, so the mistakes are consistent and learnable.
-//! - Decides BLIND: `ctx.peek` is never read.
+//! Each free decision runs the shipped search once and keeps every root row's value
+//! (`search::decide_styled`). The style then:
+//! 1. drops the rows it forbids, unless every allowed row is worse than the best by more than the
+//!    catastrophe margin `cat` (then nothing is forbidden this turn);
+//! 2. among allowed rows within `delta` of the best allowed value, picks its most-preferred row by
+//!    an explicit preference order (ties by guidance value).
+//!
+//! Preference is an ordering, not a score blend, so the search cannot absorb it. `delta = 0`
+//! plays Hell (up to exact ties). Forced replacements, turn 0 and positions where the style's
+//! tools are missing on the active play the shipped search unchanged.
+//!
+//! Values: the shipped beam deepens only its top rows. A style candidate outside the beam is
+//! deepened on demand (only when its guidance value is within max(`delta`, `cat`) of the best),
+//! so every value the band compares is a full-depth value.
 
 use std::cell::Cell;
+use std::cmp::Reverse;
+use std::time::Duration;
 
 use crate::bot::{Action, Bot, DecisionCtx};
 use crate::bots::SearchBot;
-use crate::evaluator::{
-    best_affordable_damage, stat_sat_score, Weights, F_BENCH_STAM, F_HP, F_KO, F_MATCHUP, F_RACE, F_SKIP,
-    F_SPEED, F_STAM_SAT, F_STAT_SAT, F_THREAT, HELL_WEIGHTS,
+use crate::evaluator::{stat_sat_score, HELL_WEIGHTS};
+use crate::search::{decide_styled, RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
+use crate::shared::{build_damage_calc_context, estimate_damage_meta, CONFIG_SETUP_MOVE};
+use crate::sim::Sim;
+use crate::view::{
+    decode_meta, mon_current_hp, move_slot, turn_id, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU,
+    VOPP,
 };
-use crate::search::{SearchOpts, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
-use crate::shared::CONFIG_SETUP_MOVE;
-use crate::view::{move_slot, slot_is_damaging, Mv, VCPU, VOPP};
 
-/// The plan library (the first two intents of the proposal).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Intent {
-    Sweep,
-    Trade,
+pub enum Style {
+    /// Sets up on a fresh entry, then attacks and will not leave while boosted.
+    Sweeper,
+    /// Never rests while it can attack, never switches voluntarily, swings its biggest move and
+    /// finishes with priority.
+    Brawler,
 }
-
-/// Which intents a persona reaches for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Prior {
-    /// Sweep when the active has an unused setup move and is not under a one-turn KO threat
-    /// (or is already boosted); Trade otherwise.
-    Mixed,
-    /// Sweep whenever the active can (has setup or is boosted), threatened or not.
-    Sweep,
-    /// Always Trade.
-    Trade,
-}
-
-/// Blind spots (bit flags). Each one distorts the planning model, not the action.
-pub const BS_STATUS: u32 = 1; // forgets skip-turn status (sleep/zap): F_SKIP = 0
-pub const BS_TYPES: u32 = 2; // type-blind matchup reading: F_MATCHUP = 0
-pub const BS_TUNNEL: u32 = 4; // damage tunnel vision: stamina/race lanes off, KO/HP up
-pub const BS_FAVOURITE: u32 = 8; // re-clicks the last move it used with this mon
-pub const BS_BENCH: u32 = 16; // bench amnesia: never predicts a switch, ignores bench stamina
-pub const BS_IMPATIENT: u32 = 32; // won't sit in a loop or bank stamina
 
 #[derive(Clone, Copy, Debug)]
-pub struct PersonaCfg {
-    pub prior: Prior,
-    pub blind: u32,
+pub struct StyleCfg {
+    pub style: Style,
+    /// Band below the best allowed value (eval units) inside which preference decides.
+    pub delta: f64,
+    /// Catastrophe margin: forbidden rows come back when every allowed row is this much worse.
+    pub cat: f64,
 }
 
-/// Own-active HP loss (percent of max) inside one plan that counts as a surprise.
-pub const SURPRISE_HP_PCT: i64 = 30;
-/// Root bias magnitudes, in eval units (F_HP is 1 per hp% point).
-const SETUP_BIAS: f64 = 14.0;
-const SWEEP_STAY_BIAS: f64 = -8.0;
-const TRADE_DAMAGE_BIAS: f64 = 6.0;
-const TRADE_SWITCH_BIAS: f64 = -6.0;
-const FAVOURITE_BIAS: f64 = 8.0;
-/// Sweep-vs-Trade selection, in damage-race turns (see `sweep_adv`): a fresh plan sweeps when the
-/// advantage is at least `SWEEP_SELECT`. After an active change the current intent is kept unless
-/// the advantage crosses that line by more than `REPLAN_MARGIN` turns (hysteresis).
-pub const SWEEP_SELECT: f64 = -1.0;
-pub const REPLAN_MARGIN: f64 = 2.0;
-/// Race penalty for setting up into a one-turn KO.
-const THREAT_PENALTY: f64 = 4.0;
+impl StyleCfg {
+    pub fn new(style: Style) -> Self {
+        match style {
+            Style::Sweeper => StyleCfg { style, delta: SWEEPER_DELTA, cat: SWEEPER_CAT },
+            Style::Brawler => StyleCfg { style, delta: BRAWLER_DELTA, cat: BRAWLER_CAT },
+        }
+    }
+
+    /// The defaults, overridden by `STYLE_DELTA` / `STYLE_CAT` (measurement sweeps).
+    pub fn from_env(style: Style) -> Self {
+        let mut c = Self::new(style);
+        let read = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+        if let Some(d) = read("STYLE_DELTA") {
+            c.delta = d;
+        }
+        if let Some(x) = read("STYLE_CAT") {
+            c.cat = x;
+        }
+        c
+    }
+}
+
+pub const SWEEPER_DELTA: f64 = 15.0;
+pub const SWEEPER_CAT: f64 = 40.0;
+pub const BRAWLER_DELTA: f64 = 15.0;
+pub const BRAWLER_CAT: f64 = 40.0;
 /// Own stat_sat above this counts as "boosted".
 const BOOSTED: f64 = 0.05;
+/// Allowed rows deepened to find the best allowed value when the shipped pick is forbidden.
+const ALLOWED_PROBES: usize = 2;
+/// Extra rows the preference walk may deepen per decision.
+const WALK_PROBES: u32 = 3;
+const DEFAULT_PRIORITY: u32 = 3;
 
-/// Per-thread behaviour counters, read by the measurement harness (`bin/humanlab.rs`).
+/// Per-thread counters, read by the measurement harness (`bin/humanlab.rs`).
 #[derive(Clone, Copy, Debug, Default)]
-pub struct PersonaStats {
+pub struct StyleStats {
+    /// Free beam decisions the style saw.
     pub decisions: u64,
-    pub plans: u64,
-    pub plan_len_sum: u64,
-    pub sweep_decisions: u64,
-    pub trade_decisions: u64,
-    /// Maximal runs of the same intent across consecutive plans.
-    pub intent_runs: u64,
-    pub intent_run_len_sum: u64,
-    pub surprise_replans: u64,
-    /// Active changes that kept the current plan / that re-planned.
-    pub switch_keeps: u64,
-    pub switch_replans: u64,
+    /// ... of which the active had the style's tools.
+    pub tooled: u64,
+    /// Picks that differ from the shipped pick.
+    pub deviations: u64,
+    /// The shipped pick was forbidden.
+    pub hell_forbidden: u64,
+    /// ... and the catastrophe margin brought the forbidden rows back.
+    pub overrides: u64,
+    /// Rows deepened beyond the shipped beam.
+    pub extra_deepens: u64,
 }
 
 thread_local! {
-    static STATS: Cell<PersonaStats> = Cell::new(PersonaStats::default());
-    static LAST_INTENT: Cell<Option<Intent>> = const { Cell::new(None) };
+    static STATS: Cell<StyleStats> = Cell::new(StyleStats::default());
+    static DECIDE: Cell<(u64, Duration)> = const { Cell::new((0, Duration::ZERO)) };
 }
 
-/// The intent behind this thread's most recent persona decision (None: forced turn / no persona).
-pub fn last_intent() -> Option<Intent> {
-    LAST_INTENT.with(|c| c.get())
+/// Take (and zero) this thread's style counters.
+pub fn take_stats() -> StyleStats {
+    STATS.with(|s| s.replace(StyleStats::default()))
 }
 
-/// Take (and zero) this thread's counters.
-pub fn take_stats() -> PersonaStats {
-    STATS.with(|s| s.replace(PersonaStats::default()))
+/// Count one search-bot decision's wall time on this thread.
+pub fn add_decide_time(d: Duration) {
+    DECIDE.with(|c| {
+        let (n, t) = c.get();
+        c.set((n + 1, t + d));
+    });
 }
 
-fn bump(f: impl FnOnce(&mut PersonaStats)) {
+/// Take (and zero) this thread's (decisions, total time) of search-bot decisions.
+pub fn take_decide_time() -> (u64, Duration) {
+    DECIDE.with(|c| c.replace((0, Duration::ZERO)))
+}
+
+fn bump(f: impl FnOnce(&mut StyleStats)) {
     STATS.with(|s| {
         let mut v = s.get();
         f(&mut v);
@@ -116,312 +130,213 @@ fn bump(f: impl FnOnce(&mut PersonaStats)) {
     });
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Plan {
-    intent: Intent,
-    cpu_active: usize,
-    opp_active: usize,
-    /// Own active HP% when the plan was made.
-    hp_pct: i64,
-    len: u64,
-}
-
-pub struct PersonaBot {
-    name: &'static str,
-    cfg: PersonaCfg,
-    inner: SearchBot,
-    plan: Option<Plan>,
-    /// Current intent run (same intent across consecutive plans).
-    run: Option<(Intent, u64)>,
-    /// Per-stint (own active since it came in) memory.
-    stint_mon: usize,
-    setup_uses: u32,
-    boosted: bool,
-    last_move: Option<Mv>,
-}
-
-impl PersonaBot {
-    pub fn new(name: &'static str, cfg: PersonaCfg) -> Self {
-        // Never pick a free no-op (a move that only matters if the opponent switches included).
-        let mut opts = SearchOpts { noop_veto: 2, ..MUNCH_SINGLES };
-        if cfg.blind & BS_BENCH != 0 {
-            opts.opp_no_switch = true;
-        }
-        if cfg.blind & BS_IMPATIENT != 0 {
-            opts.stall_break = 1;
-        }
-        PersonaBot {
-            name,
-            cfg,
-            inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, false, false, opts),
-            plan: None,
-            run: None,
-            stint_mon: usize::MAX,
-            setup_uses: 0,
-            boosted: false,
-            last_move: None,
-        }
-    }
-
-    /// HELL_WEIGHTS distorted by the persona's blind spots.
-    fn base_weights(&self) -> Weights {
-        let mut w = HELL_WEIGHTS;
-        let b = self.cfg.blind;
-        if b & BS_STATUS != 0 {
-            w[F_SKIP] = 0.0;
-        }
-        if b & BS_TYPES != 0 {
-            w[F_MATCHUP] = 0.0;
-        }
-        if b & BS_TUNNEL != 0 {
-            w[F_STAM_SAT] = 0.0;
-            w[F_BENCH_STAM] = 0.0;
-            w[F_RACE] = 0.0;
-            w[F_KO] *= 1.5;
-            w[F_HP] *= 1.3;
-        }
-        if b & BS_BENCH != 0 {
-            w[F_BENCH_STAM] = 0.0;
-        }
-        if b & BS_IMPATIENT != 0 {
-            w[F_STAM_SAT] *= 0.3;
-        }
-        w
-    }
-
-    fn finish_run(&mut self) {
-        if let Some((_, len)) = self.run.take() {
-            bump(|s| {
-                s.intent_runs += 1;
-                s.intent_run_len_sum += len;
-            });
-        }
-    }
-
-    fn finish_plan(&mut self) {
-        if let Some(p) = self.plan.take() {
-            bump(|s| {
-                s.plans += 1;
-                s.plan_len_sum += p.len;
-            });
-        }
-    }
-}
-
-impl Drop for PersonaBot {
-    fn drop(&mut self) {
-        self.finish_plan();
-        self.finish_run();
-    }
-}
-
-/// How much better Sweep is than Trade right now, in damage-race turns: turns the opponent needs to
-/// KO the own active minus turns the own active needs to KO it (each clipped to [1, 6], as the
-/// evaluator's F_RACE lane), minus `THREAT_PENALTY` under a one-turn KO threat. Already boosted =
-/// +inf (the setup is paid for). No setup move left this stint = -inf (Sweep is infeasible).
-fn sweep_adv(ctx: &mut DecisionCtx<'_>, view: &crate::view::BattleView, can_setup: bool, boosted: bool) -> f64 {
-    if boosted {
-        return f64::INFINITY;
-    }
-    if !can_setup {
-        return f64::NEG_INFINITY;
-    }
-    let me = view.p1[view.cpu_active].hp;
-    let them = view.p0[view.opp_active].hp;
-    let c_dmg = best_affordable_damage(ctx.sim, ctx.seat, view, VCPU);
-    let o_dmg = best_affordable_damage(ctx.sim, ctx.seat, view, VOPP);
-    let ttk = |hp: i64, dmg: i64| -> f64 {
-        if dmg <= 0 { 6.0 } else { (((hp + dmg - 1) / dmg) as f64).clamp(1.0, 6.0) }
-    };
-    let race = ttk(me, o_dmg) - ttk(them, c_dmg);
-    if o_dmg >= me { race - THREAT_PENALTY } else { race }
-}
-
 /// The curated setup move lane of a mon (the heuristic's `BETTER_CPU_MON_CONFIG`).
-fn setup_slot(mon_id: u32) -> Option<usize> {
+pub fn setup_slot(mon_id: u32) -> Option<usize> {
     match crate::heuristic::better_cpu_config(mon_id as usize, CONFIG_SETUP_MOVE) {
         0 => None,
         v => Some(v as usize - 1),
     }
 }
 
-impl Bot for PersonaBot {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Attack { dmg: i64, priority: bool, ko: bool },
+    Setup,
+    Status,
+    Switch,
+    Rest,
+}
+
+/// Classify every root row for the CPU's active. Damage is the deterministic estimate against the
+/// mon that will be in front: the peeked switch target when the opponent is switching.
+fn classify(sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>, rows: &[Mv], setup: Option<usize>) -> Vec<Kind> {
+    let bk = view.bk;
+    let me = view.cpu_active;
+    let def = match peek {
+        Some(m) if m.move_index == SWITCH_MOVE_INDEX && (m.extra_data as usize) < view.p0.len() => m.extra_data as usize,
+        _ => view.opp_active,
+    };
+    let def_hp = mon_current_hp(sim, seat, bk, VOPP, def);
+    let mut dctx = None;
+    rows.iter()
+        .map(|m| match m.move_index {
+            SWITCH_MOVE_INDEX => Kind::Switch,
+            NO_OP_INDEX => Kind::Rest,
+            i if i < 4 => {
+                let Some(slot) = move_slot(sim, seat, bk, VCPU, me, i as usize) else { return Kind::Status };
+                let meta = decode_meta(sim, seat, bk, VCPU, me, slot);
+                use chomp_engine::Enums::MoveClass;
+                if matches!(meta.moveClass, MoveClass::Physical | MoveClass::Special) {
+                    let ctx = dctx.get_or_insert_with(|| build_damage_calc_context(sim, seat, bk, VCPU, me, VOPP, def));
+                    let dmg = estimate_damage_meta(ctx, &meta);
+                    Kind::Attack { dmg, priority: meta.priority > DEFAULT_PRIORITY, ko: dmg >= def_hp }
+                } else if setup == Some(i as usize) {
+                    Kind::Setup
+                } else {
+                    Kind::Status
+                }
+            }
+            _ => Kind::Status,
+        })
+        .collect()
+}
+
+/// Outcome of one band pick.
+struct Pick {
+    row: usize,
+    hell_forbidden: bool,
+    overridden: bool,
+}
+
+/// The tolerance band (module docs). `pref[i]` sorts ascending = more preferred.
+fn band_pick(sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], pref: &[(u8, Reverse<i64>)], cfg: &StyleCfg) -> Pick {
+    let n = rv.rows.len();
+    let g_best = rv.guide_best();
+    let gate = cfg.delta.max(cfg.cat);
+    let worth = |rv: &RootValues, i: usize| rv.guide[i] >= g_best - gate;
+    let b = rv.hell_value();
+    let mut allowed: Vec<bool> = forbid.iter().map(|f| !f).collect();
+    let hell_forbidden = forbid[rv.hell];
+    let mut overridden = false;
+    let (mut ref_i, mut ref_v) = (rv.hell, b);
+    if hell_forbidden {
+        let mut order: Vec<usize> = (0..n).filter(|&i| allowed[i] && worth(rv, i)).collect();
+        order.sort_by(|&a, &c| rv.guide[c].total_cmp(&rv.guide[a]));
+        let mut best: Option<(usize, f64)> = None;
+        for i in order.into_iter().take(ALLOWED_PROBES) {
+            let v = rv.deepen(sim, i, b - cfg.cat);
+            if v > b - cfg.cat && best.is_none_or(|(_, bv)| v > bv) {
+                best = Some((i, v));
+            }
+        }
+        match best {
+            Some((i, v)) => (ref_i, ref_v) = (i, v),
+            None => {
+                overridden = true;
+                allowed = vec![true; n];
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..n).filter(|&i| allowed[i]).collect();
+    order.sort_by(|&a, &c| pref[a].cmp(&pref[c]).then(rv.guide[c].total_cmp(&rv.guide[a])));
+    let mut probes = 0u32;
+    for i in order {
+        if i == ref_i || pref[i] >= pref[ref_i] {
+            break; // nothing left is preferred over the reference row
+        }
+        if !worth(rv, i) {
+            continue;
+        }
+        if probes >= WALK_PROBES {
+            break;
+        }
+        let before = rv.extra;
+        let v = rv.deepen(sim, i, ref_v - cfg.delta);
+        probes += rv.extra - before;
+        if v > ref_v - cfg.delta {
+            return Pick { row: i, hell_forbidden, overridden };
+        }
+    }
+    Pick { row: ref_i, hell_forbidden, overridden }
+}
+
+pub struct StyleBot {
+    name: &'static str,
+    cfg: StyleCfg,
+    inner: SearchBot,
+    /// Own active of the current stint and whether it has used its setup move this stint.
+    stint_mon: usize,
+    setup_used: bool,
+}
+
+impl StyleBot {
+    pub fn new(name: &'static str, cfg: StyleCfg) -> Self {
+        StyleBot {
+            name,
+            cfg,
+            inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, false, MUNCH_SINGLES),
+            stint_mon: usize::MAX,
+            setup_used: false,
+        }
+    }
+}
+
+impl Bot for StyleBot {
     fn name(&self) -> &'static str {
         self.name
     }
 
     fn reset(&mut self) {
-        self.finish_plan();
-        self.finish_run();
         self.inner.reset();
         self.stint_mon = usize::MAX;
-        self.setup_uses = 0;
-        self.boosted = false;
-        self.last_move = None;
+        self.setup_used = false;
     }
 
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        ctx.peek = None; // blind by construction, whatever the info mode
         let view = ctx.singles_view();
-        let bk = view.bk;
-        let base_w = self.base_weights();
-        let base_opts = self.inner.opts;
-
-        // Stint memory follows the own active.
         if view.cpu_active != self.stint_mon {
             self.stint_mon = view.cpu_active;
-            self.setup_uses = 0;
-            self.boosted = false;
-            self.last_move = None;
+            self.setup_used = false;
         }
-
-        // Forced replacement / passive turn: no intent, just the (blind-spotted) shipped search.
-        if view.switch_flag != 2 {
-            LAST_INTENT.with(|c| c.set(None));
-            self.inner.weights = base_w;
-            let mv = self.inner.decide(ctx).single();
-            self.inner.opts = base_opts;
-            return Action::Single(mv);
+        if view.switch_flag != 2 || turn_id(ctx.sim, view.bk) == 0 {
+            return self.inner.decide(ctx); // forced replacement / lead pick: plain Hell
         }
-
-        let me = &view.p1[view.cpu_active];
-        let hp_pct = if me.max_hp > 0 { me.hp.max(0) * 100 / me.max_hp } else { 0 };
-        let sat = stat_sat_score(ctx.sim, ctx.seat, bk, VCPU, view.cpu_active);
-        let boosted_now = sat > BOOSTED;
-        let wiped = self.boosted && !boosted_now;
-        self.boosted |= boosted_now;
+        let t = std::time::Instant::now();
+        let (pm, peek, opts) = self.inner.prepare(ctx);
+        let (seat, cfg, setup_used) = (ctx.seat, self.cfg, self.setup_used);
+        let reveal = ctx.peek;
         let setup = setup_slot(view.cpu_active_id);
-
-        // Re-plan triggers. A surprise (big HP loss, boosts wiped) always re-plans. An active change
-        // (either side switched or was replaced) re-plans only if the current intent became
-        // infeasible or is now clearly worse than the alternative (hysteresis, see `sweep_adv`).
-        let surprise = match self.plan {
-            Some(p) => p.hp_pct - hp_pct > SURPRISE_HP_PCT || wiped,
-            None => false,
+        let boosted = cfg.style == Style::Sweeper && stat_sat_score(ctx.sim, seat, view.bk, VCPU, view.cpu_active) > BOOSTED;
+        let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
+            let kinds = classify(sim, seat, view, reveal, &rv.rows, setup);
+            let has_attack = kinds.iter().any(|k| matches!(k, Kind::Attack { .. }));
+            let tooled = match cfg.style {
+                Style::Sweeper => setup.is_some() || boosted,
+                Style::Brawler => has_attack,
+            };
+            bump(|s| {
+                s.decisions += 1;
+                s.tooled += tooled as u64;
+            });
+            if !tooled {
+                return rv.hell;
+            }
+            let (forbid, pref): (Vec<bool>, Vec<(u8, Reverse<i64>)>) = kinds
+                .iter()
+                .map(|k| match (cfg.style, *k) {
+                    (Style::Sweeper, Kind::Setup) if !setup_used && !boosted => (false, (0, Reverse(0))),
+                    (Style::Sweeper, Kind::Attack { dmg, .. }) => (false, (1, Reverse(dmg))),
+                    (Style::Sweeper, Kind::Switch) => (boosted, (3, Reverse(0))),
+                    (Style::Sweeper, _) => (false, (2, Reverse(0))),
+                    (Style::Brawler, Kind::Attack { dmg, priority: true, ko: true }) => (false, (0, Reverse(dmg))),
+                    (Style::Brawler, Kind::Attack { dmg, .. }) => (false, (1, Reverse(dmg))),
+                    (Style::Brawler, Kind::Setup | Kind::Status) => (false, (2, Reverse(0))),
+                    (Style::Brawler, Kind::Rest) => (has_attack, (3, Reverse(0))),
+                    (Style::Brawler, Kind::Switch) => (true, (3, Reverse(0))),
+                })
+                .unzip();
+            let p = band_pick(sim, rv, &forbid, &pref, &cfg);
+            bump(|s| {
+                s.deviations += (p.row != rv.hell) as u64;
+                s.hell_forbidden += p.hell_forbidden as u64;
+                s.overrides += p.overridden as u64;
+                s.extra_deepens += rv.extra as u64;
+            });
+            p.row
         };
-        let cur = self.plan;
-        let moved = matches!(cur, Some(p) if p.cpu_active != view.cpu_active || p.opp_active != view.opp_active);
-        let can_setup = setup.is_some() && self.setup_uses == 0;
-        // Only read at a decision point (no plan, surprise, active change): no cost on other turns.
-        let adv = if cur.is_none() || surprise || moved { sweep_adv(ctx, view, can_setup, boosted_now) } else { 0.0 };
-        let fresh = |prior: Prior| match prior {
-            Prior::Trade => Intent::Trade,
-            Prior::Sweep if adv > f64::NEG_INFINITY => Intent::Sweep,
-            Prior::Sweep => Intent::Trade,
-            Prior::Mixed if adv >= SWEEP_SELECT => Intent::Sweep,
-            Prior::Mixed => Intent::Trade,
-        };
-        let new_intent = match cur {
-            None => Some(fresh(self.cfg.prior)),
-            Some(_) if surprise => Some(fresh(self.cfg.prior)),
-            Some(p) if moved => {
-                // Value of the other intent minus the current one, in damage-race turns.
-                let infeasible = p.intent == Intent::Sweep && adv == f64::NEG_INFINITY;
-                let flip = match (self.cfg.prior, p.intent) {
-                    (Prior::Trade, _) => false,
-                    (_, Intent::Sweep) => infeasible || (self.cfg.prior == Prior::Mixed && adv < SWEEP_SELECT - REPLAN_MARGIN),
-                    (Prior::Sweep, Intent::Trade) => adv > f64::NEG_INFINITY,
-                    (Prior::Mixed, Intent::Trade) => adv > SWEEP_SELECT + REPLAN_MARGIN,
-                };
-                if flip {
-                    bump(|s| s.switch_replans += 1);
-                    Some(fresh(self.cfg.prior))
-                } else {
-                    bump(|s| s.switch_keeps += 1);
-                    let p = self.plan.as_mut().expect("plan");
-                    if p.cpu_active != view.cpu_active {
-                        p.hp_pct = hp_pct; // the HP surprise is measured on the mon in front
-                    }
-                    p.cpu_active = view.cpu_active;
-                    p.opp_active = view.opp_active;
-                    None
-                }
-            }
-            Some(_) => None,
-        };
-        if let Some(intent) = new_intent {
-            self.finish_plan();
-            if surprise {
-                bump(|s| s.surprise_replans += 1);
-            }
-            if self.run.map(|(i, _)| i) != Some(intent) {
-                self.finish_run();
-                self.run = Some((intent, 0));
-            }
-            self.plan = Some(Plan { intent, cpu_active: view.cpu_active, opp_active: view.opp_active, hp_pct, len: 0 });
+        let band = cfg.delta.max(cfg.cat);
+        let mv = decide_styled(ctx.sim, seat, view, pm, &self.inner.weights, MUNCH_SINGLES_DEPTH, peek, ctx.rng, &opts, band, &mut policy);
+        self.inner.record(mv);
+        if setup == Some(mv.move_index as usize) {
+            self.setup_used = true;
         }
-        let plan = self.plan.as_mut().expect("plan set above");
-        plan.len += 1;
-        let intent = plan.intent;
-        if let Some((_, len)) = self.run.as_mut() {
-            *len += 1;
-        }
-        LAST_INTENT.with(|c| c.set(Some(intent)));
-        bump(|s| {
-            s.decisions += 1;
-            match intent {
-                Intent::Sweep => s.sweep_decisions += 1,
-                Intent::Trade => s.trade_decisions += 1,
-            }
-        });
-
-        // Intent overlay + root bias.
-        let mut w = base_w;
-        let mut bias = [0.0f64; 6];
-        match intent {
-            Intent::Sweep => {
-                w[F_STAT_SAT] *= 2.0;
-                w[F_SPEED] *= 1.5;
-                match setup {
-                    Some(s) if self.setup_uses == 0 => bias[s] += SETUP_BIAS,
-                    _ => bias[4] += SWEEP_STAY_BIAS, // attack phase: keep the boosts in
-                }
-            }
-            Intent::Trade => {
-                w[F_KO] *= 1.5;
-                w[F_THREAT] *= 1.3;
-                w[F_STAM_SAT] *= 0.5;
-                w[F_BENCH_STAM] *= 0.5;
-                // Favour damage over everything else, rather than penalizing rest: a rest penalty
-                // would promote free no-op status moves ("rest in disguise") over resting.
-                for (mi, b) in bias.iter_mut().take(4).enumerate() {
-                    let dmg = move_slot(ctx.sim, ctx.seat, bk, VCPU, view.cpu_active, mi)
-                        .map(|slot| slot_is_damaging(ctx.sim, bk, slot))
-                        .unwrap_or(false);
-                    if dmg {
-                        *b += TRADE_DAMAGE_BIAS;
-                    }
-                }
-                bias[4] += TRADE_SWITCH_BIAS;
-            }
-        }
-        if self.cfg.blind & BS_FAVOURITE != 0 {
-            if let Some(m) = self.last_move {
-                if m.move_index < 4 {
-                    bias[m.move_index as usize] += FAVOURITE_BIAS;
-                }
-            }
-        }
-
-        self.inner.weights = w;
-        self.inner.opts = SearchOpts { root_bias: bias, ..base_opts };
-        let mv = self.inner.decide(ctx).single();
-        self.inner.opts = base_opts;
-
-        // Switching ends the stint (handled next decision); rest keeps the favourite.
-        if mv.move_index < 4 {
-            if Some(mv.move_index as usize) == setup {
-                self.setup_uses += 1;
-            }
-            self.last_move = Some(mv);
-        }
+        add_decide_time(t.elapsed());
         Action::Single(mv)
     }
 }
 
 /// Epsilon-noise baseline: the shipped search, blind, except that with probability `eps` it
-/// takes a uniformly random legal action. The "easy tier" construction the persona is compared
-/// against at matched strength.
+/// takes a uniformly random legal action.
 pub struct EpsBot {
     name: &'static str,
     eps: f64,

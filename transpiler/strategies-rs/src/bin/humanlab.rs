@@ -5,10 +5,11 @@
 //! the paired difference against the baseline bot on the same drafts. Over all games it prints
 //! behaviour stats for the candidate seat: free-turn action mix (attack / status / setup /
 //! switch / rest) and its entropy, per-mon action entropy, mean same-class run length, a 2-gram
-//! predictability score, the wasted status-move rate (fork-vs-rest, `audit::signature`) and, for
-//! persona bots, plan/intent run lengths.
+//! predictability score, the wasted status-move rate (fork-vs-rest, `audit::signature`), stint
+//! length, the play-style tells (setup on entry, switching while boosted, resting or switching
+//! while an attack is affordable, priority finishers), style-layer counters and ms per decision.
 //!
-//!   humanlab --cand persona --opps search-shipped,search-d1,greedy --games 300 --threads 2
+//!   humanlab --cand sweeper --base search-shipped --opps search-shipped,greedy --games 500 --peek
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,12 +20,14 @@ use chomp_strategies::arena::build_specs_full;
 use chomp_strategies::audit::signature;
 use chomp_strategies::bots;
 use chomp_strategies::game::{play_game_hooked, run_batch, GameSpec};
-use chomp_strategies::persona::{last_intent, take_stats, Intent, PersonaStats};
+use chomp_strategies::evaluator::stat_sat_score;
+use chomp_strategies::persona::{setup_slot, take_decide_time, take_stats, StyleStats};
+use chomp_strategies::shared::{build_damage_calc_context, estimate_damage_meta};
 use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::sim::{Field, HypoMove, Sim};
 use chomp_strategies::view::{
-    active_mon_indices, ko_bitmap, mon_current_stamina, mon_skip_turn, move_slot, slot_is_damaging, Seat, NO_OP_INDEX,
-    SWITCH_MOVE_INDEX,
+    active_mon_indices, decode_meta, ko_bitmap, mon_current_hp, mon_current_stamina, mon_skip_turn, move_slot,
+    slot_is_damaging, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX,
 };
 
 fn arg(args: &[String], flag: &str) -> Option<String> {
@@ -42,21 +45,6 @@ const SWITCH: usize = 3;
 const REST: usize = 4;
 const CLASSES: [&str; 5] = ["attack", "status", "setup", "switch", "rest"];
 
-/// Setup lanes as in `heuristic::better_cpu_config` (mon id -> lane).
-fn setup_lane(id: u32) -> Option<u8> {
-    match id {
-        1 => Some(1),
-        2 => Some(0),
-        3 => Some(1),
-        6 => Some(1),
-        7 => Some(2),
-        9 => Some(2),
-        11 => Some(2),
-        12 => Some(0),
-        _ => None,
-    }
-}
-
 #[derive(Default, Clone)]
 struct Beh {
     free_turns: u64,
@@ -73,9 +61,12 @@ struct Beh {
     setup_wasted: u64,
     /// (mon id, lane) -> (uses, wasted) for non-damaging moves.
     waste_by_move: HashMap<(u32, u8), (u64, u64)>,
-    /// Free-turn class counts by the persona intent behind them: [none, sweep, trade].
-    by_intent: [[u64; 5]; 3],
-    persona: PersonaStats,
+    tells: Tells,
+    style: StyleStats,
+    /// Search-bot decisions on the candidate's thread and their wall time (vs a non-search
+    /// opponent this is the candidate's own cost).
+    decide_n: u64,
+    decide_t: std::time::Duration,
     turns: u64,
     games: u64,
 }
@@ -103,24 +94,58 @@ impl Beh {
             e.0 += v.0;
             e.1 += v.1;
         }
-        for k in 0..3 {
-            for i in 0..5 {
-                self.by_intent[k][i] += o.by_intent[k][i];
-            }
-        }
-        let (a, b) = (&mut self.persona, &o.persona);
+        self.tells.add(&o.tells);
+        let (a, b) = (&mut self.style, &o.style);
         a.decisions += b.decisions;
-        a.plans += b.plans;
-        a.plan_len_sum += b.plan_len_sum;
-        a.sweep_decisions += b.sweep_decisions;
-        a.trade_decisions += b.trade_decisions;
-        a.intent_runs += b.intent_runs;
-        a.intent_run_len_sum += b.intent_run_len_sum;
-        a.surprise_replans += b.surprise_replans;
-        a.switch_keeps += b.switch_keeps;
-        a.switch_replans += b.switch_replans;
+        a.tooled += b.tooled;
+        a.deviations += b.deviations;
+        a.hell_forbidden += b.hell_forbidden;
+        a.overrides += b.overrides;
+        a.extra_deepens += b.extra_deepens;
+        self.decide_n += o.decide_n;
+        self.decide_t += o.decide_t;
         self.turns += o.turns;
         self.games += o.games;
+    }
+}
+
+/// Play-style tells, candidate seat, free turns only.
+#[derive(Default, Clone, Copy)]
+struct Tells {
+    /// Stints (own active, consecutive turns in front) with at least one free turn.
+    stints: u64,
+    /// ... whose mon has a curated setup move; ... that set up on their first free turn.
+    setup_stints: u64,
+    setup_first: u64,
+    /// Free turns with the own active boosted; ... that switched out.
+    boosted: u64,
+    boosted_switch: u64,
+    /// Free turns with an affordable attack; ... that rested; ... that switched.
+    able: u64,
+    able_rest: u64,
+    able_switch: u64,
+    /// Free turns where an affordable priority attack would KO (estimate); ... that used one.
+    prio_ko: u64,
+    prio_ko_taken: u64,
+    /// Attack turns with two or more affordable attacks; ... that took the highest estimate.
+    attack_choice: u64,
+    attack_max: u64,
+}
+
+impl Tells {
+    fn add(&mut self, o: &Tells) {
+        self.stints += o.stints;
+        self.setup_stints += o.setup_stints;
+        self.setup_first += o.setup_first;
+        self.boosted += o.boosted;
+        self.boosted_switch += o.boosted_switch;
+        self.able += o.able;
+        self.able_rest += o.able_rest;
+        self.able_switch += o.able_switch;
+        self.prio_ko += o.prio_ko;
+        self.prio_ko_taken += o.prio_ko_taken;
+        self.attack_choice += o.attack_choice;
+        self.attack_max += o.attack_max;
     }
 }
 
@@ -160,8 +185,10 @@ fn wasted(sim: &mut Sim, side: usize, mv: HypoMove, opp: Option<HypoMove>, vp: u
 
 fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Address>, audit: bool) -> (Option<u8>, Beh) {
     let _ = take_stats();
+    let _ = take_decide_time();
     let mut beh = Beh { games: 1, ..Default::default() };
     let mut seq: Vec<(u8, u8)> = Vec::new();
+    let (mut stint, mut stint_first): (Option<usize>, bool) = (None, false);
     let ids = if cand_seat == 0 { spec.p0_ids.clone() } else { spec.p1_ids.clone() };
     let out = play_game_hooked(spec, book, false, |sim, _t, moves, salts| {
         let bk: B256 = sim.battle_key;
@@ -196,19 +223,61 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
                 .unwrap_or(false);
             if dmg {
                 ATTACK
-            } else if setup_lane(id) == Some(mv.move_index) {
+            } else if setup_slot(id) == Some(mv.move_index as usize) {
                 SETUP
             } else {
                 STATUS
             }
         };
         beh.class[class] += 1;
-        let ik = match last_intent() {
-            None => 0,
-            Some(Intent::Sweep) => 1,
-            Some(Intent::Trade) => 2,
-        };
-        beh.by_intent[ik][class] += 1;
+        // Stints and tells.
+        if stint != Some(active) {
+            stint = Some(active);
+            stint_first = true;
+            beh.tells.stints += 1;
+        }
+        let t = &mut beh.tells;
+        let setup = setup_slot(id);
+        if stint_first && setup.is_some() {
+            t.setup_stints += 1;
+            t.setup_first += (class == SETUP) as u64;
+        }
+        stint_first = false;
+        if stat_sat_score(sim, OBS, bk, vp, active) > 0.05 {
+            t.boosted += 1;
+            t.boosted_switch += (class == SWITCH) as u64;
+        }
+        // Affordable attacks: (lane, damage estimate, priority, KO) against the opposing active.
+        let opp_active = if cand_seat == 0 { a1 } else { a0 };
+        let stamina = mon_current_stamina(sim, OBS, bk, vp, active);
+        let opp_hp = mon_current_hp(sim, OBS, bk, 1 - vp, opp_active);
+        let mut dctx = build_damage_calc_context(sim, OBS, bk, vp, active, 1 - vp, opp_active);
+        let mut attacks: Vec<(u8, i64, bool)> = Vec::new();
+        for lane in 0..4u8 {
+            let Some(slot) = move_slot(sim, OBS, bk, vp, active, lane as usize) else { break };
+            if !slot_is_damaging(sim, bk, slot) {
+                continue;
+            }
+            let meta = decode_meta(sim, OBS, bk, vp, active, slot);
+            if meta.stamina as i64 > stamina {
+                continue;
+            }
+            attacks.push((lane, estimate_damage_meta(&mut dctx, &meta), meta.priority > 3));
+        }
+        if !attacks.is_empty() {
+            t.able += 1;
+            t.able_rest += (class == REST) as u64;
+            t.able_switch += (class == SWITCH) as u64;
+        }
+        if attacks.iter().any(|&(_, d, p)| p && d >= opp_hp) {
+            t.prio_ko += 1;
+            t.prio_ko_taken += attacks.iter().any(|&(l, d, p)| p && d >= opp_hp && l == mv.move_index) as u64;
+        }
+        if class == ATTACK && attacks.len() >= 2 {
+            let max = attacks.iter().map(|a| a.1).max().unwrap_or(0);
+            t.attack_choice += 1;
+            t.attack_max += attacks.iter().any(|&(l, d, _)| l == mv.move_index && d >= max) as u64;
+        }
         seq.push((class as u8, hp_bucket));
         if audit && (class == STATUS || class == SETUP) {
             let status = u64::try_from(Engine::getMonStatusClass(&mut sim.world, bk, U256::from(cand_seat as u64), U256::from(active as u64))).unwrap_or(0);
@@ -239,8 +308,8 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
         }
     });
     beh.seqs.push(seq);
-    // The bots are dropped inside play_game_hooked, flushing their open plan.
-    beh.persona = take_stats();
+    beh.style = take_stats();
+    (beh.decide_n, beh.decide_t) = take_decide_time();
     (out.winner_seat, beh)
 }
 
@@ -253,6 +322,9 @@ fn main() {
     let audit = !args.iter().any(|a| a == "--no-audit");
     // The pilots under test see the opponent's revealed move (production CPUs peek); opponents never do.
     let peek = args.iter().any(|a| a == "--peek");
+    // The opponent sees the pilot's reveal instead (pilots blind): head-to-head against a peeking CPU.
+    let opp_peek = args.iter().any(|a| a == "--opp-peek");
+    assert!(!(peek && opp_peek), "--peek and --opp-peek are exclusive");
     let dump = arg(&args, "--dump");
     let mut dump_lines: Vec<String> = Vec::new();
     let cand = bots::parse(&arg(&args, "--cand").expect("--cand")).expect("unknown --cand");
@@ -266,7 +338,7 @@ fn main() {
 
     let mut total = Beh::default();
     let t_all = std::time::Instant::now();
-    println!("# cand={cand} base={base:?} drafts={drafts} {}, seat-swapped twins", if peek { "pilots peek" } else { "blind" });
+    println!("# cand={cand} base={base:?} drafts={drafts} {}, seat-swapped twins", if peek { "pilots peek" } else if opp_peek { "opponent peeks" } else { "blind" });
     println!("{:>15} {:>15} {:>16} {:>7} {:>7}", "opponent", "cand", "diff vs base", "draws", "secs");
     for o in opps.split(',') {
         let opp = bots::parse(o).expect("unknown opponent");
@@ -280,7 +352,13 @@ fn main() {
             for &p in &pilots {
                 for seat in [1usize, 0] {
                     let mut s = tpl.clone();
-                    s.peek_seat = if peek { Some(seat as u8) } else { None };
+                    s.peek_seat = if peek {
+                        Some(seat as u8)
+                    } else if opp_peek {
+                        Some(1 - seat as u8)
+                    } else {
+                        None
+                    };
                     if seat == 1 {
                         s.p1_strategy = p;
                         s.p0_strategy = opp;
@@ -411,30 +489,32 @@ fn main() {
         .map(|((id, lane), (u, w))| format!("{}/{} {}/{}", roster.mon_name(*id), roster.move_name(*id, *lane), w, u))
         .collect();
     println!("  most-wasted (wasted/uses): {}", top.join("; "));
-    for (k, label) in ["forced/none", "sweep", "trade"].iter().enumerate().skip(1) {
-        let row = &b.by_intent[k];
-        let n: u64 = row.iter().sum();
-        if n > 0 {
-            let mix: Vec<String> = CLASSES.iter().enumerate().map(|(i, c)| format!("{c} {:.1}%", 100.0 * row[i] as f64 / n as f64)).collect();
-            println!("  under {label} ({n} turns): {}", mix.join(", "));
-        }
-    }
-    let p = &b.persona;
-    if p.decisions > 0 {
+    println!("mean stint length (free turns per stint): {:.2}", b.free_turns as f64 / b.tells.stints.max(1) as f64);
+    let t = &b.tells;
+    let pct = |a: u64, n: u64| 100.0 * a as f64 / n.max(1) as f64;
+    println!(
+        "tells: setup on entry {:.1}% of {} setup-mon stints; switch while boosted {:.1}% of {} turns; rest while able {:.1}% / switch while able {:.1}% of {} turns; priority KO taken {:.1}% of {} chances; max-damage attack {:.1}% of {} attack choices",
+        pct(t.setup_first, t.setup_stints), t.setup_stints,
+        pct(t.boosted_switch, t.boosted), t.boosted,
+        pct(t.able_rest, t.able), pct(t.able_switch, t.able), t.able,
+        pct(t.prio_ko_taken, t.prio_ko), t.prio_ko,
+        pct(t.attack_max, t.attack_choice), t.attack_choice
+    );
+    let st = &b.style;
+    if st.decisions > 0 {
         println!(
-            "persona: sweep {:.1}% / trade {:.1}% of planned decisions; mean plan length {:.2}; mean intent run {:.2}; plans/game {:.1}; surprise re-plans {:.1}% of plans",
-            100.0 * p.sweep_decisions as f64 / p.decisions as f64,
-            100.0 * p.trade_decisions as f64 / p.decisions as f64,
-            p.plan_len_sum as f64 / p.plans.max(1) as f64,
-            p.intent_run_len_sum as f64 / p.intent_runs.max(1) as f64,
-            p.plans as f64 / b.games.max(1) as f64,
-            100.0 * p.surprise_replans as f64 / p.plans.max(1) as f64
+            "style: tools on {:.1}% of {} free decisions; deviates from Hell {:.1}%; Hell pick forbidden {:.1}% (C override {:.1}%); extra deepened rows {:.2}/decision",
+            pct(st.tooled, st.decisions), st.decisions,
+            pct(st.deviations, st.decisions),
+            pct(st.hell_forbidden, st.decisions), pct(st.overrides, st.decisions),
+            st.extra_deepens as f64 / st.decisions as f64
         );
+    }
+    if b.decide_n > 0 {
         println!(
-            "persona active changes: kept plan {} / re-planned {} ({:.1}% kept)",
-            p.switch_keeps,
-            p.switch_replans,
-            100.0 * p.switch_keeps as f64 / (p.switch_keeps + p.switch_replans).max(1) as f64
+            "cost: {:.3} ms per search-bot decision on the candidate's thread ({} decisions)",
+            b.decide_t.as_secs_f64() * 1000.0 / b.decide_n as f64,
+            b.decide_n
         );
     }
 }
