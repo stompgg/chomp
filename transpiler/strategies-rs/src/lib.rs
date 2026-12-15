@@ -28,6 +28,7 @@ pub mod example_bot;
 pub mod bots;
 pub mod roster;
 pub mod analysis;
+pub mod audit;
 pub mod arena;
 pub mod breadth;
 pub mod doubles;
