@@ -29,6 +29,17 @@ pub const SEARCH_D2: &str = "search-d2";
 /// The singles Hell CPU exactly as munch ships it — pinned depth AND beam shape, so a config
 /// sweep can't quietly turn it back into the full-width ideal that no player ever faces.
 pub const SEARCH_SHIPPED: &str = "search-shipped";
+/// Plan-committed persona prototypes (`persona.rs`): intents over the shipped search, blind.
+pub const PERSONA: &str = "persona";
+pub const PERSONA_SWEEP: &str = "persona-sweep";
+pub const PERSONA_TRADE: &str = "persona-trade";
+/// Persona difficulty dial: blind-spot levels on top of `persona`.
+pub const PERSONA_L1: &str = "persona-l1";
+pub const PERSONA_L2: &str = "persona-l2";
+pub const PERSONA_L3: &str = "persona-l3";
+/// Epsilon-random noise on the blind shipped search — the "easy tier" baseline.
+pub const SEARCH_EPS15: &str = "search-eps15";
+pub const SEARCH_EPS30: &str = "search-eps30";
 pub const DOUBLES_SEARCH_D1: &str = "doubles-search-d1";
 pub const DOUBLES_SEARCH_D2: &str = "doubles-search-d2";
 pub const DOUBLES_EASY: &str = "doubles-easy";
@@ -41,7 +52,8 @@ pub const DOUBLES_SPARSE_SHIPPED: &str = "doubles-sparse-shipped";
 
 /// Every registered bot, in ladder order (weakest first).
 pub const NAMES: &[&str] =
-    &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED];
+    &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED,
+      SEARCH_EPS30, SEARCH_EPS15, PERSONA_L3, PERSONA_L2, PERSONA_L1, PERSONA_TRADE, PERSONA_SWEEP, PERSONA];
 
 /// Registered doubles bots, weakest first.
 pub const DOUBLES_NAMES: &[&str] = &[
@@ -261,15 +273,21 @@ impl Bot for NoPeekBot {
 
 /// Simultaneous-move maximin search over the evaluator.
 pub struct SearchBot {
-    weights: Weights,
+    pub(crate) weights: Weights,
     depth: u32,
     peek: bool,
     mixed: bool,
-    opts: crate::search::SearchOpts,
+    pub(crate) opts: crate::search::SearchOpts,
     window: [Option<Mv>; 6],
     window_at: usize,
     /// Position signatures of recent decisions and the action taken at each.
     history: Vec<(u64, Mv)>,
+}
+
+impl SearchBot {
+    pub fn new(weights: Weights, depth: u32, peek: bool, mixed: bool, opts: crate::search::SearchOpts) -> Self {
+        SearchBot { weights, depth, peek, mixed, opts, window: [None; 6], window_at: 0, history: Vec::new() }
+    }
 }
 
 /// Cheap position signature: actives, every mon's HP and both actives' stamina.
@@ -367,8 +385,11 @@ impl Bot for SearchBot {
 /// bot's evaluator instead of playing it. That is the pre-trait behaviour and
 /// the arena's weight/depth sweeps depend on it.
 pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
-    let pinned =
-        matches!(name, SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2);
+    let pinned = matches!(
+        name,
+        SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 | PERSONA | PERSONA_SWEEP
+            | PERSONA_TRADE | PERSONA_L1 | PERSONA_L2 | PERSONA_L3 | SEARCH_EPS15 | SEARCH_EPS30
+    );
     if cfg.search_depth >= 1 && name != RANDOM && !pinned && !DOUBLES_NAMES.contains(&name) {
         return Some(Box::new(SearchBot {
             weights: cfg.weights,
@@ -400,6 +421,24 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             window_at: 0,
             history: Vec::new(),
         })),
+        PERSONA | PERSONA_SWEEP | PERSONA_TRADE | PERSONA_L1 | PERSONA_L2 | PERSONA_L3 => {
+            use crate::persona::*;
+            let l1 = BS_STATUS | BS_TYPES;
+            let l2 = l1 | BS_TUNNEL | BS_FAVOURITE;
+            let l3 = l2 | BS_BENCH | BS_IMPATIENT;
+            let cfg = match name {
+                PERSONA_SWEEP => PersonaCfg { prior: Prior::Sweep, blind: 0 },
+                PERSONA_TRADE => PersonaCfg { prior: Prior::Trade, blind: 0 },
+                PERSONA_L1 => PersonaCfg { prior: Prior::Mixed, blind: l1 },
+                PERSONA_L2 => PersonaCfg { prior: Prior::Mixed, blind: l2 },
+                PERSONA_L3 => PersonaCfg { prior: Prior::Mixed, blind: l3 },
+                _ => PersonaCfg { prior: Prior::Mixed, blind: 0 },
+            };
+            let bot_name = parse(name).expect("registered");
+            Some(Box::new(PersonaBot::new(bot_name, cfg)))
+        }
+        SEARCH_EPS15 => Some(Box::new(crate::persona::EpsBot::new(SEARCH_EPS15, 0.15))),
+        SEARCH_EPS30 => Some(Box::new(crate::persona::EpsBot::new(SEARCH_EPS30, 0.30))),
         SEARCH_D1 | SEARCH_D2 => Some(Box::new(SearchBot {
             weights: w,
             depth: if name == SEARCH_D1 { 1 } else { 2 },

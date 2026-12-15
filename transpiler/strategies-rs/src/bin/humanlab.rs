@@ -1,0 +1,422 @@
+//! Strength + behaviour of one singles bot, blind, on seat-swapped twin drafts.
+//!
+//! Every draft is played twice on the same teams and seed with the candidate in each seat. Per
+//! opponent it prints the candidate's score with a draft-level CI and, when `--base` is given,
+//! the paired difference against the baseline bot on the same drafts. Over all games it prints
+//! behaviour stats for the candidate seat: free-turn action mix (attack / status / setup /
+//! switch / rest) and its entropy, per-mon action entropy, mean same-class run length, a 2-gram
+//! predictability score, the wasted status-move rate (fork-vs-rest, `audit::signature`) and, for
+//! persona bots, plan/intent run lengths.
+//!
+//!   humanlab --cand persona --opps search-shipped,search-d1,greedy --games 300 --threads 2
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use chomp_engine::Engine;
+use chomp_rt::{B256, U256};
+use chomp_strategies::arena::build_specs_full;
+use chomp_strategies::audit::signature;
+use chomp_strategies::bots;
+use chomp_strategies::game::{play_game_hooked, run_batch, GameSpec};
+use chomp_strategies::persona::{last_intent, take_stats, Intent, PersonaStats};
+use chomp_strategies::roster::{self, load_roster};
+use chomp_strategies::sim::{Field, HypoMove, Sim};
+use chomp_strategies::view::{
+    active_mon_indices, ko_bitmap, mon_current_stamina, mon_skip_turn, move_slot, slot_is_damaging, Seat, NO_OP_INDEX,
+    SWITCH_MOVE_INDEX,
+};
+
+fn arg(args: &[String], flag: &str) -> Option<String> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
+}
+fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
+    arg(args, flag).and_then(|v| v.parse().ok()).unwrap_or(def)
+}
+
+const OBS: Seat = Seat { cpu: 1 };
+const ATTACK: usize = 0;
+const STATUS: usize = 1; // non-damaging, not the mon's curated setup move
+const SETUP: usize = 2;
+const SWITCH: usize = 3;
+const REST: usize = 4;
+const CLASSES: [&str; 5] = ["attack", "status", "setup", "switch", "rest"];
+
+/// Setup lanes as in `heuristic::better_cpu_config` (mon id -> lane).
+fn setup_lane(id: u32) -> Option<u8> {
+    match id {
+        1 => Some(1),
+        2 => Some(0),
+        3 => Some(1),
+        6 => Some(1),
+        7 => Some(2),
+        9 => Some(2),
+        11 => Some(2),
+        12 => Some(0),
+        _ => None,
+    }
+}
+
+#[derive(Default, Clone)]
+struct Beh {
+    free_turns: u64,
+    class: [u64; 5],
+    /// (mon id) -> counts over [slot0..3, switch, rest]
+    per_mon: HashMap<u32, [u64; 6]>,
+    /// Free-turn class sequence with context (own hp bucket) for the 2-gram model.
+    seqs: Vec<Vec<(u8, u8)>>,
+    status_uses: u64,
+    status_wasted: u64,
+    /// Wasted AND resting would have kept more stamina (the blunder count).
+    costly: u64,
+    setup_uses: u64,
+    setup_wasted: u64,
+    /// (mon id, lane) -> (uses, wasted) for non-damaging moves.
+    waste_by_move: HashMap<(u32, u8), (u64, u64)>,
+    /// Free-turn class counts by the persona intent behind them: [none, sweep, trade].
+    by_intent: [[u64; 5]; 3],
+    persona: PersonaStats,
+    turns: u64,
+    games: u64,
+}
+
+impl Beh {
+    fn add(&mut self, o: &Beh) {
+        self.free_turns += o.free_turns;
+        for i in 0..5 {
+            self.class[i] += o.class[i];
+        }
+        for (k, v) in &o.per_mon {
+            let e = self.per_mon.entry(*k).or_default();
+            for i in 0..6 {
+                e[i] += v[i];
+            }
+        }
+        self.seqs.extend(o.seqs.iter().cloned());
+        self.status_uses += o.status_uses;
+        self.status_wasted += o.status_wasted;
+        self.costly += o.costly;
+        self.setup_uses += o.setup_uses;
+        self.setup_wasted += o.setup_wasted;
+        for (k, v) in &o.waste_by_move {
+            let e = self.waste_by_move.entry(*k).or_default();
+            e.0 += v.0;
+            e.1 += v.1;
+        }
+        for k in 0..3 {
+            for i in 0..5 {
+                self.by_intent[k][i] += o.by_intent[k][i];
+            }
+        }
+        let (a, b) = (&mut self.persona, &o.persona);
+        a.decisions += b.decisions;
+        a.plans += b.plans;
+        a.plan_len_sum += b.plan_len_sum;
+        a.sweep_decisions += b.sweep_decisions;
+        a.trade_decisions += b.trade_decisions;
+        a.intent_runs += b.intent_runs;
+        a.intent_run_len_sum += b.intent_run_len_sum;
+        a.surprise_replans += b.surprise_replans;
+        self.turns += o.turns;
+        self.games += o.games;
+    }
+}
+
+fn entropy(c: &[u64]) -> f64 {
+    let n: u64 = c.iter().sum();
+    if n == 0 {
+        return 0.0;
+    }
+    c.iter().filter(|&&x| x > 0).map(|&x| {
+        let p = x as f64 / n as f64;
+        -p * p.log2()
+    }).sum()
+}
+
+/// Was the regular move `mv` a no-op for `side` this turn (same outcome as resting)?
+/// Returns (wasted, costly): costly = resting would also have kept more stamina.
+fn wasted(sim: &mut Sim, side: usize, mv: HypoMove, opp: Option<HypoMove>, vp: u8, active: usize) -> (bool, bool) {
+    let fork = |sim: &mut Sim, m: HypoMove| {
+        let mut ms = [None, None];
+        ms[side] = Some(m);
+        ms[1 - side] = opp;
+        sim.apply_hypothetical(ms[0], ms[1])
+    };
+    let skip = Some((vp, active));
+    let fa = fork(sim, mv);
+    let sa = signature(sim, fa, skip);
+    let sta_a = mon_current_stamina(sim, OBS, fa, vp, active);
+    let died = ko_bitmap(sim, OBS, fa, vp) & (1u32 << active) != 0;
+    sim.dispose_fork(fa);
+    let fb = fork(sim, HypoMove { move_index: NO_OP_INDEX, salt: mv.salt, extra_data: 0 });
+    let sb = signature(sim, fb, skip);
+    let sta_b = mon_current_stamina(sim, OBS, fb, vp, active);
+    sim.dispose_fork(fb);
+    let w = sa == sb && !died;
+    (w, w && sta_b > sta_a)
+}
+
+fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Address>, audit: bool) -> (Option<u8>, Beh) {
+    let _ = take_stats();
+    let mut beh = Beh { games: 1, ..Default::default() };
+    let mut seq: Vec<(u8, u8)> = Vec::new();
+    let ids = if cand_seat == 0 { spec.p0_ids.clone() } else { spec.p1_ids.clone() };
+    let out = play_game_hooked(spec, book, false, |sim, _t, moves, salts| {
+        let bk: B256 = sim.battle_key;
+        let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
+        beh.turns += 1;
+        let Some(mv) = moves[cand_seat] else { return };
+        if flag != 2 {
+            return; // forced replacement: no real choice
+        }
+        let (a0, a1) = active_mon_indices(sim, OBS, bk);
+        let (active, vp) = if cand_seat == 0 { (a0, 0u8) } else { (a1, 1u8) };
+        let id = ids.get(active).copied().unwrap_or(0);
+        let hp_bucket = {
+            let max = chomp_strategies::view::mon_max_hp(sim, OBS, bk, vp, active).max(1);
+            let hp = chomp_strategies::view::mon_current_hp(sim, OBS, bk, vp, active);
+            ((hp * 3 / max).clamp(0, 2)) as u8
+        };
+        beh.free_turns += 1;
+        let lane = match mv.move_index {
+            i if i < 4 => i as usize,
+            i if i == SWITCH_MOVE_INDEX => 4,
+            _ => 5,
+        };
+        beh.per_mon.entry(id).or_default()[lane] += 1;
+        let class = if mv.move_index == SWITCH_MOVE_INDEX {
+            SWITCH
+        } else if mv.move_index >= 4 {
+            REST
+        } else {
+            let dmg = move_slot(sim, OBS, bk, vp, active, mv.move_index as usize)
+                .map(|w| slot_is_damaging(sim, bk, w))
+                .unwrap_or(false);
+            if dmg {
+                ATTACK
+            } else if setup_lane(id) == Some(mv.move_index) {
+                SETUP
+            } else {
+                STATUS
+            }
+        };
+        beh.class[class] += 1;
+        let ik = match last_intent() {
+            None => 0,
+            Some(Intent::Sweep) => 1,
+            Some(Intent::Trade) => 2,
+        };
+        beh.by_intent[ik][class] += 1;
+        seq.push((class as u8, hp_bucket));
+        if audit && (class == STATUS || class == SETUP) {
+            let status = u64::try_from(Engine::getMonStatusClass(&mut sim.world, bk, U256::from(cand_seat as u64), U256::from(active as u64))).unwrap_or(0);
+            let asleep = mon_skip_turn(sim, OBS, bk, vp, active) || status == 3 || status == 5;
+            if !asleep {
+                let setup = class == SETUP;
+                if setup { beh.setup_uses += 1 } else { beh.status_uses += 1 }
+                let opp = moves[1 - cand_seat]
+                    .map(|o| HypoMove { move_index: o.move_index, salt: salts[1 - cand_seat], extra_data: o.extra_data });
+                let m = HypoMove { move_index: mv.move_index, salt: salts[cand_seat], extra_data: mv.extra_data };
+                let (w, costly) = wasted(sim, cand_seat, m, opp, vp, active);
+                beh.costly += costly as u64;
+                let e = beh.waste_by_move.entry((id, mv.move_index)).or_default();
+                e.0 += 1;
+                e.1 += w as u64;
+                if w {
+                    if setup { beh.setup_wasted += 1 } else { beh.status_wasted += 1 }
+                }
+            }
+        }
+    });
+    beh.seqs.push(seq);
+    // The bots are dropped inside play_game_hooked, flushing their open plan.
+    beh.persona = take_stats();
+    (out.winner_seat, beh)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let drafts = arg_u(&args, "--games", 300) as usize;
+    let wseed = arg_u(&args, "--seed", 0xbeefcafe) as u32;
+    let seed_base = arg_u(&args, "--seed-base", 10_000) as u32;
+    let threads = arg_u(&args, "--threads", 2) as usize;
+    let audit = !args.iter().any(|a| a == "--no-audit");
+    let dump = arg(&args, "--dump");
+    let mut dump_lines: Vec<String> = Vec::new();
+    let cand = bots::parse(&arg(&args, "--cand").expect("--cand")).expect("unknown --cand");
+    let base = arg(&args, "--base").map(|b| bots::parse(&b).expect("unknown --base"));
+    let opps = arg(&args, "--opps").unwrap_or_else(|| "search-shipped,search-d1,greedy".into());
+    let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
+    });
+    let roster = load_roster(&root);
+    let book = roster::address_book();
+
+    let mut total = Beh::default();
+    let t_all = std::time::Instant::now();
+    println!("# cand={cand} base={base:?} drafts={drafts} blind, seat-swapped twins");
+    println!("{:>15} {:>15} {:>16} {:>7} {:>7}", "opponent", "cand", "diff vs base", "draws", "secs");
+    for o in opps.split(',') {
+        let opp = bots::parse(o).expect("unknown opponent");
+        let t = std::time::Instant::now();
+        let (templates, _) = build_specs_full(&roster, drafts, wseed, seed_base, &[(cand, opp)], false, Field::None);
+        // jobs: (draft, pilot under test, its seat)
+        let mut jobs: Vec<GameSpec> = Vec::new();
+        let mut seats: Vec<usize> = Vec::new();
+        let pilots: Vec<&'static str> = std::iter::once(cand).chain(base).collect();
+        for tpl in &templates {
+            for &p in &pilots {
+                for seat in [1usize, 0] {
+                    let mut s = tpl.clone();
+                    s.peek_seat = None;
+                    if seat == 1 {
+                        s.p1_strategy = p;
+                        s.p0_strategy = opp;
+                    } else {
+                        s.p0_strategy = p;
+                        s.p1_strategy = opp;
+                    }
+                    jobs.push(s);
+                    seats.push(seat);
+                }
+            }
+        }
+        // The opponent sits wherever the pilot under test does not (self-play: the test seat is p1).
+        let res = run_batch(&jobs, threads, |s| play(s, if s.p1_strategy == opp && s.p0_strategy != opp { 0 } else { 1 }, &book, audit));
+        let per = pilots.len() * 2;
+        let (mut diffs, mut cs, mut draws) = (Vec::new(), Vec::new(), 0u32);
+        for d in 0..drafts {
+            let mut sc = [0.0f64; 2];
+            for (pi, sc_p) in sc.iter_mut().enumerate().take(pilots.len()) {
+                for k in 0..2 {
+                    let (seat, r) = (seats[d * per + pi * 2 + k], &res[d * per + pi * 2 + k]);
+                    match r {
+                        Ok((w, beh)) => {
+                            *sc_p += match w {
+                                Some(s) if *s as usize == seat => 1.0,
+                                Some(_) => 0.0,
+                                None => {
+                                    if pi == 0 {
+                                        draws += 1;
+                                    }
+                                    0.5
+                                }
+                            };
+                            if pi == 0 {
+                                total.add(beh);
+                            }
+                        }
+                        Err(_) => *sc_p += 0.5,
+                    }
+                }
+            }
+            cs.push(sc[0] / 2.0);
+            dump_lines.push(format!("{o}\t{d}\t{}", sc[0] / 2.0));
+            if base.is_some() {
+                diffs.push((sc[0] - sc[1]) / 2.0);
+            }
+        }
+        let ci = |v: &[f64]| {
+            let n = v.len() as f64;
+            let m = v.iter().sum::<f64>() / n;
+            let var = v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n - 1.0).max(1.0);
+            (m, 1.96 * (var / n).sqrt())
+        };
+        let (cm, cc) = ci(&cs);
+        let dstr = if diffs.is_empty() {
+            "-".to_string()
+        } else {
+            let (dm, dc) = ci(&diffs);
+            format!("{:+.1} ±{:.1}pt", dm * 100.0, dc * 100.0)
+        };
+        println!(
+            "{:>15} {:>7.1}% ±{:>4.1} {:>16} {:>7} {:>7.0}",
+            o,
+            cm * 100.0,
+            cc * 100.0,
+            dstr,
+            draws,
+            t.elapsed().as_secs_f64()
+        );
+    }
+
+    if let Some(path) = &dump {
+        std::fs::write(path, dump_lines.join("\n") + "\n").expect("--dump");
+    }
+    // Behaviour (candidate seat, all opponents).
+    let b = &total;
+    let ft = b.free_turns.max(1) as f64;
+    println!("\n# behaviour of {cand} over {} games ({} free turns, {:.1} turns/game, wall {:.0}s)", b.games, b.free_turns, b.turns as f64 / b.games.max(1) as f64, t_all.elapsed().as_secs_f64());
+    let mix: Vec<String> = CLASSES.iter().enumerate().map(|(i, n)| format!("{n} {:.1}%", 100.0 * b.class[i] as f64 / ft)).collect();
+    println!("mix: {}", mix.join(", "));
+    println!("class entropy: {:.3} bits", entropy(&b.class));
+    let (mut ew, mut en) = (0.0, 0.0);
+    for v in b.per_mon.values() {
+        let n: u64 = v.iter().sum();
+        ew += entropy(v) * n as f64;
+        en += n as f64;
+    }
+    println!("per-mon action entropy (6 lanes, turn-weighted): {:.3} bits", ew / en.max(1.0));
+    // Mean run length of the same action class; 2-gram predictability (context = prev class, hp bucket).
+    let (mut runs, mut run_n) = (0u64, 0u64);
+    let mut counts: HashMap<(u8, u8), [u64; 5]> = HashMap::new();
+    let (mut hits, mut preds) = (0u64, 0u64);
+    for s in &b.seqs {
+        let mut prev: Option<u8> = None;
+        for &(c, hb) in s {
+            if prev != Some(c) {
+                runs += 1;
+            }
+            run_n += 1;
+            if let Some(p) = prev {
+                let e = counts.entry((p, hb)).or_default();
+                if e.iter().sum::<u64>() > 0 {
+                    let guess = (0..5).max_by_key(|&i| (e[i], 5 - i)).unwrap();
+                    hits += (guess == c as usize) as u64;
+                    preds += 1;
+                }
+                e[c as usize] += 1;
+            }
+            prev = Some(c);
+        }
+    }
+    println!("mean same-class run length: {:.2}", run_n as f64 / runs.max(1) as f64);
+    println!("2-gram predictability (online, prev class + hp bucket): {:.1}%", 100.0 * hits as f64 / preds.max(1) as f64);
+    println!(
+        "wasted (fork-vs-rest): setup {:.1}% of {} uses, other status {:.1}% of {} uses; {:.2}% of free turns; COSTLY (stamina-burning no-op) {:.2}% of free turns",
+        100.0 * b.setup_wasted as f64 / b.setup_uses.max(1) as f64,
+        b.setup_uses,
+        100.0 * b.status_wasted as f64 / b.status_uses.max(1) as f64,
+        b.status_uses,
+        100.0 * (b.setup_wasted + b.status_wasted) as f64 / ft,
+        100.0 * b.costly as f64 / ft
+    );
+    let mut wm: Vec<_> = b.waste_by_move.iter().filter(|(_, v)| v.1 > 0).collect();
+    wm.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+    let top: Vec<String> = wm
+        .iter()
+        .take(5)
+        .map(|((id, lane), (u, w))| format!("{}/{} {}/{}", roster.mon_name(*id), roster.move_name(*id, *lane), w, u))
+        .collect();
+    println!("  most-wasted (wasted/uses): {}", top.join("; "));
+    for (k, label) in ["forced/none", "sweep", "trade"].iter().enumerate().skip(1) {
+        let row = &b.by_intent[k];
+        let n: u64 = row.iter().sum();
+        if n > 0 {
+            let mix: Vec<String> = CLASSES.iter().enumerate().map(|(i, c)| format!("{c} {:.1}%", 100.0 * row[i] as f64 / n as f64)).collect();
+            println!("  under {label} ({n} turns): {}", mix.join(", "));
+        }
+    }
+    let p = &b.persona;
+    if p.decisions > 0 {
+        println!(
+            "persona: sweep {:.1}% / trade {:.1}% of planned decisions; mean plan length {:.2}; mean intent run {:.2}; plans/game {:.1}; surprise re-plans {:.1}% of plans",
+            100.0 * p.sweep_decisions as f64 / p.decisions as f64,
+            100.0 * p.trade_decisions as f64 / p.decisions as f64,
+            p.plan_len_sum as f64 / p.plans.max(1) as f64,
+            p.intent_run_len_sum as f64 / p.intent_runs.max(1) as f64,
+            p.plans as f64 / b.games.max(1) as f64,
+            100.0 * p.surprise_replans as f64 / p.plans.max(1) as f64
+        );
+    }
+}
