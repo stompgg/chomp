@@ -140,7 +140,7 @@
   ],
   "numberTyping": {
     "$comment": "codegen/numeric.py: 1 = for-loop counters, 2 = every local, 3 = also in-contract private/internal signatures. bigintMethods keep bigint signatures because consumers observe or call them by name.",
-    "level": 1,
+    "level": 2,
     "bigintMethods": []
   }
 }
