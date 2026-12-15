@@ -1952,13 +1952,14 @@ class TestNumberTyping(unittest.TestCase):
         struct S { uint16 packed; int32 delta; uint256 wide; }
     '''
 
-    def _gen(self, body: str, level: int = 3, bigint_methods=()) -> str:
+    def _gen(self, body: str, level: int = 3, bigint_methods=(), copy_methods=()) -> str:
         source = self.STRUCTS + 'contract C {\n' + body + '\n}'
         registry = TypeRegistry()
         registry.discover_from_source(source)
         ast = Parser(Lexer(source).tokenize()).parse()
         gen = TypeScriptCodeGenerator(registry, number_typing_level=level,
-                                      bigint_methods=set(bigint_methods))
+                                      bigint_methods=set(bigint_methods),
+                                      copy_methods=set(copy_methods))
         return gen.generate(ast)
 
     def test_bounded_loop_counter_is_number(self):
@@ -2085,6 +2086,55 @@ class TestNumberTyping(unittest.TestCase):
             }''', level=3, bigint_methods={'_lane'})
         self.assertIn('_lane(w: bigint, slot: bigint): bigint {', out)
         self.assertIn('this._lane(w, __BI[s])', out)
+
+    COPY_SRC = '''
+        function _lane(uint256 w, uint256 slot) internal pure returns (uint256) {
+            return (w >> (slot << 3)) & 0xff;
+        }
+        function _side(uint256 w, uint256 slot) internal pure returns (uint256) {
+            return _lane(w, slot >> 1);
+        }
+        function f(uint256 w) public pure returns (uint256 acc) {
+            for (uint256 s; s < 4; ++s) { acc += _side(w, s); }
+        }
+        function g(uint256 w, uint256 slot) public pure returns (uint256) {
+            return _side(w, slot);
+        }'''
+
+    def test_copy_serves_small_call_sites(self):
+        out = self._gen(self.COPY_SRC, level=2, copy_methods={'_lane', '_side'})
+        # Originals keep their bigint signatures for unproven callers.
+        self.assertIn('_side(w: bigint, slot: bigint): bigint {', out)
+        self.assertIn('_lane(w: bigint, slot: bigint): bigint {', out)
+        self.assertIn('return this._side(w, slot);', out)
+        # Proven-small call sites, including those inside copies, reach the copies.
+        self.assertIn('_side__n(w: bigint, slot: number): number {', out)
+        self.assertIn('_lane__n(w: bigint, slot: number): number {', out)
+        self.assertIn('this._side__n(w, s)', out)
+        self.assertIn('this._lane__n(w, (slot >> 1))', out)
+        # Copies stay out of the public method list.
+        methods = next(l for l in out.splitlines() if l.startswith('export const C_METHODS'))
+        self.assertNotIn('__n', methods)
+
+    def test_copy_omitted_without_small_call_sites(self):
+        out = self._gen('''
+            function _lane(uint256 w, uint256 slot) internal pure returns (uint256) {
+                return (w >> (slot << 3)) & 0xff;
+            }
+            function g(uint256 w, uint256 slot) public pure returns (uint256) {
+                return _lane(w, slot);
+            }''', level=2, copy_methods={'_lane'})
+        self.assertNotIn('__n', out)
+
+    def test_virtual_methods_get_no_copy(self):
+        out = self._gen('''
+            function _lane(uint256 w, uint256 slot) internal pure virtual returns (uint256) {
+                return (w >> (slot << 3)) & 0xff;
+            }
+            function f(uint256 w) public pure returns (uint256 acc) {
+                for (uint256 s; s < 4; ++s) { acc += _lane(w, s); }
+            }''', level=2, copy_methods={'_lane'})
+        self.assertNotIn('__n', out)
 
     def test_public_signature_never_specialized(self):
         out = self._gen('''

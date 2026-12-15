@@ -146,7 +146,7 @@ class ContractGenerator(BaseGenerator):
         self._setup_contract_context(contract)
         if self._ctx.number_typing_level > 0:
             NumericAnalyzer(contract, self._registry, self._ctx.bigint_methods,
-                            self._ctx.number_typing_level).run()
+                            self._ctx.number_typing_level, self._ctx.copy_methods).run()
 
         # SCREAMING_SNAKE upper-case of the contract name — shared by the
         # METHODS array (emitted after the class) and the ARG_NAMES const
@@ -251,6 +251,9 @@ class ContractGenerator(BaseGenerator):
         for func_name, funcs in function_groups.items():
             if len(funcs) == 1:
                 lines.append(self._func.generate_function(funcs[0]))
+                clone = getattr(funcs[0], '_ncopy', None)
+                if clone is not None and getattr(clone, '_used', False):
+                    lines.append(self._func.generate_function(clone))
             else:
                 lines.append(self._func.generate_overloaded_function(funcs))
 

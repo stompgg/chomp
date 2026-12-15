@@ -26,8 +26,12 @@ The pass only annotates AST nodes; codegen reads the annotations:
 * ``node._nv``: the constant value of a ``'lit'`` node.
 * ``Identifier._nvar`` / ``VariableDeclaration._nvar``: the resolved :class:`NVar`.
 * ``FunctionDefinition._nfunc`` / ``FunctionCall._nfunc``: the callee's :class:`NFunc`.
+* ``FunctionDefinition._ncopy``: the number-typed copy (``<name>__n``) emitted after it, for a
+  ``copy_methods`` function; ``FunctionCall._ncopy``: True when the call targets that copy (see
+  ``_settle_copy_sites``). Other call sites keep the bigint original.
 """
 
+import copy
 import re
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -75,6 +79,7 @@ _WIDEN_AFTER = 8
 _ASSIGN_OPS = ('=', '+=', '-=', '*=', '/=', '%=', '|=', '&=', '^=', '<<=', '>>=')
 _CMP_OPS = ('<', '>', '<=', '>=', '==', '!=')
 _IDENT_RE = re.compile(r'[A-Za-z_$][A-Za-z0-9_$]*')
+COPY_SUFFIX = '__n'
 
 
 class Rng:
@@ -425,9 +430,15 @@ class NumericAnalyzer:
     """Proves integer ranges for one contract and annotates its AST for number codegen."""
 
     def __init__(self, contract: ContractDefinition, registry=None,
-                 bigint_methods: Optional[Set[str]] = None, level: int = 3):
+                 bigint_methods: Optional[Set[str]] = None, level: int = 3,
+                 copy_methods: Optional[Set[str]] = None):
         # level 1: for-loop counters; 2: every local; 3: also in-contract function signatures.
         self.level = level
+        self.copy_methods = copy_methods or set()
+        # Original name -> NFunc of its number-typed copy.
+        self.copies: Dict[str, 'NFunc'] = {}
+        self._copy_sites: Dict[int, Tuple[FunctionCall, str, List]] = {}
+        self._ever_small: Dict[str, List[bool]] = {}
         self.contract = contract
         self.registry = registry
         self.bigint_methods = bigint_methods or set()
@@ -513,13 +524,30 @@ class NumericAnalyzer:
             f = fs[0]
             if f.body is None:
                 continue
-            spec = (
-                self.level >= 3
-                and f.visibility in ('private', 'internal')
+            closed = (
+                f.visibility in ('private', 'internal')
                 and not f.is_virtual and not f.is_override and not f.modifiers
-                and name not in self.bigint_methods
                 and (f.visibility == 'private' or not (derived or is_library))
             )
+            spec = self.level >= 3 and closed and name not in self.bigint_methods
+            if self.level >= 2 and closed and name in self.copy_methods:
+                # A private copy reached only from call sites whose integer args are proven small.
+                clone = copy.deepcopy(f)
+                clone.name = name + COPY_SUFFIX
+                clone.visibility = 'private'
+                f._ncopy = clone
+                cf = NFunc(clone, True)
+                clone._nfunc = cf
+                for i, p in enumerate(clone.parameters):
+                    v = self._var_for(p, p.name or f'_arg{i}', 'param')
+                    if not p.name:
+                        v.fixed_big = True
+                        v.rng = type_range(v.itype) if v.itype else None
+                    cf.params.append(v)
+                for r in clone.return_parameters:
+                    cf.rets.append(self._var_for(r, r.name, 'ret') if r.name else None)
+                self.copies[name] = cf
+                self.funcs[clone.name] = cf
             nf = NFunc(f, spec)
             f._nfunc = nf
             for i, p in enumerate(f.parameters):
@@ -589,18 +617,82 @@ class NumericAnalyzer:
         self._collect_functions()
         self._mark_indirect_refs()
         self._mark_assembly_vars()
-        for self._iteration in range(64):
-            self._changed = False
-            for nf in self.funcs.values():
-                self._walk_function(nf)
-            if not self._changed:
-                break
+        self._fixpoint()
+        if self.copies:
+            # Redirecting a call to a copy narrows ranges downstream, which can settle more sites;
+            # each round re-proves every range from scratch under the current routing.
+            for _ in range(16):
+                if not self._settle_copy_sites():
+                    break
+                for v in self.vars.values():
+                    if not v.fixed_big:
+                        v.rng = EMPTY
+                for nf in self.funcs.values():
+                    nf.ret_rngs = [EMPTY for _ in nf.ret_rngs]
+                self._fixpoint()
+        # A copy no call site reached is dropped: its parameters never got a range.
+        for name, cf in list(self.copies.items()):
+            cf.func._used = self._reached(cf)
+            if not cf.func._used:
+                del self.copies[name]
+                del self.funcs[cf.name]
         self._decide()
         # Final pass: every node's range under the settled variable ranges.
         for nf in self.funcs.values():
             self._walk_function(nf)
         for nf in self.funcs.values():
             self._classify_function(nf)
+
+    def _fixpoint(self) -> None:
+        copies = set(map(id, self.copies.values()))
+        for self._iteration in range(64):
+            self._changed = False
+            for nf in self.funcs.values():
+                # A copy no routed call has reached yet would read its empty parameters as 0.
+                if id(nf) in copies and not self._reached(nf):
+                    continue
+                self._walk_function(nf)
+            if not self._changed:
+                break
+
+    def _settle_copy_sites(self) -> bool:
+        """Route a call to its function's copy when every integer argument is proven small, except
+        for parameters no call site ever passes a small value (packed words), which stay bigint,
+        and at least one small argument is not a field read (which would convert back and forth).
+
+        A site's state only moves None -> 'on' -> 'off', and a parameter only becomes
+        small-at-some-site, so the rounds terminate.
+        """
+        changed = False
+        for e, name, rngs in self._copy_sites.values():
+            flags = self._ever_small.setdefault(name, [False] * len(rngs))
+            for i, (v, r) in enumerate(zip(self.funcs[name].params, rngs)):
+                if not flags[i] and self._small(v, r):
+                    flags[i] = changed = True
+        for e, name, rngs in self._copy_sites.values():
+            state = getattr(e, '_ncopy_state', None)
+            if state == 'off':
+                continue
+            flags = self._ever_small[name]
+            params = self.funcs[name].params
+            # A field read small only by its declared type would just convert back and forth.
+            ok = (all(self._small(params[i], rngs[i]) for i in range(len(rngs)) if flags[i])
+                  and any(self._small(p, r) and not (r.trusted and isinstance(a, (MemberAccess, IndexAccess)))
+                          for p, r, a in zip(params, rngs, e.arguments)))
+            if ok and state is None:
+                e._ncopy_state = 'on'
+                changed = True
+            elif not ok and state == 'on':
+                e._ncopy_state = 'off'
+                changed = True
+        return changed
+
+    @staticmethod
+    def _reached(cf: NFunc) -> bool:
+        return any(p.rng is not EMPTY for p in cf.params if not p.fixed_big)
+
+    def _small(self, v: NVar, r) -> bool:
+        return isinstance(v.itype, tuple) and r is not EMPTY and r is not None and self._num_ok(r, v.itype)
 
     def _mark_assembly_vars(self) -> None:
         """Locals named inside inline assembly stay bigint: the Yul lowering reads them raw."""
@@ -1162,6 +1254,12 @@ class NumericAnalyzer:
             nf = self.funcs.get(name) if self._lookup(name) is None else None
             if nf is not None:
                 rngs = [self.ev(a, record)[0] for a in e.arguments]
+                cf = self.copies.get(name)
+                if cf is not None and record and len(rngs) == len(nf.params):
+                    self._copy_sites[id(e)] = (e, name, rngs)
+                    e._ncopy = getattr(e, '_ncopy_state', None) == 'on'
+                    if e._ncopy:
+                        nf = cf
                 if record:
                     e._nfunc = nf
                     if nf.specializable:

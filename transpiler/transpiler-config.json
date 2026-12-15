@@ -139,8 +139,14 @@
     "cpu"
   ],
   "numberTyping": {
-    "$comment": "codegen/numeric.py: 1 = for-loop counters, 2 = every local, 3 = also in-contract private/internal signatures. bigintMethods keep bigint signatures: munch's CAPTURED_INTERNAL_METHODS (services/engine-methods.ts) read their CallEntry args, and its hand-written code calls the rest directly.",
+    "$comment": "codegen/numeric.py: 1 = for-loop counters, 2 = every local, 3 = also in-contract private/internal signatures. bigintMethods keep bigint signatures: munch's CAPTURED_INTERNAL_METHODS (services/engine-methods.ts) read their CallEntry args, and its hand-written code calls the rest directly. copyMethods (level >= 2) also get a private number-typed copy <name>__n that call sites with proven-small integer args use; the original stays for every other caller. Never list a CAPTURED_INTERNAL_METHODS name: calls routed to its copy are invisible to observers.",
     "level": 2,
+    "copyMethods": [
+      "_slotActive", "_unpackActiveMonIndex", "_getMonState", "_getTeamMon", "_stepsWordListens",
+      "_effectStepLaneShift", "_monListensAt", "_currentTurnMoveWordForSlot",
+      "_getCurrentTurnMoveForSlot", "_getMonEffectCount", "_statusLaneShift", "_monEffectSteps",
+      "_getEffectSlotIndex", "_setActiveMonIndex", "_setSlotActive", "_getKOBitmap"
+    ],
     "bigintMethods": [
       "_dealDamageInternal",
       "_addEffectInternal",

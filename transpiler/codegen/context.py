@@ -76,6 +76,8 @@ class CodeGenerationContext:
     # Number typing (numeric.py): analysis level (0 = off) and methods whose signatures stay bigint
     number_typing_level: int = 0
     bigint_methods: Set[str] = field(default_factory=set)
+    # Methods that also get a number-typed copy for call sites whose integer args are proven small
+    copy_methods: Set[str] = field(default_factory=set)
     current_nfunc: Optional[object] = None
 
     # Flags

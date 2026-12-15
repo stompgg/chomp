@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 from .base import BaseGenerator
 from .context import RESERVED_JS_METHODS
 from .type_converter import TypeConverter
-from .numeric import BI_TABLE, parse_int_type
+from .numeric import BI_TABLE, COPY_SUFFIX, parse_int_type
 from ..type_system.mappings import get_type_max, get_type_min
 from ..parser.ast_nodes import (
     Expression,
@@ -392,6 +392,8 @@ class ExpressionGenerator(BaseGenerator):
             return '[true, "0x"]'
 
         func = self.generate(call.function)
+        if getattr(call, '_ncopy', False):
+            func += COPY_SUFFIX
 
         # Handle abi.decode specially - need to swap args and format types
         if isinstance(call.function, MemberAccess):
