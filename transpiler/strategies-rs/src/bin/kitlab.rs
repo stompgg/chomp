@@ -262,7 +262,7 @@ fn main() {
         100.0 * base.switch as f64 / base.decisions().max(1) as f64,
         100.0 * base.rest as f64 / base.decisions().max(1) as f64,
     );
-    println!("mon\tcandidate\tdropped\tscore%\tdelta_pts\tse_pts\tcand_usage%\tdropped_base_usage%\terrors");
+    println!("mon\tcandidate\tdropped\tscore%\tdelta_pts\tse_pts\tcand_usage%\tdropped_base_usage%\terrors\tvariant_lane_usage");
     for cname in &cands {
         let cm = mon
             .catalog
@@ -275,7 +275,7 @@ fn main() {
             let t = play_variant(&roster, &ds, &kit, pilot, &book, threads);
             let (d, se, _n) = paired(&t, &base);
             println!(
-                "{}\t{}\t{}\t{:.1}\t{:+.2}\t{:.2}\t{:.1}\t{:.1}\t{}",
+                "{}\t{}\t{}\t{:.1}\t{:+.2}\t{:.2}\t{:.1}\t{:.1}\t{}\t{}",
                 mon.name,
                 cname,
                 base_names[slot],
@@ -284,7 +284,17 @@ fn main() {
                 100.0 * se,
                 usage(&t, slot),
                 usage(&base, slot),
-                t.errors
+                t.errors,
+                // Every lane's usage in the variant kit (candidate in `slot`): shows whether the
+                // candidate crowds out a move it doesn't replace.
+                (0..4)
+                    .map(|k| format!(
+                        "{} {:.1}%",
+                        if k == slot { cname.as_str() } else { base_names[k].as_str() },
+                        usage(&t, k)
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
         }
     }
