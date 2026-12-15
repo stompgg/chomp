@@ -117,6 +117,8 @@ impl Beh {
         a.intent_runs += b.intent_runs;
         a.intent_run_len_sum += b.intent_run_len_sum;
         a.surprise_replans += b.surprise_replans;
+        a.switch_keeps += b.switch_keeps;
+        a.switch_replans += b.switch_replans;
         self.turns += o.turns;
         self.games += o.games;
     }
@@ -417,6 +419,12 @@ fn main() {
             p.intent_run_len_sum as f64 / p.intent_runs.max(1) as f64,
             p.plans as f64 / b.games.max(1) as f64,
             100.0 * p.surprise_replans as f64 / p.plans.max(1) as f64
+        );
+        println!(
+            "persona active changes: kept plan {} / re-planned {} ({:.1}% kept)",
+            p.switch_keeps,
+            p.switch_replans,
+            100.0 * p.switch_keeps as f64 / (p.switch_keeps + p.switch_replans).max(1) as f64
         );
     }
 }

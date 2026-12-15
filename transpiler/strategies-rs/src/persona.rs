@@ -66,6 +66,13 @@ const SWEEP_STAY_BIAS: f64 = -8.0;
 const TRADE_DAMAGE_BIAS: f64 = 6.0;
 const TRADE_SWITCH_BIAS: f64 = -6.0;
 const FAVOURITE_BIAS: f64 = 8.0;
+/// Sweep-vs-Trade selection, in damage-race turns (see `sweep_adv`): a fresh plan sweeps when the
+/// advantage is at least `SWEEP_SELECT`. After an active change the current intent is kept unless
+/// the advantage crosses that line by more than `REPLAN_MARGIN` turns (hysteresis).
+pub const SWEEP_SELECT: f64 = -1.0;
+pub const REPLAN_MARGIN: f64 = 2.0;
+/// Race penalty for setting up into a one-turn KO.
+const THREAT_PENALTY: f64 = 4.0;
 /// Own stat_sat above this counts as "boosted".
 const BOOSTED: f64 = 0.05;
 
@@ -81,6 +88,9 @@ pub struct PersonaStats {
     pub intent_runs: u64,
     pub intent_run_len_sum: u64,
     pub surprise_replans: u64,
+    /// Active changes that kept the current plan / that re-planned.
+    pub switch_keeps: u64,
+    pub switch_replans: u64,
 }
 
 thread_local! {
@@ -132,7 +142,8 @@ pub struct PersonaBot {
 
 impl PersonaBot {
     pub fn new(name: &'static str, cfg: PersonaCfg) -> Self {
-        let mut opts = MUNCH_SINGLES;
+        // Never pick a free no-op (a move that only matters if the opponent switches included).
+        let mut opts = SearchOpts { noop_veto: 2, ..MUNCH_SINGLES };
         if cfg.blind & BS_BENCH != 0 {
             opts.opp_no_switch = true;
         }
@@ -204,6 +215,28 @@ impl Drop for PersonaBot {
     }
 }
 
+/// How much better Sweep is than Trade right now, in damage-race turns: turns the opponent needs to
+/// KO the own active minus turns the own active needs to KO it (each clipped to [1, 6], as the
+/// evaluator's F_RACE lane), minus `THREAT_PENALTY` under a one-turn KO threat. Already boosted =
+/// +inf (the setup is paid for). No setup move left this stint = -inf (Sweep is infeasible).
+fn sweep_adv(ctx: &mut DecisionCtx<'_>, view: &crate::view::BattleView, can_setup: bool, boosted: bool) -> f64 {
+    if boosted {
+        return f64::INFINITY;
+    }
+    if !can_setup {
+        return f64::NEG_INFINITY;
+    }
+    let me = view.p1[view.cpu_active].hp;
+    let them = view.p0[view.opp_active].hp;
+    let c_dmg = best_affordable_damage(ctx.sim, ctx.seat, view, VCPU);
+    let o_dmg = best_affordable_damage(ctx.sim, ctx.seat, view, VOPP);
+    let ttk = |hp: i64, dmg: i64| -> f64 {
+        if dmg <= 0 { 6.0 } else { (((hp + dmg - 1) / dmg) as f64).clamp(1.0, 6.0) }
+    };
+    let race = ttk(me, o_dmg) - ttk(them, c_dmg);
+    if o_dmg >= me { race - THREAT_PENALTY } else { race }
+}
+
 /// The curated setup move lane of a mon (the heuristic's `BETTER_CPU_MON_CONFIG`).
 fn setup_slot(mon_id: u32) -> Option<usize> {
     match crate::heuristic::better_cpu_config(mon_id as usize, CONFIG_SETUP_MOVE) {
@@ -259,36 +292,55 @@ impl Bot for PersonaBot {
         self.boosted |= boosted_now;
         let setup = setup_slot(view.cpu_active_id);
 
-        // Re-plan triggers.
+        // Re-plan triggers. A surprise (big HP loss, boosts wiped) always re-plans. An active change
+        // (either side switched or was replaced) re-plans only if the current intent became
+        // infeasible or is now clearly worse than the alternative (hysteresis, see `sweep_adv`).
         let surprise = match self.plan {
             Some(p) => p.hp_pct - hp_pct > SURPRISE_HP_PCT || wiped,
             None => false,
         };
-        let stale = match self.plan {
-            Some(p) => p.cpu_active != view.cpu_active || p.opp_active != view.opp_active,
-            None => true,
+        let cur = self.plan;
+        let moved = matches!(cur, Some(p) if p.cpu_active != view.cpu_active || p.opp_active != view.opp_active);
+        let can_setup = setup.is_some() && self.setup_uses == 0;
+        // Only read at a decision point (no plan, surprise, active change): no cost on other turns.
+        let adv = if cur.is_none() || surprise || moved { sweep_adv(ctx, view, can_setup, boosted_now) } else { 0.0 };
+        let fresh = |prior: Prior| match prior {
+            Prior::Trade => Intent::Trade,
+            Prior::Sweep if adv > f64::NEG_INFINITY => Intent::Sweep,
+            Prior::Sweep => Intent::Trade,
+            Prior::Mixed if adv >= SWEEP_SELECT => Intent::Sweep,
+            Prior::Mixed => Intent::Trade,
         };
-        if stale || surprise {
+        let new_intent = match cur {
+            None => Some(fresh(self.cfg.prior)),
+            Some(_) if surprise => Some(fresh(self.cfg.prior)),
+            Some(p) if moved => {
+                // Value of the other intent minus the current one, in damage-race turns.
+                let infeasible = p.intent == Intent::Sweep && adv == f64::NEG_INFINITY;
+                let flip = match (self.cfg.prior, p.intent) {
+                    (Prior::Trade, _) => false,
+                    (_, Intent::Sweep) => infeasible || (self.cfg.prior == Prior::Mixed && adv < SWEEP_SELECT - REPLAN_MARGIN),
+                    (Prior::Sweep, Intent::Trade) => adv > f64::NEG_INFINITY,
+                    (Prior::Mixed, Intent::Trade) => adv > SWEEP_SELECT + REPLAN_MARGIN,
+                };
+                if flip {
+                    bump(|s| s.switch_replans += 1);
+                    Some(fresh(self.cfg.prior))
+                } else {
+                    bump(|s| s.switch_keeps += 1);
+                    let p = self.plan.as_mut().expect("plan");
+                    if p.cpu_active != view.cpu_active {
+                        p.hp_pct = hp_pct; // the HP surprise is measured on the mon in front
+                    }
+                    p.cpu_active = view.cpu_active;
+                    p.opp_active = view.opp_active;
+                    None
+                }
+            }
+            Some(_) => None,
+        };
+        if let Some(intent) = new_intent {
             self.finish_plan();
-            let can_setup = setup.is_some() && self.setup_uses == 0;
-            let intent = match self.cfg.prior {
-                Prior::Trade => Intent::Trade,
-                Prior::Sweep => {
-                    if can_setup || boosted_now {
-                        Intent::Sweep
-                    } else {
-                        Intent::Trade
-                    }
-                }
-                Prior::Mixed => {
-                    let threatened = best_affordable_damage(ctx.sim, ctx.seat, view, VOPP) >= me.hp;
-                    if boosted_now || (can_setup && !threatened) {
-                        Intent::Sweep
-                    } else {
-                        Intent::Trade
-                    }
-                }
-            };
             if surprise {
                 bump(|s| s.surprise_replans += 1);
             }

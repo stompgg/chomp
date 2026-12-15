@@ -93,6 +93,13 @@ pub struct SearchOpts {
     /// switches at every node where it has a regular choice (forced replacements keep them).
     /// A "bench amnesia" blind spot; it also shrinks the tree.
     pub opp_no_switch: bool,
+    /// Drop free no-ops from the root list (needs `dominance_veto`; rest itself is always kept).
+    /// 0 = off (shipped). 1 = also drop REST-EQUIVALENT moves: same outcome as resting against every
+    /// opponent reply, at no stamina saving. 2 = also drop moves that are rest-equivalent against
+    /// every reply in which the opponent STAYS IN, i.e. moves that only do something if the opponent
+    /// switches (Chill Out into an already-frostbitten target). Level 2 gives up that hedge on purpose.
+    /// It reads as "used X, nothing happened" in nearly every game where it is picked.
+    pub noop_veto: u8,
 }
 
 /// Root bias of one candidate (see `SearchOpts::root_bias`).
@@ -129,6 +136,7 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     root_targets: true,
     root_bias: [0.0; 6],
     opp_no_switch: false,
+    noop_veto: 0,
 };
 
 /// Hard cap on search depth (ruled 2026-07-12).
@@ -556,7 +564,7 @@ fn expand_root_targets(sim: &mut Sim, seat: Seat, view: &BattleView, my: Vec<Opt
 /// Returns the kept list and the REST-EQUIVALENT moves that were kept: same outcome as resting
 /// against every reply and no less stamina (a free no-op). The stall breaker treats those as rest.
 fn dominance_veto(
-    sim: &mut Sim, seat: Seat, view: &BattleView, my: Vec<Option<Mv>>, opp: &[Option<Mv>],
+    sim: &mut Sim, seat: Seat, view: &BattleView, my: Vec<Option<Mv>>, opp: &[Option<Mv>], noop_veto: u8,
 ) -> (Vec<Option<Mv>>, Vec<Option<Mv>>) {
     use crate::audit::signature;
     let key = view.bk;
@@ -584,6 +592,7 @@ fn dominance_veto(
         rest_rows.push((signature(sim, c, skip), mon_current_stamina(sim, seat, c, VCPU, mover)));
         sim.dispose_fork(c);
     }
+    let is_switch = |o: &Option<Mv>| matches!(o, Some(m) if m.move_index == crate::view::SWITCH_MOVE_INDEX);
     let mut kept = Vec::with_capacity(my.len());
     let mut equivalents = Vec::new();
     for (m, test) in my.into_iter().zip(tested) {
@@ -591,21 +600,36 @@ fn dominance_veto(
             kept.push(m);
             continue;
         }
-        let (mut dominated, mut strictly) = (true, false);
+        // `dominated`: rest-equivalent or worse against every reply. `stay_eq`: the same, over the
+        // replies where the opponent does not switch (only tracked for noop_veto >= 2).
+        let (mut dominated, mut strictly, mut stay_eq) = (true, false, noop_veto >= 2);
         for (o, (rest_sig, rest_sta)) in opp.iter().zip(&rest_rows) {
+            if !dominated && !stay_eq {
+                break;
+            }
+            if !dominated && is_switch(o) {
+                continue; // only the stay-in replies still matter
+            }
             let c = step(sim, seat, key, m, *o);
             let sta = mon_current_stamina(sim, seat, c, VCPU, mover);
             // Stamina first: a move that keeps more stamina than rest can't be dominated, and the
             // full signature is the expensive read.
-            dominated = sta <= *rest_sta && signature(sim, c, skip) == *rest_sig;
+            let eq = sta <= *rest_sta && signature(sim, c, skip) == *rest_sig;
             sim.dispose_fork(c);
-            if !dominated {
-                break;
+            if eq {
+                strictly |= sta < *rest_sta;
+            } else {
+                dominated = false;
+                if !is_switch(o) {
+                    stay_eq = false;
+                }
             }
-            strictly |= sta < *rest_sta;
         }
         if dominated && strictly {
             continue;
+        }
+        if (dominated && noop_veto >= 1) || stay_eq {
+            continue; // a free no-op: rest stands in for it
         }
         if dominated {
             equivalents.push(m);
@@ -658,7 +682,7 @@ fn decide_inner(
     // The dominance veto runs BEFORE the stall veto: it needs rest in the list as its reference, and
     // the stall veto may remove rest.
     let (my, rest_like) = if opts.dominance_veto && view.switch_flag == 2 {
-        dominance_veto(sim, seat, view, my, &opp)
+        dominance_veto(sim, seat, view, my, &opp, opts.noop_veto)
     } else {
         (my, Vec::new())
     };
