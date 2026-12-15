@@ -347,7 +347,9 @@ impl Bot for SearchBot {
             pm,
             &self.weights,
             self.depth,
-            self.peek,
+            // Peek-at-root needs a revealed move: in blind play `pm` is a placeholder (slot 0), and
+            // best-responding to it would plan against a move the opponent never committed.
+            self.peek && ctx.peek.is_some(),
             self.mixed,
             ctx.rng,
             &opts,

@@ -90,7 +90,9 @@ fn main() {
             break;
         }
         sim.execute_turn(0, 1000 + i as u128, extra, *opp_mv, 2000 + i as u128, 0);
-        println!("-- turn {} (cand vs {what})", i + 1);
+        let bk_now = sim.battle_key;
+        let (a0, a1) = chomp_strategies::view::active_mon_indices(&mut sim, Seat { cpu: 1 }, bk_now);
+        println!("-- turn {} (cand vs {what}) actives p0={a0} p1={a1}", i + 1);
         println!("{}", line(&mut sim, VOPP, 0, &mon_name[..mon_name.len().min(9)]));
         println!("{}", line(&mut sim, VCPU, 0, &opp_name[..opp_name.len().min(9)]));
     }
