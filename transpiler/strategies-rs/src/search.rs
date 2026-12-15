@@ -84,6 +84,13 @@ pub struct SearchOpts {
     /// Root target enumeration: a move that takes a team-slot target (self-mon / opponent-mon
     /// input) is offered once per valid target instead of one arbitrary pick.
     pub root_targets: bool,
+    /// Root tie-break toward rest over non-damaging actions: rest is valued before any status
+    /// move or switch, so those must beat it STRICTLY to be picked. The fitted eval saturates
+    /// stamina (`F_STAM_SAT` clamps at 5) and regen caps wash a spent point out within a ply or
+    /// two, so a stamina-burning no-op ties rest exactly and the old first-row rule took it.
+    /// Damaging moves keep winning their ties (resting ahead of them too lost h2h). Interior
+    /// nodes only return values, so order can't matter there.
+    pub rest_first: bool,
 }
 
 /// Depth, shape and loop breaker munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
@@ -108,6 +115,7 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     stall_veto: None,
     dominance_veto: true,
     root_targets: true,
+    rest_first: true,
 };
 
 /// Hard cap on search depth (ruled 2026-07-12).
@@ -583,6 +591,28 @@ fn dominance_veto(
     (kept, equivalents)
 }
 
+/// A regular move whose slot deals damage (false for rest, switches and status moves).
+fn is_damaging(sim: &mut Sim, seat: Seat, view: &BattleView, m: Option<Mv>) -> bool {
+    match m {
+        Some(mv) if mv.move_index < 4 => move_slot(sim, seat, view.bk, VCPU, view.cpu_active, mv.move_index as usize)
+            .map(|slot| crate::view::slot_is_damaging(sim, view.bk, slot))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Tie-break order for root rows: damaging moves, then rest, then everything else (status moves,
+/// switches), each group in its original order. The argmax keeps the earliest of equal rows.
+fn tie_rank(m: Option<Mv>, damaging: bool) -> u8 {
+    if damaging {
+        0
+    } else if m == Some(REST_MV) {
+        1
+    } else {
+        2
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn decide_with(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, mixed: bool,
@@ -645,6 +675,17 @@ fn decide_inner(
         }
         None => my,
     };
+    // Ties go to rest over status moves and switches (see `SearchOpts::rest_first`): rows are
+    // ordered damaging / rest / other, the guidance sort is stable and both argmax loops replace
+    // only on a strictly better row, so the row valued first keeps every tie.
+    let my = if opts.rest_first {
+        let mut keyed: Vec<(u8, Option<Mv>)> =
+            my.into_iter().map(|m| (tie_rank(m, is_damaging(sim, seat, view, m)), m)).collect();
+        keyed.sort_by_key(|k| k.0); // stable
+        keyed.into_iter().map(|k| k.1).collect()
+    } else {
+        my
+    };
 
     // Sparse deepening: guidance-value every root row at depth-1 (interiors capped by
     // `guide_actions`, no settlement), then re-value only the top `beam_k`
@@ -679,6 +720,18 @@ fn decide_inner(
         }
         guided.sort_by(|a, b| b.1.total_cmp(&a.1));
         guided.truncate(beam_k);
+        if opts.rest_first {
+            // `my` is already in tie order, so a lower index wins a tie. Rest moves ahead of any
+            // beam row after it in that order (a status row that out-guided it), so rest's
+            // deepened value is exact and such a row must beat it strictly.
+            if let Some(p) = guided.iter().position(|&(i, _)| my[i] == Some(REST_MV)) {
+                let rest = guided[p].0;
+                if let Some(q) = guided[..p].iter().position(|&(i, _)| i > rest) {
+                    guided[q..=p].rotate_right(1);
+                }
+            }
+        }
+
 
         let mut best = my[guided[0].0].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
         let mut best_val = f64::NEG_INFINITY;

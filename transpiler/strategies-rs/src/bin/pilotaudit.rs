@@ -21,6 +21,7 @@ use chomp_strategies::bots;
 use chomp_strategies::game::{play_game_hooked, run_batch, BotName};
 use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::sim::HypoMove;
+use chomp_strategies::study::{seat_pilot, HellCfg, Pilot};
 use chomp_strategies::view::{
     active_mon_indices, ko_bitmap, mon_current_stamina, mon_skip_turn, move_slot, slot_is_damaging, Seat,
     NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP,
@@ -102,7 +103,16 @@ fn main() {
     });
     let roster = load_roster(&chomp_root);
     let book = roster::address_book();
-    let (specs, _) = build_specs_with(&roster, games, wseed, seed_base, &[(pilot, pilot)]);
+    let (mut specs, _) = build_specs_with(&roster, games, wseed, seed_base, &[(pilot, pilot)]);
+    // `--cfg "<HellCfg tokens>"`: pilot both seats with an edited shipped search instead of `--pilot`
+    // (e.g. `--cfg "dv=0"`), so search-shape A/Bs audit the same drafts.
+    let cfg = arg(&args, "--cfg").map(|c| HellCfg::parse(&c));
+    if let Some(c) = &cfg {
+        for spec in specs.iter_mut() {
+            seat_pilot(spec, 0, &Pilot::Hell(*c));
+            seat_pilot(spec, 1, &Pilot::Hell(*c));
+        }
+    }
 
     let results = run_batch(&specs, threads, |spec| {
         let mut out: BTreeMap<u32, MonTally> = BTreeMap::new();
@@ -192,7 +202,28 @@ fn main() {
         }
     }
 
-    println!("# pilot={} games={} seed={:#x} errors={}", pilot, games, wseed, errors);
+    let label = match &cfg {
+        Some(_) => format!("cfg({})", arg(&args, "--cfg").unwrap_or_default()),
+        None => pilot.to_string(),
+    };
+    println!("# pilot={} games={} seed={:#x} errors={}", label, games, wseed, errors);
+    let mut all = MoveTally::default();
+    let mut turns = 0u64;
+    for t in merged.values() {
+        turns += t.turns;
+        for mt in t.moves.values() {
+            all += mt;
+        }
+    }
+    println!(
+        "# total: turns={} move_uses={} status_noop={} ({:.2}% of uses) costly={} ({:.2}% of uses)",
+        turns,
+        all.uses,
+        all.status_noop,
+        100.0 * all.status_noop as f64 / all.uses.max(1) as f64,
+        all.costly,
+        100.0 * all.costly as f64 / all.uses.max(1) as f64
+    );
     println!("mon\tmove\tuse%\twasted%\tskipped%\tdied%\tdmg_noop%\tstatus_noop%\tcostly%\t(% of uses)");
     for (id, t) in &merged {
         let name = roster.mon_name(*id);
