@@ -24,7 +24,8 @@
     "moves/StandardAttack.sol",
     "moves/StandardAttackStructs.sol",
     "effects/**/*.sol",
-    "mons/**/*.sol"
+    "mons/**/*.sol",
+    "candidates/**/*.sol"
   ],
   "statefulContracts": [
     "Engine"
