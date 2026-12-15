@@ -66,7 +66,7 @@ fn build_metas(sim: &mut Sim, seat: Seat, bk: B256, active_mon_index: usize) -> 
     (0..4)
         .map(|i| {
             let slot = move_slot(sim, seat, bk, VCPU, active_mon_index, i).unwrap_or(U256::ZERO);
-            crate::view::decode_meta(sim, bk, VCPU, active_mon_index, slot)
+            crate::view::decode_meta(sim, seat, bk, VCPU, active_mon_index, slot)
         })
         .collect()
 }
@@ -184,7 +184,7 @@ fn find_best_switch_candidate(
             sim, seat, bk, VOPP, opponent_mon_index, VCPU, candidate_mon_index,
         );
         let static_dmg = if can_estimate {
-            estimate_damage(sim, bk, &mut ctx, VOPP, opponent_mon_index, opp_move_slot.unwrap())
+            estimate_damage(sim, seat, bk, &mut ctx, VOPP, opponent_mon_index, opp_move_slot.unwrap())
         } else {
             0
         };
@@ -279,7 +279,7 @@ fn is_free_turn_reveal(
     if opp_class != MoveClass::Other && opp_class != MoveClass::Self_ {
         return false;
     }
-    get_move_base_power(sim, bk, VOPP, opponent_mon_index, slot) == 0
+    get_move_base_power(sim, seat, bk, VOPP, opponent_mon_index, slot) == 0
 }
 
 /// `freeTurnPick`: configured switch-in -> 2HKO -> momentum-guarded setup.
@@ -490,7 +490,7 @@ fn decide_inner(
             opp_move_class = Some(mc);
             if mc == MoveClass::Physical || mc == MoveClass::Special {
                 let mut ctx_to_us = damage_calc_context(sim, seat, bk, VOPP, VCPU);
-                damage_to_us = estimate_damage(sim, bk, &mut ctx_to_us, VOPP, opponent_mon_index, slot);
+                damage_to_us = estimate_damage(sim, seat, bk, &mut ctx_to_us, VOPP, opponent_mon_index, slot);
             }
         }
         // True reveal damage from the sim; the static estimate stays as the

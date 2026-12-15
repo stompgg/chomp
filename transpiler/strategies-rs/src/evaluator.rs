@@ -281,7 +281,7 @@ fn best_affordable_damage(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) 
     let mut best = 0i64;
     for mi in 0..4usize {
         let Some(slot) = move_slot(sim, seat, bk, vp, atk, mi) else { break };
-        let meta = decode_meta(sim, bk, vp, atk, slot);
+        let meta = decode_meta(sim, seat, bk, vp, atk, slot);
         if meta.stamina as i64 > stamina {
             continue;
         }

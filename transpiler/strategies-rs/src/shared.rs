@@ -107,6 +107,7 @@ fn deterministic_damage(
 /// against a prepared context. 0 for non-damaging / unreadable moves.
 pub fn estimate_damage(
     sim: &mut Sim,
+    seat: Seat,
     bk: B256,
     ctx: &mut DamageCalcContext,
     vp: u8,
@@ -115,7 +116,7 @@ pub fn estimate_damage(
 ) -> i64 {
     // getMeta is the interface every move implements, so it reads dynamic power the legacy
     // basePower(battleKey) probe couldn't see (it missed any move not declaring that exact shape).
-    let meta = decode_meta(sim, bk, vp, mon, raw_move_slot);
+    let meta = decode_meta(sim, seat, bk, vp, mon, raw_move_slot);
     if meta.basePower == 0 {
         return 0;
     }
@@ -131,8 +132,8 @@ pub fn estimate_damage_meta(ctx: &mut DamageCalcContext, meta: &MoveMeta) -> i64
 }
 
 /// Port of `_getMoveBasePower`: basePower of a raw slot, 0 for non-attacks.
-pub fn get_move_base_power(sim: &mut Sim, bk: B256, vp: u8, mon: usize, raw_move_slot: U256) -> i64 {
-    decode_meta(sim, bk, vp, mon, raw_move_slot).basePower as i64
+pub fn get_move_base_power(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, raw_move_slot: U256) -> i64 {
+    decode_meta(sim, seat, bk, vp, mon, raw_move_slot).basePower as i64
 }
 
 // ---------------------------------------------------------------------------
@@ -321,7 +322,7 @@ pub fn select_best_switch(
         let mut ctx = build_damage_calc_context(
             sim, seat, bk, VOPP, opponent_mon_index, VCPU, candidate_mon_index,
         );
-        let dmg = estimate_damage(sim, bk, &mut ctx, VOPP, opponent_mon_index, opp_move_slot);
+        let dmg = estimate_damage(sim, seat, bk, &mut ctx, VOPP, opponent_mon_index, opp_move_slot);
         if dmg < least_damage {
             least_damage = dmg;
             best_idx = i;

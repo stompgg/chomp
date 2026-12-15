@@ -146,7 +146,7 @@ fn damaging_options(sim: &mut Sim, bk: B256, cpu_side: u8, my_mon: u32) -> Vec<(
     let metas: Vec<(u8, MoveMeta)> = (0..4)
         .filter_map(|mi| {
             let slot = move_slot(sim, OBS, bk, cpu_side, my_mon as usize, mi)?;
-            Some((mi as u8, decode_meta(sim, bk, cpu_side, my_mon as usize, slot)))
+            Some((mi as u8, decode_meta(sim, OBS, bk, cpu_side, my_mon as usize, slot)))
         })
         .collect();
 
@@ -587,7 +587,7 @@ fn slot_candidates_capped(
         if MoveSlotLib::isInline(slot_w) {
             continue; // inline words are standard attacks (already in damaging options)
         }
-        let meta = decode_meta(sim, bk, side, my_mon as usize, slot_w);
+        let meta = decode_meta(sim, OBS, bk, side, my_mon as usize, slot_w);
         if meta.moveClass == MoveClass::Physical || meta.moveClass == MoveClass::Special {
             continue;
         }

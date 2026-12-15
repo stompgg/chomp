@@ -190,21 +190,19 @@ pub fn type_effectiveness(attack: Type, defender: Type, scale: u32) -> i64 {
 }
 
 // ---------------------------------------------------------------------------
-// Move-slot wrappers — the ONE place the "virtual index by design" rule
-// lives. Meta / priority calls and the duck-typed probes receive the
-// VIRTUAL player index unmapped, reproducing the TS transpose proxy's
-// reach exactly (its known hole included: HeatBeacon-style priority
-// boosts read the KV slot of the VIRTUAL index). Everything else about a
-// slot decodes from the packed word or contract immutables.
+// Move-slot wrappers. Meta calls receive the PHYSICAL player index, so a
+// move whose meta reads per-player state (stack-scaled power, KV priority
+// boosts) quotes the attacker's own state from either seat. Everything else
+// about a slot decodes from the packed word or contract immutables.
 // ---------------------------------------------------------------------------
 
-pub fn decode_meta(sim: &mut Sim, bk: B256, vp: u8, mon: usize, slot: U256) -> MoveMeta {
+pub fn decode_meta(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, slot: U256) -> MoveMeta {
     MoveSlotLib::decodeMeta(
         &mut sim.world,
         slot,
         sim.engine_addr,
         bk,
-        U256::from(vp as u64),
+        seat.phys(vp),
         U256::from(mon as u64),
     )
 }

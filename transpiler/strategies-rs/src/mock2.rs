@@ -208,7 +208,7 @@ fn opp_action_power(sim: &mut Sim, bk: B256, obs: Seat, rule: PowerRule, opp_mov
                 Some(m) if m.move_index < 4 => match move_slot(sim, obs, bk, opp_vp, opp_active, m.move_index as usize) {
                     Some(word) => {
                         let mut ctx = build_damage_calc_context(sim, obs, bk, opp_vp, opp_active, self_vp, self_active);
-                        estimate_damage(sim, bk, &mut ctx, opp_vp, opp_active, word)
+                        estimate_damage(sim, obs, bk, &mut ctx, opp_vp, opp_active, word)
                     }
                     None => 0,
                 },

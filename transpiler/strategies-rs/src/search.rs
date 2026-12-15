@@ -119,12 +119,11 @@ const REST_MV: Mv = Mv { move_index: NO_OP_INDEX, extra_data: 0 };
 /// 0, so status and setup moves sort behind anything that deals damage.
 fn move_base_powers(sim: &mut Sim, seat: Seat, key: B256, moves: &[Mv]) -> Vec<i64> {
     let (_, active) = active_mon_indices(sim, seat, key);
-    let vp = if seat.flipped() { 1 - VCPU } else { VCPU };
     moves
         .iter()
         .map(|m| {
             move_slot(sim, seat, key, VCPU, active, m.move_index as usize)
-                .map(|slot| get_move_base_power(sim, key, vp, active, slot))
+                .map(|slot| get_move_base_power(sim, seat, key, VCPU, active, slot))
                 .unwrap_or(0)
         })
         .collect()

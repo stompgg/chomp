@@ -57,8 +57,7 @@ fn category(sim: &mut Sim, seat: Seat, m: Mv, roster: &Roster, ids: &[u32]) -> (
     let Some(slot) = move_slot(sim, seat, bk, VCPU, active, m.move_index as usize) else {
         return ("?".into(), name);
     };
-    let vp = if seat.cpu == 0 { 0 } else { 1 };
-    let meta = decode_meta(sim, bk, vp, active, slot);
+    let meta = decode_meta(sim, seat, bk, VCPU, active, slot);
     let cat = match meta.moveClass {
         MoveClass::Physical | MoveClass::Special => {
             if meta.basePower > 0 {
