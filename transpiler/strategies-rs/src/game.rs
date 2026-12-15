@@ -460,7 +460,7 @@ pub fn narrate_game(
 /// whole world, so parallelism is trivially safe). Results come back in spec order; a panicking
 /// game yields `Err` instead of poisoning the batch. The one home for the scheduling + panic-string
 /// extraction that every `run_games_*` variant shares.
-fn run_batch<T: Send>(
+pub fn run_batch<T: Send>(
     specs: &[GameSpec],
     threads: usize,
     play: impl Fn(&GameSpec) -> T + Sync,

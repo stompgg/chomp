@@ -89,6 +89,7 @@ pub struct SearchOpts {
 /// Depth, shape and loop breaker munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
 /// default `SearchOpts` is full-width with no beam — an idealized search no player ever faces —
 /// so any claim about the live CPU has to be measured against this, not against that.
+/// `dominance_veto` and `root_targets` are ahead of munch here until they are ported there.
 pub const MUNCH_SINGLES_DEPTH: u32 = 3;
 pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     vetoes: 0,
@@ -105,12 +106,9 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     stall_break: 3,
     stall_any: true,
     stall_veto: None,
-    dominance_veto: false,
-    root_targets: false,
+    dominance_veto: true,
+    root_targets: true,
 };
-
-/// `MUNCH_SINGLES` plus the root dominance veto and root target enumeration (proposed fix).
-pub const MUNCH_SINGLES_V2: SearchOpts = SearchOpts { dominance_veto: true, root_targets: true, ..MUNCH_SINGLES };
 
 /// Hard cap on search depth (ruled 2026-07-12).
 pub const MAX_DEPTH: u32 = 3;
@@ -493,45 +491,26 @@ pub fn decide(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights,
     decide_with(sim, seat, view, pm, w, depth, peek, mixed, rng, &SearchOpts::default())
 }
 
-#[allow(clippy::too_many_arguments)]
 /// One root candidate per valid team-slot target for moves whose InputType takes one (the
 /// enumeration otherwise offers a single arbitrary pick, so the useful target may never be seen).
-fn expand_root_targets(sim: &mut Sim, seat: Seat, key: B256, my: Vec<Option<Mv>>) -> Vec<Option<Mv>> {
-    use crate::roster::{input_type_of, InputType};
-    use chomp_engine::moves::MoveSlotLib;
-    let view = capture_view(sim, seat, key);
-    let active = view.cpu_active;
+fn expand_root_targets(sim: &mut Sim, seat: Seat, view: &BattleView, my: Vec<Option<Mv>>) -> Vec<Option<Mv>> {
+    let key = view.bk;
     let mut out: Vec<Option<Mv>> = Vec::with_capacity(my.len() + 6);
     for m in my {
-        let Some(mv) = m else {
+        let targets = match m {
+            Some(mv) if mv.move_index < 4 => move_slot(sim, seat, key, VCPU, view.cpu_active, mv.move_index as usize)
+                .and_then(|slot| crate::view::move_targets(sim, seat, key, view.cpu_active, slot)),
+            _ => None,
+        };
+        let (Some(mv), Some(targets)) = (m, targets) else {
             out.push(m);
             continue;
         };
-        let slot = if mv.move_index < 4 {
-            crate::view::move_slot(sim, seat, key, VCPU, active, mv.move_index as usize)
-        } else {
-            None
-        };
-        let kind = slot
-            .filter(|w| !MoveSlotLib::isInline(*w))
-            .map(|w| input_type_of(MoveSlotLib::toIMoveSet(w)))
-            .unwrap_or(InputType::None);
-        let targets: Vec<u16> = match kind {
-            InputType::SelfMon => (0..view.p1.len())
-                .filter(|&i| i != active && !view.p1[i].ko)
-                .map(|i| i as u16)
-                .collect(),
-            InputType::OpponentMon => (0..view.p0.len()).filter(|&i| !view.p0[i].ko).map(|i| i as u16).collect(),
-            InputType::None => {
-                out.push(m);
-                continue;
-            }
-        };
         let before = out.len();
         for t in targets {
-            let cand = Mv { move_index: mv.move_index, extra_data: t };
-            if !out.contains(&Some(cand)) && sim.validate_move(key, seat.phys(VCPU), cand.move_index, t) {
-                out.push(Some(cand));
+            let cand = Some(Mv { move_index: mv.move_index, extra_data: t });
+            if !out.contains(&cand) && sim.validate_move(key, seat.phys(VCPU), mv.move_index, t) {
+                out.push(cand);
             }
         }
         if out.len() == before {
@@ -546,55 +525,53 @@ fn expand_root_targets(sim: &mut Sim, seat: Seat, key: B256, my: Vec<Option<Mv>>
 /// Returns the kept list and the REST-EQUIVALENT moves that were kept: same outcome as resting
 /// against every reply and no less stamina (a free no-op). The stall breaker treats those as rest.
 fn dominance_veto(
-    sim: &mut Sim, seat: Seat, key: B256, my: Vec<Option<Mv>>, opp: &[Option<Mv>],
+    sim: &mut Sim, seat: Seat, view: &BattleView, my: Vec<Option<Mv>>, opp: &[Option<Mv>],
 ) -> (Vec<Option<Mv>>, Vec<Option<Mv>>) {
     use crate::audit::signature;
-    use chomp_engine::Enums::MoveClass;
-    let rest = Some(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
-    if !my.contains(&rest) {
-        return (my, Vec::new());
-    }
-    let obs = Seat { cpu: 1 };
-    let phys = seat.cpu as usize; // physical side of the CPU
-    let view = capture_view(sim, seat, key);
+    let key = view.bk;
     // The mon that acts this turn. Its stamina is the one quantity allowed to differ, and it is
     // keyed by the ACTING mon, not the post-turn active: a forced switch or KO in the reply moves
     // the active slot, and the mover's own stamina must not then read as a state difference.
     let mover = view.cpu_active;
+    let skip = Some((seat.cpu, mover)); // signature() reads physical sides
+    let tested: Vec<bool> = my
+        .iter()
+        .map(|m| match m {
+            Some(mv) if mv.move_index < 4 => move_slot(sim, seat, key, VCPU, mover, mv.move_index as usize)
+                .map(|slot| !crate::view::slot_is_damaging(sim, key, slot))
+                .unwrap_or(false),
+            _ => false,
+        })
+        .collect();
+    if !my.contains(&Some(REST_MV)) || !tested.contains(&true) {
+        return (my, Vec::new());
+    }
     // Rest's outcome per opponent reply, computed once.
     let mut rest_rows: Vec<(Vec<u8>, i64)> = Vec::with_capacity(opp.len());
     for o in opp {
-        let c = step(sim, seat, key, rest, *o);
-        rest_rows.push((signature(sim, c, Some((phys as u8, mover))), mon_current_stamina(sim, obs, c, phys as u8, mover)));
+        let c = step(sim, seat, key, Some(REST_MV), *o);
+        rest_rows.push((signature(sim, c, skip), mon_current_stamina(sim, seat, c, VCPU, mover)));
         sim.dispose_fork(c);
     }
     let mut kept = Vec::with_capacity(my.len());
     let mut equivalents = Vec::new();
-    for m in my {
-        let test = match m {
-            Some(mv) if mv.move_index < 4 => crate::view::move_slot(sim, seat, key, VCPU, view.cpu_active, mv.move_index as usize)
-                .map(|w| !matches!(crate::view::slot_move_class(sim, key, w), MoveClass::Physical | MoveClass::Special))
-                .unwrap_or(false),
-            _ => false,
-        };
+    for (m, test) in my.into_iter().zip(tested) {
         if !test {
             kept.push(m);
             continue;
         }
-        let mut dominated = true;
-        let mut strictly = false;
-        for (j, o) in opp.iter().enumerate() {
+        let (mut dominated, mut strictly) = (true, false);
+        for (o, (rest_sig, rest_sta)) in opp.iter().zip(&rest_rows) {
             let c = step(sim, seat, key, m, *o);
-            let sig = signature(sim, c, Some((phys as u8, mover)));
-            let sta = mon_current_stamina(sim, obs, c, phys as u8, mover);
+            let sta = mon_current_stamina(sim, seat, c, VCPU, mover);
+            // Stamina first: a move that keeps more stamina than rest can't be dominated, and the
+            // full signature is the expensive read.
+            dominated = sta <= *rest_sta && signature(sim, c, skip) == *rest_sig;
             sim.dispose_fork(c);
-            if sig != rest_rows[j].0 || sta > rest_rows[j].1 {
-                dominated = false;
+            if !dominated {
                 break;
             }
-            if sta < rest_rows[j].1 {
-                strictly = true;
-            }
+            strictly |= sta < *rest_sta;
         }
         if dominated && strictly {
             continue;
@@ -607,118 +584,7 @@ fn dominance_veto(
     (kept, equivalents)
 }
 
-/// Diagnostic for `dominance_veto`: for root move `m`, list the opponent replies under which it
-/// does NOT match resting (signature differs, or it keeps at least as much stamina), as text.
-pub fn dominance_breakers(sim: &mut Sim, seat: Seat, key: B256, m: Mv) -> String {
-    use crate::audit::signature;
-    let saved_fc = sim.fork_counter();
-    let view = capture_view(sim, seat, key);
-    let (_, opp) = action_lists(sim, seat, key, view.switch_flag, 0, true);
-    let obs = Seat { cpu: 1 };
-    let phys = seat.cpu as usize;
-    let mut out = Vec::new();
-    for o in &opp {
-        let mut r = Vec::new();
-        for a in [Some(m), Some(REST_MV)] {
-            let c = step(sim, seat, key, a, *o);
-            let act = view.cpu_active; // the acting mon (see dominance_veto)
-            r.push((signature(sim, c, Some((phys as u8, act))), mon_current_stamina(sim, obs, c, phys as u8, act)));
-            sim.dispose_fork(c);
-        }
-        let tag = o.map(|o| format!("{}:{}", o.move_index, o.extra_data)).unwrap_or("-".into());
-        if r[0].0 != r[1].0 {
-            let ca = step(sim, seat, key, Some(m), *o);
-            let cb = step(sim, seat, key, Some(REST_MV), *o);
-            let why = crate::audit::explain_diff(sim, ca, cb);
-            sim.dispose_fork(ca);
-            sim.dispose_fork(cb);
-            out.push(format!("{tag}=state[{}]", why.join("; ")));
-        } else if r[0].1 >= r[1].1 {
-            out.push(format!("{tag}=stamina({}>={})", r[0].1, r[1].1));
-        }
-    }
-    sim.set_fork_counter(saved_fc);
-    if out.is_empty() { format!("dominated vs all {} replies", opp.len()) } else { out.join(" ") }
-}
-
-/// Diagnostic: each root row's guidance value computed in ISOLATION — fresh killer table, full
-/// (-inf, +inf) window — so it is the row's exact value at that shape, independent of which rows
-/// were searched before it. Same row set and node shape as the beam's guidance pass.
-pub fn isolated_guidance(
-    sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights, depth: u32, opts: &SearchOpts,
-) -> Vec<(Option<Mv>, f64)> {
-    let saved_fc = sim.fork_counter();
-    let key = view.bk;
-    let depth = depth.clamp(1, MAX_DEPTH);
-    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
-    let my = apply_vetoes(sim, seat, view, my, opts);
-    let mut out = Vec::new();
-    for a in &my {
-        let mut worst = f64::INFINITY;
-        for o in &opp {
-            let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
-            let child = step(sim, seat, key, *a, *o);
-            let v = value(
-                sim, seat, child, &Node::new(w, 0, opts.guide_actions, 0, opts), depth.saturating_sub(2),
-                f64::NEG_INFINITY, f64::INFINITY, &mut k,
-            );
-            sim.dispose_fork(child);
-            worst = worst.min(v);
-        }
-        out.push((*a, worst));
-    }
-    sim.set_fork_counter(saved_fc);
-    out
-}
-
-/// Diagnostic: each root row's FULL-depth value in isolation (fresh killers, full window), with
-/// the shipped interior caps (`full_width = false`) or with every interior node full-width.
-pub fn isolated_deep(
-    sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights, depth: u32, opts: &SearchOpts, full_width: bool,
-) -> Vec<(Option<Mv>, f64)> {
-    let saved_fc = sim.fork_counter();
-    let key = view.bk;
-    let depth = depth.clamp(1, MAX_DEPTH);
-    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
-    let my = apply_vetoes(sim, seat, view, my, opts);
-    let (ia, iad) = if full_width { (0, 0) } else { (opts.int_actions, opts.int_actions_deep) };
-    let mut out = Vec::new();
-    for a in &my {
-        let mut worst = f64::INFINITY;
-        for o in &opp {
-            let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
-            let child = step(sim, seat, key, *a, *o);
-            let v = value(
-                sim, seat, child, &Node::new(w, opts.settle_rounds, ia, iad, opts), depth - 1,
-                f64::NEG_INFINITY, f64::INFINITY, &mut k,
-            );
-            sim.dispose_fork(child);
-            worst = worst.min(v);
-        }
-        out.push((*a, worst));
-    }
-    sim.set_fork_counter(saved_fc);
-    out
-}
-
-/// Root-row value trace for diagnostics: `(action, phase, value)` per evaluated root row, where
-/// phase 0 = beam guidance value, 1 = deepened value, 2 = plain maximin value. Off (None) unless a
-/// caller installs a Vec; the search only pushes, never reads it.
-pub mod trace {
-    use crate::view::Mv;
-    use std::cell::RefCell;
-    thread_local! {
-        pub static ROOT: RefCell<Option<Vec<(Option<Mv>, u8, f64)>>> = const { RefCell::new(None) };
-    }
-    pub fn push(a: Option<Mv>, phase: u8, v: f64) {
-        ROOT.with(|r| {
-            if let Some(t) = r.borrow_mut().as_mut() {
-                t.push((a, phase, v));
-            }
-        });
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 pub fn decide_with(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, mixed: bool,
     rng: &mut JsRng, opts: &SearchOpts,
@@ -757,28 +623,28 @@ fn decide_inner(
     // Peek-at-root: the opponent's move IS revealed this turn (`pm`) → best-respond to it (a single
     // opponent action), maximin only deeper. Without peek, the full no-peek grid at the root too.
     let opp = if peek && view.switch_flag != 1 { vec![Some(pm)] } else { opp_full };
-    let my = if opts.root_targets && view.switch_flag == 2 { expand_root_targets(sim, seat, key, my) } else { my };
+    let my = if opts.root_targets && view.switch_flag == 2 { expand_root_targets(sim, seat, view, my) } else { my };
     // The dominance veto runs BEFORE the stall veto: it needs rest in the list as its reference, and
     // the stall veto may remove rest.
     let (my, rest_like) = if opts.dominance_veto && view.switch_flag == 2 {
-        dominance_veto(sim, seat, key, my, &opp)
+        dominance_veto(sim, seat, view, my, &opp)
     } else {
         (my, Vec::new())
     };
     // Stall veto. A move with exactly rest's outcome is rest in disguise, so vetoing rest (or one of
     // them) vetoes the whole group — otherwise the loop "breaks" with a move that changes nothing.
-    let rest = Some(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
     let my = match opts.stall_veto {
-        Some(v) if my.iter().any(|m| *m != Some(v)) => {
-            let group = Some(v) == rest || rest_like.contains(&Some(v));
-            let vetoed = |m: &Option<Mv>| *m == Some(v) || (group && (*m == rest || rest_like.contains(m)));
-            if my.iter().any(|m| !vetoed(m)) {
-                my.into_iter().filter(|m| !vetoed(m)).collect()
-            } else {
-                my.into_iter().filter(|m| *m != Some(v)).collect()
-            }
+        Some(v) => {
+            let v = Some(v);
+            let rest_group = |m: &Option<Mv>| *m == Some(REST_MV) || rest_like.contains(m);
+            let group = rest_group(&v);
+            let vetoed = |m: &Option<Mv>| *m == v || (group && rest_group(m));
+            // Never empty the list: fall back to vetoing just `v`, then to no veto at all.
+            let kept: Vec<Option<Mv>> = my.iter().copied().filter(|m| !vetoed(m)).collect();
+            let single: Vec<Option<Mv>> = my.iter().copied().filter(|m| *m != v).collect();
+            if !kept.is_empty() { kept } else if !single.is_empty() { single } else { my }
         }
-        _ => my,
+        None => my,
     };
 
     // Sparse deepening: guidance-value every root row at depth-1 (interiors capped by
@@ -810,7 +676,6 @@ fn decide_inner(
                 top_vals.sort_by(|a, b| b.total_cmp(a));
                 top_vals.truncate(beam_k);
             }
-            trace::push(*a, 0, worst);
             guided.push((i, worst));
         }
         guided.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -844,7 +709,6 @@ fn decide_inner(
                     break; // argmax-invariant row prune
                 }
             }
-            trace::push(my[i], 1, worst);
             if worst > best_val {
                 best_val = worst;
                 if let Some(m) = my[i] {
@@ -896,7 +760,6 @@ fn decide_inner(
                 break; // this action can no longer win the argmax — prune
             }
         }
-        trace::push(*a, 2, worst);
         if worst > best_val {
             best_val = worst;
             if let Some(m) = a {

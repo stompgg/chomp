@@ -28,7 +28,8 @@ impl HellCfg {
     }
 
     /// Shipped config edited by space/semicolon-separated tokens: `legacy d=N beam=N int=N
-    /// deep=N settle=N salts=N rank=0|1 peek blind ip mean=X stall=N stallany fN=X w=a,b,...`.
+    /// deep=N settle=N salts=N rank=0|1 dv=0|1 rt=0|1 peek blind ip mean=X stall=N stallany fN=X
+    /// w=a,b,...` (`dv` = dominance veto, `rt` = root target enumeration).
     pub fn parse(spec: &str) -> Self {
         let mut c = Self::shipped();
         for tok in spec.split(|ch| ch == ';' || ch == ' ').map(str::trim).filter(|t| !t.is_empty()) {
@@ -44,6 +45,8 @@ impl HellCfg {
                 "stallany" => c.opts.stall_any = true,
                 "salts" => c.opts.salt_samples = v.parse().expect("salts="),
                 "rank" => c.opts.rank_capped = v != "0",
+                "dv" => c.opts.dominance_veto = v != "0",
+                "rt" => c.opts.root_targets = v != "0",
                 "legacy" => {
                     // The singles Hell as shipped before the saturating eval and stall breaker.
                     c.weights = DEFAULT_WEIGHTS;

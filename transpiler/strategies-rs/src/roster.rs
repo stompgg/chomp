@@ -125,18 +125,16 @@ pub fn addr_to_word(a: Address) -> U256 {
 /// (`@move-context: status-lanes`, e.g. Heat Beacon, Grave Affliction). Mirrors
 /// processing/generateSolidity.py:deployed_move_meta — without the capability bit the Engine
 /// never packs status lanes into the move's context, so `TargetLib.hookStatusClass` reads 0 and
-/// the move's status-gated branch can never fire. Stamina/priority nibbles stay 0xF (dynamic):
-/// the Engine reads them live from the contract, the same values the generator would freeze.
+/// the move's status-gated branch can never fire. Stamina/priority stay dynamic: the Engine reads
+/// them live from the contract, the same values the generator would freeze.
 fn deployed_word(a: Address, sol_source: Option<&str>) -> U256 {
-    let base = addr_to_word(a);
+    use chomp_engine::moves::MoveSlotLib;
+    use chomp_engine::Constants::{MOVE_CONTEXT_STATUS_LANES, MOVE_META_DYNAMIC};
     match sol_source {
         Some(src) if src.contains("@move-context: status-lanes") => {
-            base | (U256::from(1u64) << 160) // MOVE_META_TAG
-                | (U256::from(1u64) << 161) // MOVE_CONTEXT_STATUS_LANES
-                | (U256::from(0xFu64) << 236) // stamina: dynamic
-                | (U256::from(0xFu64) << 244) // priority: dynamic
+            MoveSlotLib::packDeployed(a, MOVE_META_DYNAMIC, MOVE_META_DYNAMIC) | MOVE_CONTEXT_STATUS_LANES
         }
-        _ => base,
+        _ => addr_to_word(a),
     }
 }
 
