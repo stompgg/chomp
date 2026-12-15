@@ -141,6 +141,7 @@ chomp/
 │   ├── createMonSpritesheets.py     # Generate mon spritesheets
 │   ├── createAttackSpritesheets.py  # Generate attack spritesheets
 │   ├── packMoves.py                 # Pack move data for distribution
+│   ├── moveMeta.py                  # Deployed-move metadata mask (capability tags, static nibbles); shared by generateSolidity.py and the Rust transpiler
 │   ├── inputToEnv.py                # Parse forge output to .env
 │   └── removeUnusedImports.py       # Clean up unused Solidity imports
 ├── transpiler/             # Solidity-to-TypeScript/Rust transpiler (Python; run via `python3 -m transpiler`)

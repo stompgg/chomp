@@ -15,7 +15,7 @@ use serde::Deserialize;
 // The deployed-contract universe (the ContractId set deploy_all registers) is emitted by the
 // transpiler as `world::CONTRACT_NAMES` from the same `dispatchable_contracts()` list, so it can't
 // drift from the Solidity — adding/removing a mon/move/effect updates it on the next `--target rust`.
-use chomp_engine::world::CONTRACT_NAMES;
+use chomp_engine::world::{CONTRACT_NAMES, DEPLOYED_MOVE_META};
 
 // A move whose contract name is a transpiled contract resolves to its address; otherwise it falls to
 // an inline JSON. Matches the TS `isImplemented` check against CONTRACT_REGISTRY.
@@ -121,21 +121,19 @@ pub fn addr_to_word(a: Address) -> U256 {
     U256::from_be_bytes::<32>(b)
 }
 
-/// Deployed move word for a contract whose source opts into the status-lanes move context
-/// (`@move-context: status-lanes`, e.g. Heat Beacon, Grave Affliction). Mirrors
-/// processing/generateSolidity.py:deployed_move_meta — without the capability bit the Engine
-/// never packs status lanes into the move's context, so `TargetLib.hookStatusClass` reads 0 and
-/// the move's status-gated branch can never fire. Stamina/priority stay dynamic: the Engine reads
-/// them live from the contract, the same values the generator would freeze.
-fn deployed_word(a: Address, sol_source: Option<&str>) -> U256 {
-    use chomp_engine::moves::MoveSlotLib;
-    use chomp_engine::Constants::{MOVE_CONTEXT_STATUS_LANES, MOVE_META_DYNAMIC};
-    match sol_source {
-        Some(src) if src.contains("@move-context: status-lanes") => {
-            MoveSlotLib::packDeployed(a, MOVE_META_DYNAMIC, MOVE_META_DYNAMIC) | MOVE_CONTEXT_STATUS_LANES
-        }
-        _ => addr_to_word(a),
-    }
+/// Deployed move word, exactly as the deploy generator packs it: address | the contract's
+/// metadata mask (tag, capability bits such as status lanes / resolver, static stamina/priority
+/// nibbles). The mask is emitted by the transpiler as `world::DEPLOYED_MOVE_META` from the same
+/// rules processing/generateSolidity.py uses (processing/moveMeta.py), so nothing here re-reads
+/// Solidity. Without a capability bit the Engine never takes that path — e.g. no status lanes in
+/// the move context means `TargetLib.hookStatusClass` reads 0 and Heat Beacon's burn spread can't fire.
+fn deployed_word(contract: &str) -> U256 {
+    let mask = DEPLOYED_MOVE_META
+        .iter()
+        .find(|(n, _)| *n == contract)
+        .map(|(_, m)| *m)
+        .unwrap_or(U256::ZERO);
+    addr_to_word(addr_of(contract)) | mask
 }
 
 #[derive(Clone)]
@@ -339,8 +337,7 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
         for (mv_name, unlock, params) in moves_for(&name) {
             let contract = move_name_to_contract(&mv_name);
             let word = if is_deployed(&contract) {
-                let sol = fs::read_to_string(src_mons.join(&mon_dir).join(format!("{contract}.sol"))).ok();
-                deployed_word(addr_of(&contract), sol.as_deref())
+                deployed_word(&contract)
             } else {
                 let json_path = src_mons.join(&mon_dir).join(format!("{contract}.json"));
                 match fs::read_to_string(&json_path) {
@@ -420,8 +417,7 @@ mod tests {
         assert!(r.mons.len() >= 13, "expected the full roster, got {}", r.mons.len());
         for m in &r.mons {
             assert!(!m.catalog.is_empty(), "{} resolved no moves", m.name);
-            // Every catalog word is non-zero and each deployed word has empty upper 96 bits (an
-            // address), while inline words carry packed params (upper bits set).
+            // Every catalog word is non-zero.
             for mv in &m.catalog {
                 assert!(mv.word != U256::ZERO, "{} / {} packed to zero", m.name, mv.name);
             }
@@ -429,9 +425,94 @@ mod tests {
         // Spot-check a known deployed move + a known inline move resolve to the right shape.
         let ghouliath = r.mons.iter().find(|m| m.name == "Ghouliath").expect("Ghouliath");
         let inferno = ghouliath.catalog.iter().find(|c| c.name == "Infernal Flame").expect("Infernal Flame");
-        assert!(inferno.word >> 160 == U256::ZERO, "deployed move should be a bare address");
+        use chomp_engine::Constants::{MOVE_CONTEXT_STATUS_LANES, MOVE_META_TAG, MOVE_RESOLVER_TAG};
+        let low160 = (U256::from(1u64) << 160) - U256::from(1u64);
+        assert!(inferno.word & low160 == addr_to_word(addr_of("InfernalFlame")), "deployed word carries the address");
+        assert!(inferno.word & MOVE_META_TAG != U256::ZERO, "deployed word carries the deploy-time meta tag");
+        // Capability bits come from the generated metadata, not a .sol re-read.
+        let word = |mon: &str, mv: &str| {
+            r.mons.iter().find(|m| m.name == mon).and_then(|m| m.catalog.iter().find(|c| c.name == mv)).map(|c| c.word)
+        };
+        let beacon = word("Embursa", "Heat Beacon").expect("Heat Beacon");
+        assert!(beacon & MOVE_CONTEXT_STATUS_LANES != U256::ZERO, "Heat Beacon opts into status lanes");
+        let dip = word("Inutia", "Hit And Dip").expect("Hit And Dip");
+        assert!(dip & MOVE_RESOLVER_TAG != U256::ZERO, "Hit And Dip is a resolver move");
+        assert!(inferno.word & (MOVE_CONTEXT_STATUS_LANES | MOVE_RESOLVER_TAG) == U256::ZERO);
         let osteo = ghouliath.catalog.iter().find(|c| c.name == "Osteoporosis").expect("Osteoporosis (inline)");
         assert!(osteo.word >> 160 != U256::ZERO, "inline move should carry packed params");
         println!("roster: {} mons, sample catalog {} = {}", r.mons.len(), ghouliath.name, ghouliath.catalog.len());
+    }
+
+    /// Stand up a singles battle with the given roster ids, after the turn-0 lead switch.
+    fn battle(r: &Roster, p0: &[u32], p1: &[u32], patch: impl Fn(&mut chomp_engine::Structs::Mon)) -> crate::sim::Sim {
+        use crate::arena::build_team_mon;
+        let team = |ids: &[u32]| ids.iter().map(|&id| build_team_mon(r.mon_by_id(id).unwrap())).collect::<Vec<_>>();
+        let mut t0 = team(p0);
+        patch(&mut t0[0]);
+        let mut sim = crate::sim::Sim::new(4, t0, team(p1), p0.to_vec(), p1.to_vec(), &address_book());
+        sim.execute_turn(125, 1, 0, 125, 2, 0);
+        sim
+    }
+
+    fn id_of(r: &Roster, name: &str) -> u32 {
+        r.mons.iter().find(|m| m.name == name).unwrap_or_else(|| panic!("{name}")).id
+    }
+
+    /// Heat Beacon's burn spread reads the status lanes its word's capability bit asks for: cast by
+    /// a self-burning Embursa (Tinderclaws) against a resting Inutia, it burns Inutia within a few
+    /// turns — and never does with the bit stripped (the pre-fix roster word).
+    #[test]
+    fn heat_beacon_spreads_burn_only_with_status_lanes() {
+        use chomp_engine::Constants::MOVE_CONTEXT_STATUS_LANES;
+        use chomp_engine::Engine;
+        let r = load_roster(&chomp_root());
+        let (emb, inu) = (id_of(&r, "Embursa"), id_of(&r, "Inutia"));
+        let lane = r.mon_by_id(emb).unwrap().catalog.iter().position(|c| c.name == "Heat Beacon").unwrap() as u8;
+        let others: Vec<u32> = r.mons.iter().map(|m| m.id).filter(|&i| i != emb && i != inu).take(3).collect();
+        let p0 = [emb, others[0], others[1], others[2]];
+        let p1 = [inu, others[0], others[1], others[2]];
+        let burned_within = |strip: bool| -> bool {
+            let mut sim = battle(&r, &p0, &p1, |m| {
+                if strip {
+                    m.moves[lane as usize] &= !MOVE_CONTEXT_STATUS_LANES;
+                }
+            });
+            for t in 0..30u128 {
+                if sim.winner_index() != 2 {
+                    break;
+                }
+                sim.execute_turn(lane, 10 + t, 0, 126, 50 + t, 0);
+                let bk = sim.battle_key;
+                if Engine::getMonStatusClass(&mut sim.world, bk, U256::from(1u64), U256::ZERO) != U256::ZERO {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(burned_within(false), "Heat Beacon never spread burn with the status-lanes bit");
+        assert!(!burned_within(true), "control: without the bit the spread can't fire");
+    }
+
+    /// Hit And Dip runs through the resolver path its tag selects: it damages, then swaps the
+    /// caster out to the chosen teammate.
+    #[test]
+    fn hit_and_dip_resolves_and_switches() {
+        use crate::view::{active_mon_indices, Seat};
+        let r = load_roster(&chomp_root());
+        let inu = id_of(&r, "Inutia");
+        let lane = r.mon_by_id(inu).unwrap().catalog.iter().position(|c| c.name == "Hit And Dip").unwrap() as u8;
+        let others: Vec<u32> = r.mons.iter().map(|m| m.id).filter(|&i| i != inu).take(6).collect();
+        let p0 = [inu, others[0], others[1], others[2]];
+        let p1 = [others[3], others[4], others[5], others[0]];
+        let mut sim = battle(&r, &p0, &p1, |_| {});
+        let bk = sim.battle_key;
+        let hp_before = crate::view::mon_current_hp(&mut sim, Seat { cpu: 1 }, bk, crate::view::VCPU, 0);
+        sim.execute_turn(lane, 7, 2, 126, 9, 0);
+        let bk = sim.battle_key;
+        let obs = Seat { cpu: 1 };
+        let (p0_active, _) = active_mon_indices(&mut sim, obs, bk);
+        assert_eq!(p0_active, 2, "Hit And Dip should swap Inutia out to the chosen teammate");
+        let hp_after = crate::view::mon_current_hp(&mut sim, Seat { cpu: 1 }, bk, crate::view::VCPU, 0);
+        assert!(hp_after < hp_before, "Hit And Dip should damage the opponent ({hp_before} -> {hp_after})");
     }
 }
