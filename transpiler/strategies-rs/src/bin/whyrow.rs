@@ -122,7 +122,15 @@ fn main() {
                     // Which opponent replies make this move differ from resting (root, search salt)?
                     let seat = Seat { cpu: side as u8 };
                     let rows = search::dominance_breakers(sim, seat, bk, mv);
-                    println!("seed {} turn {}: {}", spec.seed, t, rows);
+                    let tgt_status = u64::try_from(chomp_engine::Engine::getMonStatusClass(
+                        &mut sim.world, bk, U256::from(side as u64), U256::from(mv.extra_data as u64),
+                    ))
+                    .unwrap_or(0);
+                    let real = other.map(|o| format!("{}:{}", o.move_index, o.extra_data)).unwrap_or("-".into());
+                    println!(
+                        "seed {} turn {} target mon{} status {} real-reply {}: {}",
+                        spec.seed, t, mv.extra_data, tgt_status, real, rows
+                    );
                     continue;
                 }
                 if summary {

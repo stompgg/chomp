@@ -31,6 +31,8 @@ pub const SEARCH_D2: &str = "search-d2";
 pub const SEARCH_SHIPPED: &str = "search-shipped";
 /// `search-shipped` plus the root dominance veto and root target enumeration (candidate fix).
 pub const SEARCH_SHIPPED_V2: &str = "search-shipped-v2";
+/// `search-shipped-v2` plus damage-estimate ranking at capped interior nodes (experiment).
+pub const SEARCH_SHIPPED_V3: &str = "search-shipped-v3";
 pub const DOUBLES_SEARCH_D1: &str = "doubles-search-d1";
 pub const DOUBLES_SEARCH_D2: &str = "doubles-search-d2";
 pub const DOUBLES_EASY: &str = "doubles-easy";
@@ -43,7 +45,7 @@ pub const DOUBLES_SPARSE_SHIPPED: &str = "doubles-sparse-shipped";
 
 /// Every registered bot, in ladder order (weakest first).
 pub const NAMES: &[&str] =
-    &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED, SEARCH_SHIPPED_V2];
+    &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED, SEARCH_SHIPPED_V2, SEARCH_SHIPPED_V3];
 
 /// Registered doubles bots, weakest first.
 pub const DOUBLES_NAMES: &[&str] = &[
@@ -370,7 +372,7 @@ impl Bot for SearchBot {
 /// the arena's weight/depth sweeps depend on it.
 pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
     let pinned =
-        matches!(name, SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | SEARCH_SHIPPED_V2 | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2);
+        matches!(name, SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | SEARCH_SHIPPED_V2 | SEARCH_SHIPPED_V3 | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2);
     if cfg.search_depth >= 1 && name != RANDOM && !pinned && !DOUBLES_NAMES.contains(&name) {
         return Some(Box::new(SearchBot {
             weights: cfg.weights,
@@ -408,6 +410,16 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             peek: true,
             mixed: cfg.search_mixed,
             opts: crate::search::MUNCH_SINGLES_V2,
+            window: [None; 6],
+            window_at: 0,
+            history: Vec::new(),
+        })),
+        SEARCH_SHIPPED_V3 => Some(Box::new(SearchBot {
+            weights: crate::evaluator::HELL_WEIGHTS,
+            depth: crate::search::MUNCH_SINGLES_DEPTH,
+            peek: true,
+            mixed: cfg.search_mixed,
+            opts: crate::search::MUNCH_SINGLES_V3,
             window: [None; 6],
             window_at: 0,
             history: Vec::new(),

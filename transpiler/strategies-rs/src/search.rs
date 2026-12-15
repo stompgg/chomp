@@ -84,6 +84,11 @@ pub struct SearchOpts {
     /// Root target enumeration: a move that takes a team-slot target (self-mon / opponent-mon
     /// input) is offered once per valid target instead of one arbitrary pick.
     pub root_targets: bool,
+    /// When a capped node must drop moves, rank them by estimated damage against the opposing
+    /// active (stats, boosts and type effectiveness; capped at its remaining HP so overkill does
+    /// not outrank a cheaper KO; ties to the cheaper move) instead of raw base power. Fork-free.
+    /// Only meaningful with `rank_capped`.
+    pub rank_by_damage: bool,
 }
 
 /// Depth, shape and loop breaker munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
@@ -107,10 +112,23 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     stall_veto: None,
     dominance_veto: false,
     root_targets: false,
+    rank_by_damage: false,
 };
 
 /// `MUNCH_SINGLES` plus the root dominance veto and root target enumeration (candidate fix).
 pub const MUNCH_SINGLES_V2: SearchOpts = SearchOpts { dominance_veto: true, root_targets: true, ..MUNCH_SINGLES };
+
+/// `MUNCH_SINGLES_V2` plus damage-estimate ranking at capped nodes (experiment).
+pub const MUNCH_SINGLES_V3: SearchOpts = SearchOpts { rank_by_damage: true, ..MUNCH_SINGLES_V2 };
+
+/// Capped-node ranking mode: 0 = loadout order, 1 = base power, 2 = estimated damage.
+fn rank_mode(opts: &SearchOpts) -> u8 {
+    match (opts.rank_capped, opts.rank_by_damage) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+    }
+}
 
 /// Hard cap on search depth (ruled 2026-07-12).
 pub const MAX_DEPTH: u32 = 3;
@@ -144,11 +162,30 @@ fn move_base_powers(sim: &mut Sim, seat: Seat, key: B256, moves: &[Mv]) -> Vec<i
         .collect()
 }
 
+/// Ranking score per move for `rank_by_damage`: deterministic damage against the opposing active,
+/// capped at its remaining HP (a KO is a KO), scaled so a cheaper move wins ties.
+fn move_damage_scores(sim: &mut Sim, seat: Seat, key: B256, moves: &[Mv]) -> Vec<i64> {
+    use crate::shared::{build_damage_calc_context, estimate_damage};
+    let (opp_active, active) = active_mon_indices(sim, seat, key);
+    let vp = if seat.flipped() { 1 - VCPU } else { VCPU };
+    let opp_hp = crate::view::mon_current_hp(sim, seat, key, crate::view::VOPP, opp_active).max(1);
+    let mut ctx = build_damage_calc_context(sim, seat, key, VCPU, active, crate::view::VOPP, opp_active);
+    moves
+        .iter()
+        .map(|m| {
+            let Some(slot) = move_slot(sim, seat, key, VCPU, active, m.move_index as usize) else { return 0 };
+            let dmg = estimate_damage(sim, key, &mut ctx, vp, active, slot).min(opp_hp);
+            let stam = crate::view::decode_meta(sim, key, vp, active, slot).stamina as i64;
+            dmg * 16 - stam
+        })
+        .collect()
+}
+
 /// Candidate actions for `seat` at `key`: all moves + all switches + rest, capped at
 /// `cap` (0 = [`MAX_ACTIONS`]). Rest is ALWAYS kept — banking stamina is a real line
 /// (and the opponent model needs it too: greedy/heuristic rest); the cap then trims
 /// trailing switches, and only after those the weakest moves.
-fn candidates(sim: &mut Sim, seat: Seat, key: B256, cap: usize, rank: bool) -> Vec<Mv> {
+fn candidates(sim: &mut Sim, seat: Seat, key: B256, cap: usize, rank: u8) -> Vec<Mv> {
     let cap = if cap == 0 { MAX_ACTIONS } else { cap.min(MAX_ACTIONS) };
     let mut local = JsRng::new(ENUM_SEED);
     let v = calculate_valid_moves(sim, seat, key, &mut local);
@@ -159,8 +196,8 @@ fn candidates(sim: &mut Sim, seat: Seat, key: B256, cap: usize, rank: bool) -> V
     // binds, so full-width nodes stay byte-identical; the stable sort keeps slot order on
     // ties, preserving visit-order independence.
     let mut moves = v.moves;
-    if rank && moves.len() > room {
-        let bp = move_base_powers(sim, seat, key, &moves);
+    if rank != 0 && moves.len() > room {
+        let bp = if rank == 2 { move_damage_scores(sim, seat, key, &moves) } else { move_base_powers(sim, seat, key, &moves) };
         let mut order: Vec<usize> = (0..moves.len()).collect();
         order.sort_by(|&a, &b| bp[b].cmp(&bp[a]));
         moves = order.into_iter().map(|i| moves[i]).collect();
@@ -202,7 +239,7 @@ fn step_salt(sim: &mut Sim, seat: Seat, key: B256, my: Option<Mv>, opp: Option<M
 /// The two sides' action lists at `key` given the (virtual) switch flag:
 /// 0 = opp-only acts, 1 = CPU-only acts, 2 = both. A non-acting side is `[None]`.
 fn action_lists(
-    sim: &mut Sim, seat: Seat, key: B256, flag: u8, cap: usize, rank: bool,
+    sim: &mut Sim, seat: Seat, key: B256, flag: u8, cap: usize, rank: u8,
 ) -> (Vec<Option<Mv>>, Vec<Option<Mv>>) {
     let my = if flag != 0 {
         candidates(sim, seat, key, cap, rank).into_iter().map(Some).collect::<Vec<_>>()
@@ -261,7 +298,7 @@ struct Node<'a> {
     settle_rounds: u32,
     int_cap: usize,
     int_cap_deep: usize,
-    rank: bool,
+    rank: u8,
     interior_peek: bool,
     opp_mean_w: f64,
 }
@@ -273,7 +310,7 @@ impl<'a> Node<'a> {
             settle_rounds,
             int_cap,
             int_cap_deep,
-            rank: opts.rank_capped,
+            rank: rank_mode(opts),
             interior_peek: opts.interior_peek,
             opp_mean_w: opts.opp_mean_w,
         }
@@ -543,29 +580,33 @@ fn expand_root_targets(sim: &mut Sim, seat: Seat, key: B256, my: Vec<Option<Mv>>
 
 /// Root dominance veto (see `SearchOpts::dominance_veto`). Only non-damaging regular moves are
 /// tested: a damaging move's no-op in the fork is a salt outcome (miss), not a property of the move.
-fn dominance_veto(sim: &mut Sim, seat: Seat, key: B256, my: Vec<Option<Mv>>, opp: &[Option<Mv>]) -> Vec<Option<Mv>> {
+/// Returns the kept list and the REST-EQUIVALENT moves that were kept: same outcome as resting
+/// against every reply and no less stamina (a free no-op). The stall breaker treats those as rest.
+fn dominance_veto(
+    sim: &mut Sim, seat: Seat, key: B256, my: Vec<Option<Mv>>, opp: &[Option<Mv>],
+) -> (Vec<Option<Mv>>, Vec<Option<Mv>>) {
     use crate::audit::signature;
     use chomp_engine::Enums::MoveClass;
     let rest = Some(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
     if !my.contains(&rest) {
-        return my;
+        return (my, Vec::new());
     }
     let obs = Seat { cpu: 1 };
     let phys = seat.cpu as usize; // physical side of the CPU
-    let active_after = |sim: &mut Sim, k: B256| {
-        let (a0, a1) = active_mon_indices(sim, obs, k);
-        if phys == 0 { a0 } else { a1 }
-    };
     let view = capture_view(sim, seat, key);
+    // The mon that acts this turn. Its stamina is the one quantity allowed to differ, and it is
+    // keyed by the ACTING mon, not the post-turn active: a forced switch or KO in the reply moves
+    // the active slot, and the mover's own stamina must not then read as a state difference.
+    let mover = view.cpu_active;
     // Rest's outcome per opponent reply, computed once.
     let mut rest_rows: Vec<(Vec<u8>, i64)> = Vec::with_capacity(opp.len());
     for o in opp {
         let c = step(sim, seat, key, rest, *o);
-        let a = active_after(sim, c);
-        rest_rows.push((signature(sim, c, Some((phys as u8, a))), mon_current_stamina(sim, obs, c, phys as u8, a)));
+        rest_rows.push((signature(sim, c, Some((phys as u8, mover))), mon_current_stamina(sim, obs, c, phys as u8, mover)));
         sim.dispose_fork(c);
     }
     let mut kept = Vec::with_capacity(my.len());
+    let mut equivalents = Vec::new();
     for m in my {
         let test = match m {
             Some(mv) if mv.move_index < 4 => crate::view::move_slot(sim, seat, key, VCPU, view.cpu_active, mv.move_index as usize)
@@ -581,9 +622,8 @@ fn dominance_veto(sim: &mut Sim, seat: Seat, key: B256, my: Vec<Option<Mv>>, opp
         let mut strictly = false;
         for (j, o) in opp.iter().enumerate() {
             let c = step(sim, seat, key, m, *o);
-            let a = active_after(sim, c);
-            let sig = signature(sim, c, Some((phys as u8, a)));
-            let sta = mon_current_stamina(sim, obs, c, phys as u8, a);
+            let sig = signature(sim, c, Some((phys as u8, mover)));
+            let sta = mon_current_stamina(sim, obs, c, phys as u8, mover);
             sim.dispose_fork(c);
             if sig != rest_rows[j].0 || sta > rest_rows[j].1 {
                 dominated = false;
@@ -593,11 +633,15 @@ fn dominance_veto(sim: &mut Sim, seat: Seat, key: B256, my: Vec<Option<Mv>>, opp
                 strictly = true;
             }
         }
-        if !(dominated && strictly) {
-            kept.push(m);
+        if dominated && strictly {
+            continue;
         }
+        if dominated {
+            equivalents.push(m);
+        }
+        kept.push(m);
     }
-    kept
+    (kept, equivalents)
 }
 
 /// Diagnostic for `dominance_veto`: for root move `m`, list the opponent replies under which it
@@ -606,7 +650,7 @@ pub fn dominance_breakers(sim: &mut Sim, seat: Seat, key: B256, m: Mv) -> String
     use crate::audit::signature;
     let saved_fc = sim.fork_counter();
     let view = capture_view(sim, seat, key);
-    let (_, opp) = action_lists(sim, seat, key, view.switch_flag, 0, true);
+    let (_, opp) = action_lists(sim, seat, key, view.switch_flag, 0, 1);
     let obs = Seat { cpu: 1 };
     let phys = seat.cpu as usize;
     let mut out = Vec::new();
@@ -614,8 +658,7 @@ pub fn dominance_breakers(sim: &mut Sim, seat: Seat, key: B256, m: Mv) -> String
         let mut r = Vec::new();
         for a in [Some(m), Some(REST_MV)] {
             let c = step(sim, seat, key, a, *o);
-            let (a0, a1) = active_mon_indices(sim, obs, c);
-            let act = if phys == 0 { a0 } else { a1 };
+            let act = view.cpu_active; // the acting mon (see dominance_veto)
             r.push((signature(sim, c, Some((phys as u8, act))), mon_current_stamina(sim, obs, c, phys as u8, act)));
             sim.dispose_fork(c);
         }
@@ -644,7 +687,7 @@ pub fn isolated_guidance(
     let saved_fc = sim.fork_counter();
     let key = view.bk;
     let depth = depth.clamp(1, MAX_DEPTH);
-    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
+    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, 0, rank_mode(opts));
     let my = apply_vetoes(sim, seat, view, my, opts);
     let mut out = Vec::new();
     for a in &my {
@@ -673,7 +716,7 @@ pub fn isolated_deep(
     let saved_fc = sim.fork_counter();
     let key = view.bk;
     let depth = depth.clamp(1, MAX_DEPTH);
-    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
+    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, 0, rank_mode(opts));
     let my = apply_vetoes(sim, seat, view, my, opts);
     let (ia, iad) = if full_width { (0, 0) } else { (opts.int_actions, opts.int_actions_deep) };
     let mut out = Vec::new();
@@ -746,17 +789,34 @@ fn decide_inner(
     }
 
     let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
-    let (my, opp_full) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
+    let (my, opp_full) = action_lists(sim, seat, key, view.switch_flag, 0, rank_mode(opts));
     let my = apply_vetoes(sim, seat, view, my, opts);
-    let my = match opts.stall_veto {
-        Some(v) if my.iter().any(|m| *m != Some(v)) => my.into_iter().filter(|m| *m != Some(v)).collect(),
-        _ => my,
-    };
     // Peek-at-root: the opponent's move IS revealed this turn (`pm`) → best-respond to it (a single
     // opponent action), maximin only deeper. Without peek, the full no-peek grid at the root too.
     let opp = if peek && view.switch_flag != 1 { vec![Some(pm)] } else { opp_full };
     let my = if opts.root_targets && view.switch_flag == 2 { expand_root_targets(sim, seat, key, my) } else { my };
-    let my = if opts.dominance_veto && view.switch_flag == 2 { dominance_veto(sim, seat, key, my, &opp) } else { my };
+    // The dominance veto runs BEFORE the stall veto: it needs rest in the list as its reference, and
+    // the stall veto may remove rest.
+    let (my, rest_like) = if opts.dominance_veto && view.switch_flag == 2 {
+        dominance_veto(sim, seat, key, my, &opp)
+    } else {
+        (my, Vec::new())
+    };
+    // Stall veto. A move with exactly rest's outcome is rest in disguise, so vetoing rest (or one of
+    // them) vetoes the whole group — otherwise the loop "breaks" with a move that changes nothing.
+    let rest = Some(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
+    let my = match opts.stall_veto {
+        Some(v) if my.iter().any(|m| *m != Some(v)) => {
+            let group = Some(v) == rest || rest_like.contains(&Some(v));
+            let vetoed = |m: &Option<Mv>| *m == Some(v) || (group && (*m == rest || rest_like.contains(m)));
+            if my.iter().any(|m| !vetoed(m)) {
+                my.into_iter().filter(|m| !vetoed(m)).collect()
+            } else {
+                my.into_iter().filter(|m| *m != Some(v)).collect()
+            }
+        }
+        _ => my,
+    };
 
     // Sparse deepening: guidance-value every root row at depth-1 (interiors capped by
     // `guide_actions`, no settlement), then re-value only the top `beam_k`
