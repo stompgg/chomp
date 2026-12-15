@@ -251,6 +251,8 @@ fn main() {
     let seed_base = arg_u(&args, "--seed-base", 10_000) as u32;
     let threads = arg_u(&args, "--threads", 2) as usize;
     let audit = !args.iter().any(|a| a == "--no-audit");
+    // The pilots under test see the opponent's revealed move (production CPUs peek); opponents never do.
+    let peek = args.iter().any(|a| a == "--peek");
     let dump = arg(&args, "--dump");
     let mut dump_lines: Vec<String> = Vec::new();
     let cand = bots::parse(&arg(&args, "--cand").expect("--cand")).expect("unknown --cand");
@@ -264,7 +266,7 @@ fn main() {
 
     let mut total = Beh::default();
     let t_all = std::time::Instant::now();
-    println!("# cand={cand} base={base:?} drafts={drafts} blind, seat-swapped twins");
+    println!("# cand={cand} base={base:?} drafts={drafts} {}, seat-swapped twins", if peek { "pilots peek" } else { "blind" });
     println!("{:>15} {:>15} {:>16} {:>7} {:>7}", "opponent", "cand", "diff vs base", "draws", "secs");
     for o in opps.split(',') {
         let opp = bots::parse(o).expect("unknown opponent");
@@ -278,7 +280,7 @@ fn main() {
             for &p in &pilots {
                 for seat in [1usize, 0] {
                     let mut s = tpl.clone();
-                    s.peek_seat = None;
+                    s.peek_seat = if peek { Some(seat as u8) } else { None };
                     if seat == 1 {
                         s.p1_strategy = p;
                         s.p0_strategy = opp;
