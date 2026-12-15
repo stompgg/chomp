@@ -685,7 +685,7 @@ class YulTranspiler:
     def _member_unpack(word: str, tn, bits: int) -> Optional[str]:
         """Narrow a slot-bit slice back to a member value."""
         t = (tn.name or '').strip() if tn is not None else ''
-        mask = f'((1n << {bits}n) - 1n)'
+        mask = f'{hex((1 << bits) - 1)}n'
         if not t or (tn is not None and (tn.is_array or tn.is_mapping)):
             return None
         if t == 'bool':
@@ -725,7 +725,7 @@ class YulTranspiler:
             if tn is not None and (tn.name or '').strip() == 'address':
                 # Addresses are strings compared by value, so an unchanged member must
                 # keep its exact spelling.
-                bits = f'(({src}) & ((1n << {f.bit_width}n) - 1n))'
+                bits = f'(({src}) & {hex((1 << f.bit_width) - 1)}n)'
                 lines.append(
                     f"{prefix}if (BigInt({name}.{f.name}) !== {bits}) "
                     f"{name}.{f.name} = '0x' + {bits}.toString(16).padStart(40, '0');"

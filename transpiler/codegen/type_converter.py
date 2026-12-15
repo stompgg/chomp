@@ -388,12 +388,10 @@ class TypeConverter(BaseGenerator):
                 width = int(width_str)
                 if width < 256:
                     if type_name.startswith('int'):
-                        # Signed: mask then sign-extend (two's complement)
-                        half = 1 << (width - 1)
-                        full = 1 << width
-                        return f'((v => v >= {half}n ? v - {full}n : v)({bigint_expr} & ((1n << {width}n) - 1n)))'
+                        # Signed: wrap to width bits, two's complement.
+                        return f'BigInt.asIntN({width}, {bigint_expr})'
                     else:
-                        return f'({bigint_expr} & ((1n << {width}n) - 1n))'
+                        return f'({bigint_expr} & {hex((1 << width) - 1)}n)'
             return bigint_expr
 
         # Default: generate the inner expression
@@ -420,8 +418,9 @@ class TypeConverter(BaseGenerator):
 
         Avoids redundant BigInt(BigInt(x)) patterns in generated code.
         """
-        # Already a BigInt() call
-        if expr.startswith('BigInt('):
+        # Already a BigInt() call or a BigInt.asIntN / asUintN wrap
+        if expr.startswith('BigInt(') or (
+                expr.startswith(('BigInt.asIntN(', 'BigInt.asUintN(')) and self._is_single_group(expr[expr.index('('):])):
             return expr
         # Already a bigint literal (e.g., 0n, 123n)
         if expr.endswith('n') and (expr[:-1].isdigit() or expr.startswith('0x')):
