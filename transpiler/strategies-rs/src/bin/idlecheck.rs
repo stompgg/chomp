@@ -93,6 +93,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let games = arg_u(&args, "--games", 1500) as usize;
     let per_mon = arg_u(&args, "--per-mon", 120) as usize;
+    // Only sample (and report) this mon's idle turns.
+    let only_mon = arg(&args, "--mon");
     let wseed = arg_u(&args, "--seed", 0xbeefcafe) as u32;
     let seed_base = arg_u(&args, "--seed-base", 10_000) as u32;
     let threads =
@@ -130,6 +132,9 @@ fn main() {
                             let (active, ids, vp) =
                                 if side == 0 { (a0, &spec.p0_ids, VOPP) } else { (a1, &spec.p1_ids, VCPU) };
                             let Some(&id) = ids.get(active) else { continue };
+                            if only_mon.as_ref().is_some_and(|m| *m != roster.mon_name(id)) {
+                                continue;
+                            }
                             let base = roster.mon_by_id(id).map(|m| m.stats.stamina as i64).unwrap_or(5);
                             if mon_current_stamina(sim, OBS, bk, vp, active) < base {
                                 continue;
