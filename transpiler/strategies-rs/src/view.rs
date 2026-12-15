@@ -211,6 +211,34 @@ pub fn slot_move_class(sim: &mut Sim, bk: B256, slot: U256) -> MoveClass {
     MoveSlotLib::moveClass(&mut sim.world, slot, sim.engine_addr, bk)
 }
 
+/// Physical or Special — the move deals damage (as opposed to Self / Other).
+pub fn slot_is_damaging(sim: &mut Sim, bk: B256, slot: U256) -> bool {
+    matches!(slot_move_class(sim, bk, slot), MoveClass::Physical | MoveClass::Special)
+}
+
+/// The off-chain InputType of a move slot (moves.csv). Inline moves carry no address: None.
+pub fn slot_input_type(slot: U256) -> InputType {
+    if MoveSlotLib::isInline(slot) { InputType::None } else { input_type_of(MoveSlotLib::toIMoveSet(slot)) }
+}
+
+/// Every valid extraData target of a team-slot move for `seat`'s active: validated switch targets
+/// for a self-mon move, live opponents for an opponent-mon move. None for a move without one.
+pub fn move_targets(sim: &mut Sim, seat: Seat, bk: B256, active: usize, slot: U256) -> Option<Vec<u16>> {
+    match slot_input_type(slot) {
+        InputType::None => None,
+        InputType::SelfMon => Some(
+            (0..team_size(sim, seat, VCPU))
+                .filter(|&i| i != active && validate(sim, seat, bk, SWITCH_MOVE_INDEX, i as u16))
+                .map(|i| i as u16)
+                .collect(),
+        ),
+        InputType::OpponentMon => {
+            let ko = ko_bitmap(sim, seat, bk, VOPP);
+            Some((0..team_size(sim, seat, VOPP)).filter(|&j| ko & (1u32 << j) == 0).map(|j| j as u16).collect())
+        }
+    }
+}
+
 pub fn slot_move_type(sim: &mut Sim, bk: B256, slot: U256) -> Type {
     MoveSlotLib::moveType(&mut sim.world, slot, sim.engine_addr, bk)
 }
@@ -393,23 +421,10 @@ pub fn calculate_valid_moves(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRn
         // opponent), a uniform pick like CPU._calculateValidMoves. Inline moves carry no address and
         // stay 0; a move with no valid target is skipped, matching the Solidity.
         let mut extra_data_to_use: u16 = 0;
-        if !MoveSlotLib::isInline(slot) {
-            match input_type_of(MoveSlotLib::toIMoveSet(slot)) {
-                InputType::SelfMon => {
-                    if valid_switch_indices.is_empty() { continue; }
-                    let r = (rng.next() * valid_switch_indices.len() as f64) as usize;
-                    extra_data_to_use = valid_switch_indices[r] as u16;
-                }
-                InputType::OpponentMon => {
-                    let opp_size = team_size(sim, seat, VOPP);
-                    let opp_ko = ko_bitmap(sim, seat, bk, VOPP);
-                    let targets: Vec<usize> = (0..opp_size).filter(|&j| (opp_ko & (1u32 << j)) == 0).collect();
-                    if targets.is_empty() { continue; }
-                    let r = (rng.next() * targets.len() as f64) as usize;
-                    extra_data_to_use = targets[r] as u16;
-                }
-                InputType::None => {}
-            }
+        if let Some(targets) = move_targets(sim, seat, bk, active_mon_index, slot) {
+            if targets.is_empty() { continue; }
+            let r = (rng.next() * targets.len() as f64) as usize;
+            extra_data_to_use = targets[r];
         }
 
         if validate(sim, seat, bk, i as u8, extra_data_to_use) {
