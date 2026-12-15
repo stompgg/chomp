@@ -92,6 +92,11 @@ fn main() {
                 }
                 found += 1;
                 if args.iter().any(|a| a == "--saltcheck") {
+                    let tgt_status = u64::try_from(chomp_engine::Engine::getMonStatusClass(
+                        &mut sim.world, bk, U256::from(side as u64), U256::from(mv.extra_data as u64),
+                    ))
+                    .unwrap_or(0);
+                    println!("seed {} turn {} target mon{} status-at-decision {}", spec.seed, t, mv.extra_data, tgt_status);
                     // Same turn, physical forks: real salts vs constant salts, chosen vs rest.
                     for (label, sl) in [("real salts", salts), ("const salts", [0x5a17u128, 0x5a17u128])] {
                         let mut a: [Option<HypoMove>; 2] = [None, None];
