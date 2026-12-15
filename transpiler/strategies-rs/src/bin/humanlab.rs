@@ -224,6 +224,14 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
                 let e = beh.waste_by_move.entry((id, mv.move_index)).or_default();
                 e.0 += 1;
                 e.1 += w as u64;
+                if w && std::env::var("HL_DEBUG").is_ok() {
+                    let (o0, o1) = active_mon_indices(sim, OBS, bk);
+                    let oact = if cand_seat == 0 { o1 } else { o0 };
+                    let oids = if cand_seat == 0 { &spec.p1_ids } else { &spec.p0_ids };
+                    let ostat = u64::try_from(Engine::getMonStatusClass(&mut sim.world, bk, U256::from(1 - cand_seat as u64), U256::from(oact as u64))).unwrap_or(0);
+                    let st = mon_current_stamina(sim, OBS, bk, vp, active);
+                    eprintln!("WASTE mon={id} lane={} opp_mon={} opp_status={ostat} opp_move={:?} my_stamina={st}", mv.move_index, oids.get(oact).copied().unwrap_or(0), moves[1 - cand_seat].map(|m| (m.move_index, m.extra_data)));
+                }
                 if w {
                     if setup { beh.setup_wasted += 1 } else { beh.status_wasted += 1 }
                 }
