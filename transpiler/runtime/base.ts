@@ -132,6 +132,36 @@ export function __bit(x: number, b: number): number {
 }
 
 // =============================================================================
+// BYTES32 WORDS
+// =============================================================================
+// bytes32 values are hex strings; effect data and stat-boost words cross to and from bigint on
+// every hook. The same few words recur, so both directions are memoized.
+
+const B2I_CACHE = new Map<string, bigint>();
+/** `uint256(bytes32)`: `BigInt(h)`, memoized. */
+export function __b2i(h: string): bigint {
+  let v = B2I_CACHE.get(h);
+  if (v === undefined) {
+    if (B2I_CACHE.size > 4_096) B2I_CACHE.clear();
+    v = BigInt(h);
+    B2I_CACHE.set(h, v);
+  }
+  return v;
+}
+
+const I2B_CACHE = new Map<bigint, string>();
+/** `bytes32(uint256)`: the padded hex word, memoized. */
+export function __i2b(v: bigint): string {
+  let h = I2B_CACHE.get(v);
+  if (h === undefined) {
+    if (I2B_CACHE.size > 4_096) I2B_CACHE.clear();
+    h = `0x${v.toString(16).padStart(64, '0')}`;
+    I2B_CACHE.set(v, h);
+  }
+  return h;
+}
+
+// =============================================================================
 // LAZY RECORDS (Solidity mappings)
 // =============================================================================
 // An unwritten mapping key reads as the value type's zero. The record is a plain object whose

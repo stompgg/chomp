@@ -2132,6 +2132,15 @@ class TestNumberTyping(unittest.TestCase):
             }''', level=2)
         self.assertIn('let lane: bigint', out)
 
+    def test_bytes32_word_conversions_are_memoized_helpers(self):
+        out = self._gen('''
+            function f(bytes32 data) public pure returns (bytes32) {
+                uint256 w = uint256(data);
+                return bytes32(w + 1);
+            }''', level=0)
+        self.assertIn('let w: bigint = __b2i(data);', out)
+        self.assertIn('return __i2b(w + 1n);', out)
+
 
 if __name__ == '__main__':
     # Run tests with verbosity

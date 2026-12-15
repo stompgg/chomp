@@ -150,7 +150,7 @@ class TypeScriptCodeGenerator:
                         'decodeAbiParameters', 'parseAbiParameters', 'stringToHex',
                         '__ik', '__lazyRecord', '__lazyZeroRecord', '__lazyRecordOf',
                         '__keccakWord', '__keccakAbiWord', '__addrWord',
-                        '__BI', '__nchk', '__bit'):
+                        '__BI', '__nchk', '__bit', '__b2i', '__i2b'):
             if viem_fn in content:
                 self._ctx.viem_imports_used.add(viem_fn)
 

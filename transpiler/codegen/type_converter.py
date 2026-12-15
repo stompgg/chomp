@@ -347,10 +347,9 @@ class TypeConverter(BaseGenerator):
                     # Pad to 64 hex chars (32 bytes)
                     hex_bytes = hex_bytes.ljust(64, '0')
                     return f'"0x{hex_bytes}"'
-            # Non-literal: convert bigint to padded hex string at runtime
-            # Wrap in parens to ensure correct operator precedence
+            # Non-literal: the bigint as a padded hex word (memoized: words repeat heavily).
             expr = generate_expression_fn(inner_expr)
-            return f'`0x${{({expr}).toString(16).padStart(64, "0")}}`'
+            return f'__i2b({expr})'
 
         # Handle bytes types
         if type_name.startswith('bytes') and type_name != 'bytes':
@@ -381,6 +380,8 @@ class TypeConverter(BaseGenerator):
                 if expr.startswith('keccak256(') and self._is_single_group(expr[len('keccak256'):]):
                     bigint_expr = (self._keccak_abi_word(expr[len('keccak256('):-1])
                                    or '__keccakWord' + expr[len('keccak256'):])
+                elif self._is_bytes32_value(inner_expr):
+                    bigint_expr = f'__b2i({expr})'
                 else:
                     bigint_expr = self._ensure_bigint(expr, inner_expr)
             # Extract bit width (e.g., 'uint160' -> 160, 'int32' -> 32)
@@ -440,6 +441,11 @@ class TypeConverter(BaseGenerator):
         left = generate_expression_fn(node.left)
         right = generate_expression_fn(node.right)
         return f'(BigInt({left}) {node.operator} BigInt({right}))'
+
+    def _is_bytes32_value(self, node: 'Expression') -> bool:
+        resolved = self.resolve_access_type(node)
+        return bool(resolved and resolved.name == 'bytes32' and not resolved.is_array
+                    and not resolved.is_mapping)
 
     def _ensure_bigint(self, expr: str, node: 'Expression') -> str:
         """Wrap expression in BigInt() only if it's not already a bigint expression.
