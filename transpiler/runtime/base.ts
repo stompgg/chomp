@@ -43,6 +43,45 @@ export function __keccakWord(value: `0x${string}` | Uint8Array): bigint {
   return w;
 }
 
+/**
+ * `uint256(keccak256(abi.encode(values)))` over the elementary types in `sig`, memoized per call
+ * site on the values themselves, so a hit skips encoding the arguments to a hex key. Values are
+ * primitives (the codegen only routes elementary types here); equal values always encode equally.
+ */
+interface AbiWordSite {
+  types: { type: string }[];
+  root: Map<unknown, any>;
+  size: number;
+}
+const ABI_WORD_SITES = new Map<string, AbiWordSite>();
+export function __keccakAbiWord(sig: string, values: readonly unknown[]): bigint {
+  let site = ABI_WORD_SITES.get(sig);
+  if (site === undefined) {
+    site = { types: sig.split(',').map(type => ({ type })), root: new Map(), size: 0 };
+    ABI_WORD_SITES.set(sig, site);
+  } else if (site.size > 10_000) {
+    site.root = new Map();
+    site.size = 0;
+  }
+  const last = values.length - 1;
+  let m = site.root;
+  for (let i = 0; i < last; i++) {
+    let next = m.get(values[i]);
+    if (next === undefined) {
+      next = new Map();
+      m.set(values[i], next);
+    }
+    m = next;
+  }
+  let w = m.get(values[last]);
+  if (w === undefined) {
+    w = __keccakWord(encodeAbiParameters(site.types, values));
+    m.set(values[last], w);
+    site.size++;
+  }
+  return w;
+}
+
 // Slot bits of a contract-ref / enum / address member. Keyed by the address string: a cached
 // word on Contract itself changes the hot object's shape and measurably slows the engine.
 const ADDR_WORD_CACHE = new Map<string, bigint>();

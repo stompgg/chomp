@@ -182,6 +182,18 @@ class TestAbiEncodeBasicTypes(unittest.TestCase):
         self.assertIn("{type: 'uint256'}", output,
             "abi.encode should use uint256 type for number literals")
 
+    def test_keccak_word_of_encode_is_value_memoized(self):
+        """uint256(keccak256(abi.encode(...))) over elementary types skips the hex encoding."""
+        source = '''
+        contract TestContract {
+            function mix(uint256 rng, uint256 slot) internal pure returns (uint256) {
+                return uint256(keccak256(abi.encode(rng, slot, "TAG")));
+            }
+        }
+        '''
+        output = TypeScriptCodeGenerator().generate(Parser(Lexer(source).tokenize()).parse())
+        self.assertIn("__keccakAbiWord('uint256,uint256,string', [rng, slot, \"TAG\"])", output)
+
 
 class TestContractTypeImports(unittest.TestCase):
     """Test that contracts used as types generate proper imports."""

@@ -379,7 +379,8 @@ class TypeConverter(BaseGenerator):
             else:
                 expr = generate_expression_fn(inner_expr)
                 if expr.startswith('keccak256(') and self._is_single_group(expr[len('keccak256'):]):
-                    bigint_expr = '__keccakWord' + expr[len('keccak256'):]
+                    bigint_expr = (self._keccak_abi_word(expr[len('keccak256('):-1])
+                                   or '__keccakWord' + expr[len('keccak256'):])
                 else:
                     bigint_expr = self._ensure_bigint(expr, inner_expr)
             # Extract bit width (e.g., 'uint160' -> 160, 'int32' -> 32)
@@ -396,6 +397,33 @@ class TypeConverter(BaseGenerator):
 
         # Default: generate the inner expression
         return generate_expression_fn(inner_expr)
+
+    _ABI_ENCODE_SIMPLE = re.compile(
+        r"encodeAbiParameters\(\[((?:\{type: '(?:u?int\d*|address|bool|bytes\d+|string)'\}(?:, )?)+)\], (\[.*\])\)")
+
+    def _keccak_abi_word(self, arg: str) -> Optional[str]:
+        """``uint256(keccak256(abi.encode(...)))`` over elementary types, as a value-keyed memo.
+
+        The digest is cached per call site on the argument values, so a hit skips the encoding.
+        """
+        m = self._ABI_ENCODE_SIMPLE.fullmatch(arg)
+        if m is None or not self._is_bracket_group(m.group(2)):
+            return None
+        sig = ','.join(re.findall(r"type: '([^']+)'", m.group(1)))
+        return f"__keccakAbiWord('{sig}', {m.group(2)})"
+
+    @staticmethod
+    def _is_bracket_group(expr: str) -> bool:
+        """True when ``expr``'s opening bracket closes at its very end."""
+        depth = 0
+        for i, ch in enumerate(expr):
+            if ch in '([{':
+                depth += 1
+            elif ch in ')]}':
+                depth -= 1
+                if depth == 0 and i != len(expr) - 1:
+                    return False
+        return depth == 0
 
     def _bytes_bitwise_as_bigint(self, node: 'Expression', generate_expression_fn) -> Optional[str]:
         """``a ^ b`` / ``a & b`` / ``a | b`` over fixed-bytes values, as a bigint expression.
