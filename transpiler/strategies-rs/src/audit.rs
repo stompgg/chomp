@@ -66,3 +66,58 @@ pub fn signature(sim: &mut Sim, bk: B256, skip: Option<(u8, usize)>) -> Vec<u8> 
     v
 }
 
+
+/// Human-readable list of what differs between two fork states (same labels as `signature`'s
+/// components): per-mon state lanes, statuses, effect lists, battlefield effects and globalKV.
+pub fn explain_diff(sim: &mut Sim, a: B256, b: B256) -> Vec<String> {
+    let mut out = Vec::new();
+    let (a0, a1) = active_mon_indices(sim, OBS, a);
+    let (b0, b1) = active_mon_indices(sim, OBS, b);
+    if (a0, a1) != (b0, b1) {
+        out.push(format!("actives ({a0},{a1}) vs ({b0},{b1})"));
+    }
+    for (side, vp) in [(0u64, VOPP), (1u64, VCPU)] {
+        let n = team_size(sim, OBS, vp);
+        for i in 0..n {
+            for (ix, name) in [
+                (S::Hp, "hp"), (S::Stamina, "stamina"), (S::Speed, "spe"), (S::Attack, "atk"),
+                (S::Defense, "def"), (S::SpecialAttack, "spa"), (S::SpecialDefense, "spd"),
+            ] {
+                let (x, y) = (mon_state(sim, OBS, a, vp, i, ix), mon_state(sim, OBS, b, vp, i, ix));
+                if x != y {
+                    out.push(format!("side{side} mon{i} {name} {x} vs {y}"));
+                }
+            }
+            let ea: Vec<(String, String)> = Engine::getEffects(&mut sim.world, a, U256::from(side), U256::from(i as u64))
+                .0.iter().map(|e| (format!("{:?}", e.effect), format!("{:?}", e.data))).collect();
+            let eb: Vec<(String, String)> = Engine::getEffects(&mut sim.world, b, U256::from(side), U256::from(i as u64))
+                .0.iter().map(|e| (format!("{:?}", e.effect), format!("{:?}", e.data))).collect();
+            if ea != eb {
+                out.push(format!("side{side} mon{i} effects {ea:?} vs {eb:?}"));
+            }
+        }
+    }
+    let ga = Engine::getEffects(&mut sim.world, a, U256::from(2u64), U256::ZERO).0.len();
+    let gb = Engine::getEffects(&mut sim.world, b, U256::from(2u64), U256::ZERO).0.len();
+    if ga != gb {
+        out.push(format!("global effects {ga} vs {gb}"));
+    }
+    let kv = |sim: &mut Sim, k: B256| -> Vec<(u64, B256)> {
+        let n = sim.world.Engine.battleConfig.read(&k, |c| c.globalKVCount) as usize;
+        let mut v = Vec::new();
+        for slot in 0..(n + 3) / 4 {
+            let packed: U256 = sim.world.Engine.globalKVKeySlots.read(&k, |m| m.get(&U256::from(slot as u64)));
+            for j in 0..(n - slot * 4).min(4) {
+                let key = u64::try_from((packed >> (j * 64)) & U256::from(u64::MAX)).unwrap_or(0);
+                v.push((key, sim.world.Engine.globalKV.read(&k, |m| m.get(&key))));
+            }
+        }
+        v.sort_by_key(|x| x.0);
+        v
+    };
+    let (ka, kb) = (kv(sim, a), kv(sim, b));
+    if ka != kb {
+        out.push(format!("globalKV {} entries vs {}: {:?} vs {:?}", ka.len(), kb.len(), ka, kb));
+    }
+    out
+}

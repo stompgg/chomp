@@ -10,7 +10,7 @@
 use chomp_rt::{B256, U256};
 use chomp_strategies::arena::build_specs_with;
 use chomp_strategies::audit::signature;
-use chomp_strategies::bots::SEARCH_SHIPPED;
+use chomp_strategies::bots::{SEARCH_SHIPPED, SEARCH_SHIPPED_V2};
 use chomp_strategies::evaluator::HELL_WEIGHTS;
 use chomp_strategies::game::play_game_hooked;
 use chomp_strategies::jsrng::JsRng;
@@ -41,7 +41,9 @@ fn main() {
     let book = roster::address_book();
     let target = roster.mons.iter().find(|m| m.name == mon_name).expect("mon");
     let lane = target.catalog.iter().take(4).position(|c| c.name == move_name).expect("move not in loadout") as u8;
-    let (specs, _) = build_specs_with(&roster, games, 0xbeefcafe, 10_000, &[(SEARCH_SHIPPED, SEARCH_SHIPPED)]);
+    let v2 = args.iter().any(|a| a == "--v2");
+    let pilot = if v2 { SEARCH_SHIPPED_V2 } else { SEARCH_SHIPPED };
+    let (specs, _) = build_specs_with(&roster, games, 0xbeefcafe, 10_000, &[(pilot, pilot)]);
 
     let mut found = 0usize;
     let summary = args.iter().any(|a| a == "--summary");
@@ -89,6 +91,35 @@ fn main() {
                     continue;
                 }
                 found += 1;
+                if args.iter().any(|a| a == "--saltcheck") {
+                    // Same turn, physical forks: real salts vs constant salts, chosen vs rest.
+                    for (label, sl) in [("real salts", salts), ("const salts", [0x5a17u128, 0x5a17u128])] {
+                        let mut a: [Option<HypoMove>; 2] = [None, None];
+                        let mut b: [Option<HypoMove>; 2] = [None, None];
+                        a[side] = Some(HypoMove { move_index: mv.move_index, salt: sl[side], extra_data: mv.extra_data });
+                        b[side] = Some(HypoMove { move_index: 126, salt: sl[side], extra_data: 0 });
+                        if let Some(o) = other {
+                            let h = Some(HypoMove { move_index: o.move_index, salt: sl[1 - side], extra_data: o.extra_data });
+                            a[1 - side] = h;
+                            b[1 - side] = h;
+                        }
+                        let fa = sim.apply_hypothetical(a[0], a[1]);
+                        let fb = sim.apply_hypothetical(b[0], b[1]);
+                        let why = chomp_strategies::audit::explain_diff(sim, fa, fb);
+                        sim.dispose_fork(fa);
+                        sim.dispose_fork(fb);
+                        println!("seed {} turn {} side {} mv {:?} opp {:?} [{label}]: {}", spec.seed, t, side, mv, other,
+                            if why.is_empty() { "NO DIFF (fizzle)".to_string() } else { why.join("; ").chars().take(160).collect() });
+                    }
+                    continue;
+                }
+                if args.iter().any(|a| a == "--domcheck") {
+                    // Which opponent replies make this move differ from resting (root, search salt)?
+                    let seat = Seat { cpu: side as u8 };
+                    let rows = search::dominance_breakers(sim, seat, bk, mv);
+                    println!("seed {} turn {}: {}", spec.seed, t, rows);
+                    continue;
+                }
                 if summary {
                     let seat = Seat { cpu: side as u8 };
                     let view = capture_view(sim, seat, bk);
