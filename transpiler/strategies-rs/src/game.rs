@@ -413,7 +413,7 @@ pub fn narrate_game(
                 let cf_view = capture_view(&mut sim, seats[1].seat, bk);
                 let mut cf_rng = rngs.p1; // JsRng: Copy — a throwaway snapshot of the live stream
                 let saved_fc = sim.fork_counter();
-                p1_greedy_cf = Some(greedy::decide(&mut sim, seats[1].seat, &cf_view, peek, &mut cf_rng, &spec.p1_weights));
+                p1_greedy_cf = Some(greedy::decide(&mut sim, seats[1].seat, &cf_view, Some(peek), &mut cf_rng, &spec.p1_weights));
                 sim.set_fork_counter(saved_fc);
             }
             let mv = decide_one(&mut sim, &mut seats[1], Some(peek), &mut rngs.p1);

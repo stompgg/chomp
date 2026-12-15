@@ -2,6 +2,10 @@
 //! (salts=1, default weights). The risk-aware multi-salt mode is absent:
 //! the arena's `greedy` never enables it, and with one sample the
 //! risk-adjusted score IS the sample (mean of one, exact in f64).
+//!
+//! Blind (no reveal): the reply is unknown, so greedy maximizes its EXPECTED 1-ply score over the
+//! opponent's legal replies — exactly the `nopeek` pilot. It used to best-respond to a fake
+//! "slot 0" reply, planning against a move the opponent never committed.
 
 use crate::evaluator::Weights;
 use crate::jsrng::JsRng;
@@ -9,7 +13,13 @@ use crate::native::ForkCache;
 use crate::sim::{HypoMove, Sim};
 use crate::view::{calculate_valid_moves, pick_uniform, BattleView, Mv, Seat, NO_OP_INDEX};
 
-pub fn decide(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, rng: &mut JsRng, w: &Weights) -> Mv {
+pub fn decide(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Option<Mv>, rng: &mut JsRng, w: &Weights) -> Mv {
+    // The reply only matters when the opponent acts (virtual switch flag != 1).
+    let pm = match pm {
+        Some(pm) => pm,
+        None if view.switch_flag != 1 => return crate::nopeek::decide_expect(sim, seat, view, rng, w),
+        None => Mv { move_index: NO_OP_INDEX, extra_data: 0 },
+    };
     let bk = view.bk;
     // Candidate CPU actions — rng draws Self/Opponent-index targets in the
     // shared enumeration order.

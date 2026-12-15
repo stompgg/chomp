@@ -24,7 +24,8 @@ It needs an `llvm-profdata` matching rustc's LLVM (`rustup component add llvm-to
 
 Copy [`transpiler/strategies-rs/src/example_bot.rs`](transpiler/strategies-rs/src/example_bot.rs).
 It is a complete, registered, working bot in about 60 lines — one-ply search over the
-forward model — and it beats `random` 96% and `heuristic` 54%.
+forward model, averaged over the opponent's possible replies — and it beats `random` 95% and
+plays `greedy` even.
 
 The interface is one method:
 
@@ -71,21 +72,25 @@ Every game is an **independent 4v4 draft**, redrawn from the mon roster.
 
  Your row from `./bench.sh run --bot yours` is directly comparable
 
-**Singles**, blind mode, seed `0xbeefcafe`. Intervals ±0.5% to ±3.0%.
+**Singles**, blind mode, seed `0xbeefcafe`. Intervals ±0.7% to ±3.0%. With no reveal to read,
+`greedy` maximizes its mean score over the opponent's legal replies (so blind it *is* `nopeek`,
+and their rows and columns match), and `heuristic` / `override` assume the opponent's most
+threatening reply in place of the reveal their rules are written around.
 
 | bot | drafts | vs `random` | vs `greedy` | vs `heuristic` | vs `override` | vs `nopeek` | vs `search-d1` |
 |---|---|---|---|---|---|---|---|
-| `random` | 4000 | 50.7% *(self)* | 4.5% | 5.9% | 4.3% | 3.2% | 5.5% |
-| `example` | 4000 | 95.4% | 46.7% | 55.3% | 50.6% | 44.9% | 37.5% |
-| `greedy` | 4000 | 96.1% | 50.2% *(self)* | 57.3% | 54.4% | 45.9% | 39.3% |
-| `heuristic` | 4000 | 94.1% | 40.4% | 49.4% *(self)* | 44.5% | 39.2% | 34.0% |
-| `override` | 4000 | 96.2% | 44.5% | 55.0% | 50.8% *(self)* | 41.4% | 37.9% |
-| `nopeek` | 4000 | 96.6% | 53.8% | 59.6% | 56.3% | 50.3% *(self)* | 33.1% |
-| `nopeek-wc` | 4000 | 95.6% | 63.7% | 67.4% | 62.8% | 67.7% | 51.9% |
-| `search-d1` | 4000 | 94.6% | 61.3% | 66.4% | 61.2% | 66.5% | 50.1% *(self)* |
-| `search-d2` | 1000 | 97.0% | 72.2% | 73.8% | 71.1% | 74.6% | 62.3% |
+| `random` | 4000 | 49.1% *(self)* | 5.0% | 6.2% | 5.2% | 5.0% | 7.9% |
+| `example` | 4000 | 94.8% | 49.6% | 40.3% | 43.0% | 49.6% | 41.6% |
+| `greedy` | 4000 | 94.8% | 50.0% *(self)* | 41.2% | 43.2% | 50.0% | 40.2% |
+| `heuristic` | 4000 | 94.6% | 59.0% | 49.6% *(self)* | 49.2% | 59.0% | 50.2% |
+| `override` | 4000 | 95.2% | 55.9% | 50.8% | 49.9% *(self)* | 55.9% | 51.2% |
+| `nopeek` | 4000 | 94.8% | 50.0% | 41.2% | 43.2% | 50.0% *(self)* | 40.2% |
+| `nopeek-wc` | 4000 | 92.8% | 59.3% | 51.4% | 52.1% | 59.3% | 51.3% |
+| `search-d1` | 4000 | 92.3% | 59.1% | 50.0% | 50.4% | 59.1% | 50.0% *(self)* |
+| `search-d2` | 1000 | 97.7% | 75.9% | 66.9% | 63.8% | 75.9% | 69.9% |
 
-**Doubles**, seed `0xbeefcafe`. Intervals ±0.8% to ±6.8%.
+**Doubles**, seed `0xbeefcafe`. Intervals ±0.8% to ±6.8%. (Not re-measured: the doubles bots
+do not use the singles pilots above.)
 
 | bot | drafts | vs `doubles-easy` | vs `doubles-medium` | vs `doubles-hard` | vs `doubles-search-d1` |
 |---|---|---|---|---|---|
@@ -95,7 +100,7 @@ Every game is an **independent 4v4 draft**, redrawn from the mon roster.
 | `doubles-search-d1` | 2000 | 93.3% | 84.6% | 69.9% | 50.2% *(self)* |
 | `doubles-search-d2` | 200 | 93.0% | 84.5% | 76.0% | 61.0% |
 
-Check the `drafts` column before comparing rows — `search-d2` costs ~25× `greedy` per
+Check the `drafts` column before comparing rows — `search-d2` costs far more than `greedy` per
 decision, so it gets fewer, and `doubles-search-d2` (200 drafts, ±6.8%) is indicative only.
 
 ### Information modes
@@ -174,11 +179,12 @@ evaluated against the random-draft field, with synergy read as the *interaction*
 mon's main effect (`src/bin/teams.rs`). Overclock lifting slower attackers shows up there.
 
 Read the main effect with its harness in mind: `teams.rs` pilots **both sides with `greedy` at
-depth 0**, so it measures how much a mon lifts a team *against unsophisticated play*, which is
+depth 0** (blind), so it measures how much a mon lifts a team *against unsophisticated play*, which is
 not the same question as `analyze`'s win rate. A mon can be ordinary in one and dominant in the
 other — Glob's free once-per-battle damage absorb is worth +25 main-effect points against
 `greedy` and ~3 win-rate points against `heuristic`, because only the smarter bot plays around
-it.
+it. These main-effect figures were measured before blind `greedy` stopped
+answering a placeholder move, and have not been re-run.
 
 No bot currently reads its own roster and plays to it. A bot that recognises it drafted a
 speed-control core, or a specific two-mon combo, and sequences toward it, is open ground.

@@ -176,8 +176,7 @@ impl Bot for GreedyBot {
         GREEDY
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let pm = ctx.peek.unwrap_or_else(|| Mv { move_index: 0, extra_data: 0 });
-        Action::Single(greedy::decide(ctx.sim, ctx.seat, ctx.singles_view(), pm, ctx.rng, &self.weights))
+        Action::Single(greedy::decide(ctx.sim, ctx.seat, ctx.singles_view(), ctx.peek, ctx.rng, &self.weights))
     }
 }
 
@@ -195,12 +194,11 @@ impl Bot for HeuristicBot {
         self.state = HeuristicState::default();
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let pm = ctx.peek.unwrap_or_else(|| Mv { move_index: 0, extra_data: 0 });
         Action::Single(heuristic::decide(
             ctx.sim,
             ctx.seat,
             ctx.singles_view(),
-            pm,
+            ctx.peek,
             ctx.rng,
             &mut self.state,
             &self.weights,
@@ -222,12 +220,11 @@ impl Bot for OverrideBot {
         self.state = OverrideState::default();
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let pm = ctx.peek.unwrap_or_else(|| Mv { move_index: 0, extra_data: 0 });
         Action::Single(override_cpu::decide(
             ctx.sim,
             ctx.seat,
             ctx.singles_view(),
-            pm,
+            ctx.peek,
             ctx.rng,
             &mut self.state,
             &self.weights,

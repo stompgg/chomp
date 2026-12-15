@@ -86,6 +86,36 @@ pub fn decide_worst(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRn
     decide_agg(sim, seat, view, rng, w, true)
 }
 
+/// Blind stand-in for a revealed move, for pilots whose logic branches on one (heuristic,
+/// override): the opponent's legal reply that leaves THIS seat worst off if it rests — the most
+/// threatening thing they can do, rather than an arbitrary placeholder. Enumerates on a fixed-seed
+/// local rng so the seat's own stream is untouched; ties keep the first reply. Off a two-sided
+/// turn (a forced switch) the reveal is never read, and rest is returned.
+pub fn worst_reply(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -> Mv {
+    let rest = Mv { move_index: NO_OP_INDEX, extra_data: 0 };
+    if view.switch_flag != 2 {
+        return rest;
+    }
+    let opp_seat = Seat { cpu: 1 - seat.cpu };
+    let mut local = JsRng::new(0x5EED);
+    let ov = calculate_valid_moves(sim, opp_seat, view.bk, &mut local);
+    let replies: Vec<Mv> = ov.moves.iter().chain(ov.switches.iter()).chain(ov.no_op.iter()).copied().collect();
+    let mut fc = ForkCache::new(*w);
+    let mut best = rest;
+    let mut best_score = f64::INFINITY;
+    for o in replies {
+        let p0 = Some(HypoMove { move_index: o.move_index, salt: SALT, extra_data: o.extra_data });
+        let child = fc.fork(sim, seat, p0, HypoMove { move_index: NO_OP_INDEX, salt: SALT, extra_data: 0 });
+        let s = fc.score(sim, seat, child);
+        if s < best_score {
+            best_score = s;
+            best = o;
+        }
+    }
+    fc.dispose_all(sim);
+    best
+}
+
 /// Yomi tension = EVPI over the grid: mean_o[max_a grid[a][o]] − max_a[mean_o grid[a][o]]. Zero iff
 /// one action is best against every reply (a dominant action → no tension). None when there is no
 /// genuine two-sided decision (fewer than 2 of my actions or 2 opponent replies).

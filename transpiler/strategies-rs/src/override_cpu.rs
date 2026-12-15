@@ -168,12 +168,15 @@ pub fn decide(
     sim: &mut Sim,
     seat: Seat,
     view: &BattleView,
-    pm: Mv,
+    pm: Option<Mv>,
     rng: &mut JsRng,
     st: &mut OverrideState,
     w: &Weights,
 ) -> Mv {
     let bk = view.bk;
+    // Blind: the opponent's most threatening reply stands in for the reveal, for the rule
+    // predicates and the heuristic fallback alike.
+    let pm = pm.unwrap_or_else(|| crate::nopeek::worst_reply(sim, seat, view, w));
     st.turn += 1;
 
     let active_idx = view.cpu_active;
@@ -212,5 +215,5 @@ pub fn decide(
         }
     }
 
-    heuristic::decide(sim, seat, view, pm, rng, &mut st.fallback, w)
+    heuristic::decide(sim, seat, view, Some(pm), rng, &mut st.fallback, w)
 }
