@@ -190,7 +190,7 @@ pub fn type_effectiveness(attack: Type, defender: Type, scale: u32) -> i64 {
 }
 
 // ---------------------------------------------------------------------------
-// Move-slot wrappers. Meta calls receive the PHYSICAL player index, so a
+// Move-slot wrappers. Meta and priority calls receive the PHYSICAL player index, so a
 // move whose meta reads per-player state (stack-scaled power, KV priority
 // boosts) quotes the attacker's own state from either seat. Everything else
 // about a slot decodes from the packed word or contract immutables.
@@ -215,8 +215,8 @@ pub fn slot_move_type(sim: &mut Sim, bk: B256, slot: U256) -> Type {
     MoveSlotLib::moveType(&mut sim.world, slot, sim.engine_addr, bk)
 }
 
-pub fn slot_priority(sim: &mut Sim, bk: B256, vp: u8, slot: U256) -> u32 {
-    MoveSlotLib::priority(&mut sim.world, slot, sim.engine_addr, bk, U256::from(vp as u64))
+pub fn slot_priority(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, slot: U256) -> u32 {
+    MoveSlotLib::priority(&mut sim.world, slot, sim.engine_addr, bk, seat.phys(vp))
 }
 
 /// External move's `accuracy(battleKey)` — duck-typed probe, None when absent.

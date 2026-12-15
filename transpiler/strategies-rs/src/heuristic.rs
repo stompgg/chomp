@@ -94,7 +94,7 @@ fn we_go_first(
     } else {
         let raw = move_slot(sim, seat, bk, VOPP, opponent_mon_index, opponent_move_index as usize)
             .expect("opponent move slot");
-        slot_priority(sim, bk, VOPP, raw) as i64
+        slot_priority(sim, seat, bk, VOPP, raw) as i64
     };
 
     if our_priority > opp_priority {
