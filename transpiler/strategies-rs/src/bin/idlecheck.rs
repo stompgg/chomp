@@ -48,6 +48,8 @@ struct Ev {
     idle_b: f64,
     best_b: f64,
     rest_chosen: bool,
+    /// Baselight level at the decision (0 for mons without it); breakdown key in `--move` mode.
+    level: u8,
 }
 
 /// Mover-side win fraction over `seeds` rollouts after replaying this turn with `mine` for `side`.
@@ -95,6 +97,9 @@ fn main() {
     let per_mon = arg_u(&args, "--per-mon", 120) as usize;
     // Only sample (and report) this mon's idle turns.
     let only_mon = arg(&args, "--mon");
+    // `--move NAME`: instead of idle turns, test every turn the mon CHOSE this move (any stamina,
+    // effective or not): chosen move vs the best damaging alternative, same split-sample rollouts.
+    let only_move = arg(&args, "--move");
     let wseed = arg_u(&args, "--seed", 0xbeefcafe) as u32;
     let seed_base = arg_u(&args, "--seed-base", 10_000) as u32;
     let threads =
@@ -136,12 +141,19 @@ fn main() {
                                 continue;
                             }
                             let base = roster.mon_by_id(id).map(|m| m.stats.stamina as i64).unwrap_or(5);
-                            if mon_current_stamina(sim, OBS, bk, vp, active) < base {
+                            let move_mode = only_move.is_some();
+                            if move_mode {
+                                let chose = mv.move_index < 4
+                                    && only_move.as_deref() == Some(roster.move_name(id, mv.move_index).as_str());
+                                if !chose {
+                                    continue;
+                                }
+                            } else if mon_current_stamina(sim, OBS, bk, vp, active) < base {
                                 continue;
                             }
                             let other = moves[1 - side].map(|m| (m.move_index, m.extra_data));
                             // Is the chosen action idle?
-                            let idle = match mv.move_index {
+                            let idle = move_mode || match mv.move_index {
                                 126 => true,
                                 0..=3 => {
                                     let mk = |mine: (u8, u16)| {
@@ -206,10 +218,21 @@ fn main() {
                             }
                             let idle_b = branch_score(sim, side, mine, other, salts, pilot, seed_b, SEEDS_B);
                             let best_b = branch_score(sim, side, (best.0, 0), other, salts, pilot, seed_b, SEEDS_B);
+                            let level = {
+                                let a = chomp_strategies::roster::addr_of("Baselight");
+                                let (effs, _) = chomp_engine::Engine::getEffects(
+                                    &mut sim.world, bk, chomp_rt::U256::from(side as u64), chomp_rt::U256::from(active as u64),
+                                );
+                                effs.iter()
+                                    .find(|e| e.effect == a)
+                                    .map(|e| u8::try_from(chomp_rt::U256::from_be_bytes::<32>(e.data.0) & chomp_rt::U256::from(0xFFu64)).unwrap_or(0))
+                                    .unwrap_or(0)
+                            };
                             events.lock().unwrap().entry(id).or_default().push(Ev {
                                 idle_b,
                                 best_b,
                                 rest_chosen: mv.move_index == 126,
+                                level,
                             });
                         }
                     })
@@ -219,6 +242,31 @@ fn main() {
     });
 
     let events = events.into_inner().unwrap();
+    if only_move.is_some() {
+        println!("# --move {:?}: chosen-move win% vs best-attack win% by Baselight level", only_move);
+        for (id, ev) in &events {
+            for lvl in 0..=3u8 {
+                let sel: Vec<&Ev> = ev.iter().filter(|e| e.level == lvl).collect();
+                if sel.is_empty() {
+                    continue;
+                }
+                let n = sel.len() as f64;
+                let d: Vec<f64> = sel.iter().map(|e| e.best_b - e.idle_b).collect();
+                let md = d.iter().sum::<f64>() / n;
+                let var = d.iter().map(|x| (x - md) * (x - md)).sum::<f64>() / (n - 1.0).max(1.0);
+                println!(
+                    "{}\tlevel {}\tn {}\tchosen {:.1}%\tbest attack {:.1}%\tdelta {:+.1} ± {:.1}",
+                    roster.mon_name(*id),
+                    lvl,
+                    sel.len(),
+                    100.0 * sel.iter().map(|e| e.idle_b).sum::<f64>() / n,
+                    100.0 * sel.iter().map(|e| e.best_b).sum::<f64>() / n,
+                    100.0 * md,
+                    100.0 * (var / n).sqrt()
+                );
+            }
+        }
+    }
     let idle_turns = idle_turns.into_inner().unwrap();
     println!("# pilot={} games={} per-mon cap={} rollouts A/B={}/{}", pilot, games, per_mon, SEEDS_A, SEEDS_B);
     println!("mon\tidle%_of_full_stamina_turns\tevents\trest_share\tidle_win%\tbest_attack_win%\tdelta_pts\tse_pts");
