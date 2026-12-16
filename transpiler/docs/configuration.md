@@ -18,7 +18,7 @@ understanding and editing the fields by hand.
   ],
   "interfaceAliases": {
     "IEngine": "Engine",
-    "ICPURNG": null
+    "IGachaRNG": null
   },
   "dependencyOverrides": {
     "DefaultRuleset": { "_effects": ["StaminaRegen"] }
@@ -61,8 +61,8 @@ need a concrete class to instantiate.
 {
   "interfaceAliases": {
     "IEngine": "Engine",
-    "IValidator": "DefaultValidator",
-    "ICPURNG": null
+    "IRuleset": "DefaultRuleset",
+    "IGachaRNG": null
   }
 }
 ```

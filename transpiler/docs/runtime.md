@@ -92,13 +92,13 @@ When you transpile with `--emit-metadata`, the tool generates:
 ```ts
 export const contracts: Record<string, { cls: new (...args: any[]) => any; deps: string[] }> = {
   Engine: { cls: Engine, deps: [] },
-  DefaultValidator: { cls: DefaultValidator, deps: ['Engine'] },
+  BullRush: { cls: BullRush, deps: ['TypeCalculator'] },
   // ...
 };
 
 export const interfaceAliases: Record<string, string> = {
   IEngine: 'Engine',
-  IValidator: 'DefaultValidator',
+  ITypeCalculator: 'TypeCalculator',
   // ...
 };
 
