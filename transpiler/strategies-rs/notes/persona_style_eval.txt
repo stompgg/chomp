@@ -1,6 +1,10 @@
-# Persona style eval (WIP raw tables; humanlab, 500 drafts/row, seat-swapped, pilots peek, base = search-shipped peeking)
-# diffs are cand - base in win-rate points vs each opponent (opponents blind).
-# coverage over 1000 drafted teams: curated-setup mons >=1 98% >=2 78% >=3 33%; priority attack 63%; Alchemist cash-in piece 25% (Deep Freeze 25%, Grave Affliction 0%); Trickster trap piece 27% (Invoke Taboo 0%, Hard Reset 27%)
+# Persona style eval: raw tables (humanlab, 500 drafts per row, seat-swapped twins, pilots peek;
+# base = search-shipped peeking on the same games/team; opponents blind). Diffs: cand - base, win-rate points.
+# Files: drafted_* = random drafts; team_<cand>_<team> = fixed team; abl_<style>_<mask> = STYLE_RULES mask on
+# drafts (Sweeper 1 setup-on-entry, 2 no switch while boosted, 4 attack-first ordering; Brawler 1 no rest,
+# 2 no switch, 4 damage/priority ordering); tune_* = showcase-team tuning; conf_* = different seed.
+# Alchemist/Trickster rows were measured on 22e3c21 (before role-based plans) and need a re-run.
+# role-based plan support (60-team smoke, post-rebase): alchemist 33%, trickster 28%, stormcaller 43%, clockwork 47%
 
 ## drafted_alchemist.txt  diffs: search-shipped -0.1±0.2 (c63.8 b63.9), nopeek-wc +0.0±0.0 (c90.1 b90.1), greedy +0.0±0.0 (c94.2 b94.2), heuristic -0.1±0.2 (c95.1 b95.2)  mean -0.1
   alchemist       mix(a/st/su/sw/r) ('43.2', '15.8', '7.8', '21.3', '11.9') run 1.51 pred 45.5 stint 3.36 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('21.8', '11.9', '9.2', '20.1', '23.0', '56.0') any5 46% dev None tools None cost 0.902
@@ -163,3 +167,51 @@
       notice: setup-entry 6%/16% (first @10.5); prio-KO 0%/4% (first @22.6); stay-low 17%/76% (first @12.3); boosted-stay 18%/53% (first @10.8); cash-in 0%/1% (first @17.8); trap 2%/9% (first @15.4); deviation 69%/91% (first @4.4)
   base            mix(a/st/su/sw/r) ('43.2', '15.8', '7.8', '21.3', '11.9') run 1.51 pred 45.5 stint 3.36 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('21.8', '11.9', '9.2', '20.1', '23.0', '56.0') any5 46% dev None tools None cost 1.129
       notice: setup-entry 30%/56% (first @8.4); prio-KO 0%/4% (first @22.0); stay-low 11%/70% (first @14.5); boosted-stay 27%/68% (first @10.2); cash-in 0%/4% (first @17.1); trap 3%/14% (first @15.8); deviation 0%/0% (first @0.0)
+
+## tune_brawler_c40.txt  diffs: search-shipped +1.2±3.3 (c80.3 b79.0), nopeek-wc -3.1±2.2 (c90.8 b93.9), greedy -4.3±2.3 (c86.6 b90.9), heuristic -3.6±1.9 (c91.6 b95.2)  mean -2.5
+  brawler         mix(a/st/su/sw/r) ('62.3', '7.4', '1.6', '21.3', '7.5') run 1.67 pred 61.3 stint 3.43 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('20.7', '23.4', '3.2', '19.4', '0.0', '66.7') any5 25% dev 25.3 tools 87.3 cost 1.954
+      notice: setup-entry 6%/22% (first @12.0); prio-KO 0%/0% (first @0.0); stay-low 13%/72% (first @12.9); boosted-stay 8%/52% (first @14.6); cash-in 0%/0% (first @0.0); trap 2%/7% (first @12.3); deviation 73%/98% (first @4.0)
+  base            mix(a/st/su/sw/r) ('52.3', '7.7', '1.6', '27.5', '10.8') run 1.58 pred 52.1 stint 2.94 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('19.2', '25.2', '9.2', '26.8', '0.0', '46.3') any5 22% dev None tools None cost 1.903
+      notice: setup-entry 6%/25% (first @13.5); prio-KO 0%/0% (first @0.0); stay-low 10%/69% (first @14.6); boosted-stay 6%/50% (first @16.6); cash-in 0%/0% (first @0.0); trap 3%/15% (first @17.8); deviation 0%/0% (first @0.0)
+
+## tune_brawler_r1.txt  diffs: search-shipped -2.6±2.7 (c76.4 b79.0), nopeek-wc -0.1±1.7 (c93.8 b93.9), greedy +0.6±1.5 (c91.5 b90.9), heuristic +0.1±1.2 (c95.3 b95.2)  mean -0.5
+  brawler         mix(a/st/su/sw/r) ('55.0', '8.9', '1.6', '30.6', '3.9') run 1.70 pred 54.8 stint 2.70 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('18.1', '33.6', '0.9', '30.1', '0.0', '48.3') any5 22% dev 9.1 tools 92.2 cost 1.599
+      notice: setup-entry 6%/25% (first @13.1); prio-KO 0%/0% (first @0.0); stay-low 10%/70% (first @14.8); boosted-stay 6%/51% (first @16.1); cash-in 0%/0% (first @0.0); trap 3%/15% (first @16.3); deviation 24%/79% (first @9.9)
+  base            mix(a/st/su/sw/r) ('52.3', '7.7', '1.6', '27.5', '10.8') run 1.58 pred 52.1 stint 2.94 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('19.2', '25.2', '9.2', '26.8', '0.0', '46.3') any5 22% dev None tools None cost 1.417
+      notice: setup-entry 6%/25% (first @13.5); prio-KO 0%/0% (first @0.0); stay-low 10%/69% (first @14.6); boosted-stay 6%/50% (first @16.6); cash-in 0%/0% (first @0.0); trap 3%/15% (first @17.8); deviation 0%/0% (first @0.0)
+
+## tune_brawler_r5.txt  diffs: search-shipped +0.8±3.3 (c79.8 b79.0), nopeek-wc -2.0±2.2 (c91.9 b93.9), greedy -1.9±2.1 (c89.0 b90.9), heuristic -2.8±1.7 (c92.4 b95.2)  mean -1.5
+  brawler         mix(a/st/su/sw/r) ('61.2', '6.9', '1.4', '25.2', '5.3') run 1.69 pred 60.3 stint 3.05 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('18.8', '27.1', '0.9', '23.8', '0.0', '69.5') any5 24% dev 25.3 tools 87.4 cost 2.184
+      notice: setup-entry 7%/21% (first @11.5); prio-KO 0%/0% (first @0.0); stay-low 11%/71% (first @13.3); boosted-stay 9%/53% (first @14.1); cash-in 0%/0% (first @0.0); trap 1%/6% (first @12.1); deviation 72%/98% (first @4.2)
+  base            mix(a/st/su/sw/r) ('52.3', '7.7', '1.6', '27.5', '10.8') run 1.58 pred 52.1 stint 2.94 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('19.2', '25.2', '9.2', '26.8', '0.0', '46.3') any5 22% dev None tools None cost 1.992
+      notice: setup-entry 6%/25% (first @13.5); prio-KO 0%/0% (first @0.0); stay-low 10%/69% (first @14.6); boosted-stay 6%/50% (first @16.6); cash-in 0%/0% (first @0.0); trap 3%/15% (first @17.8); deviation 0%/0% (first @0.0)
+
+## tune_sweeper_d10.txt  diffs: search-shipped -6.5±3.8 (c55.6 b62.1), nopeek-wc -5.9±2.5 (c86.2 b92.1), greedy -5.9±2.5 (c84.7 b90.5), heuristic -2.4±2.3 (c89.1 b91.5)  mean -5.2
+  sweeper         mix(a/st/su/sw/r) ('52.9', '8.2', '20.3', '5.7', '12.9') run 1.44 pred 57.7 stint 4.30 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('47.2', '1.6', '4.4', '5.0', '0.0', '83.0') any5 94% dev 24.5 tools 100.0 cost 1.864
+      notice: setup-entry 81%/97% (first @3.0); prio-KO 0%/0% (first @0.0); stay-low 31%/87% (first @8.7); boosted-stay 80%/100% (first @4.2); cash-in 2%/15% (first @13.3); trap 0%/0% (first @0.0); deviation 74%/98% (first @3.9)
+  base            mix(a/st/su/sw/r) ('44.1', '13.3', '17.2', '15.4', '10.0') run 1.45 pred 46.2 stint 3.68 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('29.8', '10.1', '5.9', '13.2', '0.0', '76.7') any5 76% dev None tools None cost 1.773
+      notice: setup-entry 60%/89% (first @5.5); prio-KO 0%/0% (first @0.0); stay-low 19%/82% (first @11.0); boosted-stay 53%/98% (first @6.7); cash-in 3%/22% (first @16.4); trap 0%/0% (first @0.0); deviation 0%/0% (first @0.0)
+
+## tune_sweeper_d20.txt  diffs: search-shipped -7.3±3.8 (c54.8 b62.1), nopeek-wc -7.3±2.6 (c84.8 b92.1), greedy -6.3±2.5 (c84.2 b90.5), heuristic -4.2±2.4 (c87.3 b91.5)  mean -6.3
+  sweeper         mix(a/st/su/sw/r) ('54.1', '7.8', '19.9', '5.4', '12.7') run 1.45 pred 58.9 stint 4.30 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('49.3', '1.7', '3.4', '4.7', '0.0', '84.2') any5 96% dev 29.0 tools 100.0 cost 1.884
+      notice: setup-entry 85%/98% (first @2.8); prio-KO 0%/0% (first @0.0); stay-low 31%/87% (first @8.6); boosted-stay 83%/100% (first @3.9); cash-in 1%/13% (first @14.2); trap 0%/0% (first @0.0); deviation 81%/99% (first @3.4)
+  base            mix(a/st/su/sw/r) ('44.1', '13.3', '17.2', '15.4', '10.0') run 1.45 pred 46.2 stint 3.68 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('29.8', '10.1', '5.9', '13.2', '0.0', '76.7') any5 76% dev None tools None cost 1.765
+      notice: setup-entry 60%/89% (first @5.5); prio-KO 0%/0% (first @0.0); stay-low 19%/82% (first @11.0); boosted-stay 53%/98% (first @6.7); cash-in 3%/22% (first @16.4); trap 0%/0% (first @0.0); deviation 0%/0% (first @0.0)
+
+## tune_sweeper_r1d20.txt  diffs: search-shipped -5.5±3.1 (c56.6 b62.1), nopeek-wc -2.9±2.1 (c89.2 b92.1), greedy -1.1±2.0 (c89.5 b90.5), heuristic -1.0±1.7 (c90.5 b91.5)  mean -2.6
+  sweeper         mix(a/st/su/sw/r) ('41.2', '12.8', '22.8', '13.2', '10.0') run 1.39 pred 48.6 stint 3.95 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('52.3', '11.9', '5.9', '10.7', '0.0', '76.7') any5 95% dev 6.5 tools 100.0 cost 2.026
+      notice: setup-entry 86%/98% (first @2.6); prio-KO 0%/0% (first @0.0); stay-low 24%/84% (first @10.2); boosted-stay 72%/100% (first @4.9); cash-in 2%/21% (first @16.0); trap 0%/0% (first @0.0); deviation 50%/77% (first @5.7)
+  base            mix(a/st/su/sw/r) ('44.1', '13.3', '17.2', '15.4', '10.0') run 1.45 pred 46.2 stint 3.68 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('29.8', '10.1', '5.9', '13.2', '0.0', '76.7') any5 76% dev None tools None cost 1.799
+      notice: setup-entry 60%/89% (first @5.5); prio-KO 0%/0% (first @0.0); stay-low 19%/82% (first @11.0); boosted-stay 53%/98% (first @6.7); cash-in 3%/22% (first @16.4); trap 0%/0% (first @0.0); deviation 0%/0% (first @0.0)
+
+## tune_sweeper_r3.txt  diffs: search-shipped -8.3±3.8 (c53.8 b62.1), nopeek-wc -5.5±2.5 (c86.6 b92.1), greedy -6.5±2.5 (c84.0 b90.5), heuristic -2.4±2.3 (c89.1 b91.5)  mean -5.7
+  sweeper         mix(a/st/su/sw/r) ('44.4', '13.9', '23.6', '4.7', '13.4') run 1.43 pred 50.1 stint 4.66 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('61.1', '1.6', '6.9', '4.1', '0.0', '74.5') any5 97% dev 16.0 tools 100.0 cost 2.137
+      notice: setup-entry 92%/99% (first @2.0); prio-KO 0%/0% (first @0.0); stay-low 28%/85% (first @9.4); boosted-stay 79%/100% (first @4.3); cash-in 2%/26% (first @14.9); trap 0%/0% (first @0.0); deviation 71%/94% (first @3.8)
+  base            mix(a/st/su/sw/r) ('44.1', '13.3', '17.2', '15.4', '10.0') run 1.45 pred 46.2 stint 3.68 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('29.8', '10.1', '5.9', '13.2', '0.0', '76.7') any5 76% dev None tools None cost 2.038
+      notice: setup-entry 60%/89% (first @5.5); prio-KO 0%/0% (first @0.0); stay-low 19%/82% (first @11.0); boosted-stay 53%/98% (first @6.7); cash-in 3%/22% (first @16.4); trap 0%/0% (first @0.0); deviation 0%/0% (first @0.0)
+
+## conf_brawler_r4_s777.txt  diffs: search-shipped +4.1±3.4 (c73.3 b69.2), nopeek-wc +0.1±1.9 (c92.8 b92.7), greedy +1.1±1.5 (c95.7 b94.7), heuristic -0.2±1.6 (c95.4 b95.7)  mean +1.3
+  brawler         mix(a/st/su/sw/r) ('53.6', '11.1', '6.6', '17.6', '11.1') run 1.48 pred 53.2 stint 3.58 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('17.2', '11.3', '4.5', '14.3', '41.8', '74.8') any5 42% dev 23.2 tools 84.9 cost 1.949
+      notice: setup-entry 22%/45% (first @8.4); prio-KO 0%/8% (first @21.8); stay-low 13%/70% (first @13.1); boosted-stay 27%/65% (first @9.1); cash-in 0%/4% (first @17.7); trap 2%/8% (first @14.7); deviation 71%/98% (first @4.3)
+  base            mix(a/st/su/sw/r) ('42.3', '15.4', '8.5', '21.5', '12.3') run 1.49 pred 43.8 stint 3.36 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('22.6', '12.4', '9.5', '20.2', '24.7', '57.4') any5 48% dev None tools None cost 1.695
+      notice: setup-entry 31%/58% (first @8.2); prio-KO 0%/5% (first @24.3); stay-low 12%/70% (first @15.0); boosted-stay 28%/69% (first @10.5); cash-in 1%/5% (first @17.1); trap 3%/13% (first @17.4); deviation 0%/0% (first @0.0)
