@@ -1698,7 +1698,9 @@ impl PlanCfg {
             cat: PLAN_CAT,
             eps: if persona == Persona::Ramp { RAMP_EPS } else { PLAN_EPS },
             roll_turns: 4,
-            roll_salts: 2,
+            // One salt: half the selection cost, strength within noise (measured on Clockwork and
+            // Stormcaller, 300 drafts vs search-shipped and heuristic).
+            roll_salts: 1,
             model: bots::HEURISTIC,
             roll_depth: 2,
             // The Alchemist runs cross-mon cash-ins only: the same-mon Pengym line is already Hell's.
@@ -1770,6 +1772,9 @@ pub struct PlanStats {
     /// Selection boundaries that ran rollouts, and their wall time.
     pub selections: u64,
     pub select_time: Duration,
+    /// Wall time building boards and running `lands` probes (non-rollout decisions).
+    pub board_time: Duration,
+    pub lands_time: Duration,
 }
 
 impl PlanStats {
@@ -1790,6 +1795,8 @@ impl PlanStats {
         }
         self.selections += o.selections;
         self.select_time += o.select_time;
+        self.board_time += o.board_time;
+        self.lands_time += o.lands_time;
     }
 }
 
@@ -2028,16 +2035,24 @@ impl PlanBot {
         }
         let t0 = Instant::now();
         let seed = (b.turn as u32).wrapping_mul(0x9e37_79b9) ^ 0x5eed;
-        let (base, _) = self.roll(sim, seat, None, seed);
         // Best (flavour, gain) among instances that reach their payoff and give up at most `eps`.
+        // Every rollout restores the live state, so their order does not matter: the plain-Hell
+        // baseline is rolled only once some instance qualifies on payoff, an instance stops at its
+        // first missed payoff, and instances whose flavour can no longer win are skipped (`cands`
+        // is sorted by flavour). Same decisions, fewer rollouts.
+        let mut base: Option<f64> = None;
         let mut best: Option<((u8, f64), usize, Inst)> = None;
         for &(d, inst) in &cands {
+            if best.is_some_and(|(bk, _, _)| (PLANS[d].flavour)(b, &inst) < bk.0) {
+                break;
+            }
             let run = Run::new(d, inst, (b.me, b.opp));
-            let (v, reached) = self.roll(sim, seat, Some(run), seed);
+            let (v, reached) = self.roll(sim, seat, Some(run), seed, true);
             // A plan must reach its payoff (a trap: get set) in every rollout, not just cost little.
             if reached < self.cfg.roll_salts.max(1) {
                 continue;
             }
+            let base = *base.get_or_insert_with(|| self.roll(sim, seat, None, seed, false).0);
             let v = v - base;
             if v < -self.eps_now(b.turn) {
                 continue;
@@ -2068,7 +2083,8 @@ impl PlanBot {
     /// Mean rollout value (CPU perspective) over the configured salts: this bot with `run` forced
     /// (None = plain Hell) against the blind player model, which commits first each turn.
     /// Also returns in how many salts the plan reached its payoff (a trap: was set).
-    fn roll(&self, sim: &mut Sim, seat: Seat, run: Option<Run>, seed: u32) -> (f64, u32) {
+    /// `stop_on_miss`: return as soon as one salt misses the payoff (the value is then meaningless).
+    fn roll(&self, sim: &mut Sim, seat: Seat, run: Option<Run>, seed: u32, stop_on_miss: bool) -> (f64, u32) {
         let (mut acc, mut reached) = (0.0, 0);
         for s in 0..self.cfg.roll_salts.max(1) {
             let mut cpu = self.clone();
@@ -2087,6 +2103,9 @@ impl PlanBot {
                 None => false,
             };
             reached += ok as u32;
+            if stop_on_miss && !ok {
+                return (f64::NAN, reached);
+            }
         }
         (acc / self.cfg.roll_salts.max(1) as f64, reached)
     }
@@ -2231,7 +2250,9 @@ impl Bot for PlanBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let t = Instant::now();
         let view = ctx.singles_view();
+        let tb = Instant::now();
         let mut b = self.board(ctx.sim, ctx.seat, view, ctx.peek);
+        let tl = Instant::now();
         if self.run.is_some() && view.switch_flag == 2 && b.turn > 0 && b.me < b.lanes.len() {
             for l in 0..4u8 {
                 let cash_in = b.lanes[b.me][l as usize].is_some_and(|n| roles_of(n).any(|r| matches!(r, Role::CashIn(_))));
@@ -2239,6 +2260,13 @@ impl Bot for PlanBot {
                     b.lands[l as usize] = lands(ctx.sim, ctx.seat, view.bk, view.p0.len(), l, ctx.peek);
                 }
             }
+        }
+        if !self.rollout {
+            let (db, dl) = (tl - tb, tl.elapsed());
+            bump(|s| {
+                s.board_time += db;
+                s.lands_time += dl;
+            });
         }
         if self.usable.is_empty() && self.at.0 == usize::MAX {
             let p = self.cfg.persona;

@@ -182,6 +182,9 @@ impl Beh {
         a.hell_forbidden += b.hell_forbidden;
         a.overrides += b.overrides;
         a.extra_deepens += b.extra_deepens;
+        a.cash_hell += b.cash_hell;
+        a.cash_avail += b.cash_avail;
+        a.cash_taken += b.cash_taken;
         self.decide_n += o.decide_n;
         self.decide_t += o.decide_t;
         self.turns += o.turns;
@@ -760,6 +763,12 @@ fn report(label: &str, b: &Beh, roster: &roster::Roster, wall: f64) {
             pct(st.hell_forbidden, st.decisions), pct(st.overrides, st.decisions),
             st.extra_deepens as f64 / st.decisions as f64
         );
+        if st.cash_hell + st.cash_avail > 0 {
+            println!(
+                "cash-ins: Hell's pick already one {:.1}%; another offered {:.1}%, taken {:.1}% of free decisions",
+                pct(st.cash_hell, st.decisions), pct(st.cash_avail, st.decisions), pct(st.cash_taken, st.decisions)
+            );
+        }
     }
     if b.decide_n > 0 {
         println!(
@@ -1046,6 +1055,11 @@ fn main() {
             pct(ps.in_plan, ps.decisions), ps.decisions, pct(ps.deviations, ps.decisions), ps.selections,
             ps.select_time.as_secs_f64() * 1000.0 / ps.selections.max(1) as f64,
             ps.select_time.as_secs_f64() * 1000.0 / ps.decisions as f64
+        );
+        println!(
+            "plan overhead per decision: board {:.3} ms, lands probes {:.3} ms",
+            ps.board_time.as_secs_f64() * 1000.0 / ps.decisions.max(1) as f64,
+            ps.lands_time.as_secs_f64() * 1000.0 / ps.decisions.max(1) as f64
         );
         for (i, d) in PLANS.iter().enumerate() {
             if ps.started[i] == 0 {

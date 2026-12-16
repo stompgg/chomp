@@ -126,6 +126,11 @@ pub struct StyleStats {
     pub overrides: u64,
     /// Rows deepened beyond the shipped beam.
     pub extra_deepens: u64,
+    /// Archetype cash-ins (`archetypes.rs`): decisions where Hell's own pick already cashes in, a
+    /// cash-in row other than Hell's pick is on offer, and such a row is taken.
+    pub cash_hell: u64,
+    pub cash_avail: u64,
+    pub cash_taken: u64,
 }
 
 thread_local! {
@@ -165,7 +170,7 @@ pub fn take_decide_time() -> (u64, Duration) {
     DECIDE.with(|c| c.replace((0, Duration::ZERO)))
 }
 
-fn bump(f: impl FnOnce(&mut StyleStats)) {
+pub(crate) fn bump(f: impl FnOnce(&mut StyleStats)) {
     STATS.with(|s| {
         let mut v = s.get();
         f(&mut v);
@@ -421,7 +426,10 @@ impl Bot for StyleBot {
             });
             p.row
         };
-        let band = delta.max(cfg.cat);
+        // Guidance is exact only within the preference band: rows outside it come back as upper
+        // bounds, which `band_pick` gates safely and deepens on demand (a band of `cat` cost about
+        // 0.1-0.2 ms per decision for the same picks in nearly every position).
+        let band = delta;
         let mv = decide_styled(ctx.sim, seat, view, pm, &self.inner.weights, MUNCH_SINGLES_DEPTH, peek, ctx.rng, &opts, band, &mut policy);
         self.inner.record(mv);
         if setup == Some(mv.move_index as usize) {

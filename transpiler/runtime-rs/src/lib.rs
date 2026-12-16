@@ -337,19 +337,22 @@ pub fn hex_bytes(s: &str) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 const KECCAK_MEMO_SLOTS: usize = 4096;
-const KECCAK_MEMO_MAX_INPUT: usize = 192;
+/// Inputs up to this many bytes are memoized. 256 covers six-word encodings with a tag string
+/// (e.g. Carrot Harvest's `abi.encode(rng, player, mon, "CARROT_HARVEST")`, exactly 192 bytes,
+/// which the former bound of 192 excluded: its round-end roll was about 7% of search time).
+const KECCAK_MEMO_MAX_INPUT: usize = 256;
 
 /// Direct-mapped keccak cache: a slot hits only when its stored input equals the query byte for
 /// byte, so results are exact. Search forks rehash the same inputs (salt-0 turn rng, constant keys).
 struct KeccakMemo {
-    len: Box<[u8]>,
+    len: Box<[u16]>,
     input: Box<[[u8; KECCAK_MEMO_MAX_INPUT]]>,
     output: Box<[B256]>,
 }
 
 thread_local! {
     static KECCAK_MEMO: std::cell::RefCell<KeccakMemo> = std::cell::RefCell::new(KeccakMemo {
-        len: vec![u8::MAX; KECCAK_MEMO_SLOTS].into_boxed_slice(),
+        len: vec![u16::MAX; KECCAK_MEMO_SLOTS].into_boxed_slice(),
         input: vec![[0u8; KECCAK_MEMO_MAX_INPUT]; KECCAK_MEMO_SLOTS].into_boxed_slice(),
         output: vec![B256::ZERO; KECCAK_MEMO_SLOTS].into_boxed_slice(),
     });
@@ -367,7 +370,7 @@ fn keccak_memo_slot(bytes: &[u8]) -> usize {
 }
 
 pub fn keccak256(bytes: &[u8]) -> B256 {
-    if bytes.len() >= KECCAK_MEMO_MAX_INPUT {
+    if bytes.len() > KECCAK_MEMO_MAX_INPUT {
         return alloy_primitives::keccak256(bytes);
     }
     let slot = keccak_memo_slot(bytes);
@@ -377,7 +380,7 @@ pub fn keccak256(bytes: &[u8]) -> B256 {
             return memo.output[slot];
         }
         let out = alloy_primitives::keccak256(bytes);
-        memo.len[slot] = bytes.len() as u8;
+        memo.len[slot] = bytes.len() as u16;
         memo.input[slot][..bytes.len()].copy_from_slice(bytes);
         memo.output[slot] = out;
         out

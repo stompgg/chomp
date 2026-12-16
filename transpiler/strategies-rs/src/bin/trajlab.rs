@@ -529,7 +529,7 @@ fn main() {
     // reads another setting's cached games.
     let overrides: String = {
         let mut v: Vec<String> = std::env::vars()
-            .filter(|(k, _)| ["STYLE_", "PLAN_", "RAMP_"].iter().any(|p| k.starts_with(p)))
+            .filter(|(k, _)| ["STYLE_", "PLAN_", "RAMP_", "ARCH_"].iter().any(|p| k.starts_with(p)))
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         v.sort();

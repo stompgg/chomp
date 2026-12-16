@@ -77,8 +77,8 @@ that fills a role enrolls. A new mon joins by adding rows. Mon-specific mechanic
 Baselight) are name-keyed roles. Field and charge state come from existing Engine getters (global
 effects, globalKV, mon effects).
 
-**Selection** runs at plan boundaries only. Each enabled instance (up to 3) is rolled out 4 turns on 2
-fresh salts, the persona at depth 2 with the plan forced, against a blind `heuristic` player model, next
+**Selection** runs at plan boundaries only. Each enabled instance (up to 3) is rolled out 4 turns on 1
+fresh salt (2 doubled the selection cost for the same strength), the persona at depth 2 with the plan forced, against a blind `heuristic` player model, next
 to a plain-Hell rollout of the same turns. An instance qualifies if it reaches its payoff in every
 rollout and gives up at most `eps = 80` against plain Hell. The best by (flavour, gain) starts.
 Selection never sees the reveal.
@@ -321,3 +321,45 @@ Clockwork vs Countdown and Stormcaller vs Field Lord are distinct on the special
 Gaps: only Ramp, Countdown and Brawler improve the payoff swing; the other new archetypes create new
 boards and sequences without converting them. Wider bands raise novelty and cost together (delta 150:
 Saboteur -19, Hexer -9.5, Field Lord -4).
+
+## Speed and cash-ins (round 3)
+
+**Persona think time** (single thread, vs greedy, 60 drafts; Hell is 0.55-0.67 ms per decision):
+
+| Persona | Before | After |
+|---|---|---|
+| Sweeper | +23% | +5% |
+| Brawler | +34% | +12% |
+| Hexer / Field Lord / Countdown | +27-42% | +15-24% |
+| Ramp | +56% | +37% (before one salt) |
+| Clockwork / Stormcaller / Trickster | +27-79% | selections 1.6-1.9 ms -> 0.7-1.4 ms (one salt: about half again) |
+
+* Band bots asked the search for exact guidance within `max(delta, cat)` (120) even when their
+  preference band is 10-40; outside the band, guidance comes back as an upper bound that
+  `band_pick` gates safely and deepens on demand, so the band is now `delta`. Decisions were
+  bit-identical for Sweeper, Countdown, Fortress and Ramp, and moved 0.04 points for Brawler.
+* Plan selection rolls the plain-Hell baseline only once an instance qualifies, stops an
+  instance at its first missed payoff, and skips instances whose flavour can no longer win:
+  bit-identical decisions (checked on Clockwork, Stormcaller, Trickster), 20-40% cheaper.
+* One rollout salt instead of two: selection cost halves; Clockwork +0.5/+0.2 vs +1.0/-0.2 and
+  Stormcaller -4.0/+1.3 vs -3.3/+1.3 (vs search-shipped / heuristic, 300 drafts), within noise.
+* Board building and the `lands` probe are negligible (0.002 / 0.003 ms per decision).
+
+**Search** (beyond PR #88's changes): the runtime's keccak memo skipped inputs of 192 bytes or
+more, and the six-word tagged encodings (`abi.encode(rng, player, mon, "CARROT_HARVEST")` is exactly
+192 bytes; Preemptive Shock's likewise) always missed: Carrot Harvest's round-end roll was 7.4% of
+Hell's search. The memo now holds inputs up to 256 bytes: 8.4% fewer instructions for the same games
+(callgrind, 3 drafts), bit-identical by construction, runtime tests pass.
+
+**Cash-ins.** Hexer now cashes a status in: a status-conditional move (mutual only while it trades
+up), the free turn a sleeping or zapped target hands over (any investment), or stalling for the
+ticks of burn / frostbite / panic (guard when hurt, rest when out of stamina). Field Lord plays to
+its own field: switch-ins under Chain Expansion, Cloud Strike in its storm, Mega Star Blast in its
+overclock, rests under its Hard Reset. Measured against the same persona with `ARCH_CASH=0`:
+
+* Field Lord: Chain Expansion charges used 5.5 vs 4.7 per 100 free turns (Hell 0.7), overclocked
+  Mega Star Blast 0.78 vs 0.28, Cloud Strike in its storm 0.13 vs 0.05; combo breadth 0.51 vs 0.25.
+* Hexer: cash-ins are on offer in about 4% of decisions (the roster has few status payoffs on
+  default loadouts); combo breadth 0.68 vs 0.39, payoff swing -0.014 vs -0.027.
+* Strength within noise for both. The generic HP-swing metric barely moves: field payoffs (heals,
+  chip, rests) are small in HP terms.
