@@ -324,6 +324,10 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
         return if winner == VCPU { WIN + depth as f64 } else { LOSS - depth as f64 };
     }
     if depth == 0 {
+        if n.settle_rounds == 0 {
+            // Unsettled leaf: score the view captured above instead of capturing it again.
+            return score_state(sim, seat, &view, n.w);
+        }
         return leaf_score(sim, seat, key, n.w, n.settle_rounds);
     }
 
@@ -693,26 +697,38 @@ fn decide_inner(
     // `guide_actions`, no settlement), then re-value only the top `beam_k`
     // rows at full depth with lean interiors + settlement. The guidance argmax is always
     // in the beam, and the final pick is the argmax among deepened rows only.
+    if my.len() == 1 {
+        // One legal row: the search can only return it.
+        sim.set_fork_counter(saved_fc);
+        return my[0].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
+    }
+
     if opts.beam_k > 0 && depth >= 2 && !mixed {
         // A row at or below the K-th best completed row can never enter the beam (the stable
         // sort keeps the earlier of equal rows), so its guidance value only needs to be a bound.
         let beam_k = opts.beam_k.max(1);
         let mut top_vals: Vec<f64> = Vec::with_capacity(beam_k + 1);
         let mut guided: Vec<(usize, f64)> = Vec::with_capacity(my.len());
+        // The reply that refuted a row is tried first against the next (as interior nodes do), so
+        // the argmax-invariant row prune fires sooner. Values are unchanged.
+        let mut opp = opp;
         for (i, a) in my.iter().enumerate() {
             let bound = if top_vals.len() >= beam_k { top_vals[beam_k - 1] } else { f64::NEG_INFINITY };
             let mut worst = f64::INFINITY;
-            for o in &opp {
+            let mut refute = 0usize;
+            for (j, o) in opp.iter().enumerate() {
                 let child = step(sim, seat, key, *a, *o);
                 let v = value(sim, seat, child, &Node::new(w, 0, opts.guide_actions, 0, opts), depth - 2, bound, worst, &mut k);
                 sim.dispose_fork(child);
                 if v < worst {
                     worst = v;
+                    refute = j;
                 }
                 if worst <= bound {
                     break;
                 }
             }
+            opp[..=refute].rotate_right(1);
             if worst > bound {
                 top_vals.push(worst);
                 top_vals.sort_by(|a, b| b.total_cmp(a));
@@ -737,7 +753,8 @@ fn decide_inner(
         let samples = opts.salt_samples.max(1);
         for &(i, _) in &guided {
             let mut worst = f64::INFINITY;
-            for o in &opp {
+            let mut refute = 0usize;
+            for (j, o) in opp.iter().enumerate() {
                 // Mean over sampled salts: under a field the row's value is a distribution,
                 // and picking one salt is picking the roll rather than pricing it.
                 // A mean of bounds is not a bound, so only a single sample searches windowed.
@@ -755,11 +772,13 @@ fn decide_inner(
                 let v = acc / samples as f64;
                 if v < worst {
                     worst = v;
+                    refute = j;
                 }
                 if worst <= best_val {
                     break; // argmax-invariant row prune
                 }
             }
+            opp[..=refute].rotate_right(1);
             if worst > best_val {
                 best_val = worst;
                 if let Some(m) = my[i] {
