@@ -345,7 +345,7 @@ impl Bot for SearchBot {
 ///
 /// A configured search depth outranks the name: the seat searches over that
 /// bot's evaluator instead of playing it. That is the pre-trait behaviour and
-/// the arena's weight/depth sweeps depend on it.
+/// it lets a spec turn any named seat into a search over that seat's weights.
 pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
     let pinned =
         matches!(name, SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2);
