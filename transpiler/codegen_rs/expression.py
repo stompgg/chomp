@@ -549,7 +549,8 @@ class RustExpressionGenerator:
         matching Solidity's zero-initialized storage on first touch. When
         ``hoists`` is given, mapping keys are bound to temps (added to the
         list as `let` lines) so a registered storage-local substitution
-        evaluates its key exactly once.
+        evaluates its key exactly once; an entry of a top-level state mapping
+        is then also resolved once, to a slot handle (see `_slot_handle`).
         Returns (code, SolType).
         """
         place = self.emit_place_ex(expr, hoists)
@@ -574,6 +575,10 @@ class RustExpressionGenerator:
                     return Place(f'(*{base_code}.get_mut(&({key})))', t, True)
                 tmp = self._ctx.fresh_temp('k')
                 hoists.append(f'let {tmp} = {key};')
+                if self._slot_handle(expr.base):
+                    slot = f'__s{tmp[len("__k"):]}'  # paired with its key temp
+                    hoists.append(f'let {slot} = {base_code}.slot(&{tmp});')
+                    return Place(f'(*{base_code}.at_mut({slot}))', t, True, tmp)
                 return Place(f'(*{base_code}.get_mut(&({tmp})))', t, True, tmp)
             base = self.emit_place_ex(expr.base, hoists)
             idx = self._usize_index(expr.index)
@@ -595,6 +600,15 @@ class RustExpressionGenerator:
         # Fallback: value emission (diagnosed by callers if misused)
         code, t = self.emit_typed(expr)
         return Place(code, t, False)
+
+    def _slot_handle(self, base: Expression) -> bool:
+        """Whether an entry of mapping ``base`` may be held as a slot handle:
+        ``base`` must name a top-level state mapping (a fixed world field)
+        that no contract deletes entries from, since `Mapping::remove` is the
+        only thing that invalidates a handle."""
+        return (isinstance(base, Identifier)
+                and self._is_state_var_root(base.name)
+                and self._symbols.mapping_handles_allowed(base.name))
 
     def _is_world_ident(self, name: str) -> bool:
         """Whether identifier `name` emits as a world place (mirrors the

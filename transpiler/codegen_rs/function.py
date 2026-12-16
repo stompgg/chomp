@@ -1,5 +1,6 @@
 """Rust function emission (library fns, contract methods, trait signatures)."""
 
+import re
 from typing import List, Optional, Set, TYPE_CHECKING
 
 from ..parser.ast_nodes import (
@@ -93,10 +94,18 @@ class RustFunctionGenerator:
             elif low is not None and low[0] != '!unsupported':
                 contract_field, var, _key_t = low
                 field = self._symbols.world_field_of(contract_field)
+                mapping = f'world.{rust_ident(field)}.{rust_ident(var)}'
+                key = f'__key_{rust_ident(name)}'
+                if self._symbols.mapping_handles_allowed(var):
+                    # Resolve the entry once at function entry (see emit_place).
+                    slot = f'__s_{rust_ident(name)}'
+                    self._ctx.param_slots.append((slot, f'let {slot} = {mapping}.slot(&{key});'))
+                    place = f'(*{mapping}.at_mut({slot}))'
+                else:
+                    place = f'(*{mapping}.get_mut(&{key}))'
                 self._ctx.storage_locals[name] = {
-                    'place': f'(*world.{rust_ident(field)}.{rust_ident(var)}'
-                             f'.get_mut(&__key_{rust_ident(name)}))',
-                    'key': f'__key_{rust_ident(name)}',
+                    'place': place,
+                    'key': key,
                     'root': low,
                     'world': True,
                 }
@@ -216,6 +225,11 @@ class RustFunctionGenerator:
         if func.body is not None:
             for s in func.body.statements:
                 lines.append(self._stmt.generate(s))
+        if self._ctx.param_slots:
+            body = '\n'.join(lines[1:])
+            used = [let for slot, let in self._ctx.param_slots
+                    if re.search(rf'\b{slot}\b', body)]
+            lines[1:1] = [f'{self._ctx.indent()}{let}' for let in used]
 
         has_body = func.body is not None and bool(func.body.statements)
         if named_returns:
