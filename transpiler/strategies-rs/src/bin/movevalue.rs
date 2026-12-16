@@ -242,6 +242,13 @@ fn main() {
                                 ("turn", match t { 0..=5 => "0-5", 6..=15 => "6-15", _ => "16+" }.into()),
                                 ("instead of", instead),
                                 ("vs", roster.mon_name(opp_ids[opp_active]).to_string()),
+                                // What the opponent actually did this turn (reads such as Rock Pull).
+                                ("opponent", match other.map(|o| o.0) {
+                                    Some(125) => "switch",
+                                    Some(126) => "rest",
+                                    Some(_) => "move",
+                                    None => "none",
+                                }.into()),
                             ];
                             if let Some(e) = &level_effect {
                                 let lv = effect_level(sim, bk, side as u64, active, e).map(|v| v & 0xFF).unwrap_or(0);
