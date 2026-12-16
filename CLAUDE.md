@@ -127,24 +127,32 @@ chomp/
 │   ├── generateSolidity.py          # Generate script/mons/Setup<Mon>.s.sol from CSV data
 │   ├── generateSetupCPU.py          # Generate SetupCPU.s.sol team config from cpu-teams.json
 │   ├── editData.py                  # Local visual editor: mon stats, move rows, CPU teams (writes + resyncs)
+│   ├── dataEditor.html              # Browser UI served by editData.py
 │   ├── csvTable.py                  # Quote-preserving CSV read/write for drool/*.csv
 │   ├── validateMoves.py             # Validate move contracts match CSV data
 │   ├── validateEffectBitmaps.py     # Validate IEffect contracts set ALWAYS_APPLIES_BIT correctly
 │   ├── deploy.py                    # Full deployment pipeline orchestrator
-│   ├── deploy_addresses.py          # Inline ability/move address packing for the deploy pipeline
-│   ├── buildTypeChart.py            # Build type effectiveness chart
+│   ├── addressPacking.py            # Inline ability/move address packing for the deploy pipeline
+│   ├── buildTypeChart.py            # Generate src/types/TypeCalcLib.sol (+ drool/types.png) from types.csv
+│   ├── generate_type_chart.py       # Generate munch's TS type-effectiveness chart from types.csv
+│   ├── generateTypeMetadata.py      # Generate munch's TS type display metadata from type-metadata.csv
+│   ├── types_enum.py                # Type enum list parsed from src/Enums.sol (shared by generators)
 │   ├── buildDamageGifs.py           # Render damage-preview GIFs
 │   ├── buildMonGifs.py              # Slice horizontal sprite sheets back into GIFs
 │   ├── createAddressAndABIs.py      # Extract deployed addresses + ABIs
 │   ├── generateMonsTypeScript.py    # Generate TypeScript mon data
+│   ├── generateMonYaml.py           # Join mons/moves/abilities CSVs into drool/mons.yaml
 │   ├── generateEventLayouts.py      # Generate generated/eventLayouts.ts (GachaEvent bit layout)
 │   ├── generateEip712Meta.py        # Generate generated/eip712Meta.ts (typehash strings + domains)
 │   ├── createMonSpritesheets.py     # Generate mon spritesheets
+│   ├── createMonShadows.py          # Generate per-frame ground shadows for front idle sprites
 │   ├── createAttackSpritesheets.py  # Generate attack spritesheets
 │   ├── packMoves.py                 # Pack move data for distribution
 │   ├── moveMeta.py                  # Deployed-move metadata mask (capability tags, static nibbles); shared by generateSolidity.py and the Rust transpiler
+│   ├── parse_desync_report.py       # Turn a desync report into replay-test data (Solidity snippet / JSON)
 │   ├── inputToEnv.py                # Parse forge output to .env
-│   └── removeUnusedImports.py       # Clean up unused Solidity imports
+│   ├── removeUnusedImports.py       # Clean up unused Solidity imports
+│   └── gas_profile/                 # Gas KPI runner (kpi.sh) + opcode-trace profiler (trace.sh); see its README
 ├── transpiler/             # Solidity-to-TypeScript/Rust transpiler (Python; run via `python3 -m transpiler`)
 │   ├── sol2ts.py           # TypeScript backend driver (not directly runnable — use `-m transpiler`)
 │   ├── sol2rs.py           # Rust backend driver (`--target rust`)
