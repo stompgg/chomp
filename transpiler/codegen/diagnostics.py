@@ -65,15 +65,6 @@ class TranspilerDiagnostics:
         """Get only warning-level diagnostics."""
         return [d for d in self._diagnostics if d.severity == DiagnosticSeverity.WARNING]
 
-    @property
-    def count(self) -> int:
-        """Get total diagnostic count."""
-        return len(self._diagnostics)
-
-    def clear(self) -> None:
-        """Clear all diagnostics."""
-        self._diagnostics.clear()
-
     # =========================================================================
     # SPECIFIC WARNING METHODS
     # =========================================================================
@@ -93,89 +84,6 @@ class TranspilerDiagnostics:
             file_path=file_path,
             line=line,
             construct='modifier',
-        ))
-
-    def warn_try_catch_skipped(
-        self,
-        file_path: str = '',
-        line: Optional[int] = None,
-    ) -> None:
-        """Warn that a try/catch block was skipped."""
-        self._diagnostics.append(Diagnostic(
-            severity=DiagnosticSeverity.WARNING,
-            code='W002',
-            message='try/catch block was skipped (empty block generated). '
-                    'Error handling logic is missing.',
-            file_path=file_path,
-            line=line,
-            construct='try/catch',
-        ))
-
-    def warn_receive_fallback_skipped(
-        self,
-        kind: str,
-        file_path: str = '',
-        line: Optional[int] = None,
-    ) -> None:
-        """Warn that receive() or fallback() was skipped."""
-        self._diagnostics.append(Diagnostic(
-            severity=DiagnosticSeverity.WARNING,
-            code='W003',
-            message=f'{kind}() function was skipped (not supported).',
-            file_path=file_path,
-            line=line,
-            construct=kind,
-        ))
-
-    def warn_function_pointer_unsupported(
-        self,
-        file_path: str = '',
-        line: Optional[int] = None,
-    ) -> None:
-        """Warn that a function pointer type was encountered."""
-        self._diagnostics.append(Diagnostic(
-            severity=DiagnosticSeverity.WARNING,
-            code='W004',
-            message='Function pointer type is not supported; using generic type.',
-            file_path=file_path,
-            line=line,
-            construct='function pointer',
-        ))
-
-    def warn_yul_parse_error(
-        self,
-        error: str,
-        file_path: str = '',
-        line: Optional[int] = None,
-    ) -> None:
-        """Warn that Yul code could not be parsed."""
-        self._diagnostics.append(Diagnostic(
-            severity=DiagnosticSeverity.WARNING,
-            code='W005',
-            message=f'Yul parse error: {error}. Assembly block may be incorrect.',
-            file_path=file_path,
-            line=line,
-            construct='assembly',
-        ))
-
-    def warn_unsupported_construct(
-        self,
-        construct: str,
-        detail: str = '',
-        file_path: str = '',
-        line: Optional[int] = None,
-    ) -> None:
-        """Generic warning for unsupported constructs."""
-        msg = f'Unsupported construct: {construct}'
-        if detail:
-            msg += f' ({detail})'
-        self._diagnostics.append(Diagnostic(
-            severity=DiagnosticSeverity.WARNING,
-            code='W099',
-            message=msg,
-            file_path=file_path,
-            line=line,
-            construct=construct,
         ))
 
     def info_runtime_replacement(
@@ -227,22 +135,6 @@ class TranspilerDiagnostics:
             print(f'\nTranspiler info ({len(infos)}):', file=file)
             for d in infos:
                 print(f'  {d}', file=file)
-
-    def get_summary(self) -> str:
-        """Get a summary string of all diagnostics."""
-        if not self._diagnostics:
-            return 'No transpiler warnings.'
-
-        warnings = self.warnings
-        by_construct: dict = {}
-        for w in warnings:
-            key = w.construct or 'other'
-            if key not in by_construct:
-                by_construct[key] = 0
-            by_construct[key] += 1
-
-        parts = [f'{count} {construct}' for construct, count in sorted(by_construct.items())]
-        return f'Transpiler warnings: {", ".join(parts)}'
 
 
 class AstDiagnosticVisitor(ASTVisitor):
