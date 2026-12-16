@@ -107,6 +107,29 @@ fn pack_inline_move(p: &InlineParams, effect: Option<&str>) -> U256 {
         | effect_addr
 }
 
+/// An inline move word from explicit fields (the same packing as a CSV-sourced inline move), for
+/// parametric what-if kits. `priority` is the 0-3 offset field; `effect` is an effect contract name.
+pub fn inline_word(
+    move_type: &str,
+    move_class: &str,
+    base_power: u64,
+    stamina_cost: u64,
+    priority: u64,
+    effect: Option<&str>,
+    effect_accuracy: u64,
+) -> U256 {
+    assert!(base_power <= 255 && stamina_cost <= 15 && priority <= 3 && effect_accuracy <= 100, "inline field out of range");
+    let p = InlineParams {
+        base_power,
+        stamina_cost,
+        move_type: move_type.to_string(),
+        move_class: move_class.to_string(),
+        priority,
+        effect_accuracy,
+    };
+    pack_inline_move(&p, effect)
+}
+
 /// Value of a `NAME=VAL;…` entry in the moves.csv Constants column.
 fn csv_constant(raw: &str, name: &str) -> Option<u64> {
     raw.split(';')

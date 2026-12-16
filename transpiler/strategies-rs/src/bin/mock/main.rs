@@ -4,8 +4,14 @@
 //!     cargo run --release -p chomp-strategies --bin mock -- --mon Xmon --lane 1 --power 80 --games 10000
 //!   T2 loop-driven mock moves (conditional power from live state; `mock2::batch1`):
 //!     cargo run --release -p chomp-strategies --bin mock -- --t2 [--only NAME] [--ceiling] --games 10000
+//!   Kit lab: paired loadout A/B for one mon — catalog candidates or parametric inline what-ifs
+//!   swapped into each lane on forced-mon drafts (see `kit.rs`):
+//!     cargo run --release -p chomp-strategies --bin mock -- --kit --mon Gorillax --cands "Haymaker,Sunder"
+//!     cargo run --release -p chomp-strategies --bin mock -- --kit --mon Iblivion --inline "Bolt=Lightning/Physical/{50|60}/2/0" --slots 1,3
 //!   Move map (each catalog lane's inline/deployed status and packed fields), to pick T1-testable tweaks:
 //!     cargo run --release -p chomp-strategies --bin mock -- --list
+
+mod kit;
 
 use chomp_engine::moves::MoveSlotLib;
 use chomp_rt::U256;
@@ -129,7 +135,8 @@ fn t2(args: &[String], roster: &Roster, games: usize, seed: u32, seed_base: u32,
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let games = arg_u(&args, "--games", 10_000) as usize;
+    let kit_mode = args.iter().any(|a| a == "--kit");
+    let games = arg_u(&args, "--games", if kit_mode { 2000 } else { 10_000 }) as usize;
     let seed = arg_u(&args, "--seed", 0xbeefcafe) as u32;
     let seed_base = arg_u(&args, "--seed-base", 10_000) as u32;
     let default_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
@@ -140,6 +147,8 @@ fn main() {
 
     if args.iter().any(|a| a == "--list") {
         list_moves(&roster);
+    } else if kit_mode {
+        kit::run(&args, &roster, games, seed, seed_base, threads);
     } else if args.iter().any(|a| a == "--t2") {
         t2(&args, &roster, games, seed, seed_base, threads);
     } else {
