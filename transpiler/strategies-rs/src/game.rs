@@ -260,6 +260,8 @@ pub fn play_game_hooked(
         let fc = sim.fork_counter();
         hook(&mut sim, t, [p0_move, p1_move], [p0_salt, p1_salt]);
         sim.set_fork_counter(fc);
+        seats[0].bot.observe(p0_move, p1_move, flag);
+        seats[1].bot.observe(p1_move, p0_move, flag);
         sim.execute_turn(
             p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX),
             p0_salt,
@@ -465,8 +467,17 @@ pub fn run_batch<T: Send>(
     threads: usize,
     play: impl Fn(&GameSpec) -> T + Sync,
 ) -> Vec<Result<T, String>> {
-    let run_one = |spec: &GameSpec| -> Result<T, String> {
-        catch_unwind(AssertUnwindSafe(|| play(spec))).map_err(|e| {
+    run_batch_indexed(specs, threads, |_, spec| play(spec))
+}
+
+/// [`run_batch`] whose callback also receives the spec's index.
+pub fn run_batch_indexed<T: Send>(
+    specs: &[GameSpec],
+    threads: usize,
+    play: impl Fn(usize, &GameSpec) -> T + Sync,
+) -> Vec<Result<T, String>> {
+    let run_one = |idx: usize, spec: &GameSpec| -> Result<T, String> {
+        catch_unwind(AssertUnwindSafe(|| play(idx, spec))).map_err(|e| {
             e.downcast_ref::<String>()
                 .cloned()
                 .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
@@ -474,7 +485,7 @@ pub fn run_batch<T: Send>(
         })
     };
     if threads <= 1 || specs.len() <= 1 {
-        return specs.iter().map(|spec| run_one(spec)).collect();
+        return specs.iter().enumerate().map(|(i, spec)| run_one(i, spec)).collect();
     }
 
     let n = threads.min(specs.len());
@@ -490,7 +501,7 @@ pub fn run_batch<T: Send>(
                 if idx >= specs.len() {
                     break;
                 }
-                let r = run_one(&specs[idx]);
+                let r = run_one(idx, &specs[idx]);
                 slots.lock().unwrap()[idx] = Some(r);
             });
         }

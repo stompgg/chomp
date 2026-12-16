@@ -601,23 +601,69 @@ pub fn decide_with(
     }
 }
 
+/// Guidance value of root row `a` (depth-1 shape, no settlement): exact above `bound`, else
+/// only an upper bound.
 #[allow(clippy::too_many_arguments)]
-fn decide_inner(
-    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, mixed: bool,
-    rng: &mut JsRng, opts: &SearchOpts,
-) -> Mv {
-    let depth = depth.clamp(1, MAX_DEPTH);
-    let saved_fc = sim.fork_counter();
-    let key = view.bk;
-
-    // CPU passive (opp forced-switch) — nothing to choose.
-    if view.switch_flag == 0 {
-        sim.set_fork_counter(saved_fc);
-        return Mv { move_index: NO_OP_INDEX, extra_data: 0 };
+fn guide_row(
+    sim: &mut Sim, seat: Seat, key: B256, w: &Weights, depth: u32, opts: &SearchOpts, a: Option<Mv>,
+    opp: &[Option<Mv>], bound: f64, k: &mut Killers,
+) -> f64 {
+    let mut worst = f64::INFINITY;
+    for o in opp {
+        let child = step(sim, seat, key, a, *o);
+        let v = value(sim, seat, child, &Node::new(w, 0, opts.guide_actions, 0, opts), depth - 2, bound, worst, k);
+        sim.dispose_fork(child);
+        if v < worst {
+            worst = v;
+        }
+        if worst <= bound {
+            break;
+        }
     }
+    worst
+}
 
-    let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
-    let (my, opp_full) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
+/// Full-depth value of root row `a` (lean interiors + settlement): exact above `floor`, else only
+/// an upper bound.
+#[allow(clippy::too_many_arguments)]
+fn deep_row(
+    sim: &mut Sim, seat: Seat, key: B256, w: &Weights, depth: u32, opts: &SearchOpts, a: Option<Mv>,
+    opp: &[Option<Mv>], floor: f64, k: &mut Killers,
+) -> f64 {
+    let samples = opts.salt_samples.max(1);
+    let mut worst = f64::INFINITY;
+    for o in opp {
+        // Mean over sampled salts: under a field the row's value is a distribution,
+        // and picking one salt is picking the roll rather than pricing it.
+        // A mean of bounds is not a bound, so only a single sample searches windowed.
+        let (lo, hi) = if samples == 1 { (floor, worst) } else { (f64::NEG_INFINITY, f64::INFINITY) };
+        let mut acc = 0.0f64;
+        for s in 0..samples {
+            let child = step_salt(sim, seat, key, a, *o, sample_salt(s));
+            acc += value(
+                sim, seat, child,
+                &Node::new(w, opts.settle_rounds, opts.int_actions, opts.int_actions_deep, opts),
+                depth - 1, lo, hi, k,
+            );
+            sim.dispose_fork(child);
+        }
+        let v = acc / samples as f64;
+        if v < worst {
+            worst = v;
+        }
+        if worst <= floor {
+            break; // argmax-invariant row prune
+        }
+    }
+    worst
+}
+
+/// The root candidate rows and opponent columns after every root-only veto, shared by the
+/// shipped argmax and the styled pick ([`decide_styled`]).
+fn root_rows(
+    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, peek: bool, opts: &SearchOpts,
+) -> (Vec<Option<Mv>>, Vec<Option<Mv>>) {
+    let (my, opp_full) = action_lists(sim, seat, view.bk, view.switch_flag, 0, opts.rank_capped);
     let my = apply_vetoes(sim, seat, view, my, opts);
     // Peek-at-root: the opponent's move IS revealed this turn (`pm`) → best-respond to it (a single
     // opponent action), maximin only deeper. Without peek, the full no-peek grid at the root too.
@@ -645,6 +691,26 @@ fn decide_inner(
         }
         None => my,
     };
+    (my, opp)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decide_inner(
+    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, mixed: bool,
+    rng: &mut JsRng, opts: &SearchOpts,
+) -> Mv {
+    let depth = depth.clamp(1, MAX_DEPTH);
+    let saved_fc = sim.fork_counter();
+    let key = view.bk;
+
+    // CPU passive (opp forced-switch) — nothing to choose.
+    if view.switch_flag == 0 {
+        sim.set_fork_counter(saved_fc);
+        return Mv { move_index: NO_OP_INDEX, extra_data: 0 };
+    }
+
+    let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
+    let (my, opp) = root_rows(sim, seat, view, pm, peek, opts);
 
     // Sparse deepening: guidance-value every root row at depth-1 (interiors capped by
     // `guide_actions`, no settlement), then re-value only the top `beam_k`
@@ -658,18 +724,7 @@ fn decide_inner(
         let mut guided: Vec<(usize, f64)> = Vec::with_capacity(my.len());
         for (i, a) in my.iter().enumerate() {
             let bound = if top_vals.len() >= beam_k { top_vals[beam_k - 1] } else { f64::NEG_INFINITY };
-            let mut worst = f64::INFINITY;
-            for o in &opp {
-                let child = step(sim, seat, key, *a, *o);
-                let v = value(sim, seat, child, &Node::new(w, 0, opts.guide_actions, 0, opts), depth - 2, bound, worst, &mut k);
-                sim.dispose_fork(child);
-                if v < worst {
-                    worst = v;
-                }
-                if worst <= bound {
-                    break;
-                }
-            }
+            let worst = guide_row(sim, seat, key, w, depth, opts, *a, &opp, bound, &mut k);
             if worst > bound {
                 top_vals.push(worst);
                 top_vals.sort_by(|a, b| b.total_cmp(a));
@@ -682,32 +737,8 @@ fn decide_inner(
 
         let mut best = my[guided[0].0].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
         let mut best_val = f64::NEG_INFINITY;
-        let samples = opts.salt_samples.max(1);
         for &(i, _) in &guided {
-            let mut worst = f64::INFINITY;
-            for o in &opp {
-                // Mean over sampled salts: under a field the row's value is a distribution,
-                // and picking one salt is picking the roll rather than pricing it.
-                // A mean of bounds is not a bound, so only a single sample searches windowed.
-                let (lo, hi) = if samples == 1 { (best_val, worst) } else { (f64::NEG_INFINITY, f64::INFINITY) };
-                let mut acc = 0.0f64;
-                for s in 0..samples {
-                    let child = step_salt(sim, seat, key, my[i], *o, sample_salt(s));
-                    acc += value(
-                        sim, seat, child,
-                        &Node::new(w, opts.settle_rounds, opts.int_actions, opts.int_actions_deep, opts),
-                        depth - 1, lo, hi, &mut k,
-                    );
-                    sim.dispose_fork(child);
-                }
-                let v = acc / samples as f64;
-                if v < worst {
-                    worst = v;
-                }
-                if worst <= best_val {
-                    break; // argmax-invariant row prune
-                }
-            }
+            let worst = deep_row(sim, seat, key, w, depth, opts, my[i], &opp, best_val, &mut k);
             if worst > best_val {
                 best_val = worst;
                 if let Some(m) = my[i] {
@@ -768,4 +799,127 @@ fn decide_inner(
     }
     sim.set_fork_counter(saved_fc);
     best
+}
+
+/// Root rows valued by the shipped beam shape, for a policy that picks among near-best rows
+/// ([`decide_styled`]). Every value a policy compares is a FULL-depth value; guidance values only
+/// gate which rows are worth deepening beyond the shipped beam.
+pub struct RootValues<'w> {
+    seat: Seat,
+    key: B256,
+    w: &'w Weights,
+    depth: u32,
+    opts: SearchOpts,
+    opp: Vec<Option<Mv>>,
+    k: Killers,
+    /// Root candidates after every root veto.
+    pub rows: Vec<Mv>,
+    /// Guidance value per row: exact within the requested band of the best guidance value, else
+    /// only an upper bound.
+    pub guide: Vec<f64>,
+    /// Full-depth value per deepened row and the floor it was searched under (a value at or below
+    /// its floor is only an upper bound).
+    deep: Vec<Option<(f64, f64)>>,
+    /// The row the shipped search picks.
+    pub hell: usize,
+    /// Rows deepened beyond the shipped beam.
+    pub extra: u32,
+}
+
+impl RootValues<'_> {
+    pub fn guide_best(&self) -> f64 {
+        self.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// Full-depth value of the shipped pick (always exact).
+    pub fn hell_value(&self) -> f64 {
+        self.deep[self.hell].map(|(v, _)| v).unwrap_or(f64::NEG_INFINITY)
+    }
+
+    /// Full-depth value of row `i`, exact above `floor`.
+    pub fn deepen(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64 {
+        if let Some((v, f)) = self.deep[i] {
+            if v > f || f <= floor {
+                return v; // exact, or already a bound at or below `floor`
+            }
+        } else {
+            self.extra += 1;
+        }
+        let v = deep_row(sim, self.seat, self.key, self.w, self.depth, &self.opts, Some(self.rows[i]), &self.opp, floor, &mut self.k);
+        self.deep[i] = Some((v, floor));
+        v
+    }
+}
+
+/// Value the root like the shipped beam search, keeping every row's value instead of only the
+/// argmax. Rows within `band` of the best stay exact at both the guidance and the deepened pass;
+/// the shipped pick is unchanged. None when the position is not a free beam decision.
+#[allow(clippy::too_many_arguments)]
+fn root_values<'w>(
+    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &'w Weights, depth: u32, peek: bool,
+    opts: &SearchOpts, band: f64,
+) -> Option<RootValues<'w>> {
+    let depth = depth.clamp(1, MAX_DEPTH);
+    if view.switch_flag != 2 || opts.beam_k == 0 || depth < 2 {
+        return None;
+    }
+    let key = view.bk;
+    let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
+    let (my, opp) = root_rows(sim, seat, view, pm, peek, opts);
+    let beam_k = opts.beam_k.max(1);
+    let mut top_vals: Vec<f64> = Vec::with_capacity(beam_k + 1);
+    let mut guide = Vec::with_capacity(my.len());
+    for a in &my {
+        let bound = if top_vals.len() >= beam_k { top_vals[beam_k - 1] - band } else { f64::NEG_INFINITY };
+        let v = guide_row(sim, seat, key, w, depth, opts, *a, &opp, bound, &mut k);
+        if v > bound {
+            top_vals.push(v);
+            top_vals.sort_by(|a, b| b.total_cmp(a));
+            top_vals.truncate(beam_k);
+        }
+        guide.push(v);
+    }
+    let mut guided: Vec<(usize, f64)> = guide.iter().copied().enumerate().collect();
+    guided.sort_by(|a, b| b.1.total_cmp(&a.1));
+    guided.truncate(beam_k);
+    let mut deep = vec![None; my.len()];
+    let (mut hell, mut best_val) = (guided[0].0, f64::NEG_INFINITY);
+    for &(i, _) in &guided {
+        let floor = best_val - band;
+        let v = deep_row(sim, seat, key, w, depth, opts, my[i], &opp, floor, &mut k);
+        deep[i] = Some((v, floor));
+        if v > best_val {
+            best_val = v;
+            hell = i;
+        }
+    }
+    let rows = my.iter().map(|m| m.unwrap_or(REST_MV)).collect();
+    Some(RootValues { seat, key, w, depth, opts: *opts, opp, k, rows, guide, deep, hell, extra: 0 })
+}
+
+/// [`decide_with`], except that on a free beam decision `policy` picks the row from the root
+/// values (returning its index into `rows`). Every other position plays the shipped search.
+#[allow(clippy::too_many_arguments)]
+pub fn decide_styled(
+    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, rng: &mut JsRng,
+    opts: &SearchOpts, band: f64, policy: &mut dyn FnMut(&mut Sim, &mut RootValues) -> usize,
+) -> Mv {
+    let saved_fc = sim.fork_counter();
+    let run = catch_unwind(AssertUnwindSafe(|| match root_values(sim, seat, view, pm, w, depth, peek, opts, band) {
+        Some(mut rv) => {
+            let i = policy(sim, &mut rv);
+            sim.set_fork_counter(saved_fc);
+            Some(rv.rows[i])
+        }
+        None => None,
+    }));
+    match run {
+        Ok(Some(mv)) => mv,
+        Ok(None) => decide_with(sim, seat, view, pm, w, depth, peek, false, rng, opts),
+        Err(_) => {
+            sim.world.reset_transient();
+            sim.set_fork_counter(saved_fc);
+            fallback(sim, seat, view, rng)
+        }
+    }
 }

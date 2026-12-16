@@ -57,6 +57,168 @@ pub fn build_team_mon(m: &RosterMon) -> Mon {
     Mon { stats: m.stats.clone(), ability: m.ability, moves }
 }
 
+/// A fixed team for one seat: mon ids plus a pinned 4-move loadout per mon (on-chain CPU teams pin
+/// any loadout via `moveSelections`; unlock levels don't apply).
+#[derive(Clone)]
+pub struct FixedTeam {
+    pub name: String,
+    pub ids: Vec<u32>,
+    pub mons: Vec<Mon>,
+}
+
+/// Persona teams by name (`PLAN_PERSONA_STYLES.md`, "Custom teams"). Loadouts list moves in catalog
+/// order so lanes match the default loadout wherever the catalog prefix is kept.
+pub const NAMED_TEAMS: &[(&str, &str)] = &[
+    (
+        "alchemist",
+        "Pengym:Chill Out/Deadlift/Deep Freeze/Pistol Squat,\
+         Ghouliath:Infernal Flame/Wither Away/Osteoporosis/Grave Affliction,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,\
+         Malalien:Triple Think/Federal Investigation/Negative Thoughts/Infinite Love",
+    ),
+    (
+        "trickster",
+        "Xmon:Contagious Slumber/Vital Siphon/Somniphobia/Invoke Taboo,\
+         Nirvamma:Hard Reset/Scary Numbers/Chronoffense/Modal Bolt,\
+         Gorillax:Rock Pull/Pound Ground/Blow/Throw Pebble,\
+         Malalien:Triple Think/Federal Investigation/Negative Thoughts/Infinite Love",
+    ),
+    (
+        "stormcaller",
+        "Mulong:Summon Storm/Grand Respite/Thunderclap/Cloud Strike,\
+         Volthare:Electrocute/Round Trip/Mega Star Blast/Dual Shock,\
+         Inutia:Chain Expansion/Initialize/Big Bite/Hit And Dip,\
+         Pengym:Chill Out/Deadlift/Deep Freeze/Pistol Squat",
+    ),
+    (
+        "clockwork",
+        "Nirvamma:Hard Reset/Scary Numbers/Chronoffense/Modal Bolt,\
+         Ekineki:Bubble Bop/Sneak Attack/Nine Nine Nine/Overflow,\
+         Iblivion:Unbounded Strike/Loop/Brightback/Renormalize,\
+         Ghouliath:Eternal Grudge/Infernal Flame/Wither Away/Grave Affliction",
+    ),
+    // Alternates: the same roles filled by other mons (personas bind roles, not teams).
+    (
+        "alchemist-b",
+        "Nirvamma,Ghouliath:Infernal Flame/Wither Away/Osteoporosis/Grave Affliction,\
+         Xmon:Contagious Slumber/Vital Siphon/Somniphobia/Old Vengeance,Embursa",
+    ),
+    ("alchemist-c", "Xmon,Ghouliath:Infernal Flame/Wither Away/Osteoporosis/Grave Affliction,Volthare,Glob"),
+    (
+        "trickster-b",
+        "Xmon:Contagious Slumber/Vital Siphon/Old Vengeance/Invoke Taboo,Nirvamma,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,Glob",
+    ),
+    (
+        "stormcaller-b",
+        "Volthare:Electrocute/Round Trip/Mega Star Blast/Dual Shock,\
+         Inutia:Chain Expansion/Initialize/Big Bite/Hit And Dip,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,Glob",
+    ),
+    ("stormcaller-c", "Inutia:Chain Expansion/Initialize/Big Bite/Hit And Dip,Pengym,Gorillax,Malalien"),
+    ("clockwork-b", "Nirvamma,Ghouliath,Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,Malalien"),
+    ("clockwork-c", "Nirvamma,Sofabbi,Embursa,Glob"),
+    (
+        // Curated setup moves stay in their `better_cpu_config` lanes (the style reads lanes).
+        "sweeper",
+        "Malalien:Triple Think/Federal Investigation/Negative Thoughts/Infinite Love,\
+         Iblivion:Unbounded Strike/Loop/Brightback/Renormalize,\
+         Pengym:Chill Out/Deadlift/Deep Freeze/Pistol Squat,\
+         Inutia:Chain Expansion/Initialize/Big Bite/Hit And Dip",
+    ),
+    (
+        // Second sweeper team, different setup kinds: crit window, Loop, Heat Beacon, Iron Wall.
+        "sweeper-b",
+        "Ekineki:Bubble Bop/Sneak Attack/Nine Nine Nine/Overflow,\
+         Iblivion:Unbounded Strike/Loop/Brightback/Renormalize,\
+         Embursa:Honey Bribe/Set Ablaze/Heat Beacon/Q5,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush",
+    ),
+    (
+        // Second brawler team: big special hitters plus Old Vengeance / Sneak Attack priority.
+        "brawler-b",
+        "Ghouliath:Infernal Flame/Wither Away/Osteoporosis/Eternal Grudge,\
+         Ekineki:Bubble Bop/Sneak Attack/Nine Nine Nine/Overflow,\
+         Xmon:Old Vengeance/Vital Siphon/Contagious Slumber/Somniphobia,\
+         Mulong:Thunderclap/Grand Respite/Cloud Strike/Summon Storm",
+    ),
+    (
+        "sweeper-eki",
+        "Malalien:Triple Think/Federal Investigation/Negative Thoughts/Infinite Love,\
+         Iblivion:Unbounded Strike/Loop/Brightback/Renormalize,\
+         Pengym:Chill Out/Deadlift/Deep Freeze/Pistol Squat,\
+         Ekineki:Bubble Bop/Sneak Attack/Nine Nine Nine/Overflow",
+    ),
+    (
+        "brawler",
+        "Gorillax:Rock Pull/Pound Ground/Blow/Throw Pebble,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,\
+         Sofabbi:Gachachacha/Guest Feature/Unexpected Carrot/Snack Break,\
+         Volthare:Electrocute/Quickstorm/Mega Star Blast/Dual Shock",
+    ),
+    (
+        "brawler-eki",
+        "Gorillax:Rock Pull/Pound Ground/Blow/Throw Pebble,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,\
+         Ekineki:Bubble Bop/Sneak Attack/Nine Nine Nine/Overflow,\
+         Volthare:Electrocute/Quickstorm/Mega Star Blast/Dual Shock",
+    ),
+];
+
+/// A named team, or a spec `Mon:Move/Move/Move/Move,Mon,...` (a bare mon takes its default lanes).
+pub fn fixed_team(roster: &Roster, spec: &str) -> FixedTeam {
+    let (name, body) = match NAMED_TEAMS.iter().find(|(n, _)| *n == spec) {
+        Some((n, b)) => (n.to_string(), *b),
+        None => ("custom".to_string(), spec),
+    };
+    let mut ids = Vec::new();
+    let mut mons = Vec::new();
+    for part in body.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (mon_name, moves) = part.split_once(':').unwrap_or((part, ""));
+        let m = roster
+            .mons
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(mon_name.trim()))
+            .unwrap_or_else(|| panic!("team: unknown mon {mon_name:?}"));
+        let mon = if moves.is_empty() {
+            build_team_mon(m)
+        } else {
+            let words: Vec<_> = moves
+                .split('/')
+                .map(|mv| {
+                    let mv = mv.trim();
+                    m.catalog
+                        .iter()
+                        .find(|c| c.name.eq_ignore_ascii_case(mv))
+                        .unwrap_or_else(|| panic!("team: {} has no move {mv:?}", m.name))
+                        .word
+                })
+                .collect();
+            assert_eq!(words.len(), 4, "team: {} needs exactly 4 moves", m.name);
+            Mon { stats: m.stats.clone(), ability: m.ability, moves: words }
+        };
+        ids.push(m.id);
+        mons.push(mon);
+    }
+    assert_eq!(ids.len(), TEAM_SIZE, "team: needs {TEAM_SIZE} mons");
+    FixedTeam { name, ids, mons }
+}
+
+/// Seat `team` on `seat` and give the other seat the draft's p0 team, so both orientations of a
+/// seat-swapped pair face the same opposing draft.
+pub fn seat_fixed_team(spec: &mut GameSpec, seat: u8, team: &FixedTeam) {
+    let (opp_team, opp_ids) = (spec.p0_team.clone(), spec.p0_ids.clone());
+    if seat == 0 {
+        spec.p0_team = team.mons.clone();
+        spec.p0_ids = team.ids.clone();
+        spec.p1_team = opp_team;
+        spec.p1_ids = opp_ids;
+    } else {
+        spec.p1_team = team.mons.clone();
+        spec.p1_ids = team.ids.clone();
+    }
+}
+
 /// Stamp the information mode across a batch of specs.
 ///
 /// Rotation counts occurrences of each matchup rather than raw spec index:

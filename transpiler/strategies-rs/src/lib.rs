@@ -44,6 +44,8 @@ pub mod mock2;
 pub mod native;
 pub mod nopeek;
 pub mod override_cpu;
+pub mod persona;
+pub mod plans;
 pub mod replay;
 pub mod search;
 pub mod shared;
