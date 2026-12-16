@@ -1,7 +1,6 @@
 # `transpiler-config.json` reference
 
-[`extruder init`](init.md) writes most of what you need. This doc is for
-understanding and editing the fields by hand.
+Every field of the config file, for writing and editing it by hand.
 
 ## Full schema
 
@@ -46,10 +45,10 @@ runtime re-export and does not parse that Solidity file.
 | `reason` | Free-form. Shows up in diagnostics and serves as a sticky note for future you. |
 | `runtimeModule` | Relative path the generated stub imports from (e.g. `../runtime-replacements` → `import { Ownable } from '../runtime-replacements'`). |
 | `exports` | Array of symbol names to re-export. |
-| `interface` *(optional)* | Describes the replacement's public shape (class, methods, constants) so downstream typechecking works. Emitted automatically by `--emit-replacement-stub`. |
+| `interface` *(optional)* | Describes the replacement's public shape (class, methods, constants) so downstream typechecking works. |
 
 See [`runtime-replacements.md`](runtime-replacements.md) for the full
-scaffolding + authoring workflow.
+authoring workflow.
 
 ## Field: `interfaceAliases`
 
@@ -72,9 +71,9 @@ or gets wired at runtime (passed as `address(0)` at deploy time). The
 resolver uses the `"@self"` sentinel internally so factory generation can
 skip the parameter.
 
-`init` fills this in automatically for every interface with exactly one
-implementer; you can edit by hand when there are multiple implementers or
-when the real implementation lives outside the source tree.
+An alias is needed when the interface has several implementers or the real
+implementation lives outside the source tree; a single `IFoo` → `Foo` pair is
+found by the `I`-prefix strip without one (see the resolution order below).
 
 ## Field: `dependencyOverrides`
 
@@ -143,6 +142,3 @@ When multiple sources could decide a dependency:
 4. Mechanical `I`-prefix strip (`IFoo` → `Foo` if `Foo` is a known concrete
    class).
 5. Unresolved — logged to `unresolved-dependencies.json`.
-
-`extruder init` runs exactly this chain dry at bootstrap time and prompts
-for anything step 5 would catch.

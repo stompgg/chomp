@@ -1,8 +1,8 @@
 # Quickstart
 
-You have a Foundry project with contracts in `src/`. `extruder` can generate
-TypeScript files in `ts-output/`, plus a scaffolded config and runtime
-replacement stubs for Solidity files that need hand-written TypeScript.
+You have a Foundry project with contracts in `src/`. `extruder` generates
+TypeScript files in `ts-output/`, driven by a `transpiler-config.json` that says
+what to skip and which files are replaced by hand-written TypeScript.
 
 ## 1. Install
 
@@ -27,35 +27,23 @@ cd path/to/your/foundry/project
 npm install -D viem vitest
 ```
 
-## 2. Bootstrap your config with `extruder init`
+## 2. Write your config
 
-```bash
-cd ~/tools/extruder
-extruder init /path/to/your/foundry/project/src --yes
-```
+Create a `transpiler-config.json` (pass it with `--overrides`; see
+[`configuration.md`](configuration.md)). Start small:
 
-This scans `src/` and writes:
+- `skipFiles` / `skipDirs` for sources you do not want in the sim (deploy
+  helpers, off-chain-only contracts).
+- `interfaceAliases` for each interface a constructor takes, naming the
+  concrete class to inject.
+- `runtimeReplacements` for files the transpiler cannot lower (heavy Yul,
+  precompiles, contract deployment).
 
-- `transpiler-config.json` — populated with `skipFiles`, `interfaceAliases`,
-  `dependencyOverrides`, and `runtimeReplacements` entries derived from the
-  scan.
-- `runtime-replacements/*.ts` — scaffolded stubs for every file the scan
-  flagged as needing hand-written TypeScript.
-- `.extruder-init-report.md` — a summary of what was decided vs. punted.
+## 3. Write any runtime replacements
 
-See [`init.md`](init.md) for details on classification and prompt behavior.
-Drop `--yes` to run interactively.
-
-## 3. Fill in the stub bodies
-
-For each file under `runtime-replacements/`, replace the
-`throw new Error('Not implemented…')` bodies with real logic. See
-[`runtime-replacements.md`](runtime-replacements.md) for common patterns and
-the runtime replacement examples.
-
-You can defer this step if you want to see the transpiler run end-to-end —
-the stubs throw loudly at call time, so missing implementations fail fast
-rather than silently.
+For each `runtimeReplacements` entry, write the TypeScript module it points
+at. See [`runtime-replacements.md`](runtime-replacements.md) for when one is
+needed and how to author it.
 
 ## 4. Transpile
 
@@ -120,7 +108,7 @@ stamping, event draining, and call tracing.
 
 - **Parse error or unhandled construct.** The transpiler prints the file
   and line. Either fix the Solidity, add the file to `skipFiles`, or write
-  a runtime replacement (`--emit-replacement-stub`).
+  a runtime replacement (see [`runtime-replacements.md`](runtime-replacements.md)).
 - **`W001` flood in your diagnostics.** Modifiers are stripped. Hand-audit
   the flagged functions, or spoof `msg.sender` in the harness to reach the
   same code paths. See [`semantics.md`](semantics.md#codegen-gaps).
@@ -130,16 +118,14 @@ stamping, event draining, and call tracing.
   overwritten. Log `Contract._addressRegistry` to see what's there.
 - **Constructor dep came through as `any`.** The dependency resolver
   couldn't map an interface to a concrete contract. Look at
-  `unresolved-dependencies.json`. Either re-run `extruder init` to let it
-  prompt, or add the mapping by hand to `transpiler-config.json`'s
-  `dependencyOverrides` or `interfaceAliases` — see
+  `unresolved-dependencies.json` and add the mapping to
+  `transpiler-config.json`'s `dependencyOverrides` or `interfaceAliases` — see
   [`configuration.md`](configuration.md).
 - **Output looks stale.** Transpiler output is deterministic but can be
   cached by your editor / bundler. Delete `ts-output/` and re-run.
 
 ## Where to go next
 
-- [`init.md`](init.md) — full walkthrough of the scan command.
 - [`configuration.md`](configuration.md) — every config field explained.
 - [`runtime-replacements.md`](runtime-replacements.md) — authoring runtime
   replacements.
