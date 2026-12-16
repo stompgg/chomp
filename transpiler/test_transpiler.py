@@ -430,8 +430,148 @@ class TestWholeSlotAccess(unittest.TestCase):
                         if cfg.should_emit(str(p.relative_to(src)))}
             emitted = {str(p.relative_to(ts_root)) for p in ts_root.glob('**/*.ts')}
         self.assertEqual(expected - emitted, set())
-        self.assertNotIn('unrecognized inline assembly', rust)
         self.assertNotIn('BigInt((battle as any))', ts)
+
+
+class TestRustYulLowering(unittest.TestCase):
+    """codegen_rs/yul.py lowers inline assembly from the Yul AST, with names from the source."""
+
+    # The engine's two assembly idioms, with every name changed from Engine.sol's spelling.
+    SRC = """
+    struct Cell { uint32 a; int32 b; bool c; }
+    contract Toy {
+        Cell[] cells;
+        uint256 constant SENTINEL = 7;
+        function clear(uint256 k) public {
+            Cell storage cell = cells[k];
+            assembly ("memory-safe") {
+                let at := cell.slot
+                let w := sload(at)
+                if iszero(or(iszero(w), eq(w, SENTINEL))) {
+                    sstore(at, SENTINEL)
+                }
+            }
+        }
+        function pack(uint256[] calldata items, uint256 count, address who)
+            public pure returns (bytes memory out)
+        {
+            uint256 size = 20 + count * 19;
+            out = new bytes(size + 13);
+            assembly ("memory-safe") {
+                let cursor := add(out, 32)
+                mstore(cursor, shl(96, who))
+                cursor := add(cursor, 20)
+                let base := items.offset
+                for { let j := 0 } lt(j, count) { j := add(j, 1) } {
+                    if eq(j, 5) { continue }
+                    if gt(j, 9) { break }
+                    mstore(cursor, shl(104, calldataload(add(base, mul(j, 0x20)))))
+                    cursor := add(cursor, 19)
+                }
+                mstore(out, size)
+            }
+        }
+        function shrink(uint256[] memory xs, uint8 n) public pure returns (uint8 r, uint256 q) {
+            assembly {
+                mstore(xs, n)
+                r := add(n, 1)
+                q := div(mload(xs), sub(n, n))
+            }
+        }
+    }
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.out = _rust(cls.SRC)
+
+    def _fn(self, name):
+        body = self.out.split(f'pub fn {name}(', 1)[1]
+        return body.split('\npub fn ', 1)[0]
+
+    def test_slot_read_compare_and_write_use_the_source_names(self):
+        fn = self._fn('clear')
+        self.assertIn('let w: U256 = { let __sl1 = &world.Toy.cells[rt::usize(k)]; '
+                      'U256::from(__sl1.a) | (U256::from(__sl1.b as u32) << 32usize)', fn)
+        self.assertIn('if (!(w.is_zero() | (w == SENTINEL))) {', fn)
+        self.assertIn('let __sv2 = SENTINEL; let __sp3 = &mut world.Toy.cells[rt::usize(k)]; '
+                      '__sp3.a = rt::mask_bits(__sv2, 32)', fn)
+        self.assertNotIn('let at', fn)  # a slot alias is resolved statically
+
+    def test_buffer_packer_follows_renamed_variables(self):
+        fn = self._fn('pack')
+        for needle in (
+            'let mut cursor: usize = 32;',
+            'out[__mo1..__mo1 + 32].copy_from_slice(&(rt::address_to_u256(who) << 96usize)'
+            '.to_be_bytes::<32>());',
+            'cursor = cursor + 20;',
+            'let base: usize = 0;',
+            "'yul2l: while (j < count) {",
+            "break 'yul2b;",
+            "break 'yul2l;",
+            'let __co3 = base + (rt::usize(j) * 32);',
+            '(*items)[__co3 / 32] } << 104usize)',
+            'j = j.wrapping_add(U256::from_limbs([1u64, 0u64, 0u64, 0u64]));',
+            'out.truncate(rt::usize(size));',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, fn)
+        for engine_name in ('numTurns', 'winner', 'entries', 'payload', '__p'):
+            self.assertNotIn(engine_name, fn)
+
+    def test_memory_length_and_solidity_variable_narrowing(self):
+        fn = self._fn('shrink')
+        self.assertIn('(*xs).truncate((n as usize));', fn)
+        self.assertIn('r = rt::mask_bits(U256::from(n).wrapping_add(', fn)
+        self.assertIn('.wrapping_to::<u8>();', fn)
+        self.assertIn('q = U256::from((*xs).len()).checked_div(', fn)
+        self.assertIn('.unwrap_or_default();', fn)
+
+    def _lowering_error(self, body: str, decls: str = 'uint256 x;'):
+        from transpiler.codegen_rs.yul import YulLoweringError
+
+        src = f"contract Toy {{\n    function f() public {{\n        {decls}\n        assembly {{\n{body}\n        }}\n    }}\n}}"
+        with self.assertRaises(YulLoweringError) as cm:
+            _rust(src)
+        return cm.exception
+
+    def test_unsupported_constructs_fail_with_the_source_line(self):
+        cases = {
+            '            x := 1\n            tstore(0, x)': ('tstore', 6),
+            '            x := tload(0)': ('tload', 5),
+            '            x := 1\n            switch x case 0 { x := 2 }': ('switch', 6),
+            '            function g() -> r { r := 1 }': ('function definition', 5),
+            '            x := keccak256(0, 32)': ('keccak256', 5),
+            '            x := sload(7)': ('storage access', 5),
+            '            x := y': ('unknown identifier y', 5),
+        }
+        for body, (needle, line) in cases.items():
+            with self.subTest(body=body):
+                err = self._lowering_error(body)
+                self.assertIn(needle, str(err))
+                self.assertEqual(err.line, line)
+
+    def test_signed_solidity_values_are_rejected(self):
+        err = self._lowering_error('            let w := add(s, 1)', decls='int32 s;')
+        self.assertIn('int32', str(err))
+
+    def test_rust_target_run_fails_on_unsupported_assembly(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td, 'src')
+            tree.mkdir()
+            (tree / 'Toy.sol').write_text(
+                'contract Toy {\n    function f() public {\n        assembly {\n'
+                '            tstore(0, 1)\n        }\n    }\n}\n')
+            cfg = Path(td, 'cfg.json')
+            cfg.write_text(json.dumps({'includeFiles': ['Toy.sol']}))
+            proc = subprocess.run(
+                [sys.executable, '-m', 'transpiler', str(tree), '--target', 'rust',
+                 '-o', str(Path(td, 'out')), '--overrides', str(cfg)],
+                cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('Toy.sol:4: unsupported Yul statement tstore(...)', proc.stdout)
 
 
 class TestRustMappingReads(unittest.TestCase):
@@ -570,7 +710,7 @@ class TestYulTokenizer(unittest.TestCase):
     """Test the Yul tokenizer."""
 
     def test_tokenize_basic(self):
-        from transpiler.codegen.yul import YulTokenizer
+        from transpiler.parser.yul import YulTokenizer
         tokenizer = YulTokenizer('let x := 42')
         tokens = tokenizer.tokenize()
         self.assertEqual(len(tokens), 4)
@@ -584,14 +724,14 @@ class TestYulTokenizer(unittest.TestCase):
         self.assertEqual(tokens[3].type, 'number')
 
     def test_tokenize_hex(self):
-        from transpiler.codegen.yul import YulTokenizer
+        from transpiler.parser.yul import YulTokenizer
         tokenizer = YulTokenizer('0xFF')
         tokens = tokenizer.tokenize()
         self.assertEqual(tokens[0].type, 'hex')
         self.assertEqual(tokens[0].value, '0xFF')
 
     def test_tokenize_function_call(self):
-        from transpiler.codegen.yul import YulTokenizer
+        from transpiler.parser.yul import YulTokenizer
         tokenizer = YulTokenizer('add(1, 2)')
         tokens = tokenizer.tokenize()
         self.assertEqual(len(tokens), 6)  # add ( 1 , 2 )
@@ -599,14 +739,14 @@ class TestYulTokenizer(unittest.TestCase):
         self.assertEqual(tokens[0].type, 'identifier')
 
     def test_tokenize_dot_access(self):
-        from transpiler.codegen.yul import YulTokenizer
+        from transpiler.parser.yul import YulTokenizer
         tokenizer = YulTokenizer('x.slot')
         tokens = tokenizer.tokenize()
         self.assertEqual(len(tokens), 3)  # x . slot
         self.assertEqual(tokens[1].value, '.')
 
     def test_tokenize_comments(self):
-        from transpiler.codegen.yul import YulTokenizer
+        from transpiler.parser.yul import YulTokenizer
         tokenizer = YulTokenizer('let x := 1 // comment\nlet y := 2')
         tokens = tokenizer.tokenize()
         # Comments should be skipped: let x := 1 let y := 2
@@ -614,7 +754,7 @@ class TestYulTokenizer(unittest.TestCase):
         self.assertEqual(tokens[4].value, 'let')  # tokens: let(0) x(1) :=(2) 1(3) let(4)
 
     def test_tokenize_hex_string(self):
-        from transpiler.codegen.yul import YulTokenizer
+        from transpiler.parser.yul import YulTokenizer
         tokenizer = YulTokenizer('hex"3d_60_2d"')
         tokens = tokenizer.tokenize()
         self.assertEqual(len(tokens), 1)
@@ -626,7 +766,7 @@ class TestYulParser(unittest.TestCase):
     """Test the Yul parser."""
 
     def test_parse_let_with_slot(self):
-        from transpiler.codegen.yul import YulTokenizer, YulParser, YulLet, YulSlotAccess
+        from transpiler.parser.yul import YulTokenizer, YulParser, YulLet, YulSlotAccess
         tokens = YulTokenizer('let slot := myVar.slot').tokenize()
         ast = YulParser(tokens).parse()
         self.assertEqual(len(ast.statements), 1)
@@ -635,7 +775,7 @@ class TestYulParser(unittest.TestCase):
         self.assertIsInstance(ast.statements[0].value, YulSlotAccess)
 
     def test_parse_nested_calls(self):
-        from transpiler.codegen.yul import YulTokenizer, YulParser, YulLet, YulFunctionCall
+        from transpiler.parser.yul import YulTokenizer, YulParser, YulLet, YulFunctionCall
         tokens = YulTokenizer('let x := add(mul(1, 2), 3)').tokenize()
         ast = YulParser(tokens).parse()
         self.assertEqual(len(ast.statements), 1)
@@ -649,27 +789,63 @@ class TestYulParser(unittest.TestCase):
         self.assertEqual(call.arguments[0].name, 'mul')
 
     def test_parse_if(self):
-        from transpiler.codegen.yul import YulTokenizer, YulParser, YulIf
+        from transpiler.parser.yul import YulTokenizer, YulParser, YulIf
         tokens = YulTokenizer('if iszero(x) { sstore(0, 1) }').tokenize()
         ast = YulParser(tokens).parse()
         self.assertEqual(len(ast.statements), 1)
         self.assertIsInstance(ast.statements[0], YulIf)
 
     def test_parse_for(self):
-        from transpiler.codegen.yul import YulTokenizer, YulParser, YulFor
+        from transpiler.parser.yul import YulTokenizer, YulParser, YulFor
         tokens = YulTokenizer('for { let i := 0 } lt(i, 10) { i := add(i, 1) } { }').tokenize()
         ast = YulParser(tokens).parse()
         self.assertEqual(len(ast.statements), 1)
         self.assertIsInstance(ast.statements[0], YulFor)
 
     def test_parse_switch(self):
-        from transpiler.codegen.yul import YulTokenizer, YulParser, YulSwitch
+        from transpiler.parser.yul import YulTokenizer, YulParser, YulSwitch
         tokens = YulTokenizer('switch x case 0 { } case 1 { } default { }').tokenize()
         ast = YulParser(tokens).parse()
         self.assertEqual(len(ast.statements), 1)
         switch = ast.statements[0]
         self.assertIsInstance(switch, YulSwitch)
         self.assertEqual(len(switch.cases), 3)
+
+
+class TestYulFrontEnd(unittest.TestCase):
+    """The Solidity parser parses assembly once into AssemblyBlock.yul, with source lines."""
+
+    def test_assembly_block_carries_parsed_yul_and_lines(self):
+        from transpiler.parser.yul import YulAssignment, YulFunctionCall, YulFunctionDefinition, YulLet
+
+        ast = _parse('''contract C {
+    function f() public {
+        uint256 x;
+        assembly ("memory-safe") {
+            let a := sload(0)
+            function g(p) -> r { r := p }
+            x := g(a)
+        }
+    }
+}''')
+        block = ast.contracts[0].functions[0].body.statements[1].block
+        self.assertEqual(block.line, 4)
+        self.assertIsNone(block.yul_error)
+        let, fn, assign = block.yul.statements
+        self.assertIsInstance(let, YulLet)
+        self.assertEqual((let.line, let.value.line), (5, 5))
+        self.assertIsInstance(let.value, YulFunctionCall)
+        self.assertIsInstance(fn, YulFunctionDefinition)
+        self.assertEqual((fn.name, fn.parameters, fn.returns, fn.line), ('g', ['p'], ['r'], 6))
+        self.assertIsInstance(fn.body.statements[0], YulAssignment)
+        self.assertIsInstance(assign, YulAssignment)
+        self.assertEqual(assign.line, 7)
+
+    def test_unparseable_yul_is_recorded_not_raised(self):
+        ast = _parse('contract C { function f() public { assembly { function g( } } }')
+        block = ast.contracts[0].functions[0].body.statements[0].block
+        self.assertIsNone(block.yul)
+        self.assertIn('Unterminated', block.yul_error)
 
 
 class TestInterfaceTypeGeneration(unittest.TestCase):

@@ -42,9 +42,9 @@ from ..parser.ast_nodes import (
     VariableDeclarationStatement,
     WhileStatement,
 )
-from ..type_system.slots import SLOT0_FREE_FIELD
 from .soltypes import BOOL, SolType, UNKNOWN, UINT256
 from .rust_types import rust_ident
+from .yul import RustYulLowering
 
 if TYPE_CHECKING:
     from .context import RustCodeGenerationContext
@@ -750,197 +750,12 @@ class RustStatementGenerator:
         return f'{self.ind()}panic!("Revert");'
 
     # ------------------------------------------------------------------
-    # Whole-slot access (`sload(x.slot)` / `sstore(x.slot, v)`)
+    # Inline assembly (lowered from the Yul AST by codegen_rs/yul.py)
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _u256_literal(value: int) -> str:
-        limbs = [(value >> (64 * i)) & 0xFFFFFFFFFFFFFFFF for i in range(4)]
-        return f'U256::from_limbs([{", ".join(f"{l}u64" for l in limbs)}])'
-
-    def _slot_place(self, ident: str, index: int = 0):
-        """(place code, slot layout, member SolTypes) for slot `index` of `<ident>`."""
-        place, t = self._expr.emit_typed(Identifier(name=ident))
-        if t is None or t.kind != 'struct' or not t.name:
-            return None
-        if index == 0:
-            layout = self._symbols.slot_layouts.get(t.name)
-        else:
-            layout = self._symbols.slot_layout_at(t.name, index)
-            # Only slot 0 has a generated member for undeclared bits.
-            if layout is not None and layout.has_free_bits:
-                return None
-        if layout is None:
-            return None
-        return place, layout, dict(self._symbols.structs.get(t.name, []))
-
-    def _member_to_word(self, code: str, t: SolType) -> Optional[str]:
-        """Widen a member to its slot bits. None when the type isn't modeled."""
-        if t is None:
-            return None
-        if t.kind in ('address', 'interface', 'contract'):
-            return f'rt::address_to_u256({code})'
-        if t.kind == 'bool':
-            return f'U256::from({code} as u8)'
-        if t.kind == 'enum':
-            return f'U256::from({code} as u8)'
-        if t.kind == 'uint':
-            return f'U256::from({code})'
-        if t.kind == 'int' and t.is_native and not t.is_odd_width:
-            return f'U256::from({code} as u{t.mapped_bits})'
-        if t.kind == 'bytes_fixed' and t.bytes_n == 32:
-            return f'rt::b256_to_u256({code})'
-        return None
-
-    def _member_from_word(self, src: str, t: SolType, bits: int) -> Optional[str]:
-        """Narrow a slot-bit slice back to a member. None when unmodeled."""
-        if t is None:
-            return None
-        if t.kind in ('address', 'interface', 'contract'):
-            return f'rt::address_from_u256({src})'
-        if t.kind == 'bool':
-            return f'rt::mask_bits({src}, {bits}) != U256::ZERO'
-        if t.kind == 'enum':
-            from .definition import enum_from_u8_fn
-            return (
-                f'{rust_ident(t.name)}::{enum_from_u8_fn()}'
-                f'(rt::mask_bits({src}, {bits}).wrapping_to::<u8>())'
-            )
-        if t.kind == 'uint':
-            return f'rt::mask_bits({src}, {bits}).wrapping_to::<{self._types.rust_type(t)}>()'
-        if t.kind == 'int' and t.is_native and not t.is_odd_width:
-            return f'(rt::mask_bits({src}, {bits}).wrapping_to::<u{t.mapped_bits}>() as i{t.mapped_bits})'
-        if t.kind == 'bytes_fixed' and t.bytes_n == 32:
-            return f'rt::u256_to_b256({src})'
-        return None
-
-    def _slot_read(self, lhs_ident: str, place_ident: str, index: int = 0) -> Optional[str]:
-        info = self._slot_place(place_ident, index)
-        if info is None:
-            return None
-        place, layout, ftypes = info
-        p = self._ctx.fresh_temp('sl')
-        terms = []
-        for f in layout.fields:
-            conv = self._member_to_word(f'{p}.{rust_ident(f.name)}', ftypes.get(f.name))
-            if conv is None:
-                return None
-            terms.append(conv if f.bit_offset == 0 else f'({conv} << {f.bit_offset}usize)')
-        if index == 0 and layout.has_free_bits:
-            terms.append(f'{p}.{SLOT0_FREE_FIELD}')
-        lhs, _ = self._expr.emit_typed(Identifier(name=lhs_ident))
-        packed = ' | '.join(terms) if terms else 'U256::ZERO'
-        return f'{self.ind()}{lhs} = {{ let {p} = &{place}; {packed} }};'
-
-    def _slot_write(self, place_ident: str, value_ident: str, index: int = 0) -> Optional[str]:
-        info = self._slot_place(place_ident, index)
-        if info is None:
-            return None
-        place, layout, ftypes = info
-        value, _ = self._expr.emit_typed(Identifier(name=value_ident))
-        v = self._ctx.fresh_temp('sv')
-        p = self._ctx.fresh_temp('sp')
-        assigns = []
-        for f in layout.fields:
-            src = v if f.bit_offset == 0 else f'({v} >> {f.bit_offset}usize)'
-            conv = self._member_from_word(src, ftypes.get(f.name), f.bit_width)
-            if conv is None:
-                return None
-            assigns.append(f'{p}.{rust_ident(f.name)} = {conv};')
-        if index == 0 and layout.has_free_bits:
-            assigns.append(
-                f'{p}.{SLOT0_FREE_FIELD} = {v} & {self._u256_literal(layout.free_mask)};'
-            )
-        return (
-            f'{self.ind()}{{ let {v} = {value}; let {p} = &mut {place}; '
-            f'{" ".join(assigns)} }}'
-        )
-
-    def _gen_slot_statements(self, flat: str) -> Optional[str]:
-        """Lower a block made only of whole-slot reads and writes, or None."""
-        import re
-
-        slot_ref = r'(?:(\w+)\.slot|add\((\w+)\.slot,(\d+)\))'
-        read = re.compile(rf'(\w+):=sload\({slot_ref}\)')
-        write = re.compile(rf'sstore\({slot_ref},(\w+)\)')
-        lines = []
-        pos = 0
-        while pos < len(flat):
-            m = read.match(flat, pos)
-            if m:
-                lhs, plain, offset_base, offset = m.groups()
-                line = self._slot_read(lhs, plain or offset_base, int(offset or 0))
-            else:
-                m = write.match(flat, pos)
-                if m is None:
-                    return None
-                plain, offset_base, offset, value = m.groups()
-                line = self._slot_write(plain or offset_base, value, int(offset or 0))
-            if line is None:
-                return None
-            lines.append(line)
-            pos = m.end()
-        return '\n'.join(lines) if lines else None
-
     def _gen_assembly(self, stmt: AssemblyStatement) -> str:
-        import re
-        # The lexer re-joins Yul with spaces around every token
-        # (`monState . slot`, `mstore ( a , b )`); compact punctuation so the
-        # shape patterns below can match the canonical source spelling.
-        code = re.sub(r'\s*([().,])\s*', r'\1', stmt.block.code)
-
-        # Shape 1: MonState sentinel slot-clear (startBattle recycling).
-        # `let slot := X.slot ... eq(v, PACKED_CLEARED_MON_STATE) ... sstore`
-        if 'PACKED_CLEARED_MON_STATE' in code and '.slot' in code:
-            m = re.search(r'let\s+slot\s*:=\s*(\w+)\.slot', code)
-            if m:
-                from ..parser.ast_nodes import Identifier as _Id
-                place, _ = self._expr.emit_typed(_Id(name=m.group(1)))
-                p = self._ctx.fresh_temp('ms')
-                return (
-                    f'{self.ind()}{{ let {p} = &mut {place}; '
-                    f'if *{p} != Default::default() && *{p} != crate::world::cleared_mon_state() '
-                    f'{{ *{p} = crate::world::cleared_mon_state(); }} }}'
-                )
-
-        # Shape 4: whole-slot read/write on a struct place. The model stores
-        # each member separately, so the slot word is packed from (or split
-        # back into) those members plus the generated undeclared-bit overlay.
-        flat = re.sub(r'\s+', '', code)
-        emitted = self._gen_slot_statements(flat)
-        if emitted is not None:
-            return emitted
-
-        # Shape 3: batch event-payload packer (_packBatchPayload).
-        if 'calldataload' in code and 'shl(104' in code:
-            return (
-                f'{self.ind()}{{ let __n = rt::usize(numTurns); '
-                f'let mut __p: Vec<u8> = Vec::with_capacity(20 + __n * 19); '
-                f'__p.extend_from_slice(winner.as_slice()); '
-                f'for __i in 0..__n {{ '
-                f'let __w = (*entries)[__i].to_be_bytes::<32>(); '
-                f'__p.extend_from_slice(&__w[13..32]); }} '
-                f'payload = __p; }}'
-            )
-
-        # Shape 2: memory-array length shrink — every statement in the block
-        # is `mstore(<ident>, <ident>)`.
-        stmts = [s.strip() for s in code.replace('\n', ' ').split() if s.strip()]
-        pairs = re.findall(r'mstore\(\s*(\w+)\s*,\s*(\w+)\s*\)', code)
-        non_ws = re.sub(r'\s+', '', code)
-        rebuilt = ''.join(f'mstore({a},{b})' for a, b in pairs)
-        if pairs and non_ws == rebuilt:
-            from ..parser.ast_nodes import Identifier as _Id
-            lines = []
-            for arr, ln in pairs:
-                arr_code, _ = self._expr.emit_typed(_Id(name=arr))
-                ln_code, ln_t = self._expr.emit_typed(_Id(name=ln))
-                idx = f'rt::usize({ln_code})' if ln_t.is_wide else f'({ln_code} as usize)'
-                lines.append(f'{self.ind()}{arr_code}.truncate({idx});')
-            return '\n'.join(lines)
-
-        self._ctx.warn('unrecognized inline assembly block (add to the known-block registry)')
-        return f'{self.ind()}unimplemented!("unrecognized inline assembly");'
+        # Unsupported constructs raise YulLoweringError (with the source line), failing the run.
+        return RustYulLowering(self._ctx, self._expr, self._types, self._symbols).lower(stmt.block)
 
     def _gen_delete(self, stmt: DeleteStatement) -> str:
         # `delete m[k]` on a mapping removes the entry (reads then see zero).

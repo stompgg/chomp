@@ -31,6 +31,7 @@ from .frontend import SourceLoader
 from .parser import SourceUnit
 from .codegen_rs import RustCodeGenerator, RustSymbols
 from .codegen_rs.symbols import _sanitize_module
+from .codegen_rs.yul import YulLoweringError
 
 
 DEFAULT_RUST_CONFIG = 'transpiler-config-rust.json'
@@ -221,7 +222,12 @@ class SolidityToRustTranspiler:
                 ok = False
                 continue
             generator = RustCodeGenerator(symbols, rel)
-            code = generator.generate(ast)
+            try:
+                code = generator.generate(ast)
+            except YulLoweringError as e:
+                print(f'Error: {self.source_dir / include}:{e.line}: {e}')
+                ok = False
+                continue
             all_notes.extend(generator.notes)
 
             out_path = engine_src / self._rust_rel_path(rel)

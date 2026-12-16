@@ -27,7 +27,9 @@ wire it into codegen, add a test.
 | Function bodies, modifiers, return shape | `codegen/function.py` |
 | Contract classes, state vars, inheritance, mixins | `codegen/contract.py` |
 | Structs, enums, constants | `codegen/definition.py` |
-| Inline Yul | `codegen/yul.py` |
+| Inline Yul (parsing, shared by both targets) | `parser/yul.py` |
+| Inline Yul (TypeScript lowering) | `codegen/yul.py` |
+| Inline Yul (Rust lowering) | `codegen_rs/yul.py` |
 | `abi.encode` / `abi.decode` type inference | `codegen/abi.py` |
 | Default import list for generated files | `codegen/imports.py` |
 | Warnings emitted during transpilation | `codegen/diagnostics.py` (accessed via `CodeGenerationContext`) |

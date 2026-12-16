@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from ..parser.ast_nodes import StructDefinition, TypeName, VariableDeclaration
 from ..parser.visitor import iter_child_nodes, walk_nodes
+from ..parser.yul import YulSlotAccess, walk_yul
 
 WORD_BYTES = 32
 WORD_BITS = 256
@@ -221,9 +222,6 @@ def discover_slot_layouts(
     when its layout is exactly computable, so callers get a precise packing or
     nothing — never an approximation.
     """
-    import re
-
-    slot_idents = re.compile(r'(\w+)\s*\.\s*slot\b')
     touched: Set[str] = set()
 
     def walk(node, fn_scope):
@@ -231,9 +229,10 @@ def discover_slot_layouts(
         if cls == 'FunctionDefinition':
             fn_scope = node
         elif cls == 'AssemblyStatement' and fn_scope is not None:
-            code = getattr(getattr(node, 'block', None), 'code', '') or ''
-            for ident in slot_idents.findall(code):
-                tn = _declared_type_of(ident, fn_scope)
+            for yul in walk_yul(node.block.yul):
+                if not isinstance(yul, YulSlotAccess):
+                    continue
+                tn = _declared_type_of(yul.variable, fn_scope)
                 if tn is not None and tn.name in struct_names:
                     touched.add(tn.name)
         for child in iter_child_nodes(node):

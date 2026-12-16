@@ -8,6 +8,7 @@ Syntax Tree (AST) representation of the Solidity source code.
 from typing import List, Dict, Tuple, Optional, Callable, Set
 
 from ..lexer import Token, TokenType
+from .yul import parse_yul
 from .ast_nodes import (
     # Top-level
     SourceUnit,
@@ -1001,7 +1002,7 @@ class Parser:
 
     def parse_assembly_statement(self) -> AssemblyStatement:
         """Parse an assembly statement."""
-        self.expect(TokenType.ASSEMBLY)
+        line = self.expect(TokenType.ASSEMBLY).line
 
         flags = []
         if self.match(TokenType.LPAREN):
@@ -1013,7 +1014,13 @@ class Parser:
         self.expect(TokenType.LBRACE)
         code = ''
         depth = 1
+        first_line = self.current().line
+        prev_line = first_line
         while depth > 0 and not self.match(TokenType.EOF):
+            # Keep one source line per text line so Yul nodes carry their source line.
+            if self.current().line > prev_line:
+                code += '\n' * (self.current().line - prev_line)
+                prev_line = self.current().line
             if self.current().type == TokenType.LBRACE:
                 depth += 1
                 code += ' { '
@@ -1030,11 +1037,22 @@ class Parser:
                 # `sload(slot)` call. Inside assembly, ':' followed by '=' can only be ':='.
                 code += ' :='
                 self.advance()  # consume ':'; the trailing advance() below consumes '='
+            elif (self.current().type == TokenType.MINUS
+                    and self.peek(1).type == TokenType.GT):
+                # Likewise '->' (a Yul function's return list) arrives as '-' '>'.
+                code += ' ->'
+                self.advance()
             else:
                 code += ' ' + self.current().value
             self.advance()
 
-        return AssemblyStatement(block=AssemblyBlock(code=code.strip(), flags=flags))
+        code = code.strip()
+        try:
+            yul, yul_error = parse_yul(code, first_line), None
+        except SyntaxError as e:
+            yul, yul_error = None, str(e)
+        return AssemblyStatement(block=AssemblyBlock(
+            code=code, flags=flags, yul=yul, yul_error=yul_error, line=line))
 
     def parse_expression_statement(self) -> ExpressionStatement:
         """Parse an expression statement."""

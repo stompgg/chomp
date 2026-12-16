@@ -6,8 +6,8 @@ or a Rust cargo workspace (for fast native simulation and search), from one shar
 
 Module Structure:
 - lexer/: Tokenization (TokenType, Token, Lexer)
-- parser/: AST nodes and parsing (Parser, all AST node types), the generic visitor, and
-  shared control-flow queries
+- parser/: AST nodes and parsing (Parser, all AST node types), the Yul (inline assembly)
+  parser, the generic visitor, and shared control-flow queries
 - frontend.py: SourceLoader, the glob/read/lex/parse front end used by both targets
 - type_system/: Type registry and mappings (TypeRegistry, type conversion utilities) and
   storage-slot layouts
