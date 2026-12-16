@@ -18,6 +18,11 @@
 //!
 //!   kitlab --mon Iblivion --inline "Bolt=Lightning/Physical/{50|60|70}/2/0" --slots 1,3
 //!
+//! The power field may scale with a level the mon carries: `30+20*Baselight` (optionally
+//! `30+20*Baselight<=90`) is recomputed from the mon's own effect data at the top of every turn,
+//! before the pilots decide. APPROXIMATE: the pilot sees this turn's power exactly, but its
+//! lookahead holds the power fixed — so level-scaled what-ifs read slightly pessimistic.
+//!
 //! Extra columns: `retention` = the lowest variant/base usage ratio among the lanes NOT replaced
 //! (does the candidate crowd out a move it sits beside?); `hole_pts` = mean paired delta over
 //! drafts with one of the base kit's 4 worst opponents minus the same over its 4 best (does it fill
@@ -28,10 +33,11 @@ use chomp_rt::{Address, B256, U256};
 use chomp_strategies::arena::{build_team_mon, Wrand};
 use chomp_strategies::bots;
 use chomp_strategies::evaluator::DEFAULT_WEIGHTS;
-use chomp_strategies::game::{play_game_hooked, BotName, GameSpec};
+use chomp_strategies::game::{play_game_prehooked, BotName, GameSpec};
+use chomp_strategies::mock2::write_word;
 use chomp_strategies::roster::{self, inline_word, load_roster, Roster};
 use chomp_strategies::sim::Field;
-use chomp_strategies::view::{active_mon_indices, Seat};
+use chomp_strategies::view::{active_mon_indices, effect_level, Seat};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -102,6 +108,7 @@ fn play_variant(
     roster: &Roster,
     drafts: &[Draft],
     mon_kit: &Mon,
+    rule: Option<(&Rule, usize)>,
     pilot: BotName,
     book: &HashMap<String, Address>,
     threads: usize,
@@ -146,7 +153,15 @@ fn play_variant(
         let (mut sw, mut rest) = (0u64, 0u64);
         let obs = Seat { cpu: 1 };
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            play_game_hooked(&specs[i], book, false, |sim, _t, moves, _salts| {
+            let pre = |sim: &mut chomp_strategies::sim::Sim, _t: u32| {
+                if let Some((r, lane)) = rule {
+                    let bk = sim.battle_key;
+                    let level = effect_level(sim, bk, d.mon_seat as u64, d.mon_pos, &r.effect).unwrap_or(0);
+                    let w = with_power(mon_kit.moves[lane], (r.base + r.per * level).min(r.cap));
+                    write_word(sim, bk, d.mon_seat as u64, d.mon_pos, lane, w);
+                }
+            };
+            play_game_prehooked(&specs[i], book, false, pre, |sim, _t, moves, _salts| {
                 let bk: B256 = sim.battle_key;
                 let (a0, a1) = active_mon_indices(sim, obs, bk);
                 let active = if d.mon_seat == 0 { a0 } else { a1 };
@@ -225,6 +240,28 @@ fn paired(a: &Tally, base: &Tally) -> (f64, f64, usize) {
     (m, (var / n).sqrt(), diffs.len())
 }
 
+/// Level-scaled power: `base + per * level(effect)`, capped.
+#[derive(Clone)]
+struct Rule {
+    base: u64,
+    per: u64,
+    cap: u64,
+    effect: String,
+}
+
+/// One kit variant: the move word to put in a lane, and an optional per-turn power rule for it.
+#[derive(Clone)]
+struct Variant {
+    label: String,
+    word: U256,
+    rule: Option<Rule>,
+}
+
+fn with_power(word: U256, power: u64) -> U256 {
+    let mask: U256 = U256::from(0xFFu64) << 248;
+    (word & !mask) | (U256::from(power.min(255)) << 248)
+}
+
 /// Expand `{a|b}` alternatives in a spec into every combination.
 fn expand(spec: &str) -> Vec<String> {
     match (spec.find('{'), spec.find('}')) {
@@ -236,12 +273,12 @@ fn expand(spec: &str) -> Vec<String> {
     }
 }
 
-/// `Label=Type/Class/Power/Stamina/Priority[/Effect@Acc]` -> (label with its fields, word).
-fn parse_inline(spec: &str) -> (String, U256) {
+/// `Label=Type/Class/Power/Stamina/Priority[/Effect@Acc]` -> a variant (power may be `B+P*Effect[<=C]`).
+fn parse_inline(spec: &str) -> Variant {
     let (label, body) = spec.split_once('=').unwrap_or_else(|| panic!("--inline {spec:?}: want Label=Type/Class/..."));
     let f: Vec<&str> = body.split('/').map(str::trim).collect();
     assert!(f.len() == 5 || f.len() == 6, "--inline {spec:?}: want Type/Class/Power/Stamina/Priority[/Effect@Acc]");
-    let num = |s: &str| s.parse::<u64>().unwrap_or_else(|_| panic!("--inline {spec:?}: bad number {s:?}"));
+    let num = |s: &str| s.trim().parse::<u64>().unwrap_or_else(|_| panic!("--inline {spec:?}: bad number {s:?}"));
     let (effect, acc) = match f.get(5) {
         Some(e) => {
             let (name, acc) = e.split_once('@').unwrap_or((e, "100"));
@@ -249,8 +286,15 @@ fn parse_inline(spec: &str) -> (String, U256) {
         }
         None => (None, 0),
     };
-    let word = inline_word(f[0], f[1], num(f[2]), num(f[3]), num(f[4]), effect.as_deref(), acc);
-    (format!("{}[{}]", label.trim(), body.replace('/', " ")), word)
+    let rule = f[2].contains('*').then(|| {
+        let (expr, cap) = f[2].split_once("<=").map(|(e, c)| (e, num(c))).unwrap_or((f[2], 255));
+        let (base, term) = expr.split_once('+').unwrap_or(("0", expr));
+        let (per, eff) = term.split_once('*').expect("power rule: B+P*Effect");
+        Rule { base: num(base), per: num(per), cap, effect: eff.trim().to_string() }
+    });
+    let nominal = rule.as_ref().map_or_else(|| num(f[2]), |r| r.base.min(r.cap));
+    let word = inline_word(f[0], f[1], nominal, num(f[3]), num(f[4]), effect.as_deref(), acc);
+    Variant { label: format!("{}[{}]", label.trim(), body.replace('/', " ")), word, rule }
 }
 
 /// Lowest variant/base usage ratio over the lanes other than `slot`.
@@ -317,7 +361,7 @@ fn main() {
 
     let ds = drafts(&roster, mon.id, games, wseed, seed_base);
     let base_kit = build_team_mon(mon);
-    let base = play_variant(&roster, &ds, &base_kit, pilot, &book, threads);
+    let base = play_variant(&roster, &ds, &base_kit, None, pilot, &book, threads);
 
     let usage = |t: &Tally, k: usize| 100.0 * t.lane[k] as f64 / t.decisions().max(1) as f64;
     println!(
@@ -336,7 +380,7 @@ fn main() {
         100.0 * base.rest as f64 / base.decisions().max(1) as f64,
     );
     println!("mon\tcandidate\tdropped\tscore%\tdelta_pts\tse_pts\tcand_usage%\tdropped_base_usage%\terrors\tvariant_lane_usage\tretention\thole_pts\tmovers");
-    let mut variants: Vec<(String, U256)> = cands
+    let mut variants: Vec<Variant> = cands
         .iter()
         .map(|cname| {
             let cm = mon
@@ -344,7 +388,7 @@ fn main() {
                 .iter()
                 .find(|c| &c.name == cname)
                 .unwrap_or_else(|| panic!("{cname} not in {}'s catalog (add its moves.csv row)", mon.name));
-            (cname.clone(), cm.word)
+            Variant { label: cname.clone(), word: cm.word, rule: None }
         })
         .collect();
     if let Some(specs) = arg(&args, "--inline") {
@@ -355,11 +399,12 @@ fn main() {
     let slots: Vec<usize> = arg(&args, "--slots")
         .map(|s| s.split(',').map(|x| x.trim().parse().expect("--slots")).collect())
         .unwrap_or_else(|| (0..4).collect());
-    for (cname, word) in &variants {
+    for v in &variants {
+        let cname = &v.label;
         for &slot in &slots {
             let mut kit = base_kit.clone();
-            kit.moves[slot] = *word;
-            let t = play_variant(&roster, &ds, &kit, pilot, &book, threads);
+            kit.moves[slot] = v.word;
+            let t = play_variant(&roster, &ds, &kit, v.rule.as_ref().map(|r| (r, slot)), pilot, &book, threads);
             let (d, se, _n) = paired(&t, &base);
             let (hole, movers) = matchups(&roster, &ds, &t, &base);
             println!(

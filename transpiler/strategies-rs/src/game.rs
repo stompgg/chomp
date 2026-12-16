@@ -219,6 +219,19 @@ pub fn play_game_hooked(
     spec: &GameSpec,
     book: &HashMap<String, Address>,
     trace: bool,
+    hook: impl FnMut(&mut Sim, u32, [Option<Mv>; 2], [u128; 2]),
+) -> GameOutcome {
+    play_game_prehooked(spec, book, trace, |_, _| {}, hook)
+}
+
+/// [`play_game_hooked`] plus a `pre` callback at the top of each turn, before either seat decides:
+/// `(sim, turn)`. It may write live state the pilots should see this turn (e.g. a what-if move
+/// word whose power depends on the current state).
+pub fn play_game_prehooked(
+    spec: &GameSpec,
+    book: &HashMap<String, Address>,
+    trace: bool,
+    mut pre: impl FnMut(&mut Sim, u32),
     mut hook: impl FnMut(&mut Sim, u32, [Option<Mv>; 2], [u128; 2]),
 ) -> GameOutcome {
     let mut rngs = GameRngs::new(spec.seed);
@@ -247,6 +260,7 @@ pub fn play_game_hooked(
         let p0_acts = flag != 1;
         let p1_acts = flag != 0;
 
+        pre(&mut sim, t);
         let [p0_move, p1_move] =
             decide_turn(&mut sim, &mut seats, &mut rngs, spec.peek_seat, [p0_acts, p1_acts]);
 
