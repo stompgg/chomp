@@ -723,12 +723,12 @@ class RustExpressionGenerator:
                     rust_ident(name) + suffix, sig, call.arguments
                 ), sig.return_type()
 
-            if name in getattr(self._symbols, 'noop_calls', set()):
+            if name in self._symbols.noop_calls:
                 # Dead machinery on sim paths (solady Ownable init): dropped,
                 # not panicked — these sit on constructor paths.
                 return f'/* noop: {name} */ ()', SolType('tuple', members=())
 
-            if name in getattr(self._symbols, 'stub_calls', set()):
+            if name in self._symbols.stub_calls:
                 self._ctx.info(f'stubbed call to {name} (configured stubCalls)')
                 return f'unimplemented!("stubbed: {name} (on-chain-only path)")', UNKNOWN
 
@@ -757,7 +757,7 @@ class RustExpressionGenerator:
                 leaf = self._ctx.current_class_name
                 dc = self._ctx.current_defining_container or leaf
                 key = (leaf, dc, member, len(call.arguments))
-                tgt = getattr(self._symbols, 'super_targets', {}).get(key)
+                tgt = self._symbols.super_targets.get(key)
                 if tgt is None:
                     self._ctx.warn(f'unresolved super.{member} in {leaf} (defined in {dc})')
                     return f'unimplemented!("super.{member}")', UNKNOWN
@@ -923,7 +923,7 @@ class RustExpressionGenerator:
         return f'unimplemented!("{fn} over {t}")'
 
     def _symbols_included(self, container: str) -> bool:
-        included = getattr(self._symbols, 'included_containers', None)
+        included = self._symbols.included_containers
         return included is None or container in included
 
     def _emit_direct_call(self, fn_path: str, sig, arguments: List[Expression]) -> str:
@@ -1161,7 +1161,7 @@ class RustExpressionGenerator:
                 impl_sig.return_type(),
             )
 
-        if iface in getattr(self._symbols, 'dispatch_interfaces', set()):
+        if iface in self._symbols.dispatch_interfaces:
             # Address-based dispatch through the generated tables: the
             # target's ContractId (registered by deploy_all) picks the
             # transpiled module; dispatch pushes the msg.sender frame.

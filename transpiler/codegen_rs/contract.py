@@ -54,7 +54,7 @@ class RustContractGenerator:
         elif contract.kind == 'library':
             pieces.append(self._generate_library(contract))
         elif contract.kind == 'abstract' \
-                or contract.name in getattr(self._symbols, 'base_contract_names', set()):
+                or contract.name in self._symbols.base_contract_names:
             # Emitted only flattened into inheriting contracts; a standalone
             # module would need World state this codebase never deploys.
             if contract.structs or contract.enums:
