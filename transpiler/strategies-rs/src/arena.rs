@@ -66,7 +66,7 @@ pub struct FixedTeam {
     pub mons: Vec<Mon>,
 }
 
-/// Persona teams by name (`PLAN_PERSONA_STYLES.md`, "Custom teams"). Loadouts list moves in catalog
+/// Persona teams by name (`notes/PERSONAS.md`, "Teams"). Loadouts list moves in catalog
 /// order so lanes match the default loadout wherever the catalog prefix is kept.
 pub const NAMED_TEAMS: &[(&str, &str)] = &[
     (

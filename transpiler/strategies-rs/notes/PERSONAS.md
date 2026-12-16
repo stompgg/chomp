@@ -1,0 +1,223 @@
+# CPU personas: play styles and plans over the Hell search
+
+Status: prototype complete in the Rust arena (`strategies-rs`). Not yet ported to munch.
+
+## Goal and bar
+
+Hard (`heuristic`, munch `HardCpu`) and Hell (`search-shipped`, munch `maximin`) differ in strength, not
+in character: a player cannot tell what kind of opponent they face. A persona is a CPU with a visible,
+learnable habit that differs from Hell's play, at about Hell's strength.
+
+A persona ships if, on the team it ships with:
+
+1. **Distinct**: its signature tell happens at least about 2x as often as Hell's on the same team and games.
+2. **Cheap**: it gives up at most a few win-rate points against Hell's own record across the opponent panel
+   (search-shipped, nopeek-wc, greedy, heuristic), averaged.
+3. **Robust**: it stays within the same budget on an alternate team that fills the same roles.
+
+Each persona plays exactly like Hell wherever its tools are missing (forced replacements, the lead pick,
+a team without its pieces), so it can never be worse than Hell there.
+
+## Architecture: the tolerance band
+
+Every persona wraps the PEEKING shipped Hell search (`SearchBot` with `HELL_WEIGHTS`,
+`MUNCH_SINGLES_DEPTH`, `MUNCH_SINGLES` beam). On a free decision it runs the search once through
+`search::decide_styled`, which hands the policy a `RootValues`: every root row after the shipped vetoes,
+its depth-1 guidance value, full-depth values for the rows the shipped beam deepened, the shipped pick
+(`hell`), and `deepen(i, floor)` to get any other row's full-depth value on demand.
+
+`persona::band_pick(rv, forbid, hard, pref, delta, cat)`:
+
+1. Drop forbidden rows. If Hell's pick is forbidden, deepen up to 2 allowed rows (best guidance first)
+   and use the best one that is within `cat` of Hell's value as the reference. If none is, the
+   catastrophe margin brings every soft-forbidden row back for this turn. `hard` forbids never return.
+2. Walk the allowed rows in preference order (ties by guidance value). The first row more preferred
+   than the reference whose full-depth value is within `delta` of the reference's is played. At most
+   3 extra rows are deepened per decision, and only rows whose guidance is within `max(delta, cat)` of
+   the best guidance value are considered.
+
+Preference is an ordering, not a score blend, so the search cannot absorb it. `delta = 0` plays Hell.
+The cost of a persona is bounded per turn by `delta` (preference) and `cat` (forbids), in eval units.
+
+## Play styles (`persona.rs`, `StyleBot`)
+
+Both classify each root row for the active (attack with estimated damage against the mon that will be in
+front, using the peeked switch target; the mon's curated setup move from `better_cpu_config`; other
+status; switch; rest).
+
+### Sweeper: sets up on entry
+
+* Rule 1 (on): on a fresh stint, its curated setup move is the most preferred row until used once.
+* `delta = 20`, `cat = 120`, rules mask `1`.
+* Off by default: rule 2, no switch while boosted (about -2.5 points on the showcase team), and rule 4,
+  attack-first ordering (about -3 on drafted teams).
+
+### Brawler: never rests, swings big, finishes with priority
+
+* Rule 1 (on): rest is forbidden while an attack is affordable.
+* Rule 4 (on): preference = priority attack that KOs, then attacks by estimated damage, then status,
+  then rest/switch.
+* `delta = 10`, `cat = 120`, rules mask `5`.
+* Off by default: rule 2, never switch voluntarily. It was the original identity and cost about 15
+  points on the showcase team.
+
+## Plan personas (`plans.rs`, `PlanBot`)
+
+A plan (`PlanDef`) is data plus small predicates over a `Board` (the CPU's view of the pieces):
+`support` (the team can run it), `enable` (instances bound to pieces on the board), `step` (this turn's
+preferred / forbidden actions), `pick` / `check` / `observe` (did the main piece fire, did it pay off,
+abort causes), `horizon`, `cooldown`, `reach` (what a rollout must reach) and `flavour` (selection order).
+
+**Roles, not mons.** Plans bind ROLES (`ROLES`: status source with chance, cash-in, mutual cost, field
+setter / user, force-switch, self-pivot, trap per habit, charge / release / spend), so any team member
+that fills a role enrolls. A new mon joins by adding rows. Mon-specific mechanics (Chronoffense,
+Baselight) are name-keyed roles. Field and charge state come from existing Engine getters (global
+effects, globalKV, mon effects).
+
+**Selection** runs at plan boundaries only. Each enabled instance (up to 3) is rolled out 4 turns on 2
+fresh salts, the persona at depth 2 with the plan forced, against a blind `heuristic` player model, next
+to a plain-Hell rollout of the same turns. An instance qualifies if it reaches its payoff in every
+rollout and gives up at most `eps = 80` against plain Hell. The best by (flavour, gain) starts.
+Selection never sees the reveal.
+
+**Steps** go through the band with `delta = 200`, `cat = 120`. A step whose preference is not taken
+twice in a row aborts the plan (`blocked`).
+
+**Does the payoff land?** On a free decision with a plan running, the board simulates one turn of each
+of the active's damaging and cash-in lanes against the revealed opposing move on a scratch fork
+(`lands`). A lane lands if the opposing side loses HP. Immunities (Math into Cosmic), Blessed (including
+Glob's Chosen One on switch-in), a cured prime and the charger falling first all read as "does not land",
+and a step never prefers a payoff that does not land. Benched mons, which cannot be simulated from the
+front, use type effectiveness against the mon in front. Without this, about a fifth of Clockwork's plans
+ended in a release that took no HP (into an immunity, a Blessed target, or a KO before acting).
+
+**Habits** (for traps) come from the opponent's past actions only (`Bot::observe`), never from the
+reveal. A trap that the reveal would make free (Rock Pull) is `reserved`: forbidden outside its own
+step, and inside the step committed from BLIND root values.
+
+### Alchemist: prime with one mon, cash in with another
+
+* Plans: `prime1` (a specific-status cash-in, e.g. Deep Freeze on frostbite) and `prime*` (any status,
+  Grave Affliction). Cross-mon only (`min_flavour = 1`): Pengym's own Chill Out into Deep Freeze is a
+  line Hell already plays. A primer must land its status at least 100% of the time (summed over classes).
+* Grave Affliction halves both mons' current HP, so it is `Mutual`: the plan only cashes in while the
+  target has more HP left than Ghouliath.
+* The cash-in is never preferred into the target's revealed switch-out, nor when it would not land.
+* Tell: cash-ins per 100 free turns, and the share primed by another mon.
+
+### Trickster: punish a repeated move with Invoke Taboo
+
+* Plan: `taboo`. When the player has used the same move at least 2 of its last 3 times, set Invoke Taboo,
+  then keep the matchup (no voluntary switch) so the tabooed move stays tempting.
+* Parked: `rest` (Hard Reset as a rest trap; Hell sets it as often already) and `pull` (Rock Pull as a
+  switch trap; waits for human switch-rate data).
+* Tell: Taboo set per 100 free turns.
+
+### Stormcaller: set a field, then play to it
+
+* Plans: `overclock` (Dual Shock, then Mega Star Blast inside the 2-turn window; no switching out of the
+  window) and `chain` (Chain Expansion, then cash the charges with forced switches and self-pivots).
+* Parked: `storm` (Summon Storm into Cloud Strike: storm turns netted negative HP).
+* Tells: overclocked Mega Star Blasts and Chain Expansion charges used per 100 free turns.
+
+### Clockwork: charge Chronoffense, release it late
+
+* Plan: `chrono`. Anchor Chronoffense, protect the charge (no early release, no voluntary switch: letting
+  the search switch out while charging cost about 3 points in tempo), and release once 4 turns have passed
+  (BP 20·t² = 320). If the release would not land (immune or Blessed target in front, or Nirvamma falls
+  first), keep the charge and allow switching. A benched charged Nirvamma is called back when ripe,
+  unless the mon in front is immune.
+* Parked: `rise` (Eternal Grudge sacrifice into Rise From The Grave: cost 3-4 points on an alternate team
+  for a tell under 2x), `nines` and `baselight` (lines Hell already plays).
+* Tell: Chronoffense releases after 4+ turns of charge per 100 free turns.
+
+## Teams
+
+On-chain CPU teams pin any loadout (`moveSelections`), so each persona ships with its showcase team.
+Loadouts list moves in catalog order so lanes match the default loadout wherever the catalog prefix is
+kept. The full list, with the alternates used for robustness, is `arena::NAMED_TEAMS`.
+
+| Persona | Showcase team |
+|---|---|
+| Sweeper | Malalien (Triple Think / Federal Investigation / Negative Thoughts / Infinite Love), Iblivion (Unbounded Strike / Loop / Brightback / Renormalize), Pengym (Chill Out / Deadlift / Deep Freeze / Pistol Squat), Inutia (Chain Expansion / Initialize / Big Bite / Hit And Dip) |
+| Brawler | Gorillax (Rock Pull / Pound Ground / Blow / Throw Pebble), Aurox (Volatile Punch / Gilded Recovery / Iron Wall / Bull Rush), Sofabbi (Gachachacha / Guest Feature / Unexpected Carrot / Snack Break), Volthare (Electrocute / Quickstorm / Mega Star Blast / Dual Shock) |
+| Alchemist | Pengym (Chill Out / Deadlift / Deep Freeze / Pistol Squat), Ghouliath (Infernal Flame / Wither Away / Osteoporosis / Grave Affliction), Aurox (Volatile Punch / Gilded Recovery / Iron Wall / Bull Rush), Malalien (Triple Think / Federal Investigation / Negative Thoughts / Infinite Love) |
+| Trickster | Xmon (Contagious Slumber / Vital Siphon / Somniphobia / Invoke Taboo), Nirvamma (Hard Reset / Scary Numbers / Chronoffense / Modal Bolt), Gorillax (Rock Pull / Pound Ground / Blow / Throw Pebble), Malalien (Triple Think / Federal Investigation / Negative Thoughts / Infinite Love) |
+| Stormcaller | Mulong (Summon Storm / Grand Respite / Thunderclap / Cloud Strike), Volthare (Electrocute / Round Trip / Mega Star Blast / Dual Shock), Inutia (Chain Expansion / Initialize / Big Bite / Hit And Dip), Pengym (Chill Out / Deadlift / Deep Freeze / Pistol Squat) |
+| Clockwork | Nirvamma (Hard Reset / Scary Numbers / Chronoffense / Modal Bolt), Ekineki (Bubble Bop / Sneak Attack / Nine Nine Nine / Overflow), Iblivion (Unbounded Strike / Loop / Brightback / Renormalize), Ghouliath (Eternal Grudge / Infernal Flame / Wither Away / Grave Affliction) |
+
+On random drafts with default loadouts, Alchemist and Trickster almost never have their pieces (Grave
+Affliction and Invoke Taboo are 5th moves, and the only 100% frostbite primer is Pengym's own Chill
+Out), so they play Hell there. Stormcaller finds its pieces on 49% of drafted teams, Clockwork on 27%
+(`humanlab --coverage`, 4000 teams).
+
+## Results
+
+Final measurements: `humanlab`, 500 drafts per row, every draft played twice with seats swapped, pilots
+peek (as the production Hard/Hell CPUs do), opponents blind. Each cell is the persona's win rate minus
+Hell's (`search-shipped`) on the same games and team, in points; per-cell 95% CI is about ±1.5-3 against
+the weaker opponents and ±3-3.5 against search-shipped. "Mean" averages the four opponents. Tells are per
+100 free turns unless given as a share; "drafted" plays random drafts, "drafted (supporting)" only
+drafts whose team fills the persona's roles. Raw tables: `notes/persona_style_eval.txt`.
+
+| Persona | Team | vs search-shipped | vs nopeek-wc | vs greedy | vs heuristic | Mean | Signature tell (persona vs Hell) |
+|---|---|---|---|---|---|---|---|
+| Sweeper | showcase | -5.5 | -2.9 | -1.1 | -1.0 | **-2.6** | setup on entry 52.3% vs 29.8% |
+| Sweeper | sweeper-b | -0.2 | +0.5 | -2.6 | -0.3 | **-0.7** | setup on entry 36.8% vs 18.1% |
+| Sweeper | sweeper-eki | -6.0 | -3.6 | -0.1 | -1.9 | **-2.9** | setup on entry 51.1% vs 25.2% |
+| Sweeper | drafted | +0.4 | +0.4 | -1.4 | -0.5 | **-0.3** | setup on entry 42.5% vs 21.8% |
+| Brawler | showcase | +0.8 | -2.0 | -1.9 | -2.8 | **-1.5** | rest while able 0.9% vs 9.2%; max-damage 70% vs 46% |
+| Brawler | brawler-b | -1.9 | -4.1 | -1.4 | -1.4 | **-2.2** | rest while able 0.8% vs 8.3%; max-damage 69% vs 52% |
+| Brawler | brawler-eki | -8.7 | -1.4 | -0.8 | -1.3 | **-3.0** | rest while able 0.8% vs 10.1%; max-damage 66% vs 39% |
+| Brawler | drafted | +8.1 | +2.3 | +0.1 | -0.5 | **+2.5** | rest while able 0.6% vs 9.2%; max-damage 74% vs 56% |
+| Alchemist | showcase | -3.8 | -0.9 | +0.3 | -0.8 | **-1.3** | cross-mon cash-ins 1.27 vs 0.32 (all cash-ins 2.49 vs 1.53) |
+| Alchemist | alchemist-b | -6.3 | -1.6 | -0.3 | -1.1 | **-2.3** | cross-mon cash-ins 1.05 vs 0.13 (all cash-ins 1.09 vs 0.17) |
+| Alchemist | alchemist-c | -0.7 | +0.3 | +0.0 | +0.0 | **-0.1** | cross-mon cash-ins 0.11 vs 0.02 (all cash-ins 0.13 vs 0.04) |
+| Alchemist | drafted | +0.0 | +0.0 | +0.0 | +0.0 | **+0.0** | cross-mon cash-ins 0.01 vs 0.01 (all cash-ins 0.19 vs 0.19) |
+| Trickster | showcase | -2.5 | -1.4 | -0.2 | -1.2 | **-1.3** | taboo set 2.62 vs 0.34 |
+| Trickster | trickster-b | -1.8 | -1.0 | -0.7 | -0.8 | **-1.1** | taboo set 3.19 vs 1.05 |
+| Trickster | drafted | +0.0 | +0.0 | +0.0 | +0.0 | **+0.0** | taboo set 0.00 vs 0.00 |
+| Stormcaller | showcase | -3.1 | -1.4 | -1.0 | -0.2 | **-1.4** | msb-overclocked 2.99 vs 0.72; chain-charges-used 21.05 vs 1.61 |
+| Stormcaller | stormcaller-b | -3.8 | -0.7 | -0.5 | +0.2 | **-1.2** | msb-overclocked 2.79 vs 0.84; chain-charges-used 21.66 vs 2.80 |
+| Stormcaller | stormcaller-c | +0.1 | +0.1 | -1.1 | -0.2 | **-0.3** | chain-charges-used 25.92 vs 2.00 |
+| Stormcaller | drafted (supporting) | +0.1 | -1.2 | +0.1 | -0.5 | **-0.4** | msb-overclocked 1.46 vs 0.37; chain-charges-used 14.64 vs 1.50 |
+| Clockwork | showcase | -1.5 | -1.4 | +1.1 | +0.1 | **-0.4** | chrono-release-4+ 2.88 vs 0.38 |
+| Clockwork | clockwork-b | -0.5 | -3.7 | -2.6 | -0.2 | **-1.8** | chrono-release-4+ 2.99 vs 0.56 |
+| Clockwork | clockwork-c | -2.5 | -0.4 | -0.1 | -1.0 | **-1.0** | chrono-release-4+ 2.53 vs 0.33 |
+| Clockwork | drafted (supporting) | -0.9 | +0.9 | +0.1 | -0.4 | **-0.1** | chrono-release-4+ 2.67 vs 0.30 |
+
+Every persona clears the bar on its showcase team: mean cost between -0.4 and -2.6 points, signature tell
+1.75x Hell's (Sweeper's setup on entry, about 2x on the other teams) to 13x (Chain Expansion charges).
+The largest single cells are against Hell itself on the alternate Ekineki teams (Brawler -8.7, Sweeper
+-6.0) and Alchemist's alternate team (-6.3).
+
+Changes from the first prototype tables, same harness: Sweeper and Brawler on their showcase teams went
+from -13.4 and -16.3 to -2.6 and -1.5 (the default rule masks); Clockwork from -1.6 to -0.4 on its
+showcase team and from -4.2 to -1.8 on `clockwork-b` (the `lands` probe, parking `rise`); Alchemist from
+-3.7 to -2.3 on `alchemist-b` (the `lands` probe and the Mutual gate).
+
+Worth a look outside the personas: Brawler's damage/priority ordering beats Hell head-to-head on random
+drafts (+8.1 here, +4.1 on another seed in the earlier tables). As a tie-break inside a 10-unit band it
+may be a strength change for Hell itself.
+
+## Porting to munch
+
+munch already registers non-difficulty persona CPUs (`stall`, `mirror`) next to `maximin` (Hell) in
+`src/app/services/cpu/registry.ts`, reached through `getCpuStrategy`. A persona ports as another key:
+
+1. `MaximinSearchCpu` needs the `RootValues` seam: after the shipped root vetoes and guidance pass,
+   expose every root row with its guidance value, the beam's full-depth values, the shipped pick, and a
+   `deepen(row, floor)` that runs the same deep search on one more row. With no policy, it must pick
+   exactly what it picks today.
+2. `band_pick` and the style classifiers port as pure functions over that seam.
+3. Plan personas also need per-battle state (running plan, cooldowns, habit log, prime sources): it lives
+   in the caller-owned `StrategyState`, like every other munch strategy state. Selection rollouts need a
+   fork, the `HardCpu` heuristic as the blind player model, and depth-2 search. The `lands` probe is one
+   forked turn per damaging lane.
+4. Think time (arena, against non-searching opponents): Hell about 0.7-1.6 ms per decision; the styles
+   add about 0.4 ms and the plan personas about 0.3-0.8 ms (each selection costs about 2 ms and runs only
+   at plan boundaries; the `lands` probe is a few forked turns).
+
+The Rust arena stays the place to measure changes: `bin/humanlab.rs` (strength and tells, seat-swapped
+twin drafts, `--team NAME|drafted:PERSONA`, `--coverage`, `--narrate N`), with raw tables in
+`notes/persona_style_eval.txt`.

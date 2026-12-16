@@ -3,7 +3,8 @@
 # Files: drafted_* = random drafts; team_<cand>_<team> = fixed team; abl_<style>_<mask> = STYLE_RULES mask on
 # drafts (Sweeper 1 setup-on-entry, 2 no switch while boosted, 4 attack-first ordering; Brawler 1 no rest,
 # 2 no switch, 4 damage/priority ordering); tune_* = showcase-team tuning; conf_* = different seed.
-# Alchemist/Trickster rows were measured on 22e3c21 (before role-based plans) and need a re-run.
+# Alchemist/Trickster rows were measured on 22e3c21 (before role-based plans). All rows above are superseded by
+# the Final tables at the end of this file; the summary and spec are in notes/PERSONAS.md.
 # role-based plan support (60-team smoke, post-rebase): alchemist 33%, trickster 28%, stormcaller 43%, clockwork 47%
 
 ## drafted_alchemist.txt  diffs: search-shipped -0.1±0.2 (c63.8 b63.9), nopeek-wc +0.0±0.0 (c90.1 b90.1), greedy +0.0±0.0 (c94.2 b94.2), heuristic -0.1±0.2 (c95.1 b95.2)  mean -0.1
@@ -215,3 +216,371 @@
       notice: setup-entry 22%/45% (first @8.4); prio-KO 0%/8% (first @21.8); stay-low 13%/70% (first @13.1); boosted-stay 27%/65% (first @9.1); cash-in 0%/4% (first @17.7); trap 2%/8% (first @14.7); deviation 71%/98% (first @4.3)
   base            mix(a/st/su/sw/r) ('42.3', '15.4', '8.5', '21.5', '12.3') run 1.49 pred 43.8 stint 3.36 tells(su-entry/sw-boost/rest-able/sw-able/prioKO/maxdmg) ('22.6', '12.4', '9.5', '20.2', '24.7', '57.4') any5 48% dev None tools None cost 1.695
       notice: setup-entry 31%/58% (first @8.2); prio-KO 0%/5% (first @24.3); stay-low 12%/70% (first @15.0); boosted-stay 28%/69% (first @10.5); cash-in 1%/5% (first @17.1); trap 3%/13% (first @17.4); deviation 0%/0% (first @0.0)
+
+# ===== Final tables (after the role-based plans, the lands probe, the Mutual gate, parked rest/rise, and the
+# ===== measured style defaults: Sweeper rules 1 delta 20, Brawler rules 5 delta 10). 500 drafts, pilots peek,
+# ===== seat-swapped twins, base = search-shipped peeking on the same games/team. Earlier tables above are history.
+# # auto-pick coverage over 4000 drafted teams (default loadouts)
+#    alchemist:   0.0% of teams (prime1 0.0%, prime* 0.0%)
+#    trickster:   0.0% of teams (taboo 0.0%)
+#  stormcaller:  48.9% of teams (overclock 26.6%, chain 28.6%)
+#    clockwork:  27.3% of teams (chrono 27.3%)
+
+## sweeper (defaults) team sweeper
+ search-shipped    56.6% ± 3.1      62.1% ±3.2      -5.5 ±3.1pt     1/2        3.69/3.62        108
+      nopeek-wc    89.2% ± 2.0      92.1% ±1.8      -2.9 ±2.1pt     1/2        1.97/1.57         30
+         greedy    89.5% ± 1.9      90.5% ±1.9      -1.1 ±2.0pt     3/5        1.81/1.41         21
+      heuristic    90.5% ± 2.0      91.5% ±1.7      -1.0 ±1.7pt     0/0        1.71/1.41         17
+tells: setup on entry 52.3% of 23197 setup-mon stints; switch while boosted 11.9% of 59134 turns; rest while able 5.9% / switch while able 10.7% of 81975 turns; priority KO taken 0.0% of 0 chances; max-damage attack 76.7% of 35977 attack choices
+style: tools on 100.0% of 91559 free decisions; deviates from Hell 6.5%; Hell pick forbidden 0.0% (C override 0.0%); extra deepened rows 0.11/decision
+notice: any tell event in first 5 free turns in 95% of games
+tells: setup on entry 29.8% of 25112 setup-mon stints; switch while boosted 10.1% of 49147 turns; rest while able 5.9% / switch while able 13.2% of 83140 turns; priority KO taken 0.0% of 0 chances; max-damage attack 76.7% of 39151 attack choices
+notice: any tell event in first 5 free turns in 76% of games
+  cand: tells per 100 free turns: cash-ins 1.10 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 3.95; switch 13.2%
+  cand: field/charge tells per 100 free turns: chain-charges-used 2.08, chain-pivot 0.95, revive 0.00, us-empowered 2.22, us-plain 7.01
+  base: tells per 100 free turns: cash-ins 1.12 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 3.68; switch 15.4%
+  base: field/charge tells per 100 free turns: chain-charges-used 2.08, chain-pivot 1.05, revive 0.00, us-empowered 2.38, us-plain 8.10
+
+## sweeper (defaults) drafted
+ search-shipped    64.3% ± 2.7      63.9% ±2.6      +0.4 ±2.6pt     0/0        6.74/6.41        208
+      nopeek-wc    90.5% ± 1.7      90.1% ±1.8      +0.4 ±1.7pt     7/5        4.13/3.19         76
+         greedy    92.8% ± 1.5      94.2% ±1.4      -1.4 ±1.4pt     7/4        3.80/2.95         47
+      heuristic    94.7% ± 1.4      95.2% ±1.3      -0.5 ±1.2pt     1/2        3.76/2.93         41
+tells: setup on entry 42.5% of 15834 setup-mon stints; switch while boosted 12.2% of 33270 turns; rest while able 9.0% / switch while able 18.4% of 99656 turns; priority KO taken 31.0% of 1085 chances; max-damage attack 56.5% of 42365 attack choices
+style: tools on 60.3% of 107446 free decisions; deviates from Hell 4.0%; Hell pick forbidden 0.0% (C override 0.0%); extra deepened rows 0.09/decision
+notice: any tell event in first 5 free turns in 62% of games
+tells: setup on entry 21.8% of 16835 setup-mon stints; switch while boosted 11.9% of 29096 turns; rest while able 9.2% / switch while able 20.1% of 98637 turns; priority KO taken 23.0% of 847 chances; max-damage attack 56.0% of 43274 attack choices
+notice: any tell event in first 5 free turns in 46% of games
+  cand: tells per 100 free turns: cash-ins 0.17 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 3.24 hit 21%, rock pull 0.68 hit 18%; stint 3.52; switch 19.6%
+  cand: field/charge tells per 100 free turns: chain-charges-used 0.71, chain-pivot 0.33, chrono-anchor 0.26, chrono-release 0.18, chrono-release-4+ 0.08, cs-in-storm 0.01, cs-plain 1.27, grudge-final 0.03, grudge-will-rise 0.14, msb-overclocked 0.18, msb-plain 1.64, nines-crit-hit 1.09, revive 0.15, us-empowered 0.48, us-plain 1.29
+  base: tells per 100 free turns: cash-ins 0.19 (cross-mon 4%), taboo set 0.00 hit 0%, rest-trap set 2.99 hit 22%, rock pull 0.74 hit 16%; stint 3.36; switch 21.3%
+  base: field/charge tells per 100 free turns: chain-charges-used 0.67, chain-pivot 0.35, chrono-anchor 0.34, chrono-release 0.25, chrono-release-4+ 0.10, cs-in-storm 0.01, cs-plain 1.23, grudge-final 0.03, grudge-will-rise 0.13, msb-overclocked 0.16, msb-plain 1.62, nines-crit-hit 0.54, revive 0.15, us-empowered 0.49, us-plain 1.49
+
+## sweeper (defaults) sweeper-b
+ search-shipped    50.4% ± 3.5      50.6% ±3.5      -0.2 ±3.0pt     0/0        7.10/6.78        211
+      nopeek-wc    85.2% ± 2.5      84.7% ±2.5      +0.5 ±2.4pt     4/4        4.08/3.05         84
+         greedy    88.9% ± 2.1      91.6% ±1.9      -2.6 ±2.0pt     3/0        3.71/2.80         49
+      heuristic    96.0% ± 1.2      96.3% ±1.2      -0.3 ±1.4pt     0/0        4.06/3.18         46
+tells: setup on entry 36.8% of 30578 setup-mon stints; switch while boosted 14.9% of 43859 turns; rest while able 8.2% / switch while able 18.8% of 109215 turns; priority KO taken 47.9% of 2134 chances; max-damage attack 59.0% of 43289 attack choices
+style: tools on 100.0% of 114567 free decisions; deviates from Hell 7.7%; Hell pick forbidden 0.0% (C override 0.0%); extra deepened rows 0.17/decision
+notice: any tell event in first 5 free turns in 76% of games
+tells: setup on entry 18.1% of 31030 setup-mon stints; switch while boosted 15.2% of 41529 turns; rest while able 9.2% / switch while able 20.6% of 104575 turns; priority KO taken 46.3% of 1235 chances; max-damage attack 59.3% of 44746 attack choices
+notice: any tell event in first 5 free turns in 54% of games
+  cand: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 3.75; switch 19.7%
+  cand: field/charge tells per 100 free turns: nines-crit-hit 4.17, revive 0.00, us-empowered 1.61, us-plain 4.31
+  base: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 3.55; switch 21.4%
+  base: field/charge tells per 100 free turns: nines-crit-hit 2.01, revive 0.00, us-empowered 1.75, us-plain 5.16
+
+## sweeper (defaults) sweeper-eki
+ search-shipped    65.3% ± 3.2      71.4% ±3.0      -6.0 ±3.3pt     1/0        5.84/5.67        147
+      nopeek-wc    88.9% ± 2.0      92.5% ±1.7      -3.6 ±2.1pt     2/4        1.70/1.44         23
+         greedy    95.5% ± 1.4      95.5% ±1.3      -0.1 ±1.3pt     5/4        1.58/1.26         17
+      heuristic    94.4% ± 1.4      96.3% ±1.1      -1.9 ±1.4pt     0/0        1.40/1.19         13
+tells: setup on entry 51.1% of 21208 setup-mon stints; switch while boosted 11.5% of 42736 turns; rest while able 6.1% / switch while able 13.2% of 74819 turns; priority KO taken 0.0% of 14 chances; max-damage attack 61.6% of 31838 attack choices
+style: tools on 100.0% of 82596 free decisions; deviates from Hell 8.4%; Hell pick forbidden 0.0% (C override 0.0%); extra deepened rows 0.15/decision
+notice: any tell event in first 5 free turns in 93% of games
+tells: setup on entry 25.2% of 22593 setup-mon stints; switch while boosted 10.5% of 34570 turns; rest while able 6.5% / switch while able 15.8% of 73826 turns; priority KO taken 0.0% of 9 chances; max-damage attack 61.8% of 35067 attack choices
+notice: any tell event in first 5 free turns in 71% of games
+  cand: tells per 100 free turns: cash-ins 0.92 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 3.89; switch 15.3%
+  cand: field/charge tells per 100 free turns: nines-crit-hit 4.22, revive 0.00, us-empowered 1.83, us-plain 5.08
+  base: tells per 100 free turns: cash-ins 0.97 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 3.60; switch 17.9%
+  base: field/charge tells per 100 free turns: nines-crit-hit 2.27, revive 0.00, us-empowered 2.04, us-plain 6.06
+
+## brawler (defaults) brawler-b
+ search-shipped    85.3% ± 2.4      87.2% ±2.2      -1.9 ±2.6pt     0/0        2.07/2.05         54
+      nopeek-wc    94.2% ± 1.5      98.3% ±0.8      -4.1 ±1.6pt     0/0        1.12/0.88         16
+         greedy    95.8% ± 1.3      97.2% ±1.1      -1.4 ±1.6pt     0/0        1.57/1.27         18
+      heuristic    97.3% ± 1.0      98.7% ±0.7      -1.4 ±1.2pt     0/0        0.97/0.78         10
+tells: setup on entry 12.4% of 8484 setup-mon stints; switch while boosted 21.8% of 3053 turns; rest while able 0.8% / switch while able 19.8% of 77027 turns; priority KO taken 24.3% of 1258 chances; max-damage attack 68.7% of 42973 attack choices
+style: tools on 85.5% of 89910 free decisions; deviates from Hell 23.2%; Hell pick forbidden 8.2% (C override 0.7%); extra deepened rows 0.92/decision
+notice: any tell event in first 5 free turns in 21% of games
+tells: setup on entry 17.1% of 8945 setup-mon stints; switch while boosted 20.0% of 2657 turns; rest while able 8.3% / switch while able 24.1% of 82615 turns; priority KO taken 18.0% of 1511 chances; max-damage attack 52.4% of 40145 attack choices
+notice: any tell event in first 5 free turns in 25% of games
+  cand: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 8.60 hit 22%, rock pull 0.00 hit 0%; stint 3.23; switch 23.3%
+  cand: field/charge tells per 100 free turns: cs-in-storm 0.02, cs-plain 7.49, grudge-final 0.03, grudge-will-rise 0.24, nines-crit-hit 1.93, revive 0.57
+  base: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 9.59 hit 25%, rock pull 0.00 hit 0%; stint 3.07; switch 25.4%
+  base: field/charge tells per 100 free turns: cs-in-storm 0.02, cs-plain 5.16, grudge-final 0.03, grudge-will-rise 0.21, nines-crit-hit 2.54, revive 0.49
+
+## brawler (defaults) brawler-eki
+ search-shipped    75.7% ± 3.1      84.4% ±2.4      -8.7 ±3.3pt     0/0        2.94/3.08         74
+      nopeek-wc    92.9% ± 1.7      94.3% ±1.5      -1.4 ±1.9pt     0/0        2.69/2.12         39
+         greedy    93.8% ± 1.6      94.6% ±1.4      -0.8 ±1.8pt     0/0        3.03/2.35         30
+      heuristic    96.7% ± 1.1      98.0% ±0.9      -1.3 ±1.2pt     0/0        2.96/2.30         26
+tells: setup on entry 15.1% of 12881 setup-mon stints; switch while boosted 25.2% of 17296 turns; rest while able 0.8% / switch while able 23.5% of 71159 turns; priority KO taken 11.1% of 9 chances; max-damage attack 65.5% of 42637 attack choices
+style: tools on 91.7% of 77401 free decisions; deviates from Hell 28.8%; Hell pick forbidden 10.5% (C override 0.7%); extra deepened rows 1.00/decision
+notice: any tell event in first 5 free turns in 43% of games
+tells: setup on entry 17.6% of 14388 setup-mon stints; switch while boosted 23.2% of 23461 turns; rest while able 10.1% / switch while able 26.0% of 85107 turns; priority KO taken 0.0% of 7 chances; max-damage attack 38.7% of 46459 attack choices
+notice: any tell event in first 5 free turns in 39% of games
+  cand: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.23 hit 94%; stint 2.84; switch 25.6%
+  cand: field/charge tells per 100 free turns: msb-overclocked 0.69, msb-plain 5.18, nines-crit-hit 1.70, revive 0.00
+  base: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 1.66 hit 17%; stint 2.91; switch 26.6%
+  base: field/charge tells per 100 free turns: msb-overclocked 0.66, msb-plain 8.74, nines-crit-hit 1.95, revive 0.00
+
+## brawler (defaults) brawler
+ search-shipped    79.8% ± 2.5      79.0% ±2.6      +0.8 ±3.3pt     0/1        1.83/1.81         51
+      nopeek-wc    91.9% ± 1.8      93.9% ±1.5      -2.0 ±2.2pt     0/0        1.22/0.97         21
+         greedy    89.0% ± 2.0      90.9% ±1.9      -1.9 ±2.1pt     0/0        1.37/1.11         16
+      heuristic    92.4% ± 1.6      95.2% ±1.3      -2.8 ±1.7pt     0/0        1.12/0.89         11
+tells: setup on entry 18.8% of 5011 setup-mon stints; switch while boosted 27.1% of 11308 turns; rest while able 0.9% / switch while able 23.8% of 80509 turns; priority KO taken 0.0% of 1 chances; max-damage attack 69.5% of 49579 attack choices
+style: tools on 87.4% of 91938 free decisions; deviates from Hell 25.3%; Hell pick forbidden 9.5% (C override 0.8%); extra deepened rows 0.93/decision
+notice: any tell event in first 5 free turns in 24% of games
+tells: setup on entry 19.2% of 6301 setup-mon stints; switch while boosted 25.2% of 16102 turns; rest while able 9.2% / switch while able 26.8% of 94798 turns; priority KO taken 0.0% of 6 chances; max-damage attack 46.3% of 49581 attack choices
+notice: any tell event in first 5 free turns in 22% of games
+  cand: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.26 hit 95%; stint 3.05; switch 25.2%
+  cand: field/charge tells per 100 free turns: msb-overclocked 0.79, msb-plain 5.04, revive 0.00
+  base: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.94 hit 40%; stint 2.94; switch 27.5%
+  base: field/charge tells per 100 free turns: msb-overclocked 0.82, msb-plain 8.41, revive 0.00
+
+## brawler (defaults) drafted
+ search-shipped    72.0% ± 2.5      63.9% ±2.6      +8.1 ±3.3pt     0/0        2.45/2.47         75
+      nopeek-wc    92.5% ± 1.6      90.1% ±1.8      +2.3 ±2.2pt     1/5        1.14/0.90         19
+         greedy    94.3% ± 1.4      94.2% ±1.4      +0.1 ±1.9pt     0/4        0.99/0.77         12
+      heuristic    94.7% ± 1.4      95.2% ±1.3      -0.5 ±1.6pt     0/2        0.92/0.73         10
+tells: setup on entry 16.6% of 14930 setup-mon stints; switch while boosted 12.4% of 20726 turns; rest while able 0.6% / switch while able 16.1% of 79793 turns; priority KO taken 45.2% of 705 chances; max-damage attack 74.2% of 46354 attack choices
+style: tools on 83.0% of 95983 free decisions; deviates from Hell 25.9%; Hell pick forbidden 9.2% (C override 0.5%); extra deepened rows 0.88/decision
+notice: any tell event in first 5 free turns in 42% of games
+tells: setup on entry 21.8% of 16835 setup-mon stints; switch while boosted 11.9% of 29096 turns; rest while able 9.2% / switch while able 20.1% of 98637 turns; priority KO taken 23.0% of 847 chances; max-damage attack 56.0% of 43274 attack choices
+notice: any tell event in first 5 free turns in 46% of games
+  cand: tells per 100 free turns: cash-ins 0.16 (cross-mon 2%), taboo set 0.00 hit 0%, rest-trap set 2.75 hit 21%, rock pull 0.08 hit 97%; stint 3.35; switch 19.5%
+  cand: field/charge tells per 100 free turns: chain-charges-used 0.48, chain-pivot 0.20, chrono-anchor 0.43, chrono-release 0.30, chrono-release-4+ 0.14, cs-in-storm 0.00, cs-plain 1.96, grudge-final 0.01, grudge-will-rise 0.07, msb-overclocked 0.15, msb-plain 0.90, nines-crit-hit 0.45, revive 0.15, us-empowered 0.60, us-plain 1.57
+  base: tells per 100 free turns: cash-ins 0.19 (cross-mon 4%), taboo set 0.00 hit 0%, rest-trap set 2.99 hit 22%, rock pull 0.74 hit 16%; stint 3.36; switch 21.3%
+  base: field/charge tells per 100 free turns: chain-charges-used 0.67, chain-pivot 0.35, chrono-anchor 0.34, chrono-release 0.25, chrono-release-4+ 0.10, cs-in-storm 0.01, cs-plain 1.23, grudge-final 0.03, grudge-will-rise 0.13, msb-overclocked 0.16, msb-plain 1.62, nines-crit-hit 0.54, revive 0.15, us-empowered 0.49, us-plain 1.49
+
+## drafted_alchemist
+ search-shipped    63.9% ± 2.6      63.9% ±2.6      +0.0 ±0.0pt     0/0        1.82/1.84         57
+      nopeek-wc    90.1% ± 1.8      90.1% ±1.8      +0.0 ±0.0pt     5/5        0.81/0.83         17
+         greedy    94.2% ± 1.4      94.2% ±1.4      +0.0 ±0.0pt     4/4        0.71/0.72         10
+      heuristic    95.2% ± 1.3      95.2% ±1.3      +0.0 ±0.0pt     2/2        0.70/0.70          9
+tells: setup on entry 21.8% of 16835 setup-mon stints; switch while boosted 11.9% of 29096 turns; rest while able 9.2% / switch while able 20.1% of 98637 turns; priority KO taken 23.0% of 847 chances; max-damage attack 56.0% of 43274 attack choices
+notice: any tell event in first 5 free turns in 46% of games
+tells: setup on entry 21.8% of 16835 setup-mon stints; switch while boosted 11.9% of 29096 turns; rest while able 9.2% / switch while able 20.1% of 98637 turns; priority KO taken 23.0% of 847 chances; max-damage attack 56.0% of 43274 attack choices
+notice: any tell event in first 5 free turns in 46% of games
+  cand: tells per 100 free turns: cash-ins 0.19 (cross-mon 4%), taboo set 0.00 hit 0%, rest-trap set 2.99 hit 22%, rock pull 0.74 hit 16%; stint 3.36; switch 21.3%
+  cand: field/charge tells per 100 free turns: chain-charges-used 0.67, chain-pivot 0.35, chrono-anchor 0.34, chrono-release 0.25, chrono-release-4+ 0.10, cs-in-storm 0.01, cs-plain 1.23, grudge-final 0.03, grudge-will-rise 0.13, msb-overclocked 0.16, msb-plain 1.62, nines-crit-hit 0.54, revive 0.15, us-empowered 0.49, us-plain 1.49
+  base: tells per 100 free turns: cash-ins 0.19 (cross-mon 4%), taboo set 0.00 hit 0%, rest-trap set 2.99 hit 22%, rock pull 0.74 hit 16%; stint 3.36; switch 21.3%
+  base: field/charge tells per 100 free turns: chain-charges-used 0.67, chain-pivot 0.35, chrono-anchor 0.34, chrono-release 0.25, chrono-release-4+ 0.10, cs-in-storm 0.01, cs-plain 1.23, grudge-final 0.03, grudge-will-rise 0.13, msb-overclocked 0.16, msb-plain 1.62, nines-crit-hit 0.54, revive 0.15, us-empowered 0.49, us-plain 1.49
+
+## drafted_trickster
+ search-shipped    63.9% ± 2.6      63.9% ±2.6      +0.0 ±0.0pt     0/0        1.86/1.85         58
+      nopeek-wc    90.1% ± 1.8      90.1% ±1.8      +0.0 ±0.0pt     5/5        0.92/0.92         19
+         greedy    94.2% ± 1.4      94.2% ±1.4      +0.0 ±0.0pt     4/4        0.72/0.73         10
+      heuristic    95.2% ± 1.3      95.2% ±1.3      +0.0 ±0.0pt     2/2        0.67/0.67          8
+tells: setup on entry 21.8% of 16835 setup-mon stints; switch while boosted 11.9% of 29096 turns; rest while able 9.2% / switch while able 20.1% of 98637 turns; priority KO taken 23.0% of 847 chances; max-damage attack 56.0% of 43274 attack choices
+notice: any tell event in first 5 free turns in 46% of games
+tells: setup on entry 21.8% of 16835 setup-mon stints; switch while boosted 11.9% of 29096 turns; rest while able 9.2% / switch while able 20.1% of 98637 turns; priority KO taken 23.0% of 847 chances; max-damage attack 56.0% of 43274 attack choices
+notice: any tell event in first 5 free turns in 46% of games
+  cand: tells per 100 free turns: cash-ins 0.19 (cross-mon 4%), taboo set 0.00 hit 0%, rest-trap set 2.99 hit 22%, rock pull 0.74 hit 16%; stint 3.36; switch 21.3%
+  cand: field/charge tells per 100 free turns: chain-charges-used 0.67, chain-pivot 0.35, chrono-anchor 0.34, chrono-release 0.25, chrono-release-4+ 0.10, cs-in-storm 0.01, cs-plain 1.23, grudge-final 0.03, grudge-will-rise 0.13, msb-overclocked 0.16, msb-plain 1.62, nines-crit-hit 0.54, revive 0.15, us-empowered 0.49, us-plain 1.49
+  base: tells per 100 free turns: cash-ins 0.19 (cross-mon 4%), taboo set 0.00 hit 0%, rest-trap set 2.99 hit 22%, rock pull 0.74 hit 16%; stint 3.36; switch 21.3%
+  base: field/charge tells per 100 free turns: chain-charges-used 0.67, chain-pivot 0.35, chrono-anchor 0.34, chrono-release 0.25, chrono-release-4+ 0.10, cs-in-storm 0.01, cs-plain 1.23, grudge-final 0.03, grudge-will-rise 0.13, msb-overclocked 0.16, msb-plain 1.62, nines-crit-hit 0.54, revive 0.15, us-empowered 0.49, us-plain 1.49
+
+## team_alchemist_alchemist-b
+ search-shipped    50.9% ± 3.4      57.2% ±3.3      -6.3 ±2.3pt     2/9        2.98/2.84        134
+      nopeek-wc    84.4% ± 2.4      86.0% ±2.2      -1.6 ±1.5pt    21/29       1.62/1.12         45
+         greedy    93.2% ± 1.6      93.5% ±1.6      -0.3 ±0.9pt    13/15       1.51/1.00         26
+      heuristic    89.3% ± 2.0      90.5% ±1.9      -1.1 ±1.0pt     1/1        1.40/0.92         19
+tells: setup on entry 12.4% of 24897 setup-mon stints; switch while boosted 16.4% of 4388 turns; rest while able 8.8% / switch while able 25.5% of 149226 turns; priority KO taken 21.2% of 4887 chances; max-damage attack 74.2% of 43728 attack choices
+notice: any tell event in first 5 free turns in 25% of games
+tells: setup on entry 12.2% of 26649 setup-mon stints; switch while boosted 17.4% of 4374 turns; rest while able 9.2% / switch while able 25.9% of 156665 turns; priority KO taken 20.1% of 4927 chances; max-damage attack 74.6% of 46199 attack choices
+notice: any tell event in first 5 free turns in 24% of games
+plans: 4.0% of 158883 free decisions in a plan; deviates from Hell 2.4%; 24701 selections, 3.54 ms each (0.551 ms amortized per free decision)
+  prime*  started  2382 | completed  60.4% | paid  51.0% (cross-mon 99.8% of paid) | aborted  47.7% [horizon 249, target-ko 15, piece-ko 107, cleansed 91, target-left 439, blocked 33, cash-missed 202] | mean length 2.67 | gave up 26.3/start
+  cand: tells per 100 free turns: cash-ins 1.09 (cross-mon 96%), taboo set 0.00 hit 0%, rest-trap set 12.47 hit 20%, rock pull 0.00 hit 0%; stint 3.19; switch 26.4%
+  cand: field/charge tells per 100 free turns: chrono-anchor 0.97, chrono-release 0.77, chrono-release-4+ 0.28, revive 0.49
+  base: tells per 100 free turns: cash-ins 0.17 (cross-mon 78%), taboo set 0.00 hit 0%, rest-trap set 12.17 hit 19%, rock pull 0.00 hit 0%; stint 3.18; switch 26.8%
+  base: field/charge tells per 100 free turns: chrono-anchor 0.93, chrono-release 0.76, chrono-release-4+ 0.27, revive 0.32
+
+## team_alchemist_alchemist-c
+ search-shipped    83.0% ± 2.5      83.7% ±2.4      -0.7 ±0.6pt     0/0        2.66/2.53         85
+      nopeek-wc    96.3% ± 1.2      96.0% ±1.3      +0.3 ±0.3pt     0/0        1.30/1.01         21
+         greedy    99.1% ± 0.6      99.1% ±0.6      +0.0 ±0.1pt     2/2        1.33/0.96         14
+      heuristic    96.4% ± 1.2      96.4% ±1.2      +0.0 ±0.3pt     0/0        1.08/0.83         12
+tells: setup on entry 0.0% of 0 setup-mon stints; switch while boosted 6.1% of 19879 turns; rest while able 8.8% / switch while able 21.0% of 96494 turns; priority KO taken 6.3% of 1483 chances; max-damage attack 54.0% of 42875 attack choices
+notice: any tell event in first 5 free turns in 22% of games
+tells: setup on entry 0.0% of 0 setup-mon stints; switch while boosted 6.0% of 19990 turns; rest while able 8.8% / switch while able 20.9% of 96399 turns; priority KO taken 6.2% of 1483 chances; max-damage attack 53.9% of 42945 attack choices
+notice: any tell event in first 5 free turns in 22% of games
+plans: 0.4% of 101707 free decisions in a plan; deviates from Hell 0.3%; 14061 selections, 2.50 ms each (0.346 ms amortized per free decision)
+  prime*  started   164 | completed  55.5% | paid  47.0% (cross-mon 100.0% of paid) | aborted  52.4% [horizon 13, piece-ko 3, cleansed 35, target-left 17, blocked 4, cash-missed 14] | mean length 2.64 | gave up 28.3/start
+  cand: tells per 100 free turns: cash-ins 0.13 (cross-mon 85%), taboo set 0.00 hit 0%, rest-trap set 8.54 hit 21%, rock pull 0.00 hit 0%; stint 3.27; switch 21.3%
+  cand: field/charge tells per 100 free turns: msb-overclocked 0.74, msb-plain 7.14, revive 0.41
+  base: tells per 100 free turns: cash-ins 0.04 (cross-mon 46%), taboo set 0.00 hit 0%, rest-trap set 8.56 hit 21%, rock pull 0.00 hit 0%; stint 3.28; switch 21.2%
+  base: field/charge tells per 100 free turns: msb-overclocked 0.75, msb-plain 7.15, revive 0.40
+
+## team_alchemist_alchemist
+ search-shipped    57.9% ± 3.5      61.7% ±3.3      -3.8 ±2.2pt     1/1        2.07/1.93         65
+      nopeek-wc    89.5% ± 2.0      90.3% ±1.9      -0.9 ±1.2pt     4/5        1.27/0.89         21
+         greedy    86.4% ± 2.3      86.1% ±2.3      +0.3 ±1.1pt     2/6        1.17/0.81         15
+      heuristic    90.8% ± 2.0      91.6% ±1.9      -0.8 ±1.1pt     0/0        0.96/0.69         10
+tells: setup on entry 26.7% of 21830 setup-mon stints; switch while boosted 14.0% of 46887 turns; rest while able 9.6% / switch while able 19.9% of 91956 turns; priority KO taken 0.0% of 0 chances; max-damage attack 71.8% of 39547 attack choices
+notice: any tell event in first 5 free turns in 75% of games
+tells: setup on entry 26.1% of 22689 setup-mon stints; switch while boosted 13.7% of 48434 turns; rest while able 9.7% / switch while able 20.8% of 96241 turns; priority KO taken 0.0% of 0 chances; max-damage attack 72.3% of 41604 attack choices
+notice: any tell event in first 5 free turns in 75% of games
+plans: 4.2% of 103664 free decisions in a plan; deviates from Hell 2.5%; 16985 selections, 2.33 ms each (0.381 ms amortized per free decision)
+  prime*  started  1696 | completed  65.2% | paid  55.4% (cross-mon 99.6% of paid) | aborted  43.7% [horizon 123, target-ko 16, piece-ko 74, cleansed 108, target-left 206, blocked 57, cash-missed 157] | mean length 2.55 | gave up 25.3/start
+  cand: tells per 100 free turns: cash-ins 2.49 (cross-mon 51%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 3.43; switch 22.0%
+  cand: field/charge tells per 100 free turns: revive 0.71
+  base: tells per 100 free turns: cash-ins 1.53 (cross-mon 21%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 3.39; switch 22.8%
+  base: field/charge tells per 100 free turns: revive 0.55
+
+## team_clockwork_clockwork-b
+ search-shipped    47.6% ± 3.4      48.1% ±3.4      -0.5 ±3.6pt     0/2        1.99/1.78         61
+      nopeek-wc    87.7% ± 2.2      91.4% ±1.7      -3.7 ±2.4pt     4/18       1.36/0.86         25
+         greedy    89.0% ± 2.1      91.6% ±1.9      -2.6 ±2.4pt     0/1        1.04/0.67         13
+      heuristic    90.6% ± 1.8      90.8% ±1.7      -0.2 ±2.1pt     0/46       1.00/0.64         12
+tells: setup on entry 12.3% of 30438 setup-mon stints; switch while boosted 20.3% of 37713 turns; rest while able 12.4% / switch while able 26.1% of 97305 turns; priority KO taken 0.0% of 0 chances; max-damage attack 58.8% of 47089 attack choices
+notice: any tell event in first 5 free turns in 70% of games
+tells: setup on entry 12.8% of 35457 setup-mon stints; switch while boosted 20.4% of 33329 turns; rest while able 12.2% / switch while able 33.7% of 112976 turns; priority KO taken 0.0% of 0 chances; max-damage attack 67.3% of 49194 attack choices
+notice: any tell event in first 5 free turns in 61% of games
+plans: 29.4% of 109508 free decisions in a plan; deviates from Hell 15.0%; 16396 selections, 2.24 ms each (0.335 ms amortized per free decision)
+  chrono  started  5871 | completed  53.9% | paid  49.9% (cross-mon 0.0% of paid) | aborted  46.9% [horizon 1572, piece-ko 956, blocked 109, cash-missed 97, early-release 17] | mean length 5.53 | gave up 26.7/start
+  cand: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 3.00 hit 18%, rock pull 0.00 hit 0%; stint 2.66; switch 28.3%
+  cand: field/charge tells per 100 free turns: chrono-anchor 4.45, chrono-release 3.19, chrono-release-4+ 2.99, grudge-final 0.18, grudge-will-rise 0.52, revive 0.66
+  base: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 1.79 hit 28%, rock pull 0.00 hit 0%; stint 2.35; switch 35.1%
+  base: field/charge tells per 100 free turns: chrono-anchor 1.61, chrono-release 1.29, chrono-release-4+ 0.56, grudge-final 0.18, grudge-will-rise 0.50, revive 0.66
+
+## team_clockwork_clockwork-c
+ search-shipped    57.9% ± 3.4      60.4% ±3.4      -2.5 ±3.2pt     0/3        2.67/2.40        104
+      nopeek-wc    94.9% ± 1.4      95.2% ±1.3      -0.4 ±1.7pt     4/9        3.05/2.09         61
+         greedy    99.2% ± 0.5      99.4% ±0.5      -0.1 ±0.5pt     1/2        3.02/1.90         35
+      heuristic    95.4% ± 1.3      96.4% ±1.1      -1.0 ±1.6pt     0/0        2.60/1.79         38
+tells: setup on entry 7.4% of 20035 setup-mon stints; switch while boosted 7.2% of 36830 turns; rest while able 11.7% / switch while able 21.3% of 119263 turns; priority KO taken 43.3% of 1222 chances; max-damage attack 44.3% of 41049 attack choices
+notice: any tell event in first 5 free turns in 44% of games
+tells: setup on entry 11.0% of 19972 setup-mon stints; switch while boosted 5.6% of 32651 turns; rest while able 11.2% / switch while able 20.7% of 124038 turns; priority KO taken 42.0% of 1437 chances; max-damage attack 48.2% of 38655 attack choices
+notice: any tell event in first 5 free turns in 35% of games
+plans: 22.3% of 130990 free decisions in a plan; deviates from Hell 12.3%; 23213 selections, 4.26 ms each (0.755 ms amortized per free decision)
+  chrono  started  5331 | completed  58.4% | paid  55.0% (cross-mon 0.0% of paid) | aborted  42.0% [horizon 1250, piece-ko 724, blocked 173, cash-missed 74, early-release 16] | mean length 5.53 | gave up 30.6/start
+  cand: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 2.23 hit 13%, rock pull 0.00 hit 0%; stint 3.46; switch 22.3%
+  cand: field/charge tells per 100 free turns: chrono-anchor 3.43, chrono-release 2.65, chrono-release-4+ 2.53, revive 0.00
+  base: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 1.01 hit 24%, rock pull 0.00 hit 0%; stint 3.70; switch 21.8%
+  base: field/charge tells per 100 free turns: chrono-anchor 0.83, chrono-release 0.66, chrono-release-4+ 0.33, revive 0.00
+
+## team_clockwork_clockwork
+ search-shipped    49.5% ± 3.4      51.0% ±3.4      -1.5 ±3.4pt     0/0        1.73/1.53         46
+      nopeek-wc    79.1% ± 2.7      80.5% ±2.6      -1.4 ±3.0pt     3/7        1.09/0.71         17
+         greedy    90.7% ± 1.9      89.5% ±2.0      +1.1 ±2.3pt     0/1        1.03/0.68         11
+      heuristic    91.8% ± 1.7      91.8% ±1.8      +0.1 ±2.2pt     1/0        1.06/0.69         11
+tells: setup on entry 14.9% of 26438 setup-mon stints; switch while boosted 11.2% of 31790 turns; rest while able 10.9% / switch while able 22.4% of 91513 turns; priority KO taken 0.0% of 7 chances; max-damage attack 57.4% of 44332 attack choices
+notice: any tell event in first 5 free turns in 75% of games
+tells: setup on entry 20.1% of 24321 setup-mon stints; switch while boosted 11.3% of 23369 turns; rest while able 10.5% / switch while able 21.3% of 90972 turns; priority KO taken 0.0% of 17 chances; max-damage attack 64.0% of 45209 attack choices
+notice: any tell event in first 5 free turns in 64% of games
+plans: 27.6% of 97537 free decisions in a plan; deviates from Hell 13.9%; 14066 selections, 2.14 ms each (0.309 ms amortized per free decision)
+  chrono  started  4873 | completed  54.2% | paid  49.8% (cross-mon 0.0% of paid) | aborted  47.0% [horizon 1065, piece-ko 1007, blocked 100, cash-missed 99, early-release 17] | mean length 5.59 | gave up 28.1/start
+  cand: tells per 100 free turns: cash-ins 0.08 (cross-mon 31%), taboo set 0.00 hit 0%, rest-trap set 3.60 hit 15%, rock pull 0.00 hit 0%; stint 2.91; switch 23.2%
+  cand: field/charge tells per 100 free turns: chrono-anchor 4.48, chrono-release 3.02, chrono-release-4+ 2.88, grudge-final 0.16, grudge-will-rise 0.71, nines-crit-hit 2.32, revive 0.62, us-empowered 2.20, us-plain 5.45
+  base: tells per 100 free turns: cash-ins 0.11 (cross-mon 28%), taboo set 0.00 hit 0%, rest-trap set 2.75 hit 19%, rock pull 0.00 hit 0%; stint 3.03; switch 22.5%
+  base: field/charge tells per 100 free turns: chrono-anchor 1.20, chrono-release 0.78, chrono-release-4+ 0.38, grudge-final 0.18, grudge-will-rise 0.78, nines-crit-hit 2.48, revive 0.76, us-empowered 2.50, us-plain 5.93
+
+## team_clockwork_drafted
+ search-shipped    61.3% ± 3.2      62.3% ±3.4      -0.9 ±3.2pt     0/1        2.87/2.64         91
+      nopeek-wc    89.0% ± 2.1      88.1% ±2.1      +0.9 ±2.5pt     8/12       1.40/0.92         26
+         greedy    93.2% ± 1.6      93.1% ±1.7      +0.1 ±1.9pt     2/2        1.27/0.83         15
+      heuristic    94.1% ± 1.5      94.5% ±1.4      -0.4 ±1.7pt     0/3        1.30/0.88         14
+tells: setup on entry 13.3% of 23746 setup-mon stints; switch while boosted 12.8% of 33674 turns; rest while able 10.4% / switch while able 23.2% of 104872 turns; priority KO taken 20.3% of 669 chances; max-damage attack 50.4% of 45565 attack choices
+notice: any tell event in first 5 free turns in 65% of games
+tells: setup on entry 18.2% of 21488 setup-mon stints; switch while boosted 12.2% of 29405 turns; rest while able 10.4% / switch while able 21.5% of 105538 turns; priority KO taken 24.8% of 818 chances; max-damage attack 55.0% of 45557 attack choices
+notice: any tell event in first 5 free turns in 47% of games
+plans: 27.7% of 113369 free decisions in a plan; deviates from Hell 14.8%; 17680 selections, 2.52 ms each (0.393 ms amortized per free decision)
+  chrono  started  5694 | completed  50.0% | paid  46.5% (cross-mon 0.0% of paid) | aborted  50.5% [horizon 1637, piece-ko 984, blocked 150, cash-missed 92, early-release 15] | mean length 5.57 | gave up 26.8/start
+  cand: tells per 100 free turns: cash-ins 0.15 (cross-mon 3%), taboo set 0.00 hit 0%, rest-trap set 4.51 hit 16%, rock pull 0.70 hit 16%; stint 3.01; switch 24.2%
+  cand: field/charge tells per 100 free turns: chain-charges-used 0.63, chain-pivot 0.30, chrono-anchor 4.04, chrono-release 2.79, chrono-release-4+ 2.67, cs-in-storm 0.01, cs-plain 0.81, grudge-final 0.02, grudge-will-rise 0.09, msb-overclocked 0.14, msb-plain 1.24, nines-crit-hit 0.35, revive 0.09, us-empowered 0.42, us-plain 1.19
+  base: tells per 100 free turns: cash-ins 0.17 (cross-mon 1%), taboo set 0.00 hit 0%, rest-trap set 3.69 hit 22%, rock pull 0.70 hit 14%; stint 3.22; switch 22.8%
+  base: field/charge tells per 100 free turns: chain-charges-used 0.69, chain-pivot 0.36, chrono-anchor 0.96, chrono-release 0.70, chrono-release-4+ 0.30, cs-in-storm 0.01, cs-plain 0.85, grudge-final 0.02, grudge-will-rise 0.10, msb-overclocked 0.15, msb-plain 1.35, nines-crit-hit 0.40, revive 0.12, us-empowered 0.44, us-plain 1.22
+
+## team_stormcaller_drafted
+ search-shipped    73.0% ± 3.0      72.9% ±3.0      +0.1 ±3.1pt     3/0        2.20/1.98         66
+      nopeek-wc    91.5% ± 1.9      92.8% ±1.7      -1.2 ±2.1pt     8/5        1.29/0.81         20
+         greedy    94.5% ± 1.4      94.5% ±1.5      +0.1 ±1.5pt     2/3        1.15/0.70         13
+      heuristic    94.4% ± 1.5      95.0% ±1.3      -0.5 ±1.4pt     2/1        1.14/0.71         11
+tells: setup on entry 16.9% of 20879 setup-mon stints; switch while boosted 13.8% of 23786 turns; rest while able 7.7% / switch while able 21.0% of 98648 turns; priority KO taken 24.4% of 1016 chances; max-damage attack 50.5% of 46744 attack choices
+notice: any tell event in first 5 free turns in 36% of games
+tells: setup on entry 25.5% of 17045 setup-mon stints; switch while boosted 13.7% of 30400 turns; rest while able 9.2% / switch while able 20.3% of 95434 turns; priority KO taken 26.6% of 811 chances; max-damage attack 53.3% of 44637 attack choices
+notice: any tell event in first 5 free turns in 47% of games
+plans: 23.3% of 105686 free decisions in a plan; deviates from Hell 12.3%; 21508 selections, 2.06 ms each (0.419 ms amortized per free decision)
+  overclock started  1794 | completed  81.7% | paid  76.1% (cross-mon 0.0% of paid) | aborted  18.6% [horizon 31, piece-ko 96, blocked 42, cash-missed 18, field-gone 147] | mean length 3.04 | gave up 17.5/start
+  chain   started  6734 | completed   0.0% | paid  77.3% (cross-mon 0.0% of paid) | aborted  21.1% [horizon 212, piece-ko 1134, blocked 76] | mean length 2.86 | gave up 14.6/start
+  cand: tells per 100 free turns: cash-ins 0.12 (cross-mon 2%), taboo set 0.00 hit 0%, rest-trap set 2.11 hit 22%, rock pull 0.47 hit 22%; stint 2.87; switch 22.1%
+  cand: field/charge tells per 100 free turns: chain-charges-used 14.64, chain-pivot 9.57, chrono-anchor 0.19, chrono-release 0.14, chrono-release-4+ 0.07, cs-in-storm 0.02, cs-plain 1.25, grudge-final 0.02, grudge-will-rise 0.10, msb-overclocked 1.46, msb-plain 2.38, nines-crit-hit 0.44, revive 0.10, us-empowered 0.40, us-plain 1.25
+  base: tells per 100 free turns: cash-ins 0.14 (cross-mon 1%), taboo set 0.00 hit 0%, rest-trap set 2.38 hit 21%, rock pull 0.67 hit 16%; stint 3.14; switch 21.4%
+  base: field/charge tells per 100 free turns: chain-charges-used 1.50, chain-pivot 0.78, chrono-anchor 0.21, chrono-release 0.15, chrono-release-4+ 0.05, cs-in-storm 0.01, cs-plain 1.32, grudge-final 0.02, grudge-will-rise 0.09, msb-overclocked 0.37, msb-plain 3.67, nines-crit-hit 0.45, revive 0.12, us-empowered 0.43, us-plain 1.31
+
+## team_stormcaller_stormcaller-b
+ search-shipped    69.0% ± 2.9      72.8% ±3.0      -3.8 ±3.5pt     0/0        2.09/1.71         62
+      nopeek-wc    91.5% ± 1.9      92.2% ±1.8      -0.7 ±2.1pt     1/7        1.48/0.72         20
+         greedy    96.0% ± 1.2      96.5% ±1.1      -0.5 ±1.5pt     7/13       1.32/0.67         15
+      heuristic    92.2% ± 1.7      92.0% ±1.8      +0.2 ±2.1pt     0/0        1.39/0.67         13
+tells: setup on entry 18.2% of 20824 setup-mon stints; switch while boosted 15.8% of 48306 turns; rest while able 8.9% / switch while able 19.6% of 104475 turns; priority KO taken 0.0% of 9 chances; max-damage attack 41.3% of 49724 attack choices
+notice: any tell event in first 5 free turns in 40% of games
+tells: setup on entry 31.8% of 15968 setup-mon stints; switch while boosted 13.9% of 59307 turns; rest while able 12.9% / switch while able 18.4% of 101016 turns; priority KO taken 0.0% of 12 chances; max-damage attack 47.2% of 46845 attack choices
+notice: any tell event in first 5 free turns in 61% of games
+plans: 32.4% of 110082 free decisions in a plan; deviates from Hell 18.9%; 28337 selections, 2.28 ms each (0.588 ms amortized per free decision)
+  overclock started  3382 | completed  84.8% | paid  79.9% (cross-mon 0.0% of paid) | aborted  15.3% [horizon 30, piece-ko 199, blocked 56, cash-missed 30, field-gone 202] | mean length 2.97 | gave up 15.9/start
+  chain   started  8603 | completed   0.0% | paid  79.7% (cross-mon 0.0% of paid) | aborted  19.2% [horizon 277, piece-ko 1206, blocked 165] | mean length 3.00 | gave up 18.1/start
+  cand: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 2.74; switch 20.0%
+  cand: field/charge tells per 100 free turns: chain-charges-used 21.66, chain-pivot 14.18, msb-overclocked 2.79, msb-plain 4.61, revive 0.00
+  base: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 3.26; switch 18.8%
+  base: field/charge tells per 100 free turns: chain-charges-used 2.80, chain-pivot 1.33, msb-overclocked 0.84, msb-plain 7.09, revive 0.00
+
+## team_stormcaller_stormcaller-c
+ search-shipped    70.1% ± 2.9      70.0% ±3.0      +0.1 ±3.3pt     0/0        1.89/1.62         48
+      nopeek-wc    94.2% ± 1.4      94.0% ±1.4      +0.1 ±1.9pt     4/23       1.24/0.82         21
+         greedy    94.6% ± 1.4      95.8% ±1.3      -1.1 ±1.6pt     0/1        1.14/0.65         10
+      heuristic    96.2% ± 1.2      96.4% ±1.2      -0.2 ±1.3pt     0/0        0.99/0.56          8
+tells: setup on entry 18.5% of 27049 setup-mon stints; switch while boosted 13.5% of 27229 turns; rest while able 5.2% / switch while able 19.6% of 81488 turns; priority KO taken 0.0% of 0 chances; max-damage attack 59.6% of 38961 attack choices
+notice: any tell event in first 5 free turns in 46% of games
+tells: setup on entry 32.4% of 20472 setup-mon stints; switch while boosted 11.6% of 40619 turns; rest while able 6.6% / switch while able 15.3% of 87598 turns; priority KO taken 0.0% of 0 chances; max-damage attack 58.2% of 38560 attack choices
+notice: any tell event in first 5 free turns in 71% of games
+plans: 29.6% of 90715 free decisions in a plan; deviates from Hell 18.6%; 18006 selections, 1.78 ms each (0.354 ms amortized per free decision)
+  chain   started  9069 | completed   0.0% | paid  74.9% (cross-mon 0.0% of paid) | aborted  23.0% [horizon 197, piece-ko 1694, blocked 194] | mean length 2.97 | gave up 17.6/start
+  cand: tells per 100 free turns: cash-ins 0.78 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 1.25 hit 29%; stint 2.63; switch 21.9%
+  cand: field/charge tells per 100 free turns: chain-charges-used 25.92, chain-pivot 18.61, revive 0.00
+  base: tells per 100 free turns: cash-ins 0.97 (cross-mon 0%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 1.68 hit 26%; stint 3.56; switch 17.4%
+  base: field/charge tells per 100 free turns: chain-charges-used 2.00, chain-pivot 1.08, revive 0.00
+
+## team_stormcaller_stormcaller
+ search-shipped    80.5% ± 2.5      83.6% ±2.4      -3.1 ±2.7pt     0/2        2.29/1.93         60
+      nopeek-wc    94.5% ± 1.4      95.9% ±1.1      -1.4 ±1.7pt     4/19       1.58/0.84         23
+         greedy    94.5% ± 1.4      95.5% ±1.3      -1.0 ±1.8pt     1/3        1.44/0.70         13
+      heuristic    96.7% ± 1.1      96.9% ±1.1      -0.2 ±1.2pt     0/0        1.43/0.67         11
+tells: setup on entry 17.4% of 16412 setup-mon stints; switch while boosted 12.2% of 20271 turns; rest while able 6.7% / switch while able 16.5% of 91215 turns; priority KO taken 0.0% of 6 chances; max-damage attack 43.9% of 49946 attack choices
+notice: any tell event in first 5 free turns in 38% of games
+tells: setup on entry 35.5% of 12057 setup-mon stints; switch while boosted 9.8% of 32672 turns; rest while able 8.6% / switch while able 13.8% of 94380 turns; priority KO taken 0.0% of 3 chances; max-damage attack 43.0% of 47293 attack choices
+notice: any tell event in first 5 free turns in 53% of games
+plans: 33.3% of 96248 free decisions in a plan; deviates from Hell 21.6%; 26789 selections, 2.38 ms each (0.662 ms amortized per free decision)
+  overclock started  3318 | completed  82.3% | paid  77.5% (cross-mon 0.0% of paid) | aborted  17.6% [horizon 35, piece-ko 183, blocked 70, cash-missed 24, field-gone 272] | mean length 3.02 | gave up 13.0/start
+  chain   started  6954 | completed   0.0% | paid  77.5% (cross-mon 0.0% of paid) | aborted  20.9% [horizon 155, piece-ko 1140, blocked 155] | mean length 3.20 | gave up 17.6/start
+  cand: tells per 100 free turns: cash-ins 0.60 (cross-mon 2%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 2.95; switch 17.4%
+  cand: field/charge tells per 100 free turns: chain-charges-used 21.05, chain-pivot 14.72, cs-in-storm 0.06, cs-plain 4.86, msb-overclocked 2.99, msb-plain 4.28, revive 0.00
+  base: tells per 100 free turns: cash-ins 0.76 (cross-mon 1%), taboo set 0.00 hit 0%, rest-trap set 0.00 hit 0%, rock pull 0.00 hit 0%; stint 3.76; switch 14.6%
+  base: field/charge tells per 100 free turns: chain-charges-used 1.61, chain-pivot 0.80, cs-in-storm 0.05, cs-plain 4.40, msb-overclocked 0.72, msb-plain 6.94, revive 0.00
+
+## team_trickster_trickster-b
+ search-shipped    45.1% ± 3.3      46.9% ±3.4      -1.8 ±2.2pt     2/5        2.17/2.03         90
+      nopeek-wc    87.2% ± 2.2      88.2% ±2.0      -1.0 ±1.8pt     6/8        1.16/0.82         28
+         greedy    95.8% ± 1.3      96.5% ±1.2      -0.7 ±0.9pt     6/5        0.85/0.66         12
+      heuristic    94.8% ± 1.4      95.6% ±1.2      -0.8 ±1.2pt     1/4        0.93/0.68         13
+tells: setup on entry 12.2% of 16453 setup-mon stints; switch while boosted 10.3% of 57097 turns; rest while able 14.2% / switch while able 17.3% of 131272 turns; priority KO taken 8.3% of 1526 chances; max-damage attack 63.1% of 47265 attack choices
+notice: any tell event in first 5 free turns in 49% of games
+tells: setup on entry 11.6% of 17068 setup-mon stints; switch while boosted 10.2% of 56288 turns; rest while able 14.3% / switch while able 18.4% of 131769 turns; priority KO taken 7.9% of 1576 chances; max-damage attack 63.3% of 47777 attack choices
+notice: any tell event in first 5 free turns in 44% of games
+plans: 8.2% of 143314 free decisions in a plan; deviates from Hell 3.9%; 19154 selections, 2.00 ms each (0.267 ms amortized per free decision)
+  taboo   started  4455 | completed  84.3% | paid  50.8% (cross-mon 0.0% of paid) | aborted  47.7% [horizon 451, target-ko 153, piece-ko 20, target-left 418, blocked 153, habit-stopped 930] | mean length 2.64 | gave up 24.5/start
+  cand: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 3.19 hit 63%, rest-trap set 1.17 hit 16%, rock pull 0.00 hit 0%; stint 4.09; switch 18.3%
+  cand: field/charge tells per 100 free turns: chrono-anchor 0.89, chrono-release 0.71, chrono-release-4+ 0.39, revive 0.00
+  base: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 1.05 hit 70%, rest-trap set 1.15 hit 15%, rock pull 0.00 hit 0%; stint 3.94; switch 19.5%
+  base: field/charge tells per 100 free turns: chrono-anchor 0.91, chrono-release 0.74, chrono-release-4+ 0.41, revive 0.00
+
+## team_trickster_trickster
+ search-shipped    62.5% ± 3.1      64.9% ±3.1      -2.5 ±2.0pt     1/0        2.11/1.96         61
+      nopeek-wc    89.1% ± 2.0      90.5% ±1.8      -1.4 ±1.7pt     1/1        1.02/0.83         16
+         greedy    95.5% ± 1.3      95.8% ±1.3      -0.2 ±0.9pt     1/1        0.87/0.72          9
+      heuristic    93.7% ± 1.5      94.9% ±1.4      -1.2 ±1.2pt     0/0        0.85/0.65          8
+tells: setup on entry 18.2% of 13454 setup-mon stints; switch while boosted 16.0% of 8275 turns; rest while able 7.1% / switch while able 19.4% of 83243 turns; priority KO taken 0.0% of 0 chances; max-damage attack 60.8% of 27458 attack choices
+notice: any tell event in first 5 free turns in 49% of games
+tells: setup on entry 18.0% of 13354 setup-mon stints; switch while boosted 16.0% of 8279 turns; rest while able 6.9% / switch while able 20.0% of 81879 turns; priority KO taken 0.0% of 0 chances; max-damage attack 61.0% of 27024 attack choices
+notice: any tell event in first 5 free turns in 45% of games
+plans: 6.8% of 90972 free decisions in a plan; deviates from Hell 3.4%; 9612 selections, 1.96 ms each (0.207 ms amortized per free decision)
+  taboo   started  2609 | completed  79.6% | paid  40.7% (cross-mon 0.0% of paid) | aborted  53.0% [horizon 135, target-ko 268, piece-ko 8, target-left 360, blocked 59, habit-stopped 554] | mean length 2.38 | gave up 22.3/start
+  cand: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 2.62 hit 62%, rest-trap set 14.26 hit 22%, rock pull 2.07 hit 21%; stint 3.23; switch 21.8%
+  cand: field/charge tells per 100 free turns: chrono-anchor 1.11, chrono-release 0.75, chrono-release-4+ 0.29, revive 0.00
+  base: tells per 100 free turns: cash-ins 0.00 (cross-mon 0%), taboo set 0.34 hit 91%, rest-trap set 14.90 hit 21%, rock pull 2.04 hit 22%; stint 3.17; switch 22.5%
+  base: field/charge tells per 100 free turns: chrono-anchor 1.09, chrono-release 0.77, chrono-release-4+ 0.28, revive 0.00

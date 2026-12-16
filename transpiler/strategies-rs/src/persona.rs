@@ -32,10 +32,9 @@ use crate::view::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    /// Sets up on a fresh entry, then attacks and will not leave while boosted.
+    /// Sets up on a fresh entry (its curated setup move, once per stint), then plays on.
     Sweeper,
-    /// Never rests while it can attack, never switches voluntarily, swings its biggest move and
-    /// finishes with priority.
+    /// Never rests while it can attack, swings its biggest move and finishes with priority.
     Brawler,
 }
 
@@ -46,20 +45,23 @@ pub struct StyleCfg {
     pub delta: f64,
     /// Catastrophe margin: forbidden rows come back when every allowed row is this much worse.
     pub cat: f64,
-    /// Rule mask for ablations (all on by default). Sweeper: 1 setup on entry, 2 no switch while
-    /// boosted, 4 attack-first ordering. Brawler: 1 no rest, 2 no switch, 4 damage/priority ordering.
+    /// Rule mask. Sweeper: 1 setup on entry, 2 no switch while boosted, 4 attack-first ordering.
+    /// Brawler: 1 no rest, 2 no switch, 4 damage/priority ordering. The defaults keep the rules
+    /// that are visible at a small cost; the others stay for ablations (`STYLE_RULES`): Brawler's
+    /// no-switch rule cost about 15 points and Sweeper's no-switch-while-boosted rule about 2.5 on
+    /// their showcase teams, Sweeper's attack-first ordering about 3 on drafted teams.
     pub rules: u8,
 }
 
 impl StyleCfg {
     pub fn new(style: Style) -> Self {
         match style {
-            Style::Sweeper => StyleCfg { style, delta: SWEEPER_DELTA, cat: SWEEPER_CAT, rules: 7 },
-            Style::Brawler => StyleCfg { style, delta: BRAWLER_DELTA, cat: BRAWLER_CAT, rules: 7 },
+            Style::Sweeper => StyleCfg { style, delta: SWEEPER_DELTA, cat: SWEEPER_CAT, rules: SWEEPER_RULES },
+            Style::Brawler => StyleCfg { style, delta: BRAWLER_DELTA, cat: BRAWLER_CAT, rules: BRAWLER_RULES },
         }
     }
 
-    /// The defaults, overridden by `STYLE_DELTA` / `STYLE_CAT` (measurement sweeps).
+    /// The defaults, overridden by `STYLE_DELTA` / `STYLE_CAT` / `STYLE_RULES` (measurement sweeps).
     pub fn from_env(style: Style) -> Self {
         let mut c = Self::new(style);
         let read = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
@@ -76,10 +78,14 @@ impl StyleCfg {
     }
 }
 
-pub const SWEEPER_DELTA: f64 = 50.0;
+pub const SWEEPER_DELTA: f64 = 20.0;
 pub const SWEEPER_CAT: f64 = 120.0;
+/// Setup on entry only.
+pub const SWEEPER_RULES: u8 = 1;
 pub const BRAWLER_DELTA: f64 = 10.0;
 pub const BRAWLER_CAT: f64 = 120.0;
+/// No rest while an attack is affordable, damage/priority ordering.
+pub const BRAWLER_RULES: u8 = 5;
 /// Own stat_sat above this counts as "boosted".
 const BOOSTED: f64 = 0.05;
 /// Allowed rows deepened to find the best allowed value when the shipped pick is forbidden.

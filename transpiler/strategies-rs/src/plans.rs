@@ -28,6 +28,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 use chomp_engine::Engine;
+use chomp_engine::Enums::Type;
 use chomp_rt::{Address, B256, U256};
 
 use crate::bot::{Action, BotConfig, Bot, DecisionCtx};
@@ -37,7 +38,7 @@ use crate::jsrng::{derive, random_salt, JsRng};
 use crate::roster::addr_of;
 use crate::persona::{add_decide_time, band_pick, note_free_decision};
 use crate::search::{decide_styled, decide_with, RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
-use crate::sim::Sim;
+use crate::sim::{HypoMove, Sim};
 use crate::view::{
     capture_view, decode_meta, mon_current_stamina, mon_skip_turn, move_slot, slot_is_damaging, turn_id, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX,
     VCPU,
@@ -62,6 +63,14 @@ pub struct Board {
     pub lanes: Vec<Lanes>,
     pub damaging: Vec<[bool; 4]>,
     pub power: Vec<[u32; 4]>,
+    /// The opposing mon that will be in front when moves land (the peeked switch target when the
+    /// opponent is switching), and each own lane's type effectiveness against it (4 = neutral, 0 = immune).
+    pub front: usize,
+    pub eff: Vec<[i64; 4]>,
+    /// Per lane of the own active: a one-turn engine simulation against the revealed opposing move
+    /// takes HP off the opposing side (immunities, Blessed, entry abilities, a cured prime all
+    /// show up here). Filled on free decisions while a plan runs; all true otherwise.
+    pub lands: [bool; 4],
     pub own_hp: Vec<i64>,
     pub own_max: Vec<i64>,
     /// Own active: stamina, and whether it skips this turn (Zap / sleep).
@@ -89,6 +98,13 @@ impl Board {
     /// The first living own mon carrying `name`, with its lane.
     pub fn find(&self, name: &str) -> Option<(usize, u8)> {
         (0..self.lanes.len()).filter(|&m| self.own_alive[m]).find_map(|m| self.lane(m, name).map(|l| (m, l)))
+    }
+
+    /// A damaging lane that will connect with the mon in front: simulated for the active, and for
+    /// a benched mon (which cannot be simulated from the front) no type immunity.
+    pub fn connects(&self, mon: usize, lane: u8) -> bool {
+        let l = lane as usize;
+        self.damaging[mon][l] && if mon == self.me { self.lands[l] } else { self.eff[mon][l] > 0 }
     }
 
     fn hp_frac(&self, mon: usize) -> f64 {
@@ -153,10 +169,34 @@ pub fn mon_effect(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, effec
 }
 
 fn lightning_on(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> i64 {
-    use chomp_engine::Enums::Type;
     let (t1, t2) = crate::view::mon_types(sim, seat, bk, vp, mon);
     let e = |t: Type| crate::view::type_effectiveness(Type::Lightning, t, 2);
     e(t1) * if t2 == Type::None { 2 } else { e(t2) }
+}
+
+/// One silent turn on a scratch fork: the own active uses `lane` (the CPU is the virtual side 1)
+/// against `opp` (a rest when unknown). Did the opposing side lose HP? A turn on which the own
+/// active falls before acting reads as no: a payoff is held (and the mon free to leave) rather
+/// than thrown into a KO.
+fn lands(sim: &mut Sim, seat: Seat, bk: B256, n_opp: usize, lane: u8, opp: Option<Mv>) -> bool {
+    let hp = |sim: &mut Sim, k: B256| -> i64 { (0..n_opp).map(|m| crate::view::mon_current_hp(sim, seat, k, 0, m).max(0)).sum() };
+    let before = hp(sim, bk);
+    let own = HypoMove { move_index: lane, salt: 1, extra_data: 0 };
+    let o = opp.unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
+    let theirs = HypoMove { move_index: o.move_index, salt: 2, extra_data: o.extra_data };
+    let (p0, p1) = if seat.cpu == 1 { (theirs, own) } else { (own, theirs) };
+    let r = catch_unwind(AssertUnwindSafe(|| sim.apply_hypothetical_from(bk, Some(p0), Some(p1))));
+    match r {
+        Ok(fork) => {
+            let after = hp(sim, fork);
+            sim.dispose_fork(fork);
+            after < before
+        }
+        Err(_) => {
+            sim.world.reset_transient();
+            true
+        }
+    }
 }
 
 fn kv(sim: &mut Sim, bk: B256, key: u64) -> u64 {
@@ -257,6 +297,9 @@ pub enum Role {
     Status(u8, u8),
     /// Pays off on a statused target: `Some(class)` = that class only.
     CashIn(Option<u8>),
+    /// Costs the user the same share of its current HP it takes from the target: a gain only while
+    /// the target has more HP left than the user.
+    Mutual,
     SetField(Fld),
     UseField(Fld),
     /// Forces the opposing active out / pivots the own active out.
@@ -286,6 +329,7 @@ pub static ROLES: &[(&str, Role)] = &[
     ("Set Ablaze", Role::Status(STATUS_BURN, 30)),
     ("Deep Freeze", Role::CashIn(Some(STATUS_FROSTBITE))),
     ("Grave Affliction", Role::CashIn(None)),
+    ("Grave Affliction", Role::Mutual),
     ("Summon Storm", Role::SetField(Fld::Storm)),
     ("Cloud Strike", Role::UseField(Fld::Storm)),
     ("Dual Shock", Role::SetField(Fld::Overclock)),
@@ -583,6 +627,13 @@ fn statused(b: &Board, t: usize) -> bool {
     b.opp_status[t] != 0 && b.opp_status[t] != STATUS_BLESSED
 }
 
+/// A mutual cash-in (Grave Affliction) only trades up: the target has more HP left than the user.
+fn trades_up(b: &Board, i: &Inst) -> bool {
+    let (m, l) = i.piece;
+    let mutual = b.lanes[m][l as usize].is_some_and(|n| roles_of(n).any(|r| r == Role::Mutual));
+    !mutual || b.opp_hp[i.target] > b.own_hp[m]
+}
+
 fn prime_ready(b: &Board, i: &Inst) -> bool {
     if i.lane == ANY_STATUS {
         statused(b, i.target)
@@ -602,6 +653,9 @@ fn enable_prime(b: &Board, specific: bool) -> Vec<Inst> {
         let class = b.lanes[m][l as usize].and_then(|n| roles_of(n).find_map(|r| if let Role::CashIn(c) = r { Some(c) } else { None }));
         let class = class.flatten();
         let inst = Inst { target: t, primer: None, piece: (m, l), lane: class.unwrap_or(ANY_STATUS) };
+        if !trades_up(b, &inst) {
+            continue;
+        }
         if prime_ready(b, &inst) {
             out.push(inst);
             continue;
@@ -626,11 +680,18 @@ fn enable_prime_any(b: &Board, _: &Habits) -> Vec<Inst> {
     enable_prime(b, false)
 }
 
+/// A cash-in with a primer on ANOTHER mon: prime plans run cross-mon only (`cross_mon`; the
+/// same-mon line, e.g. Pengym's Chill Out into Deep Freeze, is one the shipped search already plays).
 fn support_prime(team: &[Lanes], specific: bool) -> bool {
-    team.iter().flat_map(|l| l.iter().flatten()).any(|n| {
-        roles_of(n).any(|r| match r {
-            Role::CashIn(c) if c.is_some() == specific => team.iter().flat_map(|l| l.iter().flatten()).any(|p| is_primer(p, c)),
-            _ => false,
+    team.iter().enumerate().any(|(cm, cl)| {
+        cl.iter().flatten().any(|n| {
+            roles_of(n).any(|r| match r {
+                Role::CashIn(c) if c.is_some() == specific => team
+                    .iter()
+                    .enumerate()
+                    .any(|(pm, pl)| pm != cm && pl.iter().flatten().any(|p| is_primer(p, c))),
+                _ => false,
+            })
         })
     })
 }
@@ -652,7 +713,14 @@ fn prime_step(b: &Board, r: &Run) -> Step {
     }
     // Hold the target in: no forced switch while it is in front.
     let forbid = squat.map(Act::Lane).into_iter().collect();
-    let piece = if prime_ready(b, &r.inst) { r.inst.piece } else { r.inst.primer.unwrap_or(r.inst.piece) };
+    let ready = prime_ready(b, &r.inst);
+    let (pm, pl) = r.inst.piece;
+    // A cash-in only pays on the primed target: not into its revealed switch-out, nor when the
+    // engine says it would not take HP (immunity, Blessed, the prime gone).
+    if ready && b.me == pm && (b.front != t || !b.lands[pl as usize] || !trades_up(b, &r.inst)) {
+        return Step { forbid, ..Default::default() };
+    }
+    let piece = if ready { r.inst.piece } else { r.inst.primer.unwrap_or(r.inst.piece) };
     Step { prefer: vec![use_piece(b, piece)], forbid, blind: false }
 }
 
@@ -964,7 +1032,7 @@ fn field_step(b: &Board, r: &Run) -> Step {
     }
     // King's Leisure halves the user's damage early: strike once it lapses or the field is ending.
     let wait = f == Fld::Storm && b.leisure[user] && left > 2;
-    let prefer = if b.me_skip || wait { vec![] } else { vec![Act::Lane(lane)] };
+    let prefer = if b.me_skip || wait || !b.connects(user, lane) { vec![] } else { vec![Act::Lane(lane)] };
     let forbid = if hold { vec![Act::AnySwitch] } else { vec![] };
     Step { prefer, forbid, blind: false }
 }
@@ -1088,7 +1156,7 @@ fn support_rise(t: &[Lanes]) -> bool {
 
 /// Damaging lanes on the active, highest base power first.
 fn big_hits(b: &Board) -> Vec<Act> {
-    let mut l: Vec<u8> = (0..4u8).filter(|&i| b.damaging[b.me][i as usize]).collect();
+    let mut l: Vec<u8> = (0..4u8).filter(|&i| b.connects(b.me, i)).collect();
     l.sort_by_key(|&i| Reverse(b.power[b.me][i as usize]));
     l.into_iter().map(Act::Lane).collect()
 }
@@ -1099,15 +1167,22 @@ fn charge_step(b: &Board, r: &Run) -> Step {
         Chg::Chrono => match b.chrono[mon] {
             None => Step { prefer: vec![use_piece(b, r.inst.piece)], ..Default::default() },
             Some(t) if b.me == mon => {
-                if t >= chrono_release() && !b.me_skip {
+                let ripe = t >= chrono_release();
+                if ripe && !b.me_skip && b.connects(mon, lane) {
                     Step { prefer: vec![Act::Lane(lane)], ..Default::default() }
+                } else if ripe {
+                    // Ripe but it would not land (an immunity or Blessed in front, or the charger
+                    // falls first): keep the charge, free to leave (the anchor survives a switch-out).
+                    Step { forbid: vec![Act::Lane(lane)], ..Default::default() }
                 } else {
-                    // Protect the charge: no early release, no voluntary switch.
+                    // Protect the charge: no early release, no voluntary switch (measured: letting
+                    // the search switch out while charging cost about 3 points in tempo).
                     Step { forbid: vec![Act::Lane(lane), Act::AnySwitch], ..Default::default() }
                 }
             }
             Some(t) => {
-                let prefer = if t + 1 >= chrono_release() { vec![Act::SwitchTo(mon)] } else { vec![] };
+                // Bring the charge back for the release, unless the mon in front is immune to it.
+                let prefer = if t + 1 >= chrono_release() && b.connects(mon, lane) { vec![Act::SwitchTo(mon)] } else { vec![] };
                 Step { prefer, ..Default::default() }
             }
         },
@@ -1422,20 +1497,21 @@ impl Persona {
     pub fn plans(self) -> &'static [usize] {
         match self {
             Persona::Alchemist => &[0, 1],
-            Persona::Trickster => &[2, 3],
+            Persona::Trickster => &[2],
             Persona::Stormcaller => &[6, 7],
-            Persona::Clockwork => &[8, 11],
+            Persona::Clockwork => &[8],
         }
     }
 
     /// Plans kept in the table but switched off (`PLAN_UNPARK=1` runs them). Rock Pull waits for
-    /// human switch data; storm turns net negative HP; Nine Nine Nine and Baselight are lines Hell
-    /// already plays.
+    /// human switch data; storm turns net negative HP; Nine Nine Nine, Baselight and the Hard Reset
+    /// rest trap are lines Hell already plays (the rest trap was set as often as by Hell); the
+    /// Rise From The Grave sacrifice cost 3-4 points on an alternate team for a tell under 2x Hell's.
     pub fn parked(self) -> &'static [usize] {
         match self {
-            Persona::Trickster => &[4],
+            Persona::Trickster => &[3, 4],
             Persona::Stormcaller => &[5],
-            Persona::Clockwork => &[9, 10],
+            Persona::Clockwork => &[9, 10, 11],
             _ => &[],
         }
     }
@@ -1613,6 +1689,7 @@ pub struct PlanBot {
     lanes: Vec<Lanes>,
     damaging: Vec<[bool; 4]>,
     power: Vec<[u32; 4]>,
+    mtype: Vec<[Type; 4]>,
     /// Plans the team can ever run (auto-pick); empty = plain Hell.
     usable: Vec<usize>,
     /// Plans whose reserved roles are forbidden outside their step (usable, plus parked if configured).
@@ -1644,6 +1721,7 @@ impl PlanBot {
             lanes: Vec::new(),
             damaging: Vec::new(),
             power: Vec::new(),
+            mtype: Vec::new(),
             usable: Vec::new(),
             reserving: Vec::new(),
             status_prev: Vec::new(),
@@ -1664,21 +1742,24 @@ impl PlanBot {
         }
     }
 
-    fn board(&mut self, sim: &mut Sim, seat: Seat, view: &BattleView) -> Board {
+    fn board(&mut self, sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>) -> Board {
         let bk = view.bk;
         if self.lanes.is_empty() {
             for m in 0..view.p1.len() {
-                let (mut l, mut d, mut p) = ([None; 4], [false; 4], [0u32; 4]);
+                let (mut l, mut d, mut p, mut ty) = ([None; 4], [false; 4], [0u32; 4], [Type::None; 4]);
                 for i in 0..4 {
                     if let Some(w) = move_slot(sim, seat, bk, VCPU, m, i) {
                         l[i] = crate::roster::move_name_of(w);
                         d[i] = slot_is_damaging(sim, bk, w);
-                        p[i] = decode_meta(sim, seat, bk, VCPU, m, w).basePower;
+                        let meta = decode_meta(sim, seat, bk, VCPU, m, w);
+                        p[i] = meta.basePower;
+                        ty[i] = meta.moveType;
                     }
                 }
                 self.lanes.push(l);
                 self.damaging.push(d);
                 self.power.push(p);
+                self.mtype.push(ty);
             }
         }
         let opp_status: Vec<u8> = (0..view.p0.len()).map(|m| status_class(sim, seat, bk, 0, m)).collect();
@@ -1704,6 +1785,21 @@ impl PlanBot {
         let baselight = (0..n).map(|m| mon_effect(sim, seat, bk, VCPU, m, bl).map_or(0, |d| low(d, 0, 8) as u8)).collect();
         let leisure = (0..n).map(|m| mon_effect(sim, seat, bk, VCPU, m, kl).is_some()).collect();
         let rise_ready = (0..n).map(|m| mon_effect(sim, seat, bk, VCPU, m, rise).is_some()).collect();
+        let front = match peek {
+            Some(m) if m.move_index == SWITCH_MOVE_INDEX && (m.extra_data as usize) < view.p0.len() => m.extra_data as usize,
+            _ => view.opp_active,
+        };
+        let (d1, d2) = crate::view::mon_types(sim, seat, bk, 0, front);
+        let eff = self
+            .mtype
+            .iter()
+            .map(|lanes| {
+                lanes.map(|t| {
+                    let e = |d: Type| crate::view::type_effectiveness(t, d, 2);
+                    e(d1) * if d2 == Type::None { 2 } else { e(d2) }
+                })
+            })
+            .collect();
         let me_status = status_class(sim, seat, bk, VCPU, me);
         let me_skip = me < n && (mon_skip_turn(sim, seat, bk, VCPU, me) || me_status == STATUS_ZAP || me_status == STATUS_SLEEP);
         Board {
@@ -1730,6 +1826,9 @@ impl PlanBot {
             lanes: self.lanes.clone(),
             damaging: self.damaging.clone(),
             power: self.power.clone(),
+            front,
+            eff,
+            lands: [true; 4],
         }
     }
 
@@ -1969,7 +2068,15 @@ impl Bot for PlanBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let t = Instant::now();
         let view = ctx.singles_view();
-        let b = self.board(ctx.sim, ctx.seat, view);
+        let mut b = self.board(ctx.sim, ctx.seat, view, ctx.peek);
+        if self.run.is_some() && view.switch_flag == 2 && b.turn > 0 && b.me < b.lanes.len() {
+            for l in 0..4u8 {
+                let cash_in = b.lanes[b.me][l as usize].is_some_and(|n| roles_of(n).any(|r| matches!(r, Role::CashIn(_))));
+                if b.damaging[b.me][l as usize] || cash_in {
+                    b.lands[l as usize] = lands(ctx.sim, ctx.seat, view.bk, view.p0.len(), l, ctx.peek);
+                }
+            }
+        }
         if self.usable.is_empty() && self.at.0 == usize::MAX {
             let p = self.cfg.persona;
             self.usable = p.support(&b.lanes, self.cfg.unpark);
