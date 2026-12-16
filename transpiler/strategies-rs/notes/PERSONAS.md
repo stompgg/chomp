@@ -1,6 +1,7 @@
 # CPU personas: play styles and plans over the Hell search
 
-Status: prototype complete in the Rust arena (`strategies-rs`). Not yet ported to munch.
+Status: prototype complete in the Rust arena (`strategies-rs`). Not yet ported to munch. The design log
+and Owen's decisions are in `notes/persona_styles_plan.md`; this file is the current spec and results.
 
 ## Goal and bar
 
@@ -47,7 +48,9 @@ status; switch; rest).
 
 ### Sweeper: sets up on entry
 
-* Rule 1 (on): on a fresh stint, its curated setup move is the most preferred row until used once.
+* Rule 1 (on): on a fresh stint, its curated setup move is the most preferred row until used once. Setup
+  moves are a `Setup` role in `plans::ROLES` (the heuristic's curated list, by name), so a pinned loadout
+  can put them in any lane.
 * `delta = 20`, `cat = 120`, rules mask `1`.
 * Off by default: rule 2, no switch while boosted (about -2.5 points on the showcase team), and rule 4,
   attack-first ordering (about -3 on drafted teams).
@@ -107,6 +110,10 @@ step, and inside the step committed from BLIND root values.
 
 ### Trickster: punish a repeated move with Invoke Taboo
 
+(Diverges from the plan log, which kept Hard Reset as a Trickster trap: measured, the persona set it as
+often as Hell does, 14.3 vs 14.9 per 100 free turns, for a slightly higher cost. It is parked, not deleted;
+`PLAN_UNPARK=1` brings it back.)
+
 * Plan: `taboo`. When the player has used the same move at least 2 of its last 3 times, set Invoke Taboo,
   then keep the matchup (no voluntary switch) so the tabooed move stays tempting.
 * Parked: `rest` (Hard Reset as a rest trap; Hell sets it as often already) and `pull` (Rock Pull as a
@@ -133,9 +140,11 @@ step, and inside the step committed from BLIND root values.
 
 ## Teams
 
-On-chain CPU teams pin any loadout (`moveSelections`), so each persona ships with its showcase team.
-Loadouts list moves in catalog order so lanes match the default loadout wherever the catalog prefix is
-kept. The full list, with the alternates used for robustness, is `arena::NAMED_TEAMS`.
+A persona works on any team that fills its roles, and ships with a team SET, not one team (see "Team
+sets" below). The showcase teams are hand-built examples where the persona's plans fire often; on-chain
+CPU teams pin any loadout (`moveSelections`). Loadouts list moves in catalog order so lanes match the
+default loadout wherever the catalog prefix is kept. The showcase and alternate teams are
+`arena::NAMED_TEAMS`.
 
 | Persona | Showcase team |
 |---|---|
@@ -149,7 +158,41 @@ kept. The full list, with the alternates used for robustness, is `arena::NAMED_T
 On random drafts with default loadouts, Alchemist and Trickster almost never have their pieces (Grave
 Affliction and Invoke Taboo are 5th moves, and the only 100% frostbite primer is Pengym's own Chill
 Out), so they play Hell there. Stormcaller finds its pieces on 49% of drafted teams, Clockwork on 27%
-(`humanlab --coverage`, 4000 teams).
+(`humanlab --coverage`, 4000 teams). On the three authored CPU teams (`script/cpu-teams.json`, default
+loadouts): Mulong/Nirvamma/Ekineki/Inutia supports Stormcaller's chain and Clockwork's chrono;
+Ghouliath/Sofabbi/Volthare/Aurox supports Stormcaller's overclock; Malalien/Pengym/Xmon/Glob supports no
+plan. Sweeper and Brawler need no pieces beyond a curated setup move (98% of drafted teams have one).
+
+## Team sets
+
+A persona's team set is every team that fills its roles. `arena::role_team` draws a uniform random team
+of distinct mons and chooses each mon's loadout (any 4 of its catalog moves, 5th moves included) to
+maximise how many of the persona's plans the team supports, ties going to the fewest moves off the
+default loadout; a draw that supports no plan is rejected. It reads nothing but `Persona::support`, so a
+new mon or role row joins the sets automatically. `humanlab --team set:PERSONA` seats a different set team
+in every draft (500 drafts gave 466-494 distinct teams per persona).
+
+Because each mechanic lives on one mon in the current roster, every set is anchored on that mon (Ghouliath
+with Grave Affliction, Xmon with Invoke Taboo, Nirvamma, Volthare or Inutia); the other slots vary freely.
+Same harness as the Results below, 500 set teams per row; "Hell vs search-shipped on the set" checks that
+the set's teams are of normal strength (63.9% on random drafts):
+
+| Persona | Set (most common mons) | vs search-shipped | vs nopeek-wc | vs greedy | vs heuristic | Mean | Hell vs search-shipped on the set | Signature tell (persona vs Hell) |
+|---|---|---|---|---|---|---|---|---|
+| Alchemist | Ghouliath 100%, Nirvamma 40% | -0.4 | -0.1 | +0.7 | -0.4 | **-0.1** | 58.9% | cross-mon cash-ins 0.54 vs 0.11 |
+| Trickster | Xmon 100%, Ghouliath 24% | -2.9 | +0.2 | -0.6 | -0.7 | **-1.0** | 66.0% | taboo set 1.93 vs 0.04 |
+| Stormcaller | Volthare 56%, Inutia 54% | -3.0 | -0.9 | -0.7 | +0.9 | **-0.9** | 72.2% | msb-overclocked 1.38 vs 0.35; chain-charges-used 13.15 vs 1.60 |
+| Clockwork | Nirvamma 100%, Malalien 23% | +2.2 | -1.3 | -2.1 | +0.2 | **-0.2** | 62.5% | chrono-release-4+ 2.87 vs 0.37 |
+
+All four stay cheap across their sets (mean -0.1 to -1.0) with their tells at 5x to 48x Hell's rate. The
+weak one is Alchemist: its cross-mon cash-ins are 5x Hell's but fire about once every four games, because
+Grave Affliction is the only cross-mon cash-in in the roster. Neither lower primer bars (50%, 30%: more
+teams qualify, each with fewer primers) nor longer rollouts or a looser `eps` moved that rate past 1.1 per
+100 free turns, so its defaults stay; it is most visible on status-rich teams like its showcase team (2.5).
+
+In production the CPU's teams come from `CPU_TEAMS` and munch's `buildCpuOpponentTeam` (random, counter,
+mirror, stacked; default loadouts). A persona ports with a set builder: draw a random team, choose its
+loadouts with `role_team`'s rule, and fall back to plain Hell (or a style bot) on teams outside every set.
 
 ## Results
 

@@ -324,3 +324,20 @@ Embursa, Iblivion and Gorillax aren't on a CPU team, but daily and gauntlet team
 - **Brawler "ordering only" vs Hell:** if the damage/priority tie-break inside the band keeps beating Hell (it was +3.1 and +1.3 on drafts across two seeds, mostly vs blind Hell), study it in more detail as a Hell upgrade.
   - First, confirm with 2000-draft seat-swapped rows against peeking Hell.
   - Then separate the two possible sources: the extra on-demand deepening (the wider-beam effect) and the damage tie-break itself.
+
+## Status at end of 2026-12-16 (claude/intelligent-turing-uyitwz)
+- Spec and full results: `notes/PERSONAS.md`. Raw tables: `notes/persona_style_eval.txt`.
+- Measured and fixed: alternates and drafted rows for every persona; Alchemist's coverage was really 0% on
+  default loadouts (support ignored cross-mon); payoffs are checked with a one-turn simulation (`lands`),
+  which stopped Clockwork releasing into immune or Blessed targets; Grave Affliction only trades up.
+- Sweeper and Brawler: measured rule masks applied (Sweeper setup-on-entry only, delta 20; Brawler no-rest
+  plus damage ordering, no-switch dropped). Sweeper's setup moves are a data tag (`Role::Setup`).
+- Parked: Clockwork's rise (cost 3-4 on an alternate team, tell 1.6x), and Trickster's Hard Reset trap.
+  **The Hard Reset park contradicts the decision above; Owen to confirm** (the persona set it as often as
+  Hell: 14.3 vs 14.9 per 100 free turns).
+- Generality: personas are measured on role-filling team SETS (`humanlab --team set:PERSONA`, 500
+  distinct-ish teams each), all within -0.1 to -1.0 of Hell with tells 5x-48x; Alchemist is rare (about one
+  cash-in per four games) because the roster has one cross-mon cash-in.
+- Draws: no persona exceeds Hell's draw rate by more than 0.15 points.
+- Still open from the list above: step 3 (Relay, Delayed bomb), the Director layer, the Brawler tie-break
+  study as a Hell upgrade, and the munch port.
