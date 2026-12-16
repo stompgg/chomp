@@ -12,6 +12,11 @@
 //!   humanlab --cand sweeper --base search-shipped --opps search-shipped,greedy --games 500 --peek
 //!   humanlab --cand alchemist --base search-shipped --team alchemist --games 500 --peek --no-audit
 //!
+//!   humanlab --coverage --games 2000            # share of drafted teams each persona supports
+//!   humanlab --cand clockwork --base search-shipped --team drafted:clockwork --games 500 --peek
+//!
+//! `--team drafted:PERSONA` keeps drafts whose p1 team fills one of the persona's plans and seats
+//! that team for the pilots under test (the opponent keeps the draft's p0 team).
 //! `--team NAME|SPEC` seats a fixed team (`arena::fixed_team`) for the pilots under test; every
 //! opponent keeps its drafted team across the seat swap. With `--base`, the baseline's play
 //! profile prints next to the candidate's, and plan telemetry prints for plan personas.
@@ -21,13 +26,16 @@ use std::path::PathBuf;
 
 use chomp_engine::Engine;
 use chomp_rt::{B256, U256};
-use chomp_strategies::arena::{build_specs_full, fixed_team, seat_fixed_team};
+use chomp_engine::Structs::Mon;
+use chomp_strategies::arena::{build_specs_full, fixed_team, seat_fixed_team, FixedTeam};
 use chomp_strategies::audit::signature;
 use chomp_strategies::bots;
 use chomp_strategies::game::{play_game_hooked, run_batch_indexed, GameSpec};
 use chomp_strategies::evaluator::stat_sat_score;
 use chomp_strategies::persona::{setup_slot, take_decide_time, take_stats, StyleStats};
-use chomp_strategies::plans::{take_plan_stats, PlanStats, CAUSES, PLANS};
+use chomp_strategies::plans::{
+    chrono_elapsed, crit_window, mon_effect, read_field, take_plan_stats, Lanes, PlanStats, CAUSES, PERSONAS, PLANS,
+};
 use chomp_strategies::shared::{build_damage_calc_context, estimate_damage_meta};
 use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::sim::{Field, HypoMove, Sim};
@@ -50,10 +58,23 @@ const SETUP: usize = 2;
 const SWITCH: usize = 3;
 const REST: usize = 4;
 /// Plan pieces whose use rates the play profile reports.
-const PLAN_MOVES: [&str; 9] = [
+const PLAN_MOVES: [&str; 21] = [
     "Chill Out", "Wither Away", "Deep Freeze", "Grave Affliction", "Pistol Squat", "Invoke Taboo", "Somniphobia",
-    "Hard Reset", "Rock Pull",
+    "Hard Reset", "Rock Pull", "Summon Storm", "Cloud Strike", "Dual Shock", "Mega Star Blast", "Chain Expansion",
+    "Round Trip", "Hit And Dip", "Chronoffense", "Nine Nine Nine", "Unbounded Strike", "Renormalize", "Eternal Grudge",
 ];
+
+fn team_lanes(team: &[Mon]) -> Vec<Lanes> {
+    team.iter()
+        .map(|m| {
+            let mut l = [None; 4];
+            for (i, w) in m.moves.iter().take(4).enumerate() {
+                l[i] = roster::move_name_of(*w);
+            }
+            l
+        })
+        .collect()
+}
 const CLASSES: [&str; 5] = ["attack", "status", "setup", "switch", "rest"];
 
 #[derive(Default, Clone)]
@@ -181,6 +202,8 @@ struct PlanTells {
     /// Rock Pull used; ... into a switch.
     pull: u64,
     pull_hit: u64,
+    /// Field / charge tells by key (see `play`).
+    ext: HashMap<&'static str, i64>,
 }
 
 impl PlanTells {
@@ -196,6 +219,9 @@ impl PlanTells {
         self.rest_hit += o.rest_hit;
         self.pull += o.pull;
         self.pull_hit += o.pull_hit;
+        for (k, v) in &o.ext {
+            *self.ext.entry(k).or_default() += v;
+        }
     }
 }
 
@@ -252,6 +278,12 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
     let mut prev_active: Option<usize> = None;
     let mut taboo: Option<(usize, u8)> = None;
     let mut rest_until: Option<u32> = None;
+    let cseat = Seat { cpu: cand_seat as u8 };
+    // HP sums (own, opposing) before a turn that ends with an own storm tick / before every turn.
+    let mut storm_prev: Option<(i64, i64)> = None;
+    let mut all_prev: Option<(i64, i64)> = None;
+    let mut ko_prev = 0u32;
+    let mut chain_prev = 0i64;
     let out = play_game_hooked(spec, book, false, |sim, t, moves, salts| {
         let bk: B256 = sim.battle_key;
         let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
@@ -268,6 +300,35 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
                 }
             }
             prev_active = Some(me);
+            let field = read_field(sim, cseat, bk);
+            let turn = chomp_strategies::view::turn_id(sim, bk);
+            let (own_sum, opp_sum) = {
+                let v = chomp_strategies::view::capture_view(sim, cseat, bk);
+                (v.p1.iter().map(|m| m.hp.max(0)).sum::<i64>(), v.p0.iter().map(|m| m.hp.max(0)).sum::<i64>())
+            };
+            let ko_now = ko_bitmap(sim, cseat, bk, 1);
+            {
+                let ext = &mut beh.plan_tells.ext;
+                if let Some(p) = storm_prev.take() {
+                    *ext.entry("storm-turns").or_default() += 1;
+                    *ext.entry("storm-hpdiff").or_default() += (p.1 - opp_sum) - (p.0 - own_sum);
+                }
+                if let Some(p) = all_prev.take() {
+                    *ext.entry("all-turns").or_default() += 1;
+                    *ext.entry("all-hpdiff").or_default() += (p.1 - opp_sum) - (p.0 - own_sum);
+                }
+                if field.storm.is_some_and(|s| s.0 == 1) {
+                    storm_prev = Some((own_sum, opp_sum));
+                }
+                all_prev = Some((own_sum, opp_sum));
+                *ext.entry("revive").or_default() += (ko_prev & !ko_now).count_ones() as i64;
+                ko_prev = ko_now;
+                let chain_now = field.chain.filter(|c| c.0 == 1).map_or(0, |c| c.1 as i64);
+                if chain_prev > chain_now {
+                    *ext.entry("chain-charges-used").or_default() += chain_prev - chain_now;
+                }
+                chain_prev = chain_now;
+            }
             let pt = &mut beh.plan_tells;
             let om = moves[opp_phys];
             if let Some((m, lane)) = taboo {
@@ -297,6 +358,38 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
                 };
                 if let Some(n) = name {
                     *pt.names.entry(n).or_default() += 1;
+                    let mut tell = |k: &'static str, v: i64| *pt.ext.entry(k).or_default() += v;
+                    let dmg = mv.move_index < 4
+                        && move_slot(sim, OBS, bk, vp, me, mv.move_index as usize).is_some_and(|w| slot_is_damaging(sim, bk, w));
+                    if dmg && crit_window(sim, cseat, bk, 1, turn) {
+                        tell("nines-crit-hit", 1);
+                    }
+                    let chain_up = field.chain.is_some_and(|c| c.0 == 1);
+                    match n {
+                        "Cloud Strike" => tell(if field.storm.is_some_and(|s| s.0 == 1) { "cs-in-storm" } else { "cs-plain" }, 1),
+                        "Mega Star Blast" => tell(if field.overclock[1] > 0 { "msb-overclocked" } else { "msb-plain" }, 1),
+                        "Pistol Squat" | "Round Trip" | "Hit And Dip" | "switch" if chain_up => tell("chain-pivot", 1),
+                        "Chronoffense" => match chrono_elapsed(sim, cseat, bk, 1, me, turn) {
+                            None => tell("chrono-anchor", 1),
+                            Some(t) => {
+                                tell("chrono-release", 1);
+                                tell("chrono-elapsed", t as i64);
+                                if t >= 4 {
+                                    tell("chrono-release-4+", 1);
+                                }
+                            }
+                        },
+                        "Unbounded Strike" => {
+                            let lvl = mon_effect(sim, cseat, bk, 1, me, roster::addr_of("Baselight"))
+                                .map_or(0, |d| chomp_rt::b256_to_u256(d).wrapping_to::<u64>() & 0xff);
+                            tell(if lvl >= 3 { "us-empowered" } else { "us-plain" }, 1);
+                        }
+                        "Eternal Grudge" => {
+                            let ready = mon_effect(sim, cseat, bk, 1, me, roster::addr_of("RiseFromTheGrave")).is_some();
+                            tell(if ready { "grudge-will-rise" } else { "grudge-final" }, 1);
+                        }
+                        _ => {}
+                    }
                     let ost = prev_status[opp.min(7)];
                     match n {
                         "Deep Freeze" if ost == 2 => {
@@ -460,8 +553,9 @@ fn main() {
     assert!(!(peek && opp_peek), "--peek and --opp-peek are exclusive");
     let dump = arg(&args, "--dump");
     let mut dump_lines: Vec<String> = Vec::new();
-    let cand = bots::parse(&arg(&args, "--cand").expect("--cand")).expect("unknown --cand");
+    let cand = bots::parse(&arg(&args, "--cand").unwrap_or("search-shipped".into())).expect("unknown --cand");
     let team_arg = arg(&args, "--team");
+    let cand_or = |a: &[String]| bots::parse(&arg(a, "--cand").unwrap_or("search-shipped".into())).expect("--cand");
     let base = arg(&args, "--base").map(|b| bots::parse(&b).expect("unknown --base"));
     let opps = arg(&args, "--opps").unwrap_or_else(|| "search-shipped,search-d1,greedy".into());
     let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
@@ -469,7 +563,26 @@ fn main() {
     });
     let roster = load_roster(&root);
     let book = roster::address_book();
-    let team = team_arg.map(|t| fixed_team(&roster, &t));
+    if args.iter().any(|a| a == "--coverage") {
+        let (tpl, _) = build_specs_full(&roster, drafts, wseed, seed_base, &[(cand_or(&args), cand_or(&args))], false, Field::None);
+        let teams: Vec<Vec<Lanes>> = tpl.iter().flat_map(|t| [team_lanes(&t.p0_team), team_lanes(&t.p1_team)]).collect();
+        println!("# auto-pick coverage over {} drafted teams (default loadouts)", teams.len());
+        for (p, name) in PERSONAS {
+            let n = teams.iter().filter(|t| !p.support(t, false).is_empty()).count();
+            let per: Vec<String> = p
+                .plans()
+                .iter()
+                .map(|&d| format!("{} {:.1}%", PLANS[d].name, 100.0 * teams.iter().filter(|t| (PLANS[d].support)(t)).count() as f64 / teams.len() as f64))
+                .collect();
+            println!("{name:>12}: {:5.1}% of teams ({})", 100.0 * n as f64 / teams.len() as f64, per.join(", "));
+        }
+        return;
+    }
+    // drafted:PERSONA = per-draft teams that support the persona; otherwise one fixed team.
+    let drafted_for = team_arg.as_deref().and_then(|t| t.strip_prefix("drafted:")).map(|n| {
+        PERSONAS.iter().find(|(_, pn)| *pn == n).unwrap_or_else(|| panic!("unknown persona {n}")).0
+    });
+    let team = if drafted_for.is_some() { None } else { team_arg.as_ref().map(|t| fixed_team(&roster, t)) };
 
     let mut total = Beh::default();
     let mut total_base = Beh::default();
@@ -477,7 +590,7 @@ fn main() {
     println!(
         "# cand={cand} base={base:?} drafts={drafts} {}, seat-swapped twins, team {}",
         if peek { "pilots peek" } else if opp_peek { "opponent peeks" } else { "blind" },
-        team.as_ref().map_or("drafted".to_string(), |t| t.name.clone())
+        team.as_ref().map_or_else(|| team_arg.clone().unwrap_or("drafted".into()), |t| t.name.clone())
     );
     println!(
         "{:>15} {:>15} {:>15} {:>16} {:>11} {:>15} {:>7}",
@@ -486,7 +599,17 @@ fn main() {
     for o in opps.split(',') {
         let opp = bots::parse(o).expect("unknown opponent");
         let t = std::time::Instant::now();
-        let (templates, _) = build_specs_full(&roster, drafts, wseed, seed_base, &[(cand, opp)], false, Field::None);
+        let (templates, _) = match drafted_for {
+            None => build_specs_full(&roster, drafts, wseed, seed_base, &[(cand, opp)], false, Field::None),
+            Some(p) => {
+                // Over-draft, keep the drafts whose p1 team supports the persona.
+                let (all, x) = build_specs_full(&roster, drafts * 8, wseed, seed_base, &[(cand, opp)], false, Field::None);
+                let keep: Vec<GameSpec> =
+                    all.into_iter().filter(|t| !p.support(&team_lanes(&t.p1_team), false).is_empty()).take(drafts).collect();
+                assert_eq!(keep.len(), drafts, "drafted: too few supporting drafts");
+                (keep, x)
+            }
+        };
         // jobs: (draft, pilot under test, its seat)
         let mut jobs: Vec<GameSpec> = Vec::new();
         let mut seats: Vec<usize> = Vec::new();
@@ -504,6 +627,9 @@ fn main() {
                     };
                     if let Some(team) = &team {
                         seat_fixed_team(&mut s, seat as u8, team);
+                    } else if drafted_for.is_some() {
+                        let t = FixedTeam { name: "drafted".into(), ids: tpl.p1_ids.clone(), mons: tpl.p1_team.clone() };
+                        seat_fixed_team(&mut s, seat as u8, &t);
                     }
                     if seat == 1 {
                         s.p1_strategy = p;
@@ -737,6 +863,18 @@ fn main() {
             per100(pt.pull), pct(pt.pull_hit, pt.pull),
             b.free_turns as f64 / b.tells.stints.max(1) as f64,
             pct(b.class[SWITCH], b.free_turns)
+        );
+        let ext = &pt.ext;
+        let g = |k: &str| *ext.get(k).unwrap_or(&0);
+        let mut keys: Vec<_> = ext.keys().filter(|k| !k.contains("turns") && !k.contains("hpdiff") && **k != "chrono-elapsed").collect();
+        keys.sort();
+        let items: Vec<String> = keys.iter().map(|k| format!("{k} {:.2}", per100(g(k) as u64))).collect();
+        println!("{label:>6}: field/charge tells per 100 free turns: {}", items.join(", "));
+        println!(
+            "{label:>6}: HP diff per turn (opp lost - own lost): own-storm turns {:+.1} over {}, all turns {:+.1}; chrono mean elapsed at release {:.2}",
+            g("storm-hpdiff") as f64 / g("storm-turns").max(1) as f64, g("storm-turns"),
+            g("all-hpdiff") as f64 / g("all-turns").max(1) as f64,
+            g("chrono-elapsed") as f64 / g("chrono-release").max(1) as f64
         );
     };
     println!("\n# play profile");

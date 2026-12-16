@@ -83,6 +83,41 @@ pub const NAMED_TEAMS: &[(&str, &str)] = &[
          Gorillax:Rock Pull/Pound Ground/Blow/Throw Pebble,\
          Malalien:Triple Think/Federal Investigation/Negative Thoughts/Infinite Love",
     ),
+    (
+        "stormcaller",
+        "Mulong:Summon Storm/Grand Respite/Thunderclap/Cloud Strike,\
+         Volthare:Electrocute/Round Trip/Mega Star Blast/Dual Shock,\
+         Inutia:Chain Expansion/Initialize/Big Bite/Hit And Dip,\
+         Pengym:Chill Out/Deadlift/Deep Freeze/Pistol Squat",
+    ),
+    (
+        "clockwork",
+        "Nirvamma:Hard Reset/Scary Numbers/Chronoffense/Modal Bolt,\
+         Ekineki:Bubble Bop/Sneak Attack/Nine Nine Nine/Overflow,\
+         Iblivion:Unbounded Strike/Loop/Brightback/Renormalize,\
+         Ghouliath:Eternal Grudge/Infernal Flame/Wither Away/Grave Affliction",
+    ),
+    // Alternates: the same roles filled by other mons (personas bind roles, not teams).
+    (
+        "alchemist-b",
+        "Nirvamma,Ghouliath:Infernal Flame/Wither Away/Osteoporosis/Grave Affliction,\
+         Xmon:Contagious Slumber/Vital Siphon/Somniphobia/Old Vengeance,Embursa",
+    ),
+    ("alchemist-c", "Pengym,Nirvamma,Glob,Gorillax"),
+    (
+        "trickster-b",
+        "Xmon:Contagious Slumber/Vital Siphon/Old Vengeance/Invoke Taboo,Nirvamma,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,Glob",
+    ),
+    (
+        "stormcaller-b",
+        "Volthare:Electrocute/Round Trip/Mega Star Blast/Dual Shock,\
+         Inutia:Chain Expansion/Initialize/Big Bite/Hit And Dip,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,Glob",
+    ),
+    ("stormcaller-c", "Inutia:Chain Expansion/Initialize/Big Bite/Hit And Dip,Pengym,Gorillax,Malalien"),
+    ("clockwork-b", "Nirvamma,Ghouliath,Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,Malalien"),
+    ("clockwork-c", "Nirvamma,Sofabbi,Embursa,Glob"),
 ];
 
 /// A named team, or a spec `Mon:Move/Move/Move/Move,Mon,...` (a bare mon takes its default lanes).

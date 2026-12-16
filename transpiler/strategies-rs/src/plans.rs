@@ -25,16 +25,20 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 use chomp_engine::Engine;
-use chomp_rt::U256;
+use chomp_rt::{Address, B256, U256};
 
 use crate::bot::{Action, BotConfig, Bot, DecisionCtx};
 use crate::bots::{self, SearchBot};
 use crate::evaluator::{score_state, HELL_WEIGHTS};
 use crate::jsrng::{derive, random_salt, JsRng};
+use crate::roster::addr_of;
 use crate::persona::{add_decide_time, band_pick};
 use crate::search::{decide_styled, decide_with, RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
 use crate::sim::Sim;
-use crate::view::{capture_view, move_slot, turn_id, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU};
+use crate::view::{
+    capture_view, decode_meta, mon_current_stamina, mon_skip_turn, move_slot, slot_is_damaging, turn_id, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX,
+    VCPU,
+};
 
 // ── Board: what plan predicates read ─────────────────────────────────────────────────────────
 
@@ -51,8 +55,27 @@ pub struct Board {
     pub opp_status: Vec<u8>,
     /// Per opposing mon: the own mon that was in front when its current status appeared.
     pub status_src: Vec<Option<usize>>,
-    /// Own team's equipped move names per lane.
-    pub lanes: Vec<[Option<&'static str>; 4]>,
+    /// Own team's equipped move names per lane, whether each lane deals damage, its base power.
+    pub lanes: Vec<Lanes>,
+    pub damaging: Vec<[bool; 4]>,
+    pub power: Vec<[u32; 4]>,
+    pub own_hp: Vec<i64>,
+    pub own_max: Vec<i64>,
+    /// Own active: stamina, and whether it skips this turn (Zap / sleep).
+    pub me_stamina: i64,
+    pub me_skip: bool,
+    pub field: FieldState,
+    /// Per own mon: turns since its Chronoffense anchor (None = not anchored).
+    pub chrono: Vec<Option<u64>>,
+    /// Per own mon: Baselight level; King's Leisure up; Rise From The Grave still unused.
+    pub baselight: Vec<u8>,
+    pub leisure: Vec<bool>,
+    pub rise_ready: Vec<bool>,
+    /// Nine Nine Nine's crit window is this turn (own side).
+    pub crit: bool,
+    /// Lightning effectiveness on the opposing / own active (product over both types, 4 = neutral).
+    pub opp_lightning: i64,
+    pub own_lightning: i64,
 }
 
 impl Board {
@@ -65,12 +88,101 @@ impl Board {
         (0..self.lanes.len()).filter(|&m| self.own_alive[m]).find_map(|m| self.lane(m, name).map(|l| (m, l)))
     }
 
-    fn has_piece(&self, name: &str) -> bool {
-        (0..self.lanes.len()).any(|m| self.lane(m, name).is_some())
+    fn hp_frac(&self, mon: usize) -> f64 {
+        self.own_hp[mon] as f64 / self.own_max[mon].max(1) as f64
+    }
+
+    /// Own side (virtual 1) owns the storm / Chain Expansion.
+    pub fn storm_left(&self) -> u8 {
+        self.field.storm.filter(|s| s.0 == 1).map_or(0, |s| s.1)
+    }
+
+    pub fn chain_charges(&self) -> u8 {
+        self.field.chain.filter(|c| c.0 == 1).map_or(0, |c| c.1)
     }
 }
 
+// ── Field and charge reads (existing Engine getters; sides are virtual: 0 opponent, 1 CPU) ────────
+
+#[derive(Clone, Debug, Default)]
+pub struct FieldState {
+    /// Storm: (caster side, rounds left).
+    pub storm: Option<(u8, u8)>,
+    /// Overclock rounds left per side (0 = none).
+    pub overclock: [u8; 2],
+    /// Chain Expansion: (owner side, charges left).
+    pub chain: Option<(u8, u8)>,
+    /// Pending Rise From The Grave revivals: (side, mon).
+    pub reviving: Vec<(u8, usize)>,
+}
+
+fn virt(seat: Seat, phys: u64) -> u8 {
+    u64::try_from(seat.phys(phys as u8)).unwrap_or(0) as u8
+}
+
+fn low(d: B256, shift: u32, bits: u32) -> u64 {
+    let v = chomp_rt::b256_to_u256(d) >> shift;
+    (v & ((U256::from(1u64) << bits) - U256::from(1u64))).wrapping_to::<u64>()
+}
+
+pub fn read_field(sim: &mut Sim, seat: Seat, bk: B256) -> FieldState {
+    let (effects, _) = Engine::getEffects(&mut sim.world, bk, U256::from(2u64), U256::from(2u64));
+    let (storm, oc, chain, rise) = (addr_of("Storm"), addr_of("Overclock"), addr_of("ChainExpansion"), addr_of("RiseFromTheGrave"));
+    let mut f = FieldState::default();
+    for e in effects {
+        let d = e.data;
+        if e.effect == storm {
+            f.storm = Some((virt(seat, low(d, 8, 8)), low(d, 0, 8) as u8));
+        } else if e.effect == oc {
+            f.overclock[virt(seat, low(d, 0, 8)) as usize & 1] = low(d, 8, 8) as u8;
+        } else if e.effect == chain {
+            f.chain = Some((virt(seat, low(d, 0, 64)), low(d, 128, 64) as u8));
+        } else if e.effect == rise {
+            f.reviving.push((virt(seat, low(d, 6, 6)), low(d, 0, 6) as usize));
+        }
+    }
+    f
+}
+
+pub fn mon_effect(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, effect: Address) -> Option<B256> {
+    let (exists, _, data) = Engine::getEffectData(&mut sim.world, bk, seat.phys(vp), U256::from(mon as u64), effect);
+    exists.then_some(data)
+}
+
+fn lightning_on(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> i64 {
+    use chomp_engine::Enums::Type;
+    let (t1, t2) = crate::view::mon_types(sim, seat, bk, vp, mon);
+    let e = |t: Type| crate::view::type_effectiveness(Type::Lightning, t, 2);
+    e(t1) * if t2 == Type::None { 2 } else { e(t2) }
+}
+
+fn kv(sim: &mut Sim, bk: B256, key: u64) -> u64 {
+    Engine::getGlobalKV(&mut sim.world, bk, key).wrapping_to::<u64>()
+}
+
+/// Turns since `mon`'s Chronoffense anchor, as the move would count them this turn.
+pub fn chrono_elapsed(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, turn: u64) -> Option<u64> {
+    use chomp_rt::Token;
+    let key = chomp_rt::b256_to_u256(chomp_rt::keccak256_abi(&[
+        Token::Address(addr_of("Chronoffense")),
+        Token::Uint(seat.phys(vp), 256),
+        Token::Uint(U256::from(mon as u64), 256),
+    ]))
+    .wrapping_to::<u64>();
+    let v = kv(sim, bk, key);
+    (v != 0).then(|| turn.saturating_sub(v - 1))
+}
+
+/// Nine Nine Nine's 90% crit applies to `vp`'s moves this turn.
+pub fn crit_window(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, turn: u64) -> bool {
+    let key = chomp_engine::mons::ekineki::NineNineNineLib::_getKey(seat.phys(vp));
+    let v = kv(sim, bk, key);
+    v != 0 && v == turn
+}
+
 const STATUS_FROSTBITE: u8 = 2;
+const STATUS_SLEEP: u8 = 3;
+const STATUS_ZAP: u8 = 5;
 const STATUS_BLESSED: u8 = 6;
 
 fn status_class(sim: &mut Sim, seat: Seat, bk: chomp_rt::B256, vp: u8, mon: usize) -> u8 {
@@ -109,12 +221,158 @@ impl Habits {
     }
 }
 
+// ── Roles: what a move does for a plan (data; new mons enroll by adding rows) ─────────────────
+
+/// A field a setter installs and a user profits from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fld {
+    Storm,
+    Overclock,
+    Chain,
+}
+
+/// A mon-specific charge-up mechanic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chg {
+    Chrono,
+    Nines,
+    Baselight,
+    Rise,
+}
+
+/// The habit a trap punishes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Habit {
+    Repeat,
+    Rest,
+    Switch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Inflicts status `class` on the opposing active with `chance`% (a move may list several).
+    Status(u8, u8),
+    /// Pays off on a statused target: `Some(class)` = that class only.
+    CashIn(Option<u8>),
+    SetField(Fld),
+    UseField(Fld),
+    /// Forces the opposing active out / pivots the own active out.
+    ForceSwitch,
+    SelfPivot,
+    Trap(Habit),
+    /// Charge-up pieces: build, release, and moves that spend the charge early.
+    Charge(Chg),
+    Release(Chg),
+    Spend(Chg),
+}
+
+const STATUS_BURN: u8 = 1;
+const STATUS_PANIC: u8 = 4;
+
+/// Move name → roles. Somniphobia is deliberately absent: Hell already plays it as a rest trap.
+pub static ROLES: &[(&str, Role)] = &[
+    ("Chill Out", Role::Status(STATUS_FROSTBITE, 100)),
+    ("Wither Away", Role::Status(STATUS_PANIC, 100)),
+    ("Contagious Slumber", Role::Status(STATUS_SLEEP, 100)),
+    ("Modal Bolt", Role::Status(STATUS_BURN, 50)),
+    ("Modal Bolt", Role::Status(STATUS_FROSTBITE, 50)),
+    ("Modal Bolt", Role::Status(STATUS_ZAP, 50)),
+    ("Volatile Punch", Role::Status(STATUS_BURN, 25)),
+    ("Volatile Punch", Role::Status(STATUS_FROSTBITE, 25)),
+    ("Infernal Flame", Role::Status(STATUS_BURN, 30)),
+    ("Set Ablaze", Role::Status(STATUS_BURN, 30)),
+    ("Deep Freeze", Role::CashIn(Some(STATUS_FROSTBITE))),
+    ("Grave Affliction", Role::CashIn(None)),
+    ("Summon Storm", Role::SetField(Fld::Storm)),
+    ("Cloud Strike", Role::UseField(Fld::Storm)),
+    ("Dual Shock", Role::SetField(Fld::Overclock)),
+    ("Mega Star Blast", Role::UseField(Fld::Overclock)),
+    ("Chain Expansion", Role::SetField(Fld::Chain)),
+    ("Pistol Squat", Role::ForceSwitch),
+    ("Round Trip", Role::SelfPivot),
+    ("Hit And Dip", Role::SelfPivot),
+    ("Invoke Taboo", Role::Trap(Habit::Repeat)),
+    ("Hard Reset", Role::Trap(Habit::Rest)),
+    ("Rock Pull", Role::Trap(Habit::Switch)),
+    ("Chronoffense", Role::Charge(Chg::Chrono)),
+    ("Chronoffense", Role::Release(Chg::Chrono)),
+    ("Nine Nine Nine", Role::Charge(Chg::Nines)),
+    ("Renormalize", Role::Charge(Chg::Baselight)),
+    ("Unbounded Strike", Role::Release(Chg::Baselight)),
+    ("Brightback", Role::Spend(Chg::Baselight)),
+    ("Eternal Grudge", Role::Charge(Chg::Rise)),
+];
+
+pub fn roles_of(name: &str) -> impl Iterator<Item = Role> + '_ {
+    ROLES.iter().filter(move |(n, _)| *n == name).map(|(_, r)| *r)
+}
+
+/// Equipped move names per own mon (static for a battle).
+pub type Lanes = [Option<&'static str>; 4];
+
+fn lane_has(l: &Lanes, pred: &dyn Fn(Role) -> bool) -> Option<u8> {
+    l.iter().position(|n| n.is_some_and(|n| roles_of(n).any(pred))).map(|i| i as u8)
+}
+
+pub fn team_has(team: &[Lanes], pred: &dyn Fn(Role) -> bool) -> bool {
+    team.iter().any(|l| lane_has(l, pred).is_some())
+}
+
+/// Chance a move inflicts some status (`class` = Some: that class only).
+fn status_chance(name: &str, class: Option<u8>) -> u32 {
+    roles_of(name)
+        .filter_map(|r| match r {
+            Role::Status(c, p) if class.is_none_or(|k| k == c) => Some(p as u32),
+            _ => None,
+        })
+        .sum()
+}
+
+/// A primer must land its status at least this often.
+const PRIMER_CHANCE: u32 = 50;
+
+fn is_primer(name: &str, class: Option<u8>) -> bool {
+    status_chance(name, class) >= PRIMER_CHANCE
+}
+
+impl Board {
+    /// Living own mons' lanes with a role matching `pred`: (mon, lane).
+    pub fn pieces(&self, pred: &dyn Fn(Role) -> bool) -> Vec<(usize, u8)> {
+        let mut out = Vec::new();
+        for m in (0..self.lanes.len()).filter(|&m| self.own_alive[m]) {
+            for (i, n) in self.lanes[m].iter().enumerate() {
+                if n.is_some_and(|n| roles_of(n).any(pred)) {
+                    out.push((m, i as u8));
+                }
+            }
+        }
+        out
+    }
+
+    fn lane_role(&self, mon: usize, pred: &dyn Fn(Role) -> bool) -> Option<u8> {
+        lane_has(self.lanes.get(mon)?, pred)
+    }
+}
+
 // ── Plan records ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Prime,
     Trap,
+    Field,
+    Charge,
+}
+
+/// What a rollout must reach for an instance to start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// The payoff, or the cash-in fired and still pending.
+    Cash,
+    /// The trap was set.
+    Fired,
+    /// The charge / field is up and the plan still running (its payoff lies past the rollout).
+    Set,
 }
 
 /// An action a step prefers or forbids.
@@ -151,12 +409,15 @@ pub struct Step {
 pub struct Inst {
     /// The opposing mon the plan works on.
     pub target: usize,
-    /// Optional first piece (the primer), then the main piece (cash-in / trap): (own mon, lane).
+    /// Optional first piece (primer / field setter), then the main piece (cash-in / trap / field
+    /// user / charge): (own mon, lane).
     pub primer: Option<(usize, u8)>,
     pub piece: (usize, u8),
-    /// Plan-specific lane (the tabooed move).
+    /// Plan-specific value (the tabooed move; the cash-in's status class, `ANY_STATUS` = any).
     pub lane: u8,
 }
+
+const ANY_STATUS: u8 = 0xFF;
 
 /// A running plan.
 #[derive(Clone, Debug)]
@@ -168,13 +429,22 @@ pub struct Run {
     /// Consecutive decisions whose step preference was not taken / target absent.
     pub blocked: u32,
     pub absent: u32,
+    /// The prime was seen / the charged mon was seen KO'd.
     pub primed_seen: bool,
-    /// Turn the plan's main piece fired (cash-in used / trap set).
+    /// Turn the plan's set-up landed (trap set / field up / charge anchored).
     pub armed: Option<u64>,
     /// A cash-in this turn: the target's HP before it, and whether a different mon primed it.
     pub cash: Option<(i64, bool)>,
+    /// The charge the cash-in released (Chronoffense: turns elapsed).
+    pub charge: u64,
     /// Pre-turn context of the last free decision: (own active, opposing active).
     pub at: (usize, usize),
+}
+
+impl Run {
+    fn new(def: usize, inst: Inst, at: (usize, usize)) -> Run {
+        Run { def, inst, age: 0, blocked: 0, absent: 0, primed_seen: false, armed: None, cash: None, charge: 0, at }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,9 +464,11 @@ pub enum Cause {
     CashMissed,
     HabitStopped,
     TrapMissed,
+    FieldGone,
+    Early,
 }
 
-pub const CAUSES: [(Cause, &str); 9] = [
+pub const CAUSES: [(Cause, &str); N_CAUSES] = [
     (Cause::Horizon, "horizon"),
     (Cause::TargetKo, "target-ko"),
     (Cause::PieceKo, "piece-ko"),
@@ -206,7 +478,10 @@ pub const CAUSES: [(Cause, &str); 9] = [
     (Cause::CashMissed, "cash-missed"),
     (Cause::HabitStopped, "habit-stopped"),
     (Cause::TrapMissed, "trap-missed"),
+    (Cause::FieldGone, "field-gone"),
+    (Cause::Early, "early-release"),
 ];
+pub const N_CAUSES: usize = 11;
 
 fn cause_idx(c: Cause) -> usize {
     CAUSES.iter().position(|(x, _)| *x == c).unwrap()
@@ -220,22 +495,33 @@ pub struct PlanDef {
     pub horizon: u32,
     /// Free decisions before the same plan may start again.
     pub cooldown: u32,
-    /// Moves the team must carry for the plan to exist at all (auto-pick).
-    pub pieces: &'static [&'static str],
-    /// Moves only this plan's own step may use.
-    pub reserved: &'static [&'static str],
+    /// The team fills the plan's roles (auto-pick).
+    pub support: fn(&[Lanes]) -> bool,
+    /// Roles only this plan's own step may use.
+    pub reserved: fn(Role) -> bool,
     pub enable: fn(&Board, &Habits) -> Vec<Inst>,
     pub step: fn(&Board, &Run) -> Step,
     /// At the next decision, on the post-turn board.
     pub check: fn(&Board, &Habits, &mut Run) -> Option<End>,
+    /// Right after the own decision, on the pre-turn board: did the main piece fire?
+    pub pick: fn(&Board, &mut Run, Mv) -> bool,
     /// Right after both seats committed: (own move, opposing move, turn).
     pub observe: fn(&mut Run, Mv, Option<Mv>, u64) -> Option<End>,
+    pub reach: Reach,
     /// Selection preference among instances that clear the gate (higher first).
     pub flavour: fn(&Board, &Inst) -> u8,
 }
 
 fn no_flavour(_: &Board, _: &Inst) -> u8 {
     0
+}
+
+fn no_reserved(_: Role) -> bool {
+    false
+}
+
+fn no_pick(_: &Board, _: &mut Run, _: Mv) -> bool {
+    false
 }
 
 /// A cash-in by a different mon than the primer: the line the depth-3 search does not play itself.
@@ -257,87 +543,135 @@ fn use_piece(b: &Board, (mon, lane): (usize, u8)) -> Act {
     }
 }
 
-// Prime, then cash in.
-
-fn frostbitten(b: &Board, t: usize) -> bool {
-    b.opp_status[t] == STATUS_FROSTBITE
+/// Record a hit; the next decision checks the opposing team lost HP (a switch-in takes it too).
+fn mark_hit(b: &Board, r: &mut Run) -> bool {
+    r.inst.target = b.opp;
+    r.cash = Some((b.opp_hp.iter().map(|h| h.max(&0)).sum(), false));
+    true
 }
+
+fn hit_landed(b: &Board, r: &mut Run) -> Option<End> {
+    let (before, _) = r.cash.take()?;
+    let now: i64 = b.opp_hp.iter().map(|h| h.max(&0)).sum();
+    Some(if now < before { End::Paid { cross: false } } else { End::Abort(Cause::CashMissed) })
+}
+
+/// Record a cash-in against the opposing active; the next decision checks it landed.
+fn mark_cash(b: &Board, r: &mut Run, cross: bool) -> bool {
+    r.inst.target = b.opp;
+    r.cash = Some((b.opp_hp[b.opp], cross));
+    true
+}
+
+/// The cash-in recorded last turn landed: the target lost HP (or `strict`: a third of it) or fell.
+fn cash_landed(b: &Board, r: &mut Run, strict: bool) -> Option<End> {
+    let (before, cross) = r.cash.take()?;
+    let t = r.inst.target;
+    let hp = b.opp_hp[t];
+    let landed = !b.opp_alive[t] || if strict { (before - hp) * 3 >= before } else { hp < before };
+    Some(if landed { End::Paid { cross } } else { End::Abort(Cause::CashMissed) })
+}
+
+// Prime, then cash in: any status source, then any status-conditional cash-in.
 
 fn statused(b: &Board, t: usize) -> bool {
     b.opp_status[t] != 0 && b.opp_status[t] != STATUS_BLESSED
 }
 
-fn enable_freeze(b: &Board, _: &Habits) -> Vec<Inst> {
-    let t = b.opp;
-    let Some(piece) = b.find("Deep Freeze") else { return vec![] };
-    if !b.opp_alive[t] {
-        return vec![];
-    }
-    if frostbitten(b, t) {
-        return vec![Inst { target: t, primer: None, piece, lane: 0 }];
-    }
-    if b.opp_status[t] != 0 {
-        return vec![];
-    }
-    b.find("Chill Out").map(|p| Inst { target: t, primer: Some(p), piece, lane: 0 }).into_iter().collect()
-}
-
-fn enable_grave(b: &Board, _: &Habits) -> Vec<Inst> {
-    let t = b.opp;
-    let Some(piece) = b.find("Grave Affliction") else { return vec![] };
-    if !b.opp_alive[t] {
-        return vec![];
-    }
-    if statused(b, t) {
-        return vec![Inst { target: t, primer: None, piece, lane: 0 }];
-    }
-    if b.opp_status[t] != 0 {
-        return vec![];
-    }
-    ["Chill Out", "Wither Away"]
-        .iter()
-        .filter_map(|n| b.find(n))
-        .map(|p| Inst { target: t, primer: Some(p), piece, lane: 0 })
-        .collect()
-}
-
-fn prime_ready(def: usize, b: &Board, t: usize) -> bool {
-    if PLANS[def].name == "freeze" {
-        frostbitten(b, t)
+fn prime_ready(b: &Board, i: &Inst) -> bool {
+    if i.lane == ANY_STATUS {
+        statused(b, i.target)
     } else {
-        statused(b, t)
+        b.opp_status[i.target] == i.lane
     }
+}
+
+/// Instances for cash-ins whose class filter passes `specific` (Some = one class, None = any).
+fn enable_prime(b: &Board, specific: bool) -> Vec<Inst> {
+    let t = b.opp;
+    if !b.opp_alive[t] {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    for (m, l) in b.pieces(&|r| matches!(r, Role::CashIn(c) if c.is_some() == specific)) {
+        let class = b.lanes[m][l as usize].and_then(|n| roles_of(n).find_map(|r| if let Role::CashIn(c) = r { Some(c) } else { None }));
+        let class = class.flatten();
+        let inst = Inst { target: t, primer: None, piece: (m, l), lane: class.unwrap_or(ANY_STATUS) };
+        if prime_ready(b, &inst) {
+            out.push(inst);
+            continue;
+        }
+        if b.opp_status[t] != 0 {
+            continue;
+        }
+        for p in b.pieces(&|r| matches!(r, Role::Status(..))) {
+            if b.lanes[p.0][p.1 as usize].is_some_and(|n| is_primer(n, class)) {
+                out.push(Inst { primer: Some(p), ..inst });
+            }
+        }
+    }
+    out
+}
+
+fn enable_prime_one(b: &Board, _: &Habits) -> Vec<Inst> {
+    enable_prime(b, true)
+}
+
+fn enable_prime_any(b: &Board, _: &Habits) -> Vec<Inst> {
+    enable_prime(b, false)
+}
+
+fn support_prime(team: &[Lanes], specific: bool) -> bool {
+    team.iter().flat_map(|l| l.iter().flatten()).any(|n| {
+        roles_of(n).any(|r| match r {
+            Role::CashIn(c) if c.is_some() == specific => team.iter().flat_map(|l| l.iter().flatten()).any(|p| is_primer(p, c)),
+            _ => false,
+        })
+    })
+}
+
+fn support_prime_one(t: &[Lanes]) -> bool {
+    support_prime(t, true)
+}
+
+fn support_prime_any(t: &[Lanes]) -> bool {
+    support_prime(t, false)
 }
 
 fn prime_step(b: &Board, r: &Run) -> Step {
     let t = r.inst.target;
-    let squat = b.lane(b.me, "Pistol Squat");
+    let squat = b.lane_role(b.me, &|r| r == Role::ForceSwitch);
     if b.opp != t {
         // Drag the primed target back in.
         return Step { prefer: squat.map(Act::Lane).into_iter().collect(), ..Default::default() };
     }
     // Hold the target in: no forced switch while it is in front.
     let forbid = squat.map(Act::Lane).into_iter().collect();
-    let piece = if prime_ready(r.def, b, t) { r.inst.piece } else { r.inst.primer.unwrap_or(r.inst.piece) };
+    let piece = if prime_ready(b, &r.inst) { r.inst.piece } else { r.inst.primer.unwrap_or(r.inst.piece) };
     Step { prefer: vec![use_piece(b, piece)], forbid, blind: false }
+}
+
+fn prime_pick(b: &Board, r: &mut Run, mv: Mv) -> bool {
+    if b.me == r.inst.piece.0 && mv.move_index == r.inst.piece.1 && b.opp == r.inst.target && prime_ready(b, &r.inst) {
+        r.armed = Some(b.turn);
+        let cross = b.status_src[r.inst.target] != Some(b.me);
+        return mark_cash(b, r, cross);
+    }
+    false
 }
 
 fn prime_check(b: &Board, _: &Habits, r: &mut Run) -> Option<End> {
     let t = r.inst.target;
-    if let Some((before, cross)) = r.cash.take() {
-        let ko = !b.opp_alive[t];
-        let hp = b.opp_hp[t];
-        let landed = ko
-            || if PLANS[r.def].name == "freeze" {
-                hp < before && !frostbitten(b, t)
-            } else {
-                (before - hp) * 3 >= before
-            };
-        return Some(if landed {
-            End::Paid { cross }
+    // A specific-status cash-in consumes the status; an any-status one must take a third.
+    if r.cash.is_some() {
+        let before = r.cash.unwrap().0;
+        let consumed = r.inst.lane != ANY_STATUS;
+        let e = cash_landed(b, r, !consumed);
+        return if consumed && b.opp_alive[t] && b.opp_hp[t] < before && prime_ready(b, &r.inst) {
+            Some(End::Abort(Cause::CashMissed))
         } else {
-            End::Abort(Cause::CashMissed)
-        });
+            e
+        };
     }
     if !b.opp_alive[t] {
         return Some(End::Abort(Cause::TargetKo));
@@ -345,7 +679,7 @@ fn prime_check(b: &Board, _: &Habits, r: &mut Run) -> Option<End> {
     if !b.own_alive[r.inst.piece.0] {
         return Some(End::Abort(Cause::PieceKo));
     }
-    if prime_ready(r.def, b, t) {
+    if prime_ready(b, &r.inst) {
         r.primed_seen = true;
     } else if r.primed_seen || r.inst.primer.is_none() {
         return Some(End::Abort(Cause::Cleansed));
@@ -372,37 +706,51 @@ const REPEAT_OF: usize = 3;
 /// Switching is common play (about 1 in 5 free turns): a switch habit needs 3 of the last 4.
 const SWITCH_WINDOW: usize = 4;
 const SWITCH_HABIT_N: usize = 3;
-/// Somniphobia's duration in rounds.
-const SOMNIA_ROUNDS: u64 = 4;
+
+fn trap_piece(b: &Board, h: Habit) -> Option<(usize, u8)> {
+    b.pieces(&|r| r == Role::Trap(h)).into_iter().next()
+}
+
+fn support_trap(t: &[Lanes], h: Habit) -> bool {
+    team_has(t, &|r| r == Role::Trap(h))
+}
 
 fn enable_taboo(b: &Board, h: &Habits) -> Vec<Inst> {
     let t = b.opp;
-    match (b.find("Invoke Taboo"), h.repeat(t, HABIT_N, REPEAT_OF)) {
+    match (trap_piece(b, Habit::Repeat), h.repeat(t, HABIT_N, REPEAT_OF)) {
         (Some(piece), Some(lane)) if b.opp_alive[t] => vec![Inst { target: t, primer: None, piece, lane }],
         _ => vec![],
     }
 }
 
-fn enable_rest_trap(name: &str, b: &Board, h: &Habits) -> Vec<Inst> {
-    match b.find(name) {
+fn enable_rest_trap(b: &Board, h: &Habits) -> Vec<Inst> {
+    match trap_piece(b, Habit::Rest) {
         Some(piece) if h.rests(HABIT_WINDOW) >= HABIT_N => vec![Inst { target: b.opp, primer: None, piece, lane: 0 }],
         _ => vec![],
     }
 }
 
-fn enable_somnia(b: &Board, h: &Habits) -> Vec<Inst> {
-    enable_rest_trap("Somniphobia", b, h)
-}
-
-fn enable_reset(b: &Board, h: &Habits) -> Vec<Inst> {
-    enable_rest_trap("Hard Reset", b, h)
-}
-
 fn enable_pull(b: &Board, h: &Habits) -> Vec<Inst> {
-    match b.find("Rock Pull") {
+    match trap_piece(b, Habit::Switch) {
         Some(piece) if h.switches(SWITCH_WINDOW) >= SWITCH_HABIT_N => vec![Inst { target: b.opp, primer: None, piece, lane: 0 }],
         _ => vec![],
     }
+}
+
+fn support_taboo(t: &[Lanes]) -> bool {
+    support_trap(t, Habit::Repeat)
+}
+
+fn support_rest_trap(t: &[Lanes]) -> bool {
+    support_trap(t, Habit::Rest)
+}
+
+fn support_pull(t: &[Lanes]) -> bool {
+    support_trap(t, Habit::Switch)
+}
+
+fn reserved_pull(r: Role) -> bool {
+    r == Role::Trap(Habit::Switch)
 }
 
 fn taboo_step(b: &Board, r: &Run) -> Step {
@@ -462,7 +810,6 @@ fn rest_trap_check(b: &Board, h: &Habits, r: &mut Run) -> Option<End> {
     match r.armed {
         None if !b.own_alive[r.inst.piece.0] => Some(End::Abort(Cause::PieceKo)),
         None if h.rests(HABIT_WINDOW) < HABIT_N => Some(End::Abort(Cause::HabitStopped)),
-        Some(t) if PLANS[r.def].name == "somnia" && b.turn > t + SOMNIA_ROUNDS => Some(End::Abort(Cause::HabitStopped)),
         _ => None,
     }
 }
@@ -498,32 +845,397 @@ fn pull_observe(r: &mut Run, own: Mv, opp: Option<Mv>, turn: u64) -> Option<End>
     Some(if opp.is_some_and(|o| o.move_index == SWITCH_MOVE_INDEX) { End::Paid { cross: false } } else { End::Abort(Cause::TrapMissed) })
 }
 
+// Field: set the field while the setter is safe, play to its window, cash in before it expires.
+
+/// A setter needs this share of its HP to set the field.
+const SETTER_HP: f64 = 0.4;
+const STORM_SETTER_HP: f64 = 0.6;
+/// Chain Expansion pays once this many charges were consumed.
+const CHAIN_PAID_AT: u8 = 2;
+
+/// Rounds (charges for Chain Expansion) left on the own field.
+fn field_left(b: &Board, f: Fld) -> u8 {
+    match f {
+        Fld::Storm => b.storm_left(),
+        Fld::Overclock => b.field.overclock[1],
+        Fld::Chain => b.chain_charges(),
+    }
+}
+
+/// The own side can set `f` now (Storm re-latches an opposing storm; Chain Expansion is one per battle).
+fn field_settable(b: &Board, f: Fld) -> bool {
+    match f {
+        Fld::Chain => b.field.chain.is_none(),
+        _ => field_left(b, f) == 0,
+    }
+}
+
+fn plan_fld(def: usize) -> Fld {
+    match PLANS[def].name {
+        "storm" => Fld::Storm,
+        "overclock" => Fld::Overclock,
+        _ => Fld::Chain,
+    }
+}
+
+fn enable_field(b: &Board, f: Fld) -> Vec<Inst> {
+    if !b.opp_alive[b.opp] {
+        return vec![];
+    }
+    let setters = b.pieces(&|r| r == Role::SetField(f));
+    // Chain Expansion pays from any switch-in; its "user" is the setter.
+    let users = if f == Fld::Chain { setters.clone() } else { b.pieces(&|r| r == Role::UseField(f)) };
+    let mut out = Vec::new();
+    for &u in &users {
+        if field_left(b, f) > 0 {
+            out.push(Inst { target: b.opp, primer: None, piece: u, lane: 0 });
+            continue;
+        }
+        if !field_settable(b, f) {
+            continue;
+        }
+        // A storm hits both actives: set it from the front, healthy, when it favours the CPU.
+        let storm_ok = |s: &(usize, u8)| b.me == s.0 && b.hp_frac(s.0) >= STORM_SETTER_HP && b.opp_lightning >= b.own_lightning;
+        for &s in setters.iter().filter(|s| b.hp_frac(s.0) >= SETTER_HP && (f != Fld::Storm || storm_ok(s))) {
+            out.push(Inst { target: b.opp, primer: Some(s), piece: u, lane: 0 });
+        }
+    }
+    out.truncate(2);
+    out
+}
+
+fn support_field(t: &[Lanes], f: Fld) -> bool {
+    team_has(t, &|r| r == Role::SetField(f)) && (f == Fld::Chain || team_has(t, &|r| r == Role::UseField(f)))
+}
+
+fn enable_storm(b: &Board, _: &Habits) -> Vec<Inst> {
+    enable_field(b, Fld::Storm)
+}
+
+fn enable_overclock(b: &Board, _: &Habits) -> Vec<Inst> {
+    enable_field(b, Fld::Overclock)
+}
+
+fn enable_chain(b: &Board, _: &Habits) -> Vec<Inst> {
+    enable_field(b, Fld::Chain)
+}
+
+fn support_storm(t: &[Lanes]) -> bool {
+    support_field(t, Fld::Storm)
+}
+
+fn support_overclock(t: &[Lanes]) -> bool {
+    support_field(t, Fld::Overclock)
+}
+
+fn support_chain(t: &[Lanes]) -> bool {
+    support_field(t, Fld::Chain)
+}
+
+fn field_step(b: &Board, r: &Run) -> Step {
+    let f = plan_fld(r.def);
+    let left = field_left(b, f);
+    if left == 0 {
+        return match r.inst.primer {
+            Some(s) if field_settable(b, f) => Step { prefer: vec![use_piece(b, s)], ..Default::default() },
+            _ => Step::default(),
+        };
+    }
+    if f == Fld::Chain {
+        // Cash the charges: force the opposing active out, or pivot for the friendly heal.
+        let prefer = [Role::ForceSwitch, Role::SelfPivot]
+            .iter()
+            .filter_map(|&k| b.lane_role(b.me, &|r| r == k))
+            .map(Act::Lane)
+            .collect();
+        return Step { prefer, ..Default::default() };
+    }
+    let (user, lane) = r.inst.piece;
+    // Overclock's window is two turns: hold the user in. A storm's five turns are not worth a lock.
+    let hold = f == Fld::Overclock;
+    if b.me != user {
+        let prefer = if hold && left >= 2 { vec![Act::SwitchTo(user)] } else { vec![] };
+        return Step { prefer, ..Default::default() };
+    }
+    // King's Leisure halves the user's damage early: strike once it lapses or the field is ending.
+    let wait = f == Fld::Storm && b.leisure[user] && left > 2;
+    let prefer = if b.me_skip || wait { vec![] } else { vec![Act::Lane(lane)] };
+    let forbid = if hold { vec![Act::AnySwitch] } else { vec![] };
+    Step { prefer, forbid, blind: false }
+}
+
+fn field_pick(b: &Board, r: &mut Run, mv: Mv) -> bool {
+    let f = plan_fld(r.def);
+    if f == Fld::Chain || b.me_skip || field_left(b, f) == 0 {
+        return false;
+    }
+    b.me == r.inst.piece.0 && mv.move_index == r.inst.piece.1 && mark_hit(b, r)
+}
+
+fn field_check(b: &Board, _: &Habits, r: &mut Run) -> Option<End> {
+    if r.cash.is_some() {
+        return hit_landed(b, r);
+    }
+    let f = plan_fld(r.def);
+    let left = field_left(b, f);
+    if left > 0 {
+        r.armed.get_or_insert(b.turn);
+        if f == Fld::Chain && left <= 4 - CHAIN_PAID_AT {
+            return Some(End::Paid { cross: false });
+        }
+    } else if r.armed.is_some() {
+        // Chain Expansion only ends by spending its charges.
+        return Some(if f == Fld::Chain { End::Paid { cross: false } } else { End::Abort(Cause::FieldGone) });
+    } else if r.inst.primer.is_none_or(|(m, _)| !b.own_alive[m]) {
+        return Some(End::Abort(Cause::PieceKo));
+    }
+    if !b.own_alive[r.inst.piece.0] {
+        return Some(End::Abort(Cause::PieceKo));
+    }
+    None
+}
+
+// Charge-up: charge, protect the charge, release in the window.
+
+/// Chronoffense releases once this many turns have passed (BP = 20·t², so 4 → 320).
+fn chrono_release() -> u64 {
+    std::env::var("PLAN_CHRONO_T").ok().and_then(|v| v.parse().ok()).unwrap_or(4)
+}
+
+/// Charges below this many turns are an early release.
+const CHRONO_MIN_PAID: u64 = 3;
+
+fn plan_chg(def: usize) -> Chg {
+    match PLANS[def].name {
+        "chrono" => Chg::Chrono,
+        "nines" => Chg::Nines,
+        "baselight" => Chg::Baselight,
+        _ => Chg::Rise,
+    }
+}
+
+fn enable_chrono(b: &Board, _: &Habits) -> Vec<Inst> {
+    if !b.opp_alive[b.opp] {
+        return vec![];
+    }
+    b.pieces(&|r| r == Role::Charge(Chg::Chrono))
+        .into_iter()
+        .filter(|&(m, _)| b.chrono[m].is_some() || b.hp_frac(m) >= SETTER_HP)
+        .map(|piece| Inst { target: b.opp, primer: None, piece, lane: 0 })
+        .take(1)
+        .collect()
+}
+
+/// Nine Nine Nine: the player is likely to stay in (switched at most once in the last 4).
+fn enable_nines(b: &Board, h: &Habits) -> Vec<Inst> {
+    if !b.opp_alive[b.opp] || h.switches(SWITCH_WINDOW) > 1 {
+        return vec![];
+    }
+    let Some(l) = b.lane_role(b.me, &|r| r == Role::Charge(Chg::Nines)) else { return vec![] };
+    let hits = (0..4).any(|i| b.damaging[b.me][i]);
+    if !hits || b.hp_frac(b.me) < 0.5 || b.me_stamina < 3 {
+        return vec![];
+    }
+    vec![Inst { target: b.opp, primer: None, piece: (b.me, l), lane: 0 }]
+}
+
+fn enable_baselight(b: &Board, _: &Habits) -> Vec<Inst> {
+    let Some(l) = b.lane_role(b.me, &|r| r == Role::Release(Chg::Baselight)) else { return vec![] };
+    if !b.opp_alive[b.opp] || b.hp_frac(b.me) < SETTER_HP {
+        return vec![];
+    }
+    vec![Inst { target: b.opp, primer: None, piece: (b.me, l), lane: 0 }]
+}
+
+const RISE_MAX_HP: f64 = 0.7;
+
+/// A deliberate early trade on a mon that will revive.
+fn enable_rise(b: &Board, _: &Habits) -> Vec<Inst> {
+    let Some(l) = b.lane_role(b.me, &|r| r == Role::Charge(Chg::Rise)) else { return vec![] };
+    let alive = b.own_alive.iter().filter(|&&a| a).count();
+    let t = b.opp;
+    // A healthy sacrifice gives away too much HP (measured: 1.0 cost about 3.5 points, 0.7 about 0).
+    if !b.rise_ready[b.me] || alive < 3 || !b.opp_alive[t] || b.hp_frac(b.me) > RISE_MAX_HP {
+        return vec![];
+    }
+    vec![Inst { target: t, primer: None, piece: (b.me, l), lane: 0 }]
+}
+
+fn support_chg(t: &[Lanes], c: Chg) -> bool {
+    team_has(t, &|r| r == Role::Charge(c) || r == Role::Release(c))
+}
+
+fn support_chrono(t: &[Lanes]) -> bool {
+    support_chg(t, Chg::Chrono)
+}
+
+fn support_nines(t: &[Lanes]) -> bool {
+    support_chg(t, Chg::Nines)
+}
+
+fn support_baselight(t: &[Lanes]) -> bool {
+    team_has(t, &|r| r == Role::Release(Chg::Baselight))
+}
+
+fn support_rise(t: &[Lanes]) -> bool {
+    support_chg(t, Chg::Rise)
+}
+
+/// Damaging lanes on the active, highest base power first.
+fn big_hits(b: &Board) -> Vec<Act> {
+    let mut l: Vec<u8> = (0..4u8).filter(|&i| b.damaging[b.me][i as usize]).collect();
+    l.sort_by_key(|&i| Reverse(b.power[b.me][i as usize]));
+    l.into_iter().map(Act::Lane).collect()
+}
+
+fn charge_step(b: &Board, r: &Run) -> Step {
+    let (mon, lane) = r.inst.piece;
+    match plan_chg(r.def) {
+        Chg::Chrono => match b.chrono[mon] {
+            None => Step { prefer: vec![use_piece(b, r.inst.piece)], ..Default::default() },
+            Some(t) if b.me == mon => {
+                if t >= chrono_release() && !b.me_skip {
+                    Step { prefer: vec![Act::Lane(lane)], ..Default::default() }
+                } else {
+                    // Protect the charge: no early release, no voluntary switch.
+                    Step { forbid: vec![Act::Lane(lane), Act::AnySwitch], ..Default::default() }
+                }
+            }
+            Some(t) => {
+                let prefer = if t + 1 >= chrono_release() { vec![Act::SwitchTo(mon)] } else { vec![] };
+                Step { prefer, ..Default::default() }
+            }
+        },
+        Chg::Nines => {
+            if r.armed.is_none() {
+                Step { prefer: vec![Act::Lane(lane)], ..Default::default() }
+            } else {
+                Step { prefer: big_hits(b), ..Default::default() }
+            }
+        }
+        Chg::Baselight => {
+            if b.baselight[mon] >= 3 {
+                return Step { prefer: vec![Act::Lane(lane)], ..Default::default() };
+            }
+            // Bank stacks by taking hits: stay in, don't spend.
+            let mut forbid = vec![Act::Lane(lane), Act::AnySwitch];
+            forbid.extend(b.lane_role(mon, &|r| r == Role::Spend(Chg::Baselight)).map(Act::Lane));
+            Step { forbid, ..Default::default() }
+        }
+        Chg::Rise => {
+            if r.armed.is_none() {
+                Step { prefer: vec![Act::Lane(lane)], ..Default::default() }
+            } else {
+                Step::default()
+            }
+        }
+    }
+}
+
+fn charge_pick(b: &Board, r: &mut Run, mv: Mv) -> bool {
+    let (mon, lane) = r.inst.piece;
+    if b.me != mon || b.me_skip {
+        return false;
+    }
+    match plan_chg(r.def) {
+        Chg::Chrono => match b.chrono[mon] {
+            Some(t) if mv.move_index == lane => {
+                r.charge = t;
+                mark_hit(b, r)
+            }
+            _ => false,
+        },
+        Chg::Nines => b.crit && r.armed.is_some() && mv.move_index < 4 && b.damaging[mon][mv.move_index as usize] && mark_hit(b, r),
+        Chg::Baselight => b.baselight[mon] >= 3 && mv.move_index == lane && mark_hit(b, r),
+        Chg::Rise => {
+            if mv.move_index == lane && r.armed.is_none() {
+                r.armed = Some(b.turn);
+                return true;
+            }
+            false
+        }
+    }
+}
+
+fn charge_check(b: &Board, _: &Habits, r: &mut Run) -> Option<End> {
+    let (mon, _) = r.inst.piece;
+    let c = plan_chg(r.def);
+    if r.cash.is_some() {
+        if c == Chg::Chrono && r.charge < CHRONO_MIN_PAID {
+            r.cash = None;
+            return Some(End::Abort(Cause::Early));
+        }
+        return hit_landed(b, r);
+    }
+    match c {
+        Chg::Rise => {
+            let Some(at) = r.armed else {
+                return (!b.own_alive[mon]).then_some(End::Abort(Cause::PieceKo));
+            };
+            if !b.own_alive[mon] {
+                r.primed_seen = true;
+            } else if r.primed_seen {
+                return Some(End::Paid { cross: false });
+            } else if b.turn > at + 1 {
+                return Some(End::Abort(Cause::CashMissed));
+            }
+            None
+        }
+        _ if !b.own_alive[mon] => Some(End::Abort(Cause::PieceKo)),
+        Chg::Chrono => {
+            if b.chrono[mon].is_some() {
+                r.armed.get_or_insert(b.turn);
+            } else if r.armed.is_some() {
+                return Some(End::Abort(Cause::Early));
+            }
+            None
+        }
+        Chg::Nines => match r.armed {
+            Some(t) if b.turn > t + 1 => Some(End::Abort(Cause::CashMissed)),
+            Some(_) if b.me != mon => Some(End::Abort(Cause::TargetLeft)),
+            _ => None,
+        },
+        Chg::Baselight => (b.me != mon).then_some(End::Abort(Cause::TargetLeft)),
+    }
+}
+
+fn nines_observe(r: &mut Run, own: Mv, _: Option<Mv>, turn: u64) -> Option<End> {
+    if r.armed.is_none() && r.at.0 == r.inst.piece.0 && own.move_index == r.inst.piece.1 {
+        r.armed = Some(turn);
+    }
+    None
+}
+
 /// Every plan in the library; personas pick theirs by index.
 pub static PLANS: &[PlanDef] = &[
     PlanDef {
-        name: "freeze",
+        name: "prime1",
         family: Family::Prime,
         horizon: 5,
         cooldown: 2,
-        pieces: &["Deep Freeze"],
-        reserved: &[],
-        enable: enable_freeze,
+        support: support_prime_one,
+        reserved: no_reserved,
+        enable: enable_prime_one,
         step: prime_step,
         check: prime_check,
+        pick: prime_pick,
         observe: none_observe,
+        reach: Reach::Cash,
         flavour: cross_mon,
     },
     PlanDef {
-        name: "grave",
+        name: "prime*",
         family: Family::Prime,
         horizon: 5,
         cooldown: 2,
-        pieces: &["Grave Affliction"],
-        reserved: &[],
-        enable: enable_grave,
+        support: support_prime_any,
+        reserved: no_reserved,
+        enable: enable_prime_any,
         step: prime_step,
         check: prime_check,
+        pick: prime_pick,
         observe: none_observe,
+        reach: Reach::Cash,
         flavour: cross_mon,
     },
     PlanDef {
@@ -531,38 +1243,29 @@ pub static PLANS: &[PlanDef] = &[
         family: Family::Trap,
         horizon: 5,
         cooldown: 3,
-        pieces: &["Invoke Taboo"],
-        reserved: &[],
+        support: support_taboo,
+        reserved: no_reserved,
         enable: enable_taboo,
         step: taboo_step,
         check: taboo_check,
+        pick: no_pick,
         observe: taboo_observe,
+        reach: Reach::Fired,
         flavour: no_flavour,
     },
     PlanDef {
-        name: "somnia",
+        name: "rest",
         family: Family::Trap,
         horizon: 6,
         cooldown: 3,
-        pieces: &["Somniphobia"],
-        reserved: &[],
-        enable: enable_somnia,
+        support: support_rest_trap,
+        reserved: no_reserved,
+        enable: enable_rest_trap,
         step: rest_trap_step,
         check: rest_trap_check,
+        pick: no_pick,
         observe: rest_trap_observe,
-        flavour: no_flavour,
-    },
-    PlanDef {
-        name: "reset",
-        family: Family::Trap,
-        horizon: 6,
-        cooldown: 3,
-        pieces: &["Hard Reset"],
-        reserved: &[],
-        enable: enable_reset,
-        step: rest_trap_step,
-        check: rest_trap_check,
-        observe: rest_trap_observe,
+        reach: Reach::Fired,
         flavour: no_flavour,
     },
     PlanDef {
@@ -570,34 +1273,172 @@ pub static PLANS: &[PlanDef] = &[
         family: Family::Trap,
         horizon: 4,
         cooldown: 2,
-        pieces: &["Rock Pull"],
-        reserved: &["Rock Pull"],
+        support: support_pull,
+        reserved: reserved_pull,
         enable: enable_pull,
         step: pull_step,
         check: pull_check,
+        pick: no_pick,
         observe: pull_observe,
+        reach: Reach::Fired,
+        flavour: no_flavour,
+    },
+    PlanDef {
+        name: "storm",
+        family: Family::Field,
+        horizon: 6,
+        cooldown: 3,
+        support: support_storm,
+        reserved: no_reserved,
+        enable: enable_storm,
+        step: field_step,
+        check: field_check,
+        pick: field_pick,
+        observe: none_observe,
+        reach: Reach::Cash,
+        flavour: no_flavour,
+    },
+    PlanDef {
+        name: "overclock",
+        family: Family::Field,
+        horizon: 5,
+        cooldown: 3,
+        support: support_overclock,
+        reserved: no_reserved,
+        enable: enable_overclock,
+        step: field_step,
+        check: field_check,
+        pick: field_pick,
+        observe: none_observe,
+        reach: Reach::Cash,
+        flavour: no_flavour,
+    },
+    PlanDef {
+        name: "chain",
+        family: Family::Field,
+        horizon: 7,
+        cooldown: 3,
+        support: support_chain,
+        reserved: no_reserved,
+        enable: enable_chain,
+        step: field_step,
+        check: field_check,
+        pick: field_pick,
+        observe: none_observe,
+        reach: Reach::Set,
+        flavour: no_flavour,
+    },
+    PlanDef {
+        name: "chrono",
+        family: Family::Charge,
+        horizon: 7,
+        cooldown: 2,
+        support: support_chrono,
+        reserved: no_reserved,
+        enable: enable_chrono,
+        step: charge_step,
+        check: charge_check,
+        pick: charge_pick,
+        observe: none_observe,
+        reach: Reach::Set,
+        flavour: no_flavour,
+    },
+    PlanDef {
+        name: "nines",
+        family: Family::Charge,
+        horizon: 3,
+        cooldown: 3,
+        support: support_nines,
+        reserved: no_reserved,
+        enable: enable_nines,
+        step: charge_step,
+        check: charge_check,
+        pick: charge_pick,
+        observe: nines_observe,
+        reach: Reach::Cash,
+        flavour: no_flavour,
+    },
+    PlanDef {
+        name: "baselight",
+        family: Family::Charge,
+        horizon: 5,
+        cooldown: 3,
+        support: support_baselight,
+        reserved: no_reserved,
+        enable: enable_baselight,
+        step: charge_step,
+        check: charge_check,
+        pick: charge_pick,
+        observe: none_observe,
+        reach: Reach::Cash,
+        flavour: no_flavour,
+    },
+    PlanDef {
+        name: "rise",
+        family: Family::Charge,
+        horizon: 7,
+        cooldown: 99,
+        support: support_rise,
+        reserved: no_reserved,
+        enable: enable_rise,
+        step: charge_step,
+        check: charge_check,
+        pick: charge_pick,
+        observe: none_observe,
+        reach: Reach::Set,
         flavour: no_flavour,
     },
 ];
 
-pub const N_PLANS: usize = 6;
+pub const N_PLANS: usize = 12;
 
 // ── Personas ─────────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Persona {
-    /// Prime a status, then cash it in (Deep Freeze, Grave Affliction).
+    /// Prime a status, then cash it in (any status source into a status-conditional cash-in).
     Alchemist,
-    /// Read habits, set the matching trap (Invoke Taboo, Somniphobia, Hard Reset, Rock Pull).
+    /// Read habits, set the matching trap (repeat → Invoke Taboo, rest → Hard Reset).
     Trickster,
+    /// Set a field, then cash its window (Overclock, Chain Expansion; Storm parked).
+    Stormcaller,
+    /// Wind up, then release (Chronoffense, Rise From The Grave; Nine Nine Nine and Baselight parked).
+    Clockwork,
 }
+
+pub const PERSONAS: [(Persona, &str); 4] = [
+    (Persona::Alchemist, "alchemist"),
+    (Persona::Trickster, "trickster"),
+    (Persona::Stormcaller, "stormcaller"),
+    (Persona::Clockwork, "clockwork"),
+];
 
 impl Persona {
     pub fn plans(self) -> &'static [usize] {
         match self {
             Persona::Alchemist => &[0, 1],
-            Persona::Trickster => &[2, 3, 4, 5],
+            Persona::Trickster => &[2, 3],
+            Persona::Stormcaller => &[6, 7],
+            Persona::Clockwork => &[8, 11],
         }
+    }
+
+    /// Plans kept in the table but switched off (`PLAN_UNPARK=1` runs them). Rock Pull waits for
+    /// human switch data; storm turns net negative HP; Nine Nine Nine and Baselight are lines Hell
+    /// already plays.
+    pub fn parked(self) -> &'static [usize] {
+        match self {
+            Persona::Trickster => &[4],
+            Persona::Stormcaller => &[5],
+            Persona::Clockwork => &[9, 10],
+            _ => &[],
+        }
+    }
+
+    /// The plans this team supports (empty = the persona plays plain Hell on it).
+    pub fn support(self, team: &[Lanes], unpark: bool) -> Vec<usize> {
+        let parked: &[usize] = if unpark { self.parked() } else { &[] };
+        self.plans().iter().chain(parked).copied().filter(|&d| (PLANS[d].support)(team)).collect()
     }
 }
 
@@ -618,22 +1459,20 @@ pub struct PlanCfg {
     pub roll_depth: u32,
     /// Instances below this flavour never start (e.g. 1 = cross-mon cash-ins only).
     pub min_flavour: u8,
+    /// Run parked plans; keep parked plans' reserved moves forbidden while they are parked.
+    pub unpark: bool,
+    pub reserve_parked: bool,
 }
 
-pub const ALCHEMIST_DELTA: f64 = 200.0;
-pub const TRICKSTER_DELTA: f64 = 200.0;
+pub const PLAN_DELTA: f64 = 200.0;
 pub const PLAN_CAT: f64 = 120.0;
 pub const PLAN_EPS: f64 = 80.0;
 
 impl PlanCfg {
     pub fn new(persona: Persona) -> Self {
-        let delta = match persona {
-            Persona::Alchemist => ALCHEMIST_DELTA,
-            Persona::Trickster => TRICKSTER_DELTA,
-        };
         PlanCfg {
             persona,
-            delta,
+            delta: PLAN_DELTA,
             cat: PLAN_CAT,
             eps: PLAN_EPS,
             roll_turns: 4,
@@ -642,11 +1481,13 @@ impl PlanCfg {
             roll_depth: 2,
             // The Alchemist runs cross-mon cash-ins only: the same-mon Pengym line is already Hell's.
             min_flavour: (persona == Persona::Alchemist) as u8,
+            unpark: false,
+            reserve_parked: false,
         }
     }
 
     /// The defaults, overridden by `PLAN_DELTA` / `PLAN_CAT` / `PLAN_EPS` / `PLAN_TURNS` /
-    /// `PLAN_SALTS` / `PLAN_MODEL` (measurement sweeps).
+    /// `PLAN_SALTS` / `PLAN_MODEL` / `PLAN_UNPARK` / `PLAN_RESERVE_PARKED` (measurement sweeps).
     pub fn from_env(persona: Persona) -> Self {
         let mut c = Self::new(persona);
         let read = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
@@ -671,6 +1512,12 @@ impl PlanCfg {
         if let Some(v) = read("PLAN_ROLL_DEPTH") {
             c.roll_depth = v as u32;
         }
+        if let Some(v) = read("PLAN_UNPARK") {
+            c.unpark = v != 0.0;
+        }
+        if let Some(v) = read("PLAN_RESERVE_PARKED") {
+            c.reserve_parked = v != 0.0;
+        }
         if let Ok(m) = std::env::var("PLAN_MODEL") {
             c.model = bots::parse(&m).expect("PLAN_MODEL");
         }
@@ -693,7 +1540,7 @@ pub struct PlanStats {
     pub paid: [u64; N_PLANS],
     /// Paid with the status primed by a different mon than the one cashing it.
     pub cross: [u64; N_PLANS],
-    pub aborted: [[u64; 9]; N_PLANS],
+    pub aborted: [[u64; N_CAUSES]; N_PLANS],
     /// Free decisions spent in finished plans.
     pub length: [u64; N_PLANS],
     /// Rollout value given up against plain Hell at selection (eval units, summed).
@@ -715,7 +1562,7 @@ impl PlanStats {
             self.cross[i] += o.cross[i];
             self.length[i] += o.length[i];
             self.gave_up[i] += o.gave_up[i];
-            for c in 0..9 {
+            for c in 0..N_CAUSES {
                 self.aborted[i][c] += o.aborted[i][c];
             }
         }
@@ -758,9 +1605,13 @@ pub struct PlanBot {
     habits: Habits,
     run: Option<Run>,
     cooldown: [u32; N_PLANS],
-    lanes: Vec<[Option<&'static str>; 4]>,
+    lanes: Vec<Lanes>,
+    damaging: Vec<[bool; 4]>,
+    power: Vec<[u32; 4]>,
     /// Plans the team can ever run (auto-pick); empty = plain Hell.
     usable: Vec<usize>,
+    /// Plans whose reserved roles are forbidden outside their step (usable, plus parked if configured).
+    reserving: Vec<usize>,
     status_prev: Vec<u8>,
     status_src: Vec<Option<usize>>,
     prev_me: usize,
@@ -786,7 +1637,10 @@ impl PlanBot {
             run: None,
             cooldown: [0; N_PLANS],
             lanes: Vec::new(),
+            damaging: Vec::new(),
+            power: Vec::new(),
             usable: Vec::new(),
+            reserving: Vec::new(),
             status_prev: Vec::new(),
             status_src: Vec::new(),
             prev_me: usize::MAX,
@@ -808,15 +1662,19 @@ impl PlanBot {
     fn board(&mut self, sim: &mut Sim, seat: Seat, view: &BattleView) -> Board {
         let bk = view.bk;
         if self.lanes.is_empty() {
-            self.lanes = (0..view.p1.len())
-                .map(|m| {
-                    let mut l = [None; 4];
-                    for (i, slot) in l.iter_mut().enumerate() {
-                        *slot = move_slot(sim, seat, bk, VCPU, m, i).and_then(crate::roster::move_name_of);
+            for m in 0..view.p1.len() {
+                let (mut l, mut d, mut p) = ([None; 4], [false; 4], [0u32; 4]);
+                for i in 0..4 {
+                    if let Some(w) = move_slot(sim, seat, bk, VCPU, m, i) {
+                        l[i] = crate::roster::move_name_of(w);
+                        d[i] = slot_is_damaging(sim, bk, w);
+                        p[i] = decode_meta(sim, seat, bk, VCPU, m, w).basePower;
                     }
-                    l
-                })
-                .collect();
+                }
+                self.lanes.push(l);
+                self.damaging.push(d);
+                self.power.push(p);
+            }
         }
         let opp_status: Vec<u8> = (0..view.p0.len()).map(|m| status_class(sim, seat, bk, 0, m)).collect();
         if self.status_prev.len() != opp_status.len() {
@@ -831,8 +1689,32 @@ impl PlanBot {
         }
         self.status_prev = opp_status.clone();
         self.prev_me = view.cpu_active;
+        let turn = turn_id(sim, bk);
+        let n = view.p1.len();
+        let me = view.cpu_active;
+        let (bl, kl, rise) = (addr_of("Baselight"), addr_of("KingsLeisure"), addr_of("RiseFromTheGrave"));
+        let chrono = (0..n)
+            .map(|m| if self.lanes[m].contains(&Some("Chronoffense")) { chrono_elapsed(sim, seat, bk, VCPU, m, turn) } else { None })
+            .collect();
+        let baselight = (0..n).map(|m| mon_effect(sim, seat, bk, VCPU, m, bl).map_or(0, |d| low(d, 0, 8) as u8)).collect();
+        let leisure = (0..n).map(|m| mon_effect(sim, seat, bk, VCPU, m, kl).is_some()).collect();
+        let rise_ready = (0..n).map(|m| mon_effect(sim, seat, bk, VCPU, m, rise).is_some()).collect();
+        let me_status = status_class(sim, seat, bk, VCPU, me);
+        let me_skip = me < n && (mon_skip_turn(sim, seat, bk, VCPU, me) || me_status == STATUS_ZAP || me_status == STATUS_SLEEP);
         Board {
-            turn: turn_id(sim, bk),
+            own_hp: view.p1.iter().map(|m| m.hp).collect(),
+            own_max: view.p1.iter().map(|m| m.max_hp).collect(),
+            me_stamina: if me < n { mon_current_stamina(sim, seat, bk, VCPU, me) } else { 0 },
+            me_skip,
+            field: read_field(sim, seat, bk),
+            chrono,
+            baselight,
+            leisure,
+            rise_ready,
+            crit: crit_window(sim, seat, bk, VCPU, turn),
+            opp_lightning: lightning_on(sim, seat, bk, 0, view.opp_active),
+            own_lightning: if me < n { lightning_on(sim, seat, bk, VCPU, me) } else { 4 },
+            turn,
             me: view.cpu_active,
             opp: view.opp_active,
             own_alive: view.p1.iter().map(|m| !m.ko).collect(),
@@ -841,6 +1723,8 @@ impl PlanBot {
             opp_status,
             status_src: self.status_src.clone(),
             lanes: self.lanes.clone(),
+            damaging: self.damaging.clone(),
+            power: self.power.clone(),
         }
     }
 
@@ -885,7 +1769,7 @@ impl PlanBot {
         // Best (flavour, gain) among instances that reach their payoff and give up at most `eps`.
         let mut best: Option<((u8, f64), usize, Inst)> = None;
         for &(d, inst) in &cands {
-            let run = Run { def: d, inst, age: 0, blocked: 0, absent: 0, primed_seen: false, armed: None, cash: None, at: (b.me, b.opp) };
+            let run = Run::new(d, inst, (b.me, b.opp));
             let (v, reached) = self.roll(sim, seat, Some(run), seed);
             // A plan must reach its payoff (a trap: get set) in every rollout, not just cost little.
             if reached < self.cfg.roll_salts.max(1) {
@@ -907,8 +1791,7 @@ impl PlanBot {
         });
         match best {
             Some(((_, gain), d, inst)) => {
-                self.run =
-                    Some(Run { def: d, inst, age: 0, blocked: 0, absent: 0, primed_seen: false, armed: None, cash: None, at: (b.me, b.opp) });
+                self.run = Some(Run::new(d, inst, (b.me, b.opp)));
                 self.sel_wait = 0;
                 self.stat(|s| {
                     s.started[d] += 1;
@@ -933,9 +1816,11 @@ impl PlanBot {
             cpu.depth = self.cfg.roll_depth;
             cpu.cooldown = [u32::MAX / 2; N_PLANS]; // no new plans inside a rollout
             acc += rollout_value(sim, seat, &mut cpu, self.cfg.model, self.cfg.roll_turns, seed.wrapping_add(s * 7919));
-            let ok = match PLANS.get(run.as_ref().map_or(usize::MAX, |r| r.def)).map(|d| d.family) {
-                Some(Family::Prime) => matches!(cpu.outcome, Some(End::Paid { .. })) || (cpu.fired && cpu.run.is_some()),
-                Some(Family::Trap) => cpu.fired,
+            let paid = matches!(cpu.outcome, Some(End::Paid { .. }));
+            let ok = match PLANS.get(run.as_ref().map_or(usize::MAX, |r| r.def)).map(|d| d.reach) {
+                Some(Reach::Cash) => paid || (cpu.fired && cpu.run.is_some()),
+                Some(Reach::Fired) => cpu.fired,
+                Some(Reach::Set) => paid || cpu.run.as_ref().is_some_and(|r| r.armed.is_some()),
                 None => false,
             };
             reached += ok as u32;
@@ -946,12 +1831,10 @@ impl PlanBot {
     /// Reserved lanes on the active that the current step does not ask for.
     fn reserved_forbid(&self, b: &Board, step: &Step) -> Vec<Act> {
         let mut out = Vec::new();
-        for &d in &self.usable {
-            for name in PLANS[d].reserved {
-                if let Some(l) = b.lane(b.me, name) {
-                    if !step.prefer.contains(&Act::Lane(l)) {
-                        out.push(Act::Lane(l));
-                    }
+        for &d in &self.reserving {
+            if let Some(l) = b.lane_role(b.me, &|r| (PLANS[d].reserved)(r)) {
+                if !step.prefer.contains(&Act::Lane(l)) {
+                    out.push(Act::Lane(l));
                 }
             }
         }
@@ -1050,15 +1933,8 @@ impl PlanBot {
             } else {
                 r.blocked = 0;
             }
-            // A cash-in fired at a primed target in front.
-            if PLANS[d].family == Family::Prime
-                && b.me == r.inst.piece.0
-                && mv.move_index == r.inst.piece.1
-                && b.opp == r.inst.target
-                && prime_ready(d, b, r.inst.target)
-            {
-                r.cash = Some((b.opp_hp[r.inst.target], b.status_src[r.inst.target] != Some(b.me)));
-                r.armed = Some(b.turn);
+            // The main piece fired (cash-in used / charge or sacrifice committed).
+            if (PLANS[d].pick)(b, r, mv) {
                 self.fired = true;
                 if !rollout {
                     bump(|s| s.completed[d] += 1);
@@ -1087,14 +1963,23 @@ impl Bot for PlanBot {
         let view = ctx.singles_view();
         let b = self.board(ctx.sim, ctx.seat, view);
         if self.usable.is_empty() && self.at.0 == usize::MAX {
-            self.usable = self.cfg.persona.plans().iter().copied().filter(|&d| PLANS[d].pieces.iter().all(|p| b.has_piece(p))).collect();
+            let p = self.cfg.persona;
+            self.usable = p.support(&b.lanes, self.cfg.unpark);
+            // Ablation: `PLAN_ONLY=name[,name]` keeps just those plans.
+            if let Ok(only) = std::env::var("PLAN_ONLY") {
+                self.usable.retain(|&d| only.split(',').any(|n| n == PLANS[d].name));
+            }
+            self.reserving = self.usable.clone();
+            if self.cfg.reserve_parked && !self.cfg.unpark {
+                self.reserving.extend(p.parked().iter().copied().filter(|&d| (PLANS[d].support)(&b.lanes)));
+            }
         }
         let checked = self.run.as_mut().and_then(|r| (PLANS[r.def].check)(&b, &self.habits, r));
         if let Some(e) = checked {
             self.end(e);
         }
         self.at = (b.me, b.opp, b.turn);
-        let mv = if view.switch_flag != 2 || b.turn == 0 || self.usable.is_empty() {
+        let mv = if view.switch_flag != 2 || b.turn == 0 || (self.usable.is_empty() && self.reserving.is_empty()) {
             self.hell(ctx) // forced replacement / lead pick / no plan on this team: plain Hell
         } else {
             self.decide_free(ctx, &b)
