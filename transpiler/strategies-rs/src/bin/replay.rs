@@ -1,8 +1,10 @@
 //! Replay mainnet battle logs against the current Rust CPU policies.
 //!
-//!   cargo run --release -p chomp-strategies --bin replay -- [--log <file>] [--battle N]
+//!   cargo run --release -p chomp-strategies --bin replay -- --log <file> [--battle N]
 //!
-//! Defaults to the curated fixture corpus in `strategies-rs/fixtures/`.
+//! `--log` is required: no battle-log corpus is checked in. The file is the text battle-log
+//! export that `replay::parse_logs` reads (`Battle 0x…` headers, `Team A:`/`Team B:` mon lines,
+//! `T<n> A … B …` turn lines with full salts).
 
 use chomp_strategies::cli::{arg, chomp_root};
 use chomp_strategies::replay::{parse_logs, replay_doubles, replay_singles};
@@ -12,9 +14,11 @@ use std::path::PathBuf;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let chomp_root = chomp_root();
-    let log_path = arg(&args, "--log").map(PathBuf::from).unwrap_or_else(|| {
-        chomp_root.join("transpiler/strategies-rs/fixtures/mainnet-2026-07.txt")
-    });
+    let Some(log_path) = arg(&args, "--log").map(PathBuf::from) else {
+        eprintln!("usage: replay --log <battle-log.txt> [--battle N]");
+        eprintln!("  --log is required: no battle-log corpus is checked in (see the header of src/bin/replay.rs)");
+        std::process::exit(2);
+    };
     let only: Option<usize> = arg(&args, "--battle").and_then(|v| v.parse().ok());
 
     let text = std::fs::read_to_string(&log_path)
