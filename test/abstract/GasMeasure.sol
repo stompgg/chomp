@@ -770,16 +770,6 @@ abstract contract GasMeasure is CommonBase {
         g += t.extraAccounts * 2600;
     }
 
-    /// @dev Cool every listed account's storage (resets the EIP-2929 access list to cold), so the
-    ///      next access pays cold prices — modeling a fresh production transaction. NOTE: measured
-    ///      on forge 1.5.1 this re-prices slots but NOT the account access itself; treat the
-    ///      resulting scalar as directional and `prodStorageGas` as the grounded number.
-    function _coolAll(address[] memory addrs) internal {
-        for (uint256 i; i < addrs.length; i++) {
-            vm.cool(addrs[i]);
-        }
-    }
-
     /// @notice Snapshot one scenario: the deterministic access tally, the conservative synthetic
     ///         production storage cost, and the measured (directional) cold-per-tx gas scalar.
     function _snapScenario(string memory name, Tally memory t, uint256 coldGas) internal {
