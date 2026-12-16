@@ -88,6 +88,7 @@ class RustFunctionGenerator:
                     'place': f'(*{rust_ident(name)}_sel(&mut *world))',
                     'key': None,
                     'root': low,
+                    'world': False,
                 }
             elif low is not None and low[0] != '!unsupported':
                 contract_field, var, _key_t = low
@@ -97,6 +98,7 @@ class RustFunctionGenerator:
                              f'.get_mut(&__key_{rust_ident(name)}))',
                     'key': f'__key_{rust_ident(name)}',
                     'root': low,
+                    'world': True,
                 }
             elif t.is_memory_ref or t.kind == 'mapping':
                 self._ctx.ref_params.add(name)
