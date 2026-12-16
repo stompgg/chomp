@@ -35,6 +35,11 @@
 //!
 //!   trajlab --cand clockwork --team set:clockwork --games 300
 //!   trajlab --cand heuristic --games 300            # Hard, for calibration
+//!   trajlab --matrix countdown,fieldlord,stormcaller --games 150   # pairwise redundancy
+//!
+//! Games are cached per (pilot, team, opponent, drafts, seed, behaviour overrides) under
+//! `--cache` (default `transpiler/rs-output/trajlab-cache`): Hell's baseline and floor runs are
+//! played once per team set and reused by every candidate, and `--matrix` reuses every candidate's.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -59,10 +64,20 @@ fn arg(args: &[String], flag: &str) -> Option<String> {
 
 const OBS: Seat = Seat { cpu: 1 };
 const FLOOR_SALT: u32 = 0x00f1_0012;
-/// The candidate also plays on its own game salts: all three runs are independent, so under "the
-/// candidate is just Hell" the candidate and floor labels are exchangeable (with shared salts a
-/// near-Hell candidate would replay Hell's games and look closer to Hell than Hell is to itself).
-const CAND_SALT: u32 = 0x0ca2_d1d0;
+/// Every candidate plays on its own game salts (keyed by its label): all runs are independent, so
+/// under "the candidate is just Hell" the candidate and floor labels are exchangeable, and two
+/// candidates can be compared with each other (with shared salts a near-Hell candidate would
+/// replay Hell's games and look closer to Hell than Hell is to itself).
+fn cand_salt(label: &str) -> u32 {
+    let mut h: u32 = 0x0ca2_d1d0;
+    for b in label.bytes() {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// Bump when `Game` or what `play` records changes: cached games from another version are ignored.
+const CACHE_VERSION: &str = "v1";
 const PAYOFF_TURNS: usize = 5;
 const BIG_HIT: f64 = 0.4;
 const SIG_RATIO: f64 = 5.0;
@@ -95,7 +110,8 @@ struct Traj {
 }
 
 /// Per-game summary, the bootstrap unit's ingredients.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(from = "GameRec", into = "GameRec")]
 struct Game {
     pairs: HashMap<Pair, u64>,
     states: HashMap<String, u64>,
@@ -112,6 +128,62 @@ struct Game {
     score: f64,
     arc: [f64; 5],
     early_invest: f64,
+}
+
+/// `Game` on disk (move names as strings; interned back to `&'static str` on load).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GameRec {
+    pairs: Vec<(String, String, u64)>,
+    states: Vec<(String, u64)>,
+    nums: [f64; 10],
+    arc: [f64; 5],
+}
+
+fn intern(s: &str) -> &'static str {
+    static TABLE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, &'static str>>> = std::sync::OnceLock::new();
+    let mut t = TABLE.get_or_init(Default::default).lock().unwrap();
+    if let Some(v) = t.get(s) {
+        return v;
+    }
+    let v: &'static str = Box::leak(s.to_string().into_boxed_str());
+    t.insert(s.to_string(), v);
+    v
+}
+
+impl From<Game> for GameRec {
+    fn from(g: Game) -> GameRec {
+        GameRec {
+            pairs: g.pairs.iter().map(|((a, b), c)| (a.to_string(), b.to_string(), *c)).collect(),
+            states: g.states.iter().map(|(k, c)| (k.clone(), *c)).collect(),
+            nums: [g.invest, g.swing_sum, g.payoffs, g.rich_sum, g.free, g.lead, g.turns, g.kit, g.score, g.early_invest],
+            arc: g.arc,
+        }
+    }
+}
+
+impl From<GameRec> for Game {
+    fn from(r: GameRec) -> Game {
+        let pairs: HashMap<Pair, u64> = r.pairs.iter().map(|(a, b, c)| ((intern(a), intern(b)), *c)).collect();
+        let states: HashMap<String, u64> = r.states.into_iter().collect();
+        let [invest, swing_sum, payoffs, rich_sum, free, lead, turns, kit, score, early_invest] = r.nums;
+        Game {
+            pair_set: pairs.keys().copied().collect(),
+            state_set: states.keys().cloned().collect(),
+            pairs,
+            states,
+            invest,
+            swing_sum,
+            payoffs,
+            rich_sum,
+            free,
+            lead,
+            turns,
+            kit,
+            score,
+            arc: r.arc,
+            early_invest,
+        }
+    }
 }
 
 fn status(sim: &mut Sim, bk: B256, phys: usize, mon: usize) -> u8 {
@@ -378,6 +450,39 @@ fn row(units: &[usize], swap: &[bool], g: &[Vec<Vec<Game>>; 3]) -> Row {
     }
 }
 
+/// Pairwise redundancy: for every pair (A, B), the board and combo distance between A and B minus
+/// the floor's distance from Hell (two Hell runs), tested against a permutation null that
+/// exchanges A's and B's games per unit. A pair is redundant when neither distance is significant
+/// AND above its practical minimum.
+fn matrix(names: &[&'static str], per: &[Vec<Vec<Game>>], hb: &[Vec<Game>], hf: &[Vec<Game>], seed: u32) {
+    let n_units = hb.len();
+    let floor_s = tv(&pool(hf.iter().flatten()).states, &pool(hb.iter().flatten()).states);
+    let floor_p = tv(&pool(hf.iter().flatten()).pairs, &pool(hb.iter().flatten()).pairs);
+    println!("\n# pairwise distance minus the Hell-vs-Hell floor (boards / combos), p from a permutation null");
+    println!("# floor: boards {floor_s:.3}, combos {floor_p:.3}");
+    let mut rng = derive(seed, 0x3a7);
+    let mut redundant = Vec::new();
+    for i in 0..names.len() {
+        for j in (i + 1)..names.len() {
+            let dist = |swap: &[bool]| -> (f64, f64) {
+                let a = pool((0..n_units).flat_map(|u| if swap[u] { per[j][u].iter() } else { per[i][u].iter() }));
+                let b = pool((0..n_units).flat_map(|u| if swap[u] { per[i][u].iter() } else { per[j][u].iter() }));
+                (tv(&a.states, &b.states) - floor_s, tv(&a.pairs, &b.pairs) - floor_p)
+            };
+            let (ds, dp) = dist(&vec![false; n_units]);
+            let null: Vec<(f64, f64)> = (0..BOOT).map(|_| dist(&(0..n_units).map(|_| rng.next() < 0.5).collect::<Vec<_>>())).collect();
+            let p = |v: f64, k: usize| (1 + null.iter().filter(|x| if k == 0 { x.0 >= v } else { x.1 >= v }).count()) as f64 / (1 + BOOT) as f64;
+            let (ps, pp) = (p(ds, 0), p(dp, 1));
+            let same = !(ps < 0.05 && ds >= MIN_BOARD) && !(pp < 0.05 && dp >= MIN_COMBO);
+            println!("{:>12} vs {:<12} boards {ds:+.3} (p={ps:.3})  combos {dp:+.3} (p={pp:.3}){}", names[i], names[j], if same { "  REDUNDANT" } else { "" });
+            if same {
+                redundant.push(format!("{}~{}", names[i], names[j]));
+            }
+        }
+    }
+    println!("MATRIX redundant=[{}]", redundant.join(","));
+}
+
 fn mean_ci(v: &[f64]) -> (f64, f64) {
     let n = v.len().max(1) as f64;
     let m = v.iter().sum::<f64>() / n;
@@ -390,7 +495,7 @@ fn main() {
     let drafts = arg(&args, "--games").and_then(|v| v.parse().ok()).unwrap_or(300usize);
     let wseed = arg(&args, "--seed").and_then(|v| v.parse().ok()).unwrap_or(0xbeefcafe_u32);
     let threads = arg(&args, "--threads").and_then(|v| v.parse().ok()).unwrap_or(4usize);
-    let cand = bots::parse(&arg(&args, "--cand").expect("--cand")).expect("unknown --cand");
+    let cand = bots::parse(&arg(&args, "--cand").unwrap_or_else(|| "search-shipped".into())).expect("unknown --cand");
     let base = bots::parse(&arg(&args, "--base").unwrap_or("search-shipped".into())).expect("unknown --base");
     let opps = arg(&args, "--opps").unwrap_or_else(|| "search-shipped,nopeek-wc,greedy,heuristic".into());
     let team_arg = arg(&args, "--team");
@@ -420,54 +525,100 @@ fn main() {
     };
     let team_name = team_arg.as_deref().unwrap_or("drafted");
     println!("# trajlab cand={cand} base={base} drafts={drafts} per opponent, team {team_name}, pilots peek, seat-swapped; floor = base on other game salts");
-    let pilots = [cand, base, base]; // candidate, baseline, floor
-    // games[pilot][unit] = the unit's games (both seats); a unit is one (opponent, draft).
-    let mut games: [Vec<Vec<Game>>; 3] = Default::default();
-    let mut win_rows = Vec::new();
-    for o in opps.split(',') {
+    // The candidate label carries every behaviour override in the environment, so a sweep never
+    // reads another setting's cached games.
+    let overrides: String = {
+        let mut v: Vec<String> = std::env::vars()
+            .filter(|(k, _)| ["STYLE_", "PLAN_", "RAMP_"].iter().any(|p| k.starts_with(p)))
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        v.sort();
+        if v.is_empty() { String::new() } else { format!("+{}", v.join("+")) }
+    };
+    let cache_dir = PathBuf::from(arg(&args, "--cache").unwrap_or_else(|| root.join("transpiler/rs-output/trajlab-cache").to_string_lossy().into()));
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let mut tmpl_cache: HashMap<String, Vec<GameSpec>> = HashMap::new();
+    // One pilot's games against one opponent: units[draft] = both seats. Cached on disk.
+    let mut units_for = |strat: &'static str, label: &str, salt: u32, o: &str| -> Vec<Vec<Game>> {
+        let key = format!("{CACHE_VERSION}_{label}_{}_{o}_{drafts}_{wseed:x}", team_name.replace([':', ','], "-"));
+        let path = cache_dir.join(format!("{key}.json"));
+        if let Some(u) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Vec<Vec<Game>>>(&b).ok()) {
+            return u;
+        }
         let opp = bots::parse(o).expect("unknown opponent");
-        let (templates, _) = build_specs_full(&roster, drafts, wseed, 10_000, &[(cand, opp)], false, Field::None);
+        let templates = tmpl_cache
+            .entry(o.to_string())
+            .or_insert_with(|| build_specs_full(&roster, drafts, wseed, 10_000, &[(base, opp)], false, Field::None).0)
+            .clone();
         let mut jobs = Vec::new();
-        let mut meta = Vec::new(); // (draft, pilot, seat)
+        let mut meta = Vec::new();
         for (d, tpl) in templates.iter().enumerate() {
-            for (pi, &p) in pilots.iter().enumerate() {
-                for seat in [1usize, 0] {
-                    let mut s = tpl.clone();
-                    s.peek_seat = Some(seat as u8);
-                    if pi == 2 {
-                        s.seed ^= FLOOR_SALT;
-                    } else if pi == 0 {
-                        s.seed ^= CAND_SALT;
-                    }
-                    if let Some(ts) = &teams {
-                        seat_fixed_team(&mut s, seat as u8, &ts[d]);
-                    }
-                    if seat == 1 {
-                        (s.p1_strategy, s.p0_strategy) = (p, opp);
-                    } else {
-                        (s.p0_strategy, s.p1_strategy) = (p, opp);
-                    }
-                    jobs.push(s);
-                    meta.push((d, pi, seat));
+            for seat in [1usize, 0] {
+                let mut s = tpl.clone();
+                s.peek_seat = Some(seat as u8);
+                s.seed ^= salt;
+                if let Some(ts) = &teams {
+                    seat_fixed_team(&mut s, seat as u8, &ts[d]);
                 }
+                if seat == 1 {
+                    (s.p1_strategy, s.p0_strategy) = (strat, opp);
+                } else {
+                    (s.p0_strategy, s.p1_strategy) = (strat, opp);
+                }
+                jobs.push(s);
+                meta.push((d, seat));
             }
         }
-        let res = run_batch_indexed(&jobs, threads, |i, s| play(s, meta[i].2, &book, &rev));
-        let base_unit = games[0].len();
-        for g in games.iter_mut() {
-            g.extend((0..templates.len()).map(|_| Vec::new()));
-        }
-        let mut score = [Vec::new(), Vec::new(), Vec::new()];
+        let res = run_batch_indexed(&jobs, threads, |i, s| play(s, meta[i].1, &book, &rev));
+        let mut units: Vec<Vec<Game>> = (0..templates.len()).map(|_| Vec::new()).collect();
         for (i, r) in res.into_iter().enumerate() {
-            let (d, pi, seat) = meta[i];
+            let (d, seat) = meta[i];
             let Ok((w, tr)) = r else { continue };
             let sc = match w {
                 Some(s) if s as usize == seat => 1.0,
                 Some(_) => 0.0,
                 None => 0.5,
             };
-            score[pi].push(sc);
-            games[pi][base_unit + d].push(summarize(&tr, sc));
+            units[d].push(summarize(&tr, sc));
+        }
+        if let Ok(b) = serde_json::to_vec(&units) {
+            let _ = std::fs::write(&path, b);
+        }
+        units
+    };
+    let base_label = format!("{base}-base");
+    let floor_label = format!("{base}-floor");
+
+    // --matrix a,b,c: pairwise distances between candidates on the same teams and opponents.
+    if let Some(list) = arg(&args, "--matrix") {
+        let names: Vec<&'static str> = list.split(',').map(|n| bots::parse(n).expect("unknown --matrix bot")).collect();
+        let mut per: Vec<Vec<Vec<Game>>> = vec![Vec::new(); names.len()];
+        let (mut hb, mut hf) = (Vec::new(), Vec::new());
+        for o in opps.split(',') {
+            for (i, &n) in names.iter().enumerate() {
+                let label = format!("{n}{overrides}");
+                per[i].extend(units_for(n, &label, cand_salt(&label), o));
+            }
+            hb.extend(units_for(base, &base_label, 0, o));
+            hf.extend(units_for(base, &floor_label, FLOOR_SALT, o));
+        }
+        matrix(&names, &per, &hb, &hf, wseed);
+        return;
+    }
+
+    let cand_label = format!("{cand}{overrides}");
+    // games[pilot][unit] = the unit's games (both seats); a unit is one (opponent, draft).
+    let mut games: [Vec<Vec<Game>>; 3] = Default::default();
+    let mut win_rows = Vec::new();
+    for o in opps.split(',') {
+        let u = [
+            units_for(cand, &cand_label, cand_salt(&cand_label), o),
+            units_for(base, &base_label, 0, o),
+            units_for(base, &floor_label, FLOOR_SALT, o),
+        ];
+        let score: Vec<Vec<f64>> = u.iter().map(|x| x.iter().flat_map(|g| g.iter().map(|g| g.score)).collect()).collect();
+        for (pi, x) in u.into_iter().enumerate() {
+            games[pi].extend(x);
         }
         let diff: Vec<f64> = score[0].iter().zip(&score[1]).map(|(a, b)| a - b).collect();
         let fdiff: Vec<f64> = score[2].iter().zip(&score[1]).map(|(a, b)| a - b).collect();
