@@ -46,13 +46,16 @@ pub struct StyleCfg {
     pub delta: f64,
     /// Catastrophe margin: forbidden rows come back when every allowed row is this much worse.
     pub cat: f64,
+    /// Rule mask for ablations (all on by default). Sweeper: 1 setup on entry, 2 no switch while
+    /// boosted, 4 attack-first ordering. Brawler: 1 no rest, 2 no switch, 4 damage/priority ordering.
+    pub rules: u8,
 }
 
 impl StyleCfg {
     pub fn new(style: Style) -> Self {
         match style {
-            Style::Sweeper => StyleCfg { style, delta: SWEEPER_DELTA, cat: SWEEPER_CAT },
-            Style::Brawler => StyleCfg { style, delta: BRAWLER_DELTA, cat: BRAWLER_CAT },
+            Style::Sweeper => StyleCfg { style, delta: SWEEPER_DELTA, cat: SWEEPER_CAT, rules: 7 },
+            Style::Brawler => StyleCfg { style, delta: BRAWLER_DELTA, cat: BRAWLER_CAT, rules: 7 },
         }
     }
 
@@ -65,6 +68,9 @@ impl StyleCfg {
         }
         if let Some(x) = read("STYLE_CAT") {
             c.cat = x;
+        }
+        if let Some(r) = read("STYLE_RULES") {
+            c.rules = r as u8;
         }
         c
     }
@@ -102,6 +108,20 @@ pub struct StyleStats {
 thread_local! {
     static STATS: Cell<StyleStats> = Cell::new(StyleStats::default());
     static DECIDE: Cell<(u64, Duration)> = const { Cell::new((0, Duration::ZERO)) };
+    static FIRST_DEV: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+/// Count one free persona decision; remember the 1-based index of the first one that left Hell's pick.
+pub fn note_free_decision(deviated: bool) {
+    FIRST_DEV.with(|c| {
+        let (n, first) = c.get();
+        c.set((n + 1, if first == 0 && deviated { n + 1 } else { first }));
+    });
+}
+
+/// Take (and zero) this thread's (free persona decisions, first deviating decision or 0).
+pub fn take_first_dev() -> (u32, u32) {
+    FIRST_DEV.with(|c| c.replace((0, 0)))
 }
 
 /// Take (and zero) this thread's style counters.
@@ -312,23 +332,31 @@ impl Bot for StyleBot {
                 s.tooled += tooled as u64;
             });
             if !tooled {
+                note_free_decision(false);
                 return rv.hell;
             }
+            let r = |bit: u8| cfg.rules & bit != 0;
             let (forbid, pref): (Vec<bool>, Vec<(u8, Reverse<i64>)>) = kinds
                 .iter()
-                .map(|k| match (cfg.style, *k) {
-                    (Style::Sweeper, Kind::Setup) if !setup_used && !boosted => (false, (0, Reverse(0))),
-                    (Style::Sweeper, Kind::Attack { dmg, .. }) => (false, (1, Reverse(dmg))),
-                    (Style::Sweeper, Kind::Switch) => (boosted, (3, Reverse(0))),
-                    (Style::Sweeper, _) => (false, (2, Reverse(0))),
-                    (Style::Brawler, Kind::Attack { dmg, priority: true, ko: true }) => (false, (0, Reverse(dmg))),
-                    (Style::Brawler, Kind::Attack { dmg, .. }) => (false, (1, Reverse(dmg))),
-                    (Style::Brawler, Kind::Setup | Kind::Status) => (false, (2, Reverse(0))),
-                    (Style::Brawler, Kind::Rest) => (has_attack, (3, Reverse(0))),
-                    (Style::Brawler, Kind::Switch) => (true, (3, Reverse(0))),
+                .map(|k| {
+                    let (f, p) = match (cfg.style, *k) {
+                        (Style::Sweeper, Kind::Setup) if !setup_used && !boosted && r(1) => (false, (0, Reverse(0))),
+                        (Style::Sweeper, Kind::Attack { dmg, .. }) => (false, (1, Reverse(dmg))),
+                        (Style::Sweeper, Kind::Switch) => (boosted && r(2), (3, Reverse(0))),
+                        (Style::Sweeper, _) => (false, (2, Reverse(0))),
+                        (Style::Brawler, Kind::Attack { dmg, priority: true, ko: true }) => (false, (0, Reverse(dmg))),
+                        (Style::Brawler, Kind::Attack { dmg, .. }) => (false, (1, Reverse(dmg))),
+                        (Style::Brawler, Kind::Setup | Kind::Status) => (false, (2, Reverse(0))),
+                        (Style::Brawler, Kind::Rest) => (has_attack && r(1), (3, Reverse(0))),
+                        (Style::Brawler, Kind::Switch) => (r(2), (3, Reverse(0))),
+                    };
+                    // Without the ordering rule every non-setup row ties, so the band keeps Hell's pick.
+                    let p = if r(4) || p.0 == 0 && cfg.style == Style::Sweeper { p } else { (1, Reverse(0)) };
+                    (f, p)
                 })
                 .unzip();
             let p = band_pick(sim, rv, &forbid, &[], &pref, cfg.delta, cfg.cat);
+            note_free_decision(p.row != rv.hell);
             bump(|s| {
                 s.deviations += (p.row != rv.hell) as u64;
                 s.hell_forbidden += p.hell_forbidden as u64;

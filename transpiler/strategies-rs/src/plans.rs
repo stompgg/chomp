@@ -32,7 +32,7 @@ use crate::bots::{self, SearchBot};
 use crate::evaluator::{score_state, HELL_WEIGHTS};
 use crate::jsrng::{derive, random_salt, JsRng};
 use crate::roster::addr_of;
-use crate::persona::{add_decide_time, band_pick};
+use crate::persona::{add_decide_time, band_pick, note_free_decision};
 use crate::search::{decide_styled, decide_with, RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
 use crate::sim::Sim;
 use crate::view::{
@@ -1919,6 +1919,9 @@ impl PlanBot {
         } else {
             self.styled(ctx, step.clone(), reserved)
         };
+        if !self.rollout {
+            note_free_decision(dev);
+        }
         self.stat(|s| {
             s.decisions += 1;
             s.in_plan += running as u64;

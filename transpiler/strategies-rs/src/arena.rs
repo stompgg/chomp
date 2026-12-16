@@ -118,6 +118,51 @@ pub const NAMED_TEAMS: &[(&str, &str)] = &[
     ("stormcaller-c", "Inutia:Chain Expansion/Initialize/Big Bite/Hit And Dip,Pengym,Gorillax,Malalien"),
     ("clockwork-b", "Nirvamma,Ghouliath,Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,Malalien"),
     ("clockwork-c", "Nirvamma,Sofabbi,Embursa,Glob"),
+    (
+        // Curated setup moves stay in their `better_cpu_config` lanes (the style reads lanes).
+        "sweeper",
+        "Malalien:Triple Think/Federal Investigation/Negative Thoughts/Infinite Love,\
+         Iblivion:Unbounded Strike/Loop/Brightback/Renormalize,\
+         Pengym:Chill Out/Deadlift/Deep Freeze/Pistol Squat,\
+         Inutia:Chain Expansion/Initialize/Big Bite/Hit And Dip",
+    ),
+    (
+        // Second sweeper team, different setup kinds: crit window, Loop, Heat Beacon, Iron Wall.
+        "sweeper-b",
+        "Ekineki:Bubble Bop/Sneak Attack/Nine Nine Nine/Overflow,\
+         Iblivion:Unbounded Strike/Loop/Brightback/Renormalize,\
+         Embursa:Honey Bribe/Set Ablaze/Heat Beacon/Q5,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush",
+    ),
+    (
+        // Second brawler team: big special hitters plus Old Vengeance / Sneak Attack priority.
+        "brawler-b",
+        "Ghouliath:Infernal Flame/Wither Away/Osteoporosis/Eternal Grudge,\
+         Ekineki:Bubble Bop/Sneak Attack/Nine Nine Nine/Overflow,\
+         Xmon:Old Vengeance/Vital Siphon/Contagious Slumber/Somniphobia,\
+         Mulong:Thunderclap/Grand Respite/Cloud Strike/Summon Storm",
+    ),
+    (
+        "sweeper-eki",
+        "Malalien:Triple Think/Federal Investigation/Negative Thoughts/Infinite Love,\
+         Iblivion:Unbounded Strike/Loop/Brightback/Renormalize,\
+         Pengym:Chill Out/Deadlift/Deep Freeze/Pistol Squat,\
+         Ekineki:Bubble Bop/Sneak Attack/Nine Nine Nine/Overflow",
+    ),
+    (
+        "brawler",
+        "Gorillax:Rock Pull/Pound Ground/Blow/Throw Pebble,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,\
+         Sofabbi:Gachachacha/Guest Feature/Unexpected Carrot/Snack Break,\
+         Volthare:Electrocute/Quickstorm/Mega Star Blast/Dual Shock",
+    ),
+    (
+        "brawler-eki",
+        "Gorillax:Rock Pull/Pound Ground/Blow/Throw Pebble,\
+         Aurox:Volatile Punch/Gilded Recovery/Iron Wall/Bull Rush,\
+         Ekineki:Bubble Bop/Sneak Attack/Nine Nine Nine/Overflow,\
+         Volthare:Electrocute/Quickstorm/Mega Star Blast/Dual Shock",
+    ),
 ];
 
 /// A named team, or a spec `Mon:Move/Move/Move/Move,Mon,...` (a bare mon takes its default lanes).

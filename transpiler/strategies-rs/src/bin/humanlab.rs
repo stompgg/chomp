@@ -32,7 +32,7 @@ use chomp_strategies::audit::signature;
 use chomp_strategies::bots;
 use chomp_strategies::game::{play_game_hooked, run_batch_indexed, GameSpec};
 use chomp_strategies::evaluator::stat_sat_score;
-use chomp_strategies::persona::{setup_slot, take_decide_time, take_stats, StyleStats};
+use chomp_strategies::persona::{setup_slot, take_decide_time, take_first_dev, take_stats, StyleStats};
 use chomp_strategies::plans::{
     chrono_elapsed, crit_window, mon_effect, read_field, take_plan_stats, Lanes, PlanStats, CAUSES, PERSONAS, PLANS,
 };
@@ -76,6 +76,42 @@ fn team_lanes(team: &[Mon]) -> Vec<Lanes> {
         .collect()
 }
 const CLASSES: [&str; 5] = ["attack", "status", "setup", "switch", "rest"];
+/// Player-visible tell events tracked per game for noticeability (plus the first deviation from Hell).
+const NOTICE: [&str; 7] = ["setup-entry", "prio-KO", "stay-low", "boosted-stay", "cash-in", "trap", "deviation"];
+const N_NOTICE: usize = NOTICE.len();
+const NOTICE_WINDOW: u32 = 5;
+
+/// Per event kind: games with it, games with it within the first `NOTICE_WINDOW` free turns, and
+/// the sum of the 1-based free-turn index of its first occurrence.
+#[derive(Default, Clone, Copy)]
+struct Notice {
+    any: [u64; N_NOTICE],
+    early: [u64; N_NOTICE],
+    first_sum: [u64; N_NOTICE],
+    /// Games with any persona-relevant event (all kinds but deviation) in the window.
+    early_any: u64,
+}
+
+impl Notice {
+    fn add(&mut self, o: &Notice) {
+        for i in 0..N_NOTICE {
+            self.any[i] += o.any[i];
+            self.early[i] += o.early[i];
+            self.first_sum[i] += o.first_sum[i];
+        }
+        self.early_any += o.early_any;
+    }
+    fn record(&mut self, first: &[u32; N_NOTICE]) {
+        for i in 0..N_NOTICE {
+            if first[i] > 0 {
+                self.any[i] += 1;
+                self.early[i] += (first[i] <= NOTICE_WINDOW) as u64;
+                self.first_sum[i] += first[i] as u64;
+            }
+        }
+        self.early_any += first[..N_NOTICE - 1].iter().any(|&f| f > 0 && f <= NOTICE_WINDOW) as u64;
+    }
+}
 
 #[derive(Default, Clone)]
 struct Beh {
@@ -94,6 +130,7 @@ struct Beh {
     /// (mon id, lane) -> (uses, wasted) for non-damaging moves.
     waste_by_move: HashMap<(u32, u8), (u64, u64)>,
     tells: Tells,
+    notice: Notice,
     plan_tells: PlanTells,
     style: StyleStats,
     plan: PlanStats,
@@ -103,6 +140,8 @@ struct Beh {
     decide_t: std::time::Duration,
     turns: u64,
     games: u64,
+    /// Turn-by-turn narration (`--narrate`), never aggregated.
+    log: String,
 }
 
 impl Beh {
@@ -129,6 +168,7 @@ impl Beh {
             e.1 += v.1;
         }
         self.tells.add(&o.tells);
+        self.notice.add(&o.notice);
         self.plan_tells.add(&o.plan_tells);
         self.plan.add(&o.plan);
         let (a, b) = (&mut self.style, &o.style);
@@ -263,10 +303,17 @@ fn wasted(sim: &mut Sim, side: usize, mv: HypoMove, opp: Option<HypoMove>, vp: u
     (w, w && sta_b > sta_a)
 }
 
-fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Address>, audit: bool) -> (Option<u8>, Beh) {
+fn play(
+    spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Address>, audit: bool,
+    narr: Option<&roster::Roster>,
+) -> (Option<u8>, Beh) {
     let _ = take_stats();
     let _ = take_plan_stats();
     let _ = take_decide_time();
+    let _ = take_first_dev();
+    let mut first = [0u32; N_NOTICE];
+    let mut free_i = 0u32;
+    let mut pending = [false; N_NOTICE];
     let mut beh = Beh { games: 1, ..Default::default() };
     let mut seq: Vec<(u8, u8)> = Vec::new();
     let (mut stint, mut stint_first): (Option<usize>, bool) = (None, false);
@@ -288,6 +335,33 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
         let bk: B256 = sim.battle_key;
         let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
         beh.turns += 1;
+        if let Some(r) = narr {
+            let (a0, a1) = active_mon_indices(sim, OBS, bk);
+            let mut side = |phys: usize| {
+                let (act, vp, ids) = if phys == 0 { (a0, 0u8, &spec.p0_ids) } else { (a1, 1u8, &spec.p1_ids) };
+                let id = ids.get(act).copied().unwrap_or(0);
+                let max = chomp_strategies::view::mon_max_hp(sim, OBS, bk, vp, act).max(1);
+                let hp = mon_current_hp(sim, OBS, bk, vp, act);
+                let sta = mon_current_stamina(sim, OBS, bk, vp, act);
+                let boost = if stat_sat_score(sim, OBS, bk, vp, act) > 0.05 { "+" } else { "" };
+                let st = status_of(sim, bk, phys, act);
+                let act_s = match moves[phys] {
+                    None => "-".to_string(),
+                    Some(m) if m.move_index == SWITCH_MOVE_INDEX => {
+                        format!("switch->{}", r.mon_name(ids.get(m.extra_data as usize).copied().unwrap_or(0)))
+                    }
+                    Some(m) if m.move_index == NO_OP_INDEX => "rest".to_string(),
+                    Some(m) => move_slot(sim, OBS, bk, vp, act, m.move_index as usize)
+                        .and_then(roster::move_name_of)
+                        .unwrap_or("?")
+                        .to_string(),
+                };
+                format!("{}{boost}({}% s{sta}{}) {act_s}", r.mon_name(id), hp * 100 / max, if st != 0 { format!(" st{st}") } else { String::new() })
+            };
+            let me = side(cand_seat);
+            let op = side(1 - cand_seat);
+            beh.log.push_str(&format!("  T{t:<2} CPU {me:<44} | P {op}\n"));
+        }
         {
             let (a0, a1) = active_mon_indices(sim, OBS, bk);
             let (me, opp) = if cand_seat == 0 { (a0, a1) } else { (a1, a0) };
@@ -393,24 +467,29 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
                     let ost = prev_status[opp.min(7)];
                     match n {
                         "Deep Freeze" if ost == 2 => {
+                            pending[4] = true;
                             pt.cash += 1;
                             pt.cash_cross += (src[opp.min(7)] != Some(me)) as u64;
                         }
                         "Grave Affliction" if ost != 0 && ost != 6 => {
+                            pending[4] = true;
                             pt.cash += 1;
                             pt.cash_cross += (src[opp.min(7)] != Some(me)) as u64;
                         }
                         "Invoke Taboo" => {
+                            pending[5] = true;
                             if let Some(o) = om.filter(|o| o.move_index < 4) {
                                 pt.taboo_set += 1;
                                 taboo = Some((opp, o.move_index));
                             }
                         }
                         "Somniphobia" | "Hard Reset" => {
+                            pending[5] |= n == "Hard Reset"; // Somniphobia is ordinary Hell play, not a trap tell
                             pt.rest_set += 1;
                             rest_until = Some(t + 4);
                         }
                         "Rock Pull" => {
+                            pending[5] = true;
                             pt.pull += 1;
                             pt.pull_hit += om.is_some_and(|o| o.move_index == SWITCH_MOVE_INDEX) as u64;
                         }
@@ -432,6 +511,8 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
             ((hp * 3 / max).clamp(0, 2)) as u8
         };
         beh.free_turns += 1;
+        free_i += 1;
+        let mut events = std::mem::take(&mut pending);
         let lane = match mv.move_index {
             i if i < 4 => i as usize,
             i if i == SWITCH_MOVE_INDEX => 4,
@@ -466,11 +547,20 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
         if stint_first && setup.is_some() {
             t.setup_stints += 1;
             t.setup_first += (class == SETUP) as u64;
+            events[0] |= class == SETUP;
         }
         stint_first = false;
         if stat_sat_score(sim, OBS, bk, vp, active) > 0.05 {
             t.boosted += 1;
             t.boosted_switch += (class == SWITCH) as u64;
+            events[3] |= class == ATTACK;
+        }
+        {
+            let max = chomp_strategies::view::mon_max_hp(sim, OBS, bk, vp, active).max(1);
+            let hp = mon_current_hp(sim, OBS, bk, vp, active);
+            let ko = ko_bitmap(sim, OBS, bk, vp);
+            let bench = (0..ids.len()).any(|m| m != active && ko & (1u32 << m) == 0);
+            events[2] |= hp * 3 <= max && bench && class == ATTACK;
         }
         // Affordable attacks: (lane, damage estimate, priority, KO) against the opposing active.
         let opp_active = if cand_seat == 0 { a1 } else { a0 };
@@ -496,7 +586,14 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
         }
         if attacks.iter().any(|&(_, d, p)| p && d >= opp_hp) {
             t.prio_ko += 1;
-            t.prio_ko_taken += attacks.iter().any(|&(l, d, p)| p && d >= opp_hp && l == mv.move_index) as u64;
+            let took = attacks.iter().any(|&(l, d, p)| p && d >= opp_hp && l == mv.move_index);
+            t.prio_ko_taken += took as u64;
+            events[1] |= took;
+        }
+        for (k, e) in events.iter().enumerate() {
+            if *e && first[k] == 0 {
+                first[k] = free_i;
+            }
         }
         if class == ATTACK && attacks.len() >= 2 {
             let max = attacks.iter().map(|a| a.1).max().unwrap_or(0);
@@ -533,10 +630,155 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
         }
     });
     beh.seqs.push(seq);
+    first[N_NOTICE - 1] = take_first_dev().1;
+    beh.notice.record(&first);
     beh.style = take_stats();
     beh.plan = take_plan_stats();
     (beh.decide_n, beh.decide_t) = take_decide_time();
     (out.winner_seat, beh)
+}
+
+/// How often a drafted team carries each persona's tools (both teams of every draft).
+fn coverage(templates: &[GameSpec]) {
+    const PRIO: [&str; 3] = ["Mega Star Blast", "Sneak Attack", "Old Vengeance"];
+    let (mut n, mut s1, mut s2, mut s3, mut prio, mut freeze, mut grave, mut alch, mut taboo, mut reset, mut trick) =
+        (0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+    for t in templates {
+        for (ids, mons) in [(&t.p0_ids, &t.p0_team), (&t.p1_ids, &t.p1_team)] {
+            n += 1;
+            let setups = ids.iter().filter(|&&id| setup_slot(id).is_some()).count();
+            s1 += (setups >= 1) as u32;
+            s2 += (setups >= 2) as u32;
+            s3 += (setups >= 3) as u32;
+            let names: Vec<&str> = mons.iter().flat_map(|m| m.moves.iter().filter_map(|w| roster::move_name_of(*w))).collect();
+            let has = |x: &str| names.contains(&x);
+            prio += PRIO.iter().any(|p| has(p)) as u32;
+            freeze += has("Deep Freeze") as u32;
+            grave += has("Grave Affliction") as u32;
+            alch += (has("Deep Freeze") || has("Grave Affliction")) as u32;
+            taboo += has("Invoke Taboo") as u32;
+            reset += has("Hard Reset") as u32;
+            trick += (has("Invoke Taboo") || has("Hard Reset")) as u32;
+        }
+    }
+    let p = |x: u32| 100.0 * x as f64 / n.max(1) as f64;
+    let roles: Vec<String> = PERSONAS
+        .iter()
+        .map(|(pp, name)| {
+            let k = templates
+                .iter()
+                .flat_map(|t| [&t.p0_team, &t.p1_team])
+                .filter(|team| !pp.support(&team_lanes(team), false).is_empty())
+                .count() as u32;
+            format!("{name} {:.0}%", p(k))
+        })
+        .collect();
+    println!("# role-based plan support over {n} drafted teams: {}", roles.join(", "));
+    println!(
+        "# coverage over {n} drafted teams: curated-setup mons >=1 {:.0}% >=2 {:.0}% >=3 {:.0}%; priority attack {:.0}%; Alchemist cash-in piece {:.0}% (Deep Freeze {:.0}%, Grave Affliction {:.0}%); Trickster trap piece {:.0}% (Invoke Taboo {:.0}%, Hard Reset {:.0}%)",
+        p(s1), p(s2), p(s3), p(prio), p(alch), p(freeze), p(grave), p(trick), p(taboo), p(reset)
+    );
+}
+
+fn report(label: &str, b: &Beh, roster: &roster::Roster, wall: f64) {
+    let ft = b.free_turns.max(1) as f64;
+    println!("\n# behaviour of {label} over {} games ({} free turns, {:.1} turns/game, wall {:.0}s)", b.games, b.free_turns, b.turns as f64 / b.games.max(1) as f64, wall);
+    let mix: Vec<String> = CLASSES.iter().enumerate().map(|(i, n)| format!("{n} {:.1}%", 100.0 * b.class[i] as f64 / ft)).collect();
+    println!("mix: {}", mix.join(", "));
+    println!("class entropy: {:.3} bits", entropy(&b.class));
+    let (mut ew, mut en) = (0.0, 0.0);
+    for v in b.per_mon.values() {
+        let n: u64 = v.iter().sum();
+        ew += entropy(v) * n as f64;
+        en += n as f64;
+    }
+    println!("per-mon action entropy (6 lanes, turn-weighted): {:.3} bits", ew / en.max(1.0));
+    // Mean run length of the same action class; 2-gram predictability (context = prev class, hp bucket).
+    let (mut runs, mut run_n) = (0u64, 0u64);
+    let mut counts: HashMap<(u8, u8), [u64; 5]> = HashMap::new();
+    let (mut hits, mut preds) = (0u64, 0u64);
+    for s in &b.seqs {
+        let mut prev: Option<u8> = None;
+        for &(c, hb) in s {
+            if prev != Some(c) {
+                runs += 1;
+            }
+            run_n += 1;
+            if let Some(p) = prev {
+                let e = counts.entry((p, hb)).or_default();
+                if e.iter().sum::<u64>() > 0 {
+                    let guess = (0..5).max_by_key(|&i| (e[i], 5 - i)).unwrap();
+                    hits += (guess == c as usize) as u64;
+                    preds += 1;
+                }
+                e[c as usize] += 1;
+            }
+            prev = Some(c);
+        }
+    }
+    println!("mean same-class run length: {:.2}", run_n as f64 / runs.max(1) as f64);
+    println!("2-gram predictability (online, prev class + hp bucket): {:.1}%", 100.0 * hits as f64 / preds.max(1) as f64);
+    println!(
+        "wasted (fork-vs-rest): setup {:.1}% of {} uses, other status {:.1}% of {} uses; {:.2}% of free turns; COSTLY (stamina-burning no-op) {:.2}% of free turns",
+        100.0 * b.setup_wasted as f64 / b.setup_uses.max(1) as f64,
+        b.setup_uses,
+        100.0 * b.status_wasted as f64 / b.status_uses.max(1) as f64,
+        b.status_uses,
+        100.0 * (b.setup_wasted + b.status_wasted) as f64 / ft,
+        100.0 * b.costly as f64 / ft
+    );
+    let mut wm: Vec<_> = b.waste_by_move.iter().filter(|(_, v)| v.1 > 0).collect();
+    wm.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+    let top: Vec<String> = wm
+        .iter()
+        .take(5)
+        .map(|((id, lane), (u, w))| format!("{}/{} {}/{}", roster.mon_name(*id), roster.move_name(*id, *lane), w, u))
+        .collect();
+    println!("  most-wasted (wasted/uses): {}", top.join("; "));
+    println!("mean stint length (free turns per stint): {:.2}", b.free_turns as f64 / b.tells.stints.max(1) as f64);
+    let t = &b.tells;
+    let pct = |a: u64, n: u64| 100.0 * a as f64 / n.max(1) as f64;
+    println!(
+        "tells: setup on entry {:.1}% of {} setup-mon stints; switch while boosted {:.1}% of {} turns; rest while able {:.1}% / switch while able {:.1}% of {} turns; priority KO taken {:.1}% of {} chances; max-damage attack {:.1}% of {} attack choices",
+        pct(t.setup_first, t.setup_stints), t.setup_stints,
+        pct(t.boosted_switch, t.boosted), t.boosted,
+        pct(t.able_rest, t.able), pct(t.able_switch, t.able), t.able,
+        pct(t.prio_ko_taken, t.prio_ko), t.prio_ko,
+        pct(t.attack_max, t.attack_choice), t.attack_choice
+    );
+    let st = &b.style;
+    if st.decisions > 0 {
+        println!(
+            "style: tools on {:.1}% of {} free decisions; deviates from Hell {:.1}%; Hell pick forbidden {:.1}% (C override {:.1}%); extra deepened rows {:.2}/decision",
+            pct(st.tooled, st.decisions), st.decisions,
+            pct(st.deviations, st.decisions),
+            pct(st.hell_forbidden, st.decisions), pct(st.overrides, st.decisions),
+            st.extra_deepens as f64 / st.decisions as f64
+        );
+    }
+    if b.decide_n > 0 {
+        println!(
+            "cost: {:.3} ms per search-bot decision on the candidate's thread ({} decisions)",
+            b.decide_t.as_secs_f64() * 1000.0 / b.decide_n as f64,
+            b.decide_n
+        );
+    }
+    let n = &b.notice;
+    let g = b.games.max(1) as f64;
+    let ev: Vec<String> = NOTICE
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            format!(
+                "{k} {:.0}%/{:.0}% (first @{:.1})",
+                100.0 * n.early[i] as f64 / g,
+                100.0 * n.any[i] as f64 / g,
+                n.first_sum[i] as f64 / n.any[i].max(1) as f64
+            )
+        })
+        .collect();
+    println!("notice (games with event in first {NOTICE_WINDOW} free turns / at all, mean first free turn): {}", ev.join("; "));
+    println!("notice: any tell event in first {NOTICE_WINDOW} free turns in {:.0}% of games", 100.0 * n.early_any as f64 / g);
 }
 
 fn main() {
@@ -552,6 +794,7 @@ fn main() {
     let opp_peek = args.iter().any(|a| a == "--opp-peek");
     assert!(!(peek && opp_peek), "--peek and --opp-peek are exclusive");
     let dump = arg(&args, "--dump");
+    let narrate = arg_u(&args, "--narrate", 0) as usize;
     let mut dump_lines: Vec<String> = Vec::new();
     let cand = bots::parse(&arg(&args, "--cand").unwrap_or("search-shipped".into())).expect("unknown --cand");
     let team_arg = arg(&args, "--team");
@@ -584,6 +827,7 @@ fn main() {
     });
     let team = if drafted_for.is_some() { None } else { team_arg.as_ref().map(|t| fixed_team(&roster, t)) };
 
+    let mut coverage_done = false;
     let mut total = Beh::default();
     let mut total_base = Beh::default();
     let t_all = std::time::Instant::now();
@@ -610,6 +854,10 @@ fn main() {
                 (keep, x)
             }
         };
+        if team.is_none() && drafted_for.is_none() && !coverage_done {
+            coverage_done = true;
+            coverage(&templates);
+        }
         // jobs: (draft, pilot under test, its seat)
         let mut jobs: Vec<GameSpec> = Vec::new();
         let mut seats: Vec<usize> = Vec::new();
@@ -643,8 +891,15 @@ fn main() {
                 }
             }
         }
-        let res = run_batch_indexed(&jobs, threads, |i, s| play(s, seats[i], &book, audit));
         let per = pilots.len() * 2;
+        let res = run_batch_indexed(&jobs, threads, |i, s| play(s, seats[i], &book, audit, (i / per < narrate).then_some(&roster)));
+        for d in 0..narrate.min(drafts) {
+            for pi in 0..pilots.len() {
+                if let Ok((w, beh)) = &res[d * per + pi * 2] {
+                    println!("## narrate draft {d} vs {o}: {} in seat 1, winner {w:?}\n{}", pilots[pi], beh.log);
+                }
+            }
+        }
         let (mut diffs, mut cs, mut bs, mut draws, mut bdraws) = (Vec::new(), Vec::new(), Vec::new(), 0u32, 0u32);
         let (mut row_c, mut row_b) = (Beh::default(), Beh::default());
         for d in 0..drafts {
@@ -726,90 +981,12 @@ fn main() {
     if let Some(path) = &dump {
         std::fs::write(path, dump_lines.join("\n") + "\n").expect("--dump");
     }
-    // Behaviour (candidate seat, all opponents).
+    report(cand, &total, &roster, t_all.elapsed().as_secs_f64());
+    if base.is_some() {
+        report("base", &total_base, &roster, t_all.elapsed().as_secs_f64());
+    }
     let b = &total;
-    let ft = b.free_turns.max(1) as f64;
-    println!("\n# behaviour of {cand} over {} games ({} free turns, {:.1} turns/game, wall {:.0}s)", b.games, b.free_turns, b.turns as f64 / b.games.max(1) as f64, t_all.elapsed().as_secs_f64());
-    let mix: Vec<String> = CLASSES.iter().enumerate().map(|(i, n)| format!("{n} {:.1}%", 100.0 * b.class[i] as f64 / ft)).collect();
-    println!("mix: {}", mix.join(", "));
-    println!("class entropy: {:.3} bits", entropy(&b.class));
-    let (mut ew, mut en) = (0.0, 0.0);
-    for v in b.per_mon.values() {
-        let n: u64 = v.iter().sum();
-        ew += entropy(v) * n as f64;
-        en += n as f64;
-    }
-    println!("per-mon action entropy (6 lanes, turn-weighted): {:.3} bits", ew / en.max(1.0));
-    // Mean run length of the same action class; 2-gram predictability (context = prev class, hp bucket).
-    let (mut runs, mut run_n) = (0u64, 0u64);
-    let mut counts: HashMap<(u8, u8), [u64; 5]> = HashMap::new();
-    let (mut hits, mut preds) = (0u64, 0u64);
-    for s in &b.seqs {
-        let mut prev: Option<u8> = None;
-        for &(c, hb) in s {
-            if prev != Some(c) {
-                runs += 1;
-            }
-            run_n += 1;
-            if let Some(p) = prev {
-                let e = counts.entry((p, hb)).or_default();
-                if e.iter().sum::<u64>() > 0 {
-                    let guess = (0..5).max_by_key(|&i| (e[i], 5 - i)).unwrap();
-                    hits += (guess == c as usize) as u64;
-                    preds += 1;
-                }
-                e[c as usize] += 1;
-            }
-            prev = Some(c);
-        }
-    }
-    println!("mean same-class run length: {:.2}", run_n as f64 / runs.max(1) as f64);
-    println!("2-gram predictability (online, prev class + hp bucket): {:.1}%", 100.0 * hits as f64 / preds.max(1) as f64);
-    println!(
-        "wasted (fork-vs-rest): setup {:.1}% of {} uses, other status {:.1}% of {} uses; {:.2}% of free turns; COSTLY (stamina-burning no-op) {:.2}% of free turns",
-        100.0 * b.setup_wasted as f64 / b.setup_uses.max(1) as f64,
-        b.setup_uses,
-        100.0 * b.status_wasted as f64 / b.status_uses.max(1) as f64,
-        b.status_uses,
-        100.0 * (b.setup_wasted + b.status_wasted) as f64 / ft,
-        100.0 * b.costly as f64 / ft
-    );
-    let mut wm: Vec<_> = b.waste_by_move.iter().filter(|(_, v)| v.1 > 0).collect();
-    wm.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
-    let top: Vec<String> = wm
-        .iter()
-        .take(5)
-        .map(|((id, lane), (u, w))| format!("{}/{} {}/{}", roster.mon_name(*id), roster.move_name(*id, *lane), w, u))
-        .collect();
-    println!("  most-wasted (wasted/uses): {}", top.join("; "));
-    println!("mean stint length (free turns per stint): {:.2}", b.free_turns as f64 / b.tells.stints.max(1) as f64);
-    let t = &b.tells;
     let pct = |a: u64, n: u64| 100.0 * a as f64 / n.max(1) as f64;
-    println!(
-        "tells: setup on entry {:.1}% of {} setup-mon stints; switch while boosted {:.1}% of {} turns; rest while able {:.1}% / switch while able {:.1}% of {} turns; priority KO taken {:.1}% of {} chances; max-damage attack {:.1}% of {} attack choices",
-        pct(t.setup_first, t.setup_stints), t.setup_stints,
-        pct(t.boosted_switch, t.boosted), t.boosted,
-        pct(t.able_rest, t.able), pct(t.able_switch, t.able), t.able,
-        pct(t.prio_ko_taken, t.prio_ko), t.prio_ko,
-        pct(t.attack_max, t.attack_choice), t.attack_choice
-    );
-    let st = &b.style;
-    if st.decisions > 0 {
-        println!(
-            "style: tools on {:.1}% of {} free decisions; deviates from Hell {:.1}%; Hell pick forbidden {:.1}% (C override {:.1}%); extra deepened rows {:.2}/decision",
-            pct(st.tooled, st.decisions), st.decisions,
-            pct(st.deviations, st.decisions),
-            pct(st.hell_forbidden, st.decisions), pct(st.overrides, st.decisions),
-            st.extra_deepens as f64 / st.decisions as f64
-        );
-    }
-    if b.decide_n > 0 {
-        println!(
-            "cost: {:.3} ms per search-bot decision on the candidate's thread ({} decisions)",
-            b.decide_t.as_secs_f64() * 1000.0 / b.decide_n as f64,
-            b.decide_n
-        );
-    }
     let ps = &b.plan;
     if ps.decisions > 0 {
         println!(
