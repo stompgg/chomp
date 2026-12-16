@@ -660,8 +660,10 @@ class StatementGenerator(BaseGenerator):
 
     def generate_assembly_statement(self, stmt: AssemblyStatement) -> str:
         """Generate TypeScript code for an assembly block (transpiled from Yul)."""
-        yul_code = stmt.block.code
-        ts_code = self._yul_transpiler.transpile(yul_code, self._slot_layout_of)
+        # The parsed block when the front end could parse it; else the text, so the
+        # transpiler reports the parse error.
+        yul = stmt.block.yul if stmt.block.yul is not None else stmt.block.code
+        ts_code = self._yul_transpiler.transpile(yul, self._slot_layout_of)
         if self._yul_transpiler.unmodelable:
             self._ctx.current_function_unmodelable = True
         lines = []
