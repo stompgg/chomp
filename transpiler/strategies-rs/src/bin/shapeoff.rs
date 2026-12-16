@@ -25,11 +25,13 @@ fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
 }
 
 /// The shape the beam sweep was originally run against. It is NOT what munch ships today
-/// (settlement is off there and the deepest ply caps at 2) — see `MUNCH_SINGLES`. Kept as the
-/// baseline the existing rows' historical numbers are comparable to.
+/// (the deepest ply caps at 2 there, and settlement is off) nor `MUNCH_SINGLES` (which now
+/// settles 4 rounds, guidance included). Kept as the baseline the existing rows' historical
+/// numbers are comparable to.
 const SHIPPED: SearchOpts = SearchOpts {
     vetoes: 0,
     settle_rounds: 2,
+    settle_guidance: false,
     opp_streak: 0,
     beam_k: 2,
     guide_actions: 0,

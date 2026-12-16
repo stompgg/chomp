@@ -37,8 +37,11 @@ pub struct SearchOpts {
     pub vetoes: u32,
     /// Rest-vs-rest rounds applied at each leaf before scoring, so queued/periodic
     /// effects (Q5, burn ticks) materialize inside the eval. With a beam, settlement
-    /// runs only in the deepened phase (guidance stays at today's cost).
+    /// runs only in the deepened phase unless `settle_guidance` is set.
     pub settle_rounds: u32,
+    /// Also settle the guidance pass's leaves. Without it, a row whose payoff lands after the
+    /// horizon (Q5) is ranked by its cost alone and never reaches the beam that would settle it.
+    pub settle_guidance: bool,
     /// Consecutive turns the opponent has revealed the same move (bot-tracked).
     pub opp_streak: u32,
     /// Sparse deepening: value every root candidate at depth-1 (the shipped cost), then
@@ -89,11 +92,16 @@ pub struct SearchOpts {
 /// Depth, shape and loop breaker munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
 /// default `SearchOpts` is full-width with no beam — an idealized search no player ever faces —
 /// so any claim about the live CPU has to be measured against this, not against that.
-/// `dominance_veto` and `root_targets` are ahead of munch here until they are ported there.
+/// `dominance_veto`, `root_targets` and leaf settlement are ahead of munch here until they are
+/// ported there. Settlement plays 4 rest-vs-rest rounds at every leaf, guidance included, so a
+/// payoff past the horizon is priced: Q5 lands five rounds after the cast, past a depth-3 search,
+/// and reports 0 power, so without it the CPU valued Q5 as its stamina cost and almost never
+/// cast it. Four rounds is the fewest that land a Q5 cast at the root from a guidance leaf.
 pub const MUNCH_SINGLES_DEPTH: u32 = 3;
 pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     vetoes: 0,
-    settle_rounds: 0,
+    settle_rounds: 4,
+    settle_guidance: true,
     opp_streak: 0,
     beam_k: 2,
     guide_actions: 0,
@@ -228,7 +236,9 @@ fn leaf_score(sim: &mut Sim, seat: Seat, key: B256, w: &Weights, settle_rounds: 
     let mut at = key;
     let mut owned: Vec<B256> = Vec::new();
     for _ in 0..settle_rounds {
-        if switch_flag(sim, seat, at) != 2 {
+        // The KO counts below can lag the engine's verdict, and the engine panics on a battle it
+        // considers finished, so test the winner before every settling step (as `value` does).
+        if winner_index(sim, at, seat) != 2 || switch_flag(sim, seat, at) != 2 {
             break;
         }
         let child = step(sim, seat, at, Some(rest), Some(rest));
@@ -661,7 +671,8 @@ fn decide_inner(
             let mut worst = f64::INFINITY;
             for o in &opp {
                 let child = step(sim, seat, key, *a, *o);
-                let v = value(sim, seat, child, &Node::new(w, 0, opts.guide_actions, 0, opts), depth - 2, bound, worst, &mut k);
+                let settle = if opts.settle_guidance { opts.settle_rounds } else { 0 };
+                let v = value(sim, seat, child, &Node::new(w, settle, opts.guide_actions, 0, opts), depth - 2, bound, worst, &mut k);
                 sim.dispose_fork(child);
                 if v < worst {
                     worst = v;
@@ -768,4 +779,72 @@ fn decide_inner(
     }
     sim.set_fork_counter(saved_fc);
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::build_team_mon;
+    use crate::game::{play_game_hooked, GameSpec};
+    use crate::roster::{address_book, load_roster};
+    use crate::study::HellCfg;
+    use crate::view::active_mon_indices;
+    use std::path::PathBuf;
+
+    /// Leaf settlement must not step a battle the engine has already decided. Seed 11229 (an
+    /// Embursa draft) reaches, at its turn-14 decision, a settled leaf whose KO counts lag the
+    /// engine's verdict; settling it used to fork the finished battle and panic with
+    /// GameAlreadyOver. `decide_inner` has no panic fallback, so the bug fails this test.
+    #[test]
+    fn settled_search_does_not_step_a_decided_battle() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
+        let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
+        let roster = load_roster(&root);
+        let book = address_book();
+        let cfg = HellCfg::parse("settle=5");
+        let team = |ids: &[u32]| ids.iter().map(|&i| build_team_mon(roster.mon_by_id(i).unwrap())).collect::<Vec<_>>();
+        let (p0_ids, p1_ids) = (vec![11, 0, 4, 8], vec![7, 2, 8, 14]);
+        let spec = GameSpec {
+            seed: 11229,
+            max_turns: 15,
+            mons_per_team: 4,
+            p0_team: team(&p0_ids),
+            p1_team: team(&p1_ids),
+            p0_ids,
+            p1_ids,
+            field: crate::sim::Field::None,
+            p0_strategy: crate::bots::SEARCH,
+            p1_strategy: crate::bots::SEARCH,
+            peek_seat: None,
+            p0_weights: cfg.weights,
+            p1_weights: cfg.weights,
+            p0_search_depth: cfg.depth,
+            p1_search_depth: cfg.depth,
+            p0_search_peek: cfg.peek,
+            p1_search_peek: cfg.peek,
+            p0_search_mixed: false,
+            p1_search_mixed: false,
+            p0_search_opts: cfg.opts,
+            p1_search_opts: cfg.opts,
+        };
+        let mut reached = false;
+        play_game_hooked(&spec, &book, false, |sim, t, moves, _| {
+            if t != 14 {
+                return;
+            }
+            reached = true;
+            let bk = sim.battle_key;
+            let _ = active_mon_indices(sim, Seat { cpu: 1 }, bk);
+            for side in 0..2u8 {
+                if moves[side as usize].is_none() {
+                    continue;
+                }
+                let seat = Seat { cpu: side };
+                let view = capture_view(sim, seat, bk);
+                let mut rng = JsRng::new(1);
+                decide_inner(sim, seat, &view, Mv { move_index: 0, extra_data: 0 }, &cfg.weights, cfg.depth, false, false, &mut rng, &cfg.opts);
+            }
+        });
+        assert!(reached, "the game ended before turn 14; the regression position moved");
+    }
 }

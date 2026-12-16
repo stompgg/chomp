@@ -28,8 +28,9 @@ impl HellCfg {
     }
 
     /// Shipped config edited by space/semicolon-separated tokens: `legacy d=N beam=N int=N
-    /// deep=N settle=N salts=N rank=0|1 dv=0|1 rt=0|1 peek blind ip mean=X stall=N stallany fN=X
-    /// w=a,b,...` (`dv` = dominance veto, `rt` = root target enumeration).
+    /// deep=N settle=N sg=0|1 salts=N rank=0|1 dv=0|1 rt=0|1 peek blind ip mean=X stall=N stallany fN=X
+    /// w=a,b,...` (`dv` = dominance veto, `rt` = root target enumeration, `sg` = settle the
+    /// guidance pass too).
     pub fn parse(spec: &str) -> Self {
         let mut c = Self::shipped();
         for tok in spec.split(|ch| ch == ';' || ch == ' ').map(str::trim).filter(|t| !t.is_empty()) {
@@ -41,6 +42,7 @@ impl HellCfg {
                 "deep" => c.opts.int_actions_deep = v.parse().expect("deep="),
                 "guide" => c.opts.guide_actions = v.parse().expect("guide="),
                 "settle" => c.opts.settle_rounds = v.parse().expect("settle="),
+                "sg" => c.opts.settle_guidance = v != "0",
                 "stall" => c.opts.stall_break = v.parse().expect("stall="),
                 "stallany" => c.opts.stall_any = true,
                 "salts" => c.opts.salt_samples = v.parse().expect("salts="),
