@@ -337,7 +337,9 @@ pub fn hex_bytes(s: &str) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 const KECCAK_MEMO_SLOTS: usize = 4096;
-const KECCAK_MEMO_MAX_INPUT: usize = 192;
+/// Longest memoized input, inclusive. 224 bytes covers the engine's tagged-roll encodings (7 words);
+/// `len` is a `u8` with `u8::MAX` as the empty marker, so the cap must stay below 255.
+const KECCAK_MEMO_MAX_INPUT: usize = 224;
 
 /// Direct-mapped keccak cache: a slot hits only when its stored input equals the query byte for
 /// byte, so results are exact. Search forks rehash the same inputs (salt-0 turn rng, constant keys).
@@ -367,7 +369,7 @@ fn keccak_memo_slot(bytes: &[u8]) -> usize {
 }
 
 pub fn keccak256(bytes: &[u8]) -> B256 {
-    if bytes.len() >= KECCAK_MEMO_MAX_INPUT {
+    if bytes.len() > KECCAK_MEMO_MAX_INPUT {
         return alloy_primitives::keccak256(bytes);
     }
     let slot = keccak_memo_slot(bytes);
@@ -734,9 +736,10 @@ mod tests {
 
     #[test]
     fn keccak_memo_matches_uncached_hash() {
-        // Enough distinct inputs to force slot collisions, each hashed twice in interleaved order.
+        // Enough distinct inputs to force slot collisions, each hashed twice in interleaved order;
+        // lengths run past the memo cap so both sides of it are covered.
         let inputs: Vec<Vec<u8>> = (0..20_000u32)
-            .map(|i| (0..(i % 200) as usize).map(|j| (i as usize * 31 + j * 7) as u8).collect())
+            .map(|i| (0..(i % 240) as usize).map(|j| (i as usize * 31 + j * 7) as u8).collect())
             .collect();
         for _ in 0..2 {
             for x in &inputs {
