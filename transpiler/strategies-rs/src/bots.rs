@@ -263,8 +263,6 @@ pub struct SearchBot {
     peek: bool,
     mixed: bool,
     opts: crate::search::SearchOpts,
-    window: [Option<Mv>; 6],
-    window_at: usize,
     /// Position signatures of recent decisions and the action taken at each.
     history: Vec<(u64, Mv)>,
 }
@@ -297,8 +295,6 @@ impl Bot for SearchBot {
         }
     }
     fn reset(&mut self) {
-        self.window = [None; 6];
-        self.window_at = 0;
         self.history.clear();
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
@@ -322,21 +318,8 @@ impl Bot for SearchBot {
             }
             self.history.push((sig, Mv { move_index: NO_OP_INDEX, extra_data: 0 }));
         }
-        if let Some(pm) = ctx.peek {
-            self.window[self.window_at % 6] = Some(pm);
-            self.window_at += 1;
-        }
-        // Modal count of the revealed move over the last 6 turns — repetition with
-        // interruptions (pivot resets, Sneak Attack recycling) still registers.
-        let streak = self
-            .window
-            .iter()
-            .flatten()
-            .map(|m| self.window.iter().flatten().filter(|x| x == &m).count())
-            .max()
-            .unwrap_or(0) as u32;
         let pm = ctx.peek.unwrap_or_else(|| Mv { move_index: 0, extra_data: 0 });
-        let opts = crate::search::SearchOpts { opp_streak: streak, stall_veto, ..self.opts };
+        let opts = crate::search::SearchOpts { stall_veto, ..self.opts };
         let mv = search::decide_with(
             ctx.sim,
             ctx.seat,
@@ -373,8 +356,6 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             peek: cfg.search_peek,
             mixed: cfg.search_mixed,
             opts: cfg.search_opts,
-            window: [None; 6],
-            window_at: 0,
             history: Vec::new(),
         }));
     }
@@ -393,8 +374,6 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             peek: true,
             mixed: cfg.search_mixed,
             opts: crate::search::MUNCH_SINGLES,
-            window: [None; 6],
-            window_at: 0,
             history: Vec::new(),
         })),
         SEARCH_D1 | SEARCH_D2 => Some(Box::new(SearchBot {
@@ -403,8 +382,6 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             peek: cfg.search_peek,
             mixed: cfg.search_mixed,
             opts: cfg.search_opts,
-            window: [None; 6],
-            window_at: 0,
             history: Vec::new(),
         })),
         DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 => Some(Box::new(DoublesSearchBot {
@@ -418,8 +395,6 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             peek: cfg.search_peek,
             mixed: cfg.search_mixed,
             opts: cfg.search_opts,
-            window: [None; 6],
-            window_at: 0,
             history: Vec::new(),
         })),
         DOUBLES_EASY => Some(Box::new(DoublesGreedyBot { name: DOUBLES_EASY, difficulty: Difficulty::Easy })),

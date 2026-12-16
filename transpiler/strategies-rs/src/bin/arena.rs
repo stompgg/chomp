@@ -116,13 +116,7 @@ fn main() {
     if let Some((label, cand)) = cand {
         let base_depth = arg_u(&args, "--base-depth", 0) as u32;
         let cand_opts = chomp_strategies::search::SearchOpts {
-            vetoes: if args.iter().any(|a| a == "--veto-rest") {
-                chomp_strategies::search::VETO_DRAIN_LOCK_REST
-            } else {
-                0
-            },
             settle_rounds: arg_u(&args, "--settle", 0) as u32,
-            opp_streak: 0,
             beam_k: arg_u(&args, "--beam", 0) as usize,
             guide_actions: arg_u(&args, "--guide", 0) as usize,
             int_actions: arg_u(&args, "--int-actions", 0) as usize,

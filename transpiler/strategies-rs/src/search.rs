@@ -29,21 +29,14 @@ use crate::view::{
     VCPU,
 };
 
-/// Veto: drop rest while stamina-starved under a repeated revealed opponent move —
-/// cross-turn opponent-model information no single-position search can derive.
-pub const VETO_DRAIN_LOCK_REST: u32 = 1;
-
-/// Root-only search shaping: candidate vetoes + leaf settlement. Zero-valued = the
-/// shipped search, byte-identical.
+/// Search shape: beam, interior caps, leaf settlement and root shaping. Zero-valued = the
+/// full-width search; [`MUNCH_SINGLES`] is the shipped shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SearchOpts {
-    pub vetoes: u32,
     /// Rest-vs-rest rounds applied at each leaf before scoring, so queued/periodic
     /// effects (Q5, burn ticks) materialize inside the eval. With a beam, settlement
     /// runs only in the deepened phase (guidance stays at today's cost).
     pub settle_rounds: u32,
-    /// Consecutive turns the opponent has revealed the same move (bot-tracked).
-    pub opp_streak: u32,
     /// Sparse deepening: value every root candidate at depth-1 (the shipped cost), then
     /// deepen only the top `beam_k` at full depth. 0 = full-width.
     pub beam_k: usize,
@@ -63,13 +56,6 @@ pub struct SearchOpts {
     /// derived from the turn rng — with one salt the search plans on a stamina/status/drag
     /// outcome it does not actually control.
     pub salt_samples: u32,
-    /// Interior opponent model when the CPU peeks every turn (production Hell): the opponent
-    /// commits first and the CPU best-responds, so an interior node is valued min-over-opponent
-    /// of max-over-CPU instead of the blind maximin. Off = maximin at every interior node.
-    pub interior_peek: bool,
-    /// Weight on the opponent's MEAN reply at interior nodes, blended with the worst case
-    /// (0 = pure worst case). A nonzero weight disables the interior prune.
-    pub opp_mean_w: f64,
     /// Stall breaker: once the position has repeated this many consecutive decisions with the
     /// CPU ahead on the static eval, the bot vetoes its last root action. 0 = off.
     pub stall_break: u32,
@@ -102,17 +88,13 @@ pub struct SearchOpts {
 /// `dominance_veto` and `root_targets` are ahead of munch here until they are ported there.
 pub const MUNCH_SINGLES_DEPTH: u32 = 3;
 pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
-    vetoes: 0,
     settle_rounds: 0,
-    opp_streak: 0,
     beam_k: 2,
     guide_actions: 0,
     int_actions: 4,
     int_actions_deep: 2,
     rank_capped: true,
     salt_samples: 0,
-    interior_peek: false,
-    opp_mean_w: 0.0,
     stall_break: 3,
     stall_any: true,
     stall_veto: None,
@@ -273,21 +255,11 @@ struct Node<'a> {
     int_cap: usize,
     int_cap_deep: usize,
     rank: bool,
-    interior_peek: bool,
-    opp_mean_w: f64,
 }
 
 impl<'a> Node<'a> {
     fn new(w: &'a Weights, settle_rounds: u32, int_cap: usize, int_cap_deep: usize, opts: &SearchOpts) -> Self {
-        Node {
-            w,
-            settle_rounds,
-            int_cap,
-            int_cap_deep,
-            rank: opts.rank_capped,
-            interior_peek: opts.interior_peek,
-            opp_mean_w: opts.opp_mean_w,
-        }
+        Node { w, settle_rounds, int_cap, int_cap_deep, rank: opts.rank_capped }
     }
 }
 
@@ -307,8 +279,7 @@ fn hint_first(list: &mut [Option<Mv>], hint: Option<Mv>) {
 
 /// Recursive value of the position at `key`, CPU-perspective. `int_cap` bounds interior
 /// candidate lists (0 = full width). Fail-soft alpha-beta: a value outside `(alpha, beta)` is
-/// only a bound on the side it fell, which is all the caller reads. The mean-blend model needs
-/// exact child values, so it searches children with an open window and returns exact values.
+/// only a bound on the side it fell, which is all the caller reads.
 fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64, beta: f64, k: &mut Killers) -> f64 {
     let view = capture_view(sim, seat, key);
     let (cpu_alive, opp_alive) = alive(&view);
@@ -331,65 +302,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
     }
 
     let cap = if depth >= 2 || n.int_cap_deep == 0 { n.int_cap } else { n.int_cap_deep };
-    let (my, opp) = action_lists(sim, seat, key, view.switch_flag, cap, n.rank);
-    if n.opp_mean_w != 0.0 {
-        let blend = |worst: f64, sum: f64, k: usize| (1.0 - n.opp_mean_w) * worst + n.opp_mean_w * sum / k as f64;
-        if n.interior_peek {
-            let (mut worst, mut sum) = (f64::INFINITY, 0.0f64);
-            for o in &opp {
-                let mut col_best = f64::NEG_INFINITY;
-                for a in &my {
-                    let child = step(sim, seat, key, *a, *o);
-                    col_best = col_best.max(value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY, k));
-                    sim.dispose_fork(child);
-                }
-                sum += col_best;
-                worst = worst.min(col_best);
-            }
-            return blend(worst, sum, opp.len());
-        }
-        let mut best = f64::NEG_INFINITY;
-        for a in &my {
-            let (mut worst, mut sum) = (f64::INFINITY, 0.0f64);
-            for o in &opp {
-                let child = step(sim, seat, key, *a, *o);
-                let v = value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY, k);
-                sim.dispose_fork(child);
-                sum += v;
-                worst = worst.min(v);
-            }
-            best = best.max(blend(worst, sum, opp.len()));
-        }
-        return best;
-    }
-    if n.interior_peek {
-        // The opponent commits, the CPU answers: min over columns of each column's best row.
-        let mut worst = f64::INFINITY;
-        for o in &opp {
-            let hi = worst.min(beta);
-            let mut col_best = f64::NEG_INFINITY;
-            for a in &my {
-                let lo = col_best.max(alpha);
-                let child = step(sim, seat, key, *a, *o);
-                let v = value(sim, seat, child, n, depth - 1, lo, hi, k);
-                sim.dispose_fork(child);
-                if v > col_best {
-                    col_best = v;
-                }
-                if col_best >= hi {
-                    break; // the opponent already holds a column at or below this
-                }
-            }
-            if col_best < worst {
-                worst = col_best;
-            }
-            if worst <= alpha {
-                break; // the caller already holds a better row
-            }
-        }
-        return worst;
-    }
-    let (mut my, mut opp) = (my, opp);
+    let (mut my, mut opp) = action_lists(sim, seat, key, view.switch_flag, cap, n.rank);
     let d = depth as usize;
     hint_first(&mut my, k[d][0]);
     hint_first(&mut opp, k[d][1]);
@@ -422,24 +335,6 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
         }
     }
     best
-}
-
-/// Root-only candidate vetoes. Never empties the list — if every candidate would be
-/// dropped, the original list stands.
-fn apply_vetoes(sim: &mut Sim, seat: Seat, view: &BattleView, my: Vec<Option<Mv>>, opts: &SearchOpts) -> Vec<Option<Mv>> {
-    if opts.vetoes & VETO_DRAIN_LOCK_REST == 0 || opts.opp_streak < 3 {
-        return my;
-    }
-    let starved = mon_current_stamina(sim, seat, view.bk, VCPU, view.cpu_active) < 3;
-    if !starved {
-        return my;
-    }
-    let kept: Vec<Option<Mv>> = my
-        .iter()
-        .copied()
-        .filter(|m| !matches!(m, Some(m) if m.move_index == NO_OP_INDEX))
-        .collect();
-    if kept.is_empty() { my } else { kept }
 }
 
 /// A safe legal move for the fallback path (first move → switch → rest).
@@ -653,7 +548,6 @@ fn decide_inner(
 
     let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
     let (my, opp_full) = action_lists(sim, seat, key, view.switch_flag, 0, opts.rank_capped);
-    let my = apply_vetoes(sim, seat, view, my, opts);
     // Peek-at-root: the opponent's move IS revealed this turn (`pm`) → best-respond to it (a single
     // opponent action), maximin only deeper. Without peek, the full no-peek grid at the root too.
     let opp = if peek && view.switch_flag != 1 { vec![Some(pm)] } else { opp_full };

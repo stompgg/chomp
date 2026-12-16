@@ -68,7 +68,7 @@ pub struct GameSpec {
     /// pure maximin — mind-games at yomi points, seeded (deterministic per game seed).
     pub p0_search_mixed: bool,
     pub p1_search_mixed: bool,
-    /// Per-seat singles-search shaping (vetoes + settlement); default = shipped search.
+    /// Per-seat singles-search shape; the default is the full-width search, not the shipped one.
     pub p0_search_opts: crate::search::SearchOpts,
     pub p1_search_opts: crate::search::SearchOpts,
 }

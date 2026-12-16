@@ -28,7 +28,7 @@ impl HellCfg {
     }
 
     /// Shipped config edited by space/semicolon-separated tokens: `legacy d=N beam=N int=N
-    /// deep=N settle=N salts=N rank=0|1 dv=0|1 rt=0|1 rf=0|1 peek blind ip mean=X stall=N stallany fN=X
+    /// deep=N settle=N salts=N rank=0|1 dv=0|1 rt=0|1 rf=0|1 peek blind stall=N stallany fN=X
     /// w=a,b,...` (`dv` = dominance veto, `rt` = root target enumeration, `rf` = root rest tie-break).
     pub fn parse(spec: &str) -> Self {
         let mut c = Self::shipped();
@@ -56,8 +56,6 @@ impl HellCfg {
                 }
                 "peek" => c.peek = true,
                 "blind" => c.peek = false,
-                "ip" => c.opts.interior_peek = true,
-                "mean" => c.opts.opp_mean_w = v.parse().expect("mean="),
                 "w" => {
                     let vals: Vec<f64> = v.split(',').map(|x| x.parse().expect("w=")).collect();
                     assert_eq!(vals.len(), N_FEATURES, "w= needs {N_FEATURES} values");
