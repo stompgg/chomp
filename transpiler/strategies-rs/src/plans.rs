@@ -509,6 +509,7 @@ pub struct PlanDef {
     pub cooldown: u32,
     /// The team fills the plan's roles (auto-pick).
     pub support: fn(&[Lanes]) -> bool,
+    /// Instances on the board (only asked while the opposing active is alive).
     pub enable: fn(&Board, &Habits) -> Vec<Inst>,
     pub step: fn(&Board, &Run) -> Step,
     /// At the next decision, on the post-turn board.
@@ -611,9 +612,6 @@ fn prime_ready(b: &Board, i: &Inst) -> bool {
 /// (Some = one class, None = any).
 fn enable_prime(b: &Board, specific: bool) -> Vec<Inst> {
     let t = b.opp;
-    if !b.opp_alive[t] {
-        return vec![];
-    }
     let mut out = Vec::new();
     for (m, l) in b.pieces(&|r| matches!(r, Role::CashIn(c) if c.is_some() == specific)) {
         let class = b.kit.lanes[m][l as usize].and_then(|n| roles_of(n).find_map(|r| if let Role::CashIn(c) = r { Some(c) } else { None }));
@@ -726,7 +724,7 @@ fn support_taboo(t: &[Lanes]) -> bool {
 fn enable_taboo(b: &Board, h: &Habits) -> Vec<Inst> {
     let t = b.opp;
     match (b.pieces(&|r| r == Role::Trap).first(), h.repeat(t, HABIT_N, REPEAT_OF)) {
-        (Some(&piece), Some(lane)) if b.opp_alive[t] => vec![Inst { target: t, primer: None, piece, lane }],
+        (Some(&piece), Some(lane)) => vec![Inst { target: t, primer: None, piece, lane }],
         _ => vec![],
     }
 }
@@ -781,9 +779,6 @@ fn field_settable(b: &Board, f: Fld) -> bool {
 }
 
 fn enable_field(b: &Board, f: Fld) -> Vec<Inst> {
-    if !b.opp_alive[b.opp] {
-        return vec![];
-    }
     let setters = b.pieces(&|r| r == Role::SetField(f));
     // Chain Expansion pays from any switch-in; its "user" is the setter.
     let users = if f == Fld::Chain { setters.clone() } else { b.pieces(&|r| r == Role::UseField(f)) };
@@ -883,9 +878,6 @@ fn support_chrono(t: &[Lanes]) -> bool {
 }
 
 fn enable_chrono(b: &Board, _: &Habits) -> Vec<Inst> {
-    if !b.opp_alive[b.opp] {
-        return vec![];
-    }
     b.pieces(&|r| r == Role::Charge(Chg::Chrono))
         .into_iter()
         .filter(|&(m, _)| b.chrono[m].is_some() || b.hp_frac(m) >= SETTER_HP)
@@ -979,7 +971,7 @@ fn support_sweep(t: &[Lanes]) -> bool {
 fn enable_sweep(b: &Board, _: &Habits) -> Vec<Inst> {
     let lane = b.kit.lanes[b.me].iter().position(|n| n.is_some_and(boost_setup));
     match lane {
-        Some(l) if !b.me_boosted && !b.me_skip && b.opp_alive[b.opp] && b.hp_frac(b.me) >= SWEEP_HP => {
+        Some(l) if !b.me_boosted && !b.me_skip && b.hp_frac(b.me) >= SWEEP_HP => {
             vec![Inst { target: b.opp, primer: None, piece: (b.me, l as u8), lane: 0 }]
         }
         _ => vec![],
@@ -1353,6 +1345,9 @@ impl PlanBot {
 
     /// Plan boundary: value every enabled instance by rollouts against plain Hell, start the best.
     fn select(&mut self, sim: &mut Sim, seat: Seat, b: &Board) {
+        if !b.opp_alive[b.opp] {
+            return; // every plan works on the opposing active
+        }
         let mut cands: Vec<(usize, Inst)> = Vec::new();
         for &d in self.usable.as_deref().unwrap_or(&[]) {
             if self.cooldown[d] == 0 {
