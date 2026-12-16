@@ -1,32 +1,17 @@
-//! Pure-Rust arena runner — replaces `bun transpiler/scripts/batch_benchmark.ts`.
+//! Pure-Rust arena runner — the baseline win-rate table: every STRAT_PAIRS matchup (singles) or
+//! DIFF_PAIRS difficulty matchup (doubles) on shared random drafts.
 //!
 //!   cargo run --release -p chomp-strategies --bin arena -- --games 600 --seed 0xbeefcafe
+//!   cargo run --release -p chomp-strategies --bin arena -- --mode doubles [--info rotate] [--field flux]
 //!
 //! Data (drool/*.csv, src/mons/*.json) is read relative to CHOMP_ROOT (default: the repo root
 //! inferred from the crate location).
 
 use chomp_strategies::cli::{arg, arg_u, chomp_root};
-use chomp_strategies::arena::{
-    doubles_ab_winrate, doubles_search_winrate, eval_weights_winrate, run_arena, run_doubles_arena, DoublesSideCfg,
-};
-use chomp_strategies::doubles::DoublesEvalW;
-use chomp_strategies::evaluator::{Weights, DEFAULT_WEIGHTS, N_FEATURES};
+use chomp_strategies::arena::{run_arena, run_doubles_arena};
 use chomp_strategies::bot::InfoMode;
-use chomp_strategies::sim::Field;
-use chomp_strategies::bots;
 use chomp_strategies::roster::load_roster;
-
-/// Parse a comma-separated candidate weight vector (exactly `N_FEATURES` floats).
-fn parse_weights(s: &str) -> Weights {
-    let vals: Vec<f64> = s
-        .split(',')
-        .map(|x| x.trim().parse::<f64>().expect("--weights: each entry must be a float"))
-        .collect();
-    assert_eq!(vals.len(), N_FEATURES, "--weights: expected {N_FEATURES} comma-separated values");
-    let mut w = [0.0f64; N_FEATURES];
-    w.copy_from_slice(&vals);
-    w
-}
+use chomp_strategies::sim::Field;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -37,6 +22,16 @@ fn main() {
     let threads = arg_u(&args, "--threads", default_threads as u64) as usize;
 
     let mode = arg(&args, "--mode").unwrap_or_else(|| "singles".to_string());
+    // Config comparisons moved out: head-to-head and paired A/Bs are `evalab`, one bot against a
+    // ladder or a named opponent is `bench`.
+    for gone in ["--weights", "--search-depth", "--base-depth", "--peek", "--depth"] {
+        if args.iter().any(|a| a == gone) {
+            eprintln!("arena: {gone} was removed — use `evalab` (config A/B) or `bench --bot B --vs X`");
+            std::process::exit(2);
+        }
+    }
+    assert!(mode == "singles" || mode == "doubles", "--mode: singles | doubles (A/Bs moved to `evalab`)");
+
     // Battlefield field for every game in the run — the daily-challenge rulesets.
     let field = arg(&args, "--field")
         .map(|v| Field::parse(&v).expect("--field: none | flux | elemental | unstable"))
@@ -50,80 +45,6 @@ fn main() {
 
     let roster = load_roster(&chomp_root);
     eprintln!("arena[{mode}/{}]: {} mons · {} games · {} threads · seed {:#x}", info.label(), roster.mons.len(), games, threads, seed);
-
-    // A/B a candidate linear weight vector vs the frozen baseline. `--search-depth N` (≥1) makes p1
-    // play no-peek maximin search at depth N over the weights; 0 = 1-ply greedy over them.
-    let search_depth = arg_u(&args, "--search-depth", 0) as u32;
-    let peek = args.iter().any(|a| a == "--peek"); // peek-at-root best-response for the search seat
-
-    // Doubles eval-weight A/B: candidate (side flags below) vs the default-weight baseline, both
-    // searching. Same teams/seats per pair with configs exchanged, so only the config differs.
-    //   --mode doubles-ab [--depth N] [--base-depth N] [--wboost F] [--wstatus F] [--wskip F] [--gateko]
-    if mode == "doubles-ab" {
-        let argf = |flag: &str, def: f64| arg(&args, flag).map(|v| v.parse().expect("float flag")).unwrap_or(def);
-        let depth = arg_u(&args, "--depth", 1) as u32;
-        let base_depth = arg_u(&args, "--base-depth", depth as u64) as u32;
-        let eval = DoublesEvalW {
-            w_boost: argf("--wboost", 0.0),
-            w_status: argf("--wstatus", 0.0),
-            w_skip: argf("--wskip", 0.0),
-            gate_ko: args.iter().any(|a| a == "--gateko"),
-            ..DoublesEvalW::default()
-        };
-        let cand = DoublesSideCfg { depth, eval, ..Default::default() };
-        let base = DoublesSideCfg { depth: base_depth, ..Default::default() };
-        let started = std::time::Instant::now();
-        let r = doubles_ab_winrate(&roster, cand, base, games, seed, seed_base, threads);
-        let elapsed = started.elapsed().as_secs_f64();
-        println!(
-            "cand d{depth} boost={} status={} skip={} gateko={}  vs  base d{base_depth} default  ·  {} games  ·  win {:.1}%  ({}-{}-{} draws)",
-            eval.w_boost, eval.w_status, eval.w_skip, eval.gate_ko, games, r.share * 100.0, r.cand_wins, r.base_wins, r.draws
-        );
-        eprintln!("{games} games in {elapsed:.2}s ({:.0} games/s)", games as f64 / elapsed);
-        return;
-    }
-
-    // Doubles maximin search vs the epsilon-greedy Hard baseline (Phase-3 substrate check).
-    if mode == "doubles" && search_depth >= 1 {
-        let started = std::time::Instant::now();
-        let wr = doubles_search_winrate(&roster, search_depth, games, seed, seed_base, threads);
-        let elapsed = started.elapsed().as_secs_f64();
-        println!("doubles d{search_depth}-search (side1)  vs  Hard (side0)  ·  {games} games  ·  win {:.1}%", wr * 100.0);
-        eprintln!("{games} games in {elapsed:.2}s ({:.0} games/s)", games as f64 / elapsed);
-        return;
-    }
-
-    let cand: Option<(&str, Weights)> = if let Some(wstr) = arg(&args, "--weights") {
-        Some(("weights", parse_weights(&wstr)))
-    } else if search_depth >= 1 {
-        Some(("default", DEFAULT_WEIGHTS)) // validate the search itself
-    } else {
-        None
-    };
-    if let Some((label, cand)) = cand {
-        let base_depth = arg_u(&args, "--base-depth", 0) as u32;
-        let cand_opts = chomp_strategies::search::SearchOpts {
-            settle_rounds: arg_u(&args, "--settle", 0) as u32,
-            beam_k: arg_u(&args, "--beam", 0) as usize,
-            guide_actions: arg_u(&args, "--guide", 0) as usize,
-            int_actions: arg_u(&args, "--int-actions", 0) as usize,
-            int_actions_deep: arg_u(&args, "--int-deep", 0) as usize,
-            rank_capped: args.iter().any(|a| a == "--rank-capped"),
-            salt_samples: arg_u(&args, "--salts", 0) as u32,
-            ..Default::default()
-        };
-        let started = std::time::Instant::now();
-        let wr = eval_weights_winrate(
-            &roster, &cand, search_depth, peek, bots::GREEDY, bots::GREEDY, base_depth, cand_opts, games, seed,
-            seed_base, threads, field,
-        );
-        let elapsed = started.elapsed().as_secs_f64();
-        let m = if search_depth >= 1 { format!("d{search_depth}-search") } else { "1-ply".to_string() };
-        let b = if base_depth >= 1 { format!("d{base_depth}-search(default)") } else { "greedy(default)".to_string() };
-        println!("{label} ({m}) p1  vs  {b} p0  ·  {games} games  ·  win {:.1}%", wr * 100.0);
-        eprintln!("{games} games in {elapsed:.2}s ({:.0} games/s)", games as f64 / elapsed);
-        return;
-    }
 
     let started = std::time::Instant::now();
     println!("\n{:>9}  {:>9}  {:>6}  {:>8}  {:>12}", "p1", "p0", "games", "p1 win%", "w-l-draw");
