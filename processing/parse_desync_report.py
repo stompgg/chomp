@@ -5,8 +5,8 @@ Usage:
     python processing/parse_desync_report.py test/fixtures/desync_reports/<report>.md [--json]
 
 Emits a Solidity snippet (team monIds + per-slot MonStats + the deduped `Turn[]` move sequence)
-ready to paste into a `RealMonReplayGasTest`-style replay test, so any real prod game becomes a
-gas + equivalence regression. `--json` emits the structured form instead.
+ready to paste into a real-mon replay test (like `test/MainnetReplayGasTest.t.sol`), so any real
+prod game becomes a gas + equivalence regression. `--json` emits the structured form instead.
 
 The report gives leveled/facffeted stats (which differ from base CSV stats) + the per-turn
 moveIndex/salt/extraData with the exact prod salts. Stamina is not logged, so it defaults to 5
