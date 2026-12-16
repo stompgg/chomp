@@ -25,8 +25,9 @@ use crate::bots::SearchBot;
 use crate::evaluator::{stat_sat_score, HELL_WEIGHTS};
 use crate::search::{decide_styled, RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
 use crate::shared::{build_damage_calc_context, estimate_damage_meta};
-use chomp_rt::U256;
 use crate::sim::Sim;
+use crate::plans::{lane_has, Lanes, Role};
+use crate::roster::move_name_of;
 use crate::view::{
     decode_meta, front_of, mon_current_hp, move_slot, turn_id, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU,
     VOPP,
@@ -89,18 +90,6 @@ const BOOSTED: f64 = 0.05;
 const ALLOWED_PROBES: usize = 2;
 /// Extra rows the preference walk may deepen per decision.
 const WALK_PROBES: u32 = 3;
-
-/// The lane holding a curated setup move (`Role::Setup` in `plans::ROLES`), wherever the loadout
-/// put it. On default loadouts this is the heuristic's `better_cpu_config` lane.
-pub fn setup_lane(words: &[Option<U256>]) -> Option<usize> {
-    words.iter().position(|w| {
-        w.and_then(crate::roster::move_name_of).is_some_and(|n| crate::plans::roles_of(n).any(|r| r == crate::plans::Role::Setup))
-    })
-}
-
-fn active_words(sim: &mut Sim, seat: Seat, view: &BattleView) -> Vec<Option<U256>> {
-    (0..4).map(|i| move_slot(sim, seat, view.bk, VCPU, view.cpu_active, i)).collect()
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -285,7 +274,9 @@ impl Bot for StyleBot {
         }
         let (seat, cfg, setup_used) = (ctx.seat, self.cfg, self.setup_used);
         let reveal = ctx.peek;
-        let setup = setup_lane(&active_words(ctx.sim, seat, view));
+        // The lane holding a curated setup move (`Role::Setup`), wherever the loadout put it.
+        let lanes: Lanes = std::array::from_fn(|i| move_slot(ctx.sim, seat, view.bk, VCPU, view.cpu_active, i).and_then(move_name_of));
+        let setup = lane_has(&lanes, &|r| r == Role::Setup).map(usize::from);
         let boosted = cfg.style == Style::Sweeper && stat_sat_score(ctx.sim, seat, view.bk, VCPU, view.cpu_active) > BOOSTED;
         let mut rule = |sim: &mut Sim, rv: &RootValues| {
             let kinds = classify(sim, seat, view, reveal, &rv.rows, setup);

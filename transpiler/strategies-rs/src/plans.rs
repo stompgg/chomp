@@ -43,6 +43,37 @@ use crate::view::{
 
 // ── Board: what plan predicates read ─────────────────────────────────────────────────────────
 
+/// The own team's equipped moves per mon and lane: name, whether it deals damage, base power, type.
+#[derive(Default)]
+pub struct Kit {
+    pub lanes: Vec<Lanes>,
+    pub damaging: Vec<[bool; 4]>,
+    pub power: Vec<[u32; 4]>,
+    pub mtype: Vec<[Type; 4]>,
+}
+
+impl Kit {
+    fn read(sim: &mut Sim, seat: Seat, bk: B256, n: usize) -> Kit {
+        let mut k = Kit::default();
+        for m in 0..n {
+            let (mut l, mut d, mut p, mut ty) = ([None; 4], [false; 4], [0u32; 4], [Type::None; 4]);
+            for i in 0..4 {
+                if let Some(w) = move_slot(sim, seat, bk, VCPU, m, i) {
+                    l[i] = crate::roster::move_name_of(w);
+                    d[i] = slot_is_damaging(sim, bk, w);
+                    let meta = decode_meta(sim, seat, bk, VCPU, m, w);
+                    (p[i], ty[i]) = (meta.basePower, meta.moveType);
+                }
+            }
+            k.lanes.push(l);
+            k.damaging.push(d);
+            k.power.push(p);
+            k.mtype.push(ty);
+        }
+        k
+    }
+}
+
 /// One decision's view of the pieces plans care about (CPU perspective).
 pub struct Board {
     pub turn: u64,
@@ -56,11 +87,8 @@ pub struct Board {
     pub opp_status: Vec<u8>,
     /// Per opposing mon: the own mon that was in front when its current status appeared.
     pub status_src: Vec<Option<usize>>,
-    /// Own team's equipped move names per lane, whether each lane deals damage, its base power
-    /// (static for a battle, shared with the bot).
-    pub lanes: Arc<Vec<Lanes>>,
-    pub damaging: Arc<Vec<[bool; 4]>>,
-    pub power: Arc<Vec<[u32; 4]>>,
+    /// The own team's equipped moves (static for a battle, shared with the bot).
+    pub kit: Arc<Kit>,
     /// The opposing mon that will be in front when moves land (`view::front_of`), and each own
     /// lane's type effectiveness against it (4 = neutral, 0 = immune).
     pub front: usize,
@@ -84,7 +112,7 @@ impl Board {
     /// a benched mon (which cannot be simulated from the front) no type immunity.
     pub fn connects(&self, mon: usize, lane: u8) -> bool {
         let l = lane as usize;
-        self.damaging[mon][l] && if mon == self.me { self.lands[l] } else { self.eff[mon][l] > 0 }
+        self.kit.damaging[mon][l] && if mon == self.me { self.lands[l] } else { self.eff[mon][l] > 0 }
     }
 
     fn hp_frac(&self, mon: usize) -> f64 {
@@ -94,8 +122,8 @@ impl Board {
     /// Living own mons' lanes with a role matching `pred`: (mon, lane).
     pub fn pieces(&self, pred: &dyn Fn(Role) -> bool) -> Vec<(usize, u8)> {
         let mut out = Vec::new();
-        for m in (0..self.lanes.len()).filter(|&m| self.own_alive[m]) {
-            for (i, n) in self.lanes[m].iter().enumerate() {
+        for m in (0..self.kit.lanes.len()).filter(|&m| self.own_alive[m]) {
+            for (i, n) in self.kit.lanes[m].iter().enumerate() {
                 if n.is_some_and(|n| roles_of(n).any(pred)) {
                     out.push((m, i as u8));
                 }
@@ -105,7 +133,7 @@ impl Board {
     }
 
     fn lane_role(&self, mon: usize, pred: &dyn Fn(Role) -> bool) -> Option<u8> {
-        lane_has(self.lanes.get(mon)?, pred)
+        lane_has(self.kit.lanes.get(mon)?, pred)
     }
 }
 
@@ -354,7 +382,7 @@ pub fn roles_of(name: &str) -> impl Iterator<Item = Role> + '_ {
 /// Equipped move names per own mon (static for a battle).
 pub type Lanes = [Option<&'static str>; 4];
 
-fn lane_has(l: &Lanes, pred: &dyn Fn(Role) -> bool) -> Option<u8> {
+pub(crate) fn lane_has(l: &Lanes, pred: &dyn Fn(Role) -> bool) -> Option<u8> {
     l.iter().position(|n| n.is_some_and(|n| roles_of(n).any(pred))).map(|i| i as u8)
 }
 
@@ -566,7 +594,7 @@ fn cash_landed(b: &Board, r: &mut Run, strict: bool) -> Option<End> {
 /// A mutual cash-in (Grave Affliction) only trades up: the target has more HP left than the user.
 fn trades_up(b: &Board, i: &Inst) -> bool {
     let (m, l) = i.piece;
-    let mutual = b.lanes[m][l as usize].is_some_and(|n| roles_of(n).any(|r| r == Role::Mutual));
+    let mutual = b.kit.lanes[m][l as usize].is_some_and(|n| roles_of(n).any(|r| r == Role::Mutual));
     !mutual || b.opp_hp[i.target] > b.own_hp[m]
 }
 
@@ -588,7 +616,7 @@ fn enable_prime(b: &Board, specific: bool) -> Vec<Inst> {
     }
     let mut out = Vec::new();
     for (m, l) in b.pieces(&|r| matches!(r, Role::CashIn(c) if c.is_some() == specific)) {
-        let class = b.lanes[m][l as usize].and_then(|n| roles_of(n).find_map(|r| if let Role::CashIn(c) = r { Some(c) } else { None }));
+        let class = b.kit.lanes[m][l as usize].and_then(|n| roles_of(n).find_map(|r| if let Role::CashIn(c) = r { Some(c) } else { None }));
         let class = class.flatten();
         let inst = Inst { target: t, primer: None, piece: (m, l), lane: class.unwrap_or(ANY_STATUS) };
         if !trades_up(b, &inst) {
@@ -602,7 +630,7 @@ fn enable_prime(b: &Board, specific: bool) -> Vec<Inst> {
             continue;
         }
         for p in b.pieces(&|r| matches!(r, Role::Status(..))) {
-            if b.lanes[p.0][p.1 as usize].is_some_and(|n| is_primer(n, class)) {
+            if b.kit.lanes[p.0][p.1 as usize].is_some_and(|n| is_primer(n, class)) {
                 out.push(Inst { primer: Some(p), ..inst });
             }
         }
@@ -930,7 +958,7 @@ fn chrono_check(b: &Board, _: &Habits, r: &mut Run) -> Option<End> {
 /// Damaging lanes on the active that land, highest base power first.
 fn big_hits(b: &Board) -> Vec<Act> {
     let mut l: Vec<u8> = (0..4u8).filter(|&i| b.connects(b.me, i)).collect();
-    l.sort_by_key(|&i| Reverse(b.power[b.me][i as usize]));
+    l.sort_by_key(|&i| Reverse(b.kit.power[b.me][i as usize]));
     l.into_iter().map(Act::Lane).collect()
 }
 
@@ -949,7 +977,7 @@ fn support_sweep(t: &[Lanes]) -> bool {
 }
 
 fn enable_sweep(b: &Board, _: &Habits) -> Vec<Inst> {
-    let lane = b.lanes[b.me].iter().position(|n| n.is_some_and(boost_setup));
+    let lane = b.kit.lanes[b.me].iter().position(|n| n.is_some_and(boost_setup));
     match lane {
         Some(l) if !b.me_boosted && !b.me_skip && b.opp_alive[b.opp] && b.hp_frac(b.me) >= SWEEP_HP => {
             vec![Inst { target: b.opp, primer: None, piece: (b.me, l as u8), lane: 0 }]
@@ -1209,12 +1237,8 @@ pub struct PlanBot {
     habits: Habits,
     run: Option<Run>,
     cooldown: [u32; N_PLANS],
-    /// Static per battle (filled at the first decision): lane names, damaging flags, base power,
-    /// move types.
-    lanes: Arc<Vec<Lanes>>,
-    damaging: Arc<Vec<[bool; 4]>>,
-    power: Arc<Vec<[u32; 4]>>,
-    mtype: Arc<Vec<[Type; 4]>>,
+    /// Static per battle (read at the first decision).
+    kit: Arc<Kit>,
     /// Plans the team can ever run (auto-pick, set at the first decision); empty = plain Hell.
     usable: Option<Vec<usize>>,
     status_prev: Vec<u8>,
@@ -1241,10 +1265,7 @@ impl PlanBot {
             habits: Habits::default(),
             run: None,
             cooldown: [0; N_PLANS],
-            lanes: Arc::default(),
-            damaging: Arc::default(),
-            power: Arc::default(),
-            mtype: Arc::default(),
+            kit: Arc::default(),
             usable: None,
             status_prev: Vec::new(),
             status_src: Vec::new(),
@@ -1268,25 +1289,8 @@ impl PlanBot {
     fn board(&mut self, sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>) -> Board {
         let bk = view.bk;
         let n = view.p1.len();
-        if self.lanes.is_empty() {
-            let (mut lanes, mut damaging, mut power, mut mtype) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            for m in 0..n {
-                let (mut l, mut d, mut p, mut ty) = ([None; 4], [false; 4], [0u32; 4], [Type::None; 4]);
-                for i in 0..4 {
-                    if let Some(w) = move_slot(sim, seat, bk, VCPU, m, i) {
-                        l[i] = crate::roster::move_name_of(w);
-                        d[i] = slot_is_damaging(sim, bk, w);
-                        let meta = decode_meta(sim, seat, bk, VCPU, m, w);
-                        p[i] = meta.basePower;
-                        ty[i] = meta.moveType;
-                    }
-                }
-                lanes.push(l);
-                damaging.push(d);
-                power.push(p);
-                mtype.push(ty);
-            }
-            (self.lanes, self.damaging, self.power, self.mtype) = (Arc::new(lanes), Arc::new(damaging), Arc::new(power), Arc::new(mtype));
+        if self.kit.lanes.is_empty() {
+            self.kit = Arc::new(Kit::read(sim, seat, bk, n));
         }
         let opp_status: Vec<u8> = (0..view.p0.len()).map(|m| mon_status_class(sim, seat, bk, 0, m)).collect();
         if self.status_prev.len() != opp_status.len() {
@@ -1304,11 +1308,12 @@ impl PlanBot {
         let turn = turn_id(sim, bk);
         let me = view.cpu_active;
         let chrono = (0..n)
-            .map(|m| if self.lanes[m].contains(&Some("Chronoffense")) { chrono_elapsed(sim, seat, bk, VCPU, m, turn) } else { None })
+            .map(|m| if self.kit.lanes[m].contains(&Some("Chronoffense")) { chrono_elapsed(sim, seat, bk, VCPU, m, turn) } else { None })
             .collect();
         let front = front_of(view, peek);
         let (d1, d2) = crate::view::mon_types(sim, seat, bk, 0, front);
         let eff = self
+            .kit
             .mtype
             .iter()
             .map(|lanes| {
@@ -1333,9 +1338,7 @@ impl PlanBot {
             opp_hp: view.p0.iter().map(|m| m.hp).collect(),
             opp_status,
             status_src: self.status_src.clone(),
-            lanes: Arc::clone(&self.lanes),
-            damaging: Arc::clone(&self.damaging),
-            power: Arc::clone(&self.power),
+            kit: Arc::clone(&self.kit),
             front,
             eff,
             lands: [true; 4],
@@ -1508,7 +1511,7 @@ impl Bot for PlanBot {
         }
         let mut b = self.board(ctx.sim, ctx.seat, view, ctx.peek);
         if self.usable.is_none() {
-            let mut usable = self.cfg.persona.support(&b.lanes);
+            let mut usable = self.cfg.persona.support(&b.kit.lanes);
             // Ablation: `PLAN_ONLY=name[,name]` keeps just those plans.
             if let Ok(only) = std::env::var("PLAN_ONLY") {
                 usable.retain(|&d| only.split(',').any(|n| n == PLANS[d].name));
@@ -1517,11 +1520,11 @@ impl Bot for PlanBot {
         }
         let free = view.switch_flag == 2 && b.turn > 0;
         // Probe before `check`: a plan that ends there can be replaced by one started this decision.
-        if free && self.run.is_some() && b.me < b.lanes.len() {
+        if free && self.run.is_some() && b.me < b.kit.lanes.len() {
             let before = opp_hp_sum(ctx.sim, ctx.seat, view.bk, view.p0.len());
             for l in 0..4u8 {
-                let cash_in = b.lanes[b.me][l as usize].is_some_and(|n| roles_of(n).any(|r| matches!(r, Role::CashIn(_))));
-                if b.damaging[b.me][l as usize] || cash_in {
+                let cash_in = b.kit.lanes[b.me][l as usize].is_some_and(|n| roles_of(n).any(|r| matches!(r, Role::CashIn(_))));
+                if b.kit.damaging[b.me][l as usize] || cash_in {
                     b.lands[l as usize] = lands(ctx.sim, ctx.seat, view.bk, view.p0.len(), before, l, ctx.peek);
                 }
             }
