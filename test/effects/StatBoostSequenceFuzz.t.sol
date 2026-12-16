@@ -16,6 +16,7 @@ import {StatBoostLib} from "../../src/lib/StatBoostLib.sol";
 import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 
 import {BattleHelper} from "../abstract/BattleHelper.sol";
+import {StatBoostReference} from "../abstract/StatBoostReference.sol";
 import {BoostOp, BoostScriptMove} from "../mocks/BoostScriptMove.sol";
 import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
 import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
@@ -118,22 +119,22 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
             boosts[1] = StatBoostToApply(MonStateIndexName(op.statB), op.pct, boostType);
         }
         if (found == n) {
-            sources.push(StatBoostLib.packBoostData(key, op.perm, boosts));
+            sources.push(StatBoostReference.packBoostData(key, op.perm, boosts));
             return;
         }
-        (,, uint8[5] memory p, uint8[5] memory c, bool[5] memory m) = StatBoostLib.unpackBoostData(sources[found]);
-        (p, c, m) = StatBoostLib.mergeExistingAndNewBoosts(p, c, m, boosts);
-        sources[found] = StatBoostLib.packBoostDataWithArrays(key, op.perm, p, c, m);
+        (,, uint8[5] memory p, uint8[5] memory c, bool[5] memory m) = StatBoostReference.unpackBoostData(sources[found]);
+        (p, c, m) = StatBoostReference.mergeExistingAndNewBoosts(p, c, m, boosts);
+        sources[found] = StatBoostReference.packBoostDataWithArrays(key, op.perm, p, c, m);
     }
 
     function _expected(uint32[5] memory base) internal view returns (int32[5] memory deltas) {
         uint32[5] memory counts;
         uint256[5] memory numerators;
         for (uint256 i; i < sources.length; ++i) {
-            (,, uint8[5] memory p, uint8[5] memory c, bool[5] memory m) = StatBoostLib.unpackBoostData(sources[i]);
-            StatBoostLib.accumulateBoosts(base, p, c, m, counts, numerators);
+            (,, uint8[5] memory p, uint8[5] memory c, bool[5] memory m) = StatBoostReference.unpackBoostData(sources[i]);
+            StatBoostReference.accumulateBoosts(base, p, c, m, counts, numerators);
         }
-        uint32[5] memory boosted = StatBoostLib.finalizeBoostedStats(base, counts, numerators);
+        uint32[5] memory boosted = StatBoostReference.finalizeBoostedStats(base, counts, numerators);
         for (uint256 k; k < 5; ++k) {
             deltas[k] = int32(boosted[k]) - int32(base[k]);
         }

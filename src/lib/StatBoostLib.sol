@@ -96,7 +96,7 @@ library StatBoostLib {
         return raw == 0 ? 1 : uint32(raw);
     }
 
-    /// @dev packBoostData for calldata input, without copying the array to memory.
+    /// @dev Packs a fresh source word (count 1 per boosted lane) straight from calldata.
     function packFreshWord(uint168 key, bool perm, StatBoostToApply[] calldata boosts) internal pure returns (bytes32) {
         uint256 packed = (perm ? (uint256(1) << PERM_FLAG_OFFSET) : 0) | (uint256(key) << KEY_OFFSET);
         for (uint256 i; i < boosts.length; ++i) {
@@ -127,118 +127,15 @@ library StatBoostLib {
         return bytes32(packed);
     }
 
-    // Pack a fresh boost instance from the caller-supplied boosts.
-    function packBoostData(uint168 key, bool perm, StatBoostToApply[] memory statBoostsToApply)
-        internal
-        pure
-        returns (bytes32)
-    {
-        uint256 packed = perm ? (uint256(1) << PERM_FLAG_OFFSET) : 0;
-        packed |= uint256(key) << KEY_OFFSET;
-        for (uint256 i = 0; i < statBoostsToApply.length; i++) {
-            uint256 statIndex = monStateIndexToStatBoostIndex(statBoostsToApply[i].stat);
-            uint256 offset = statIndex * 16;
-            bool isMul = statBoostsToApply[i].boostType == StatBoostType.Multiply;
-            uint256 boostInstance = (uint256(statBoostsToApply[i].boostPercent) << 8) | (1 << 1) | (isMul ? 1 : 0);
-            packed |= boostInstance << offset;
-        }
-        return bytes32(packed);
-    }
-
     function unpackBoostHeader(bytes32 data) internal pure returns (bool perm, uint168 key) {
         uint256 packed = uint256(data);
         perm = uint8(packed >> PERM_FLAG_OFFSET) != 0;
         key = uint168((packed >> KEY_OFFSET) & KEY_MASK);
     }
 
-    function unpackBoostData(bytes32 data)
-        internal
-        pure
-        returns (
-            bool perm,
-            uint168 key,
-            uint8[5] memory boostPercents,
-            uint8[5] memory boostCounts,
-            bool[5] memory isMul
-        )
-    {
-        uint256 packed = uint256(data);
-        perm = uint8(packed >> PERM_FLAG_OFFSET) != 0;
-        key = uint168((packed >> KEY_OFFSET) & KEY_MASK);
-        for (uint256 i = 0; i < 5; i++) {
-            uint256 offset = i * 16;
-            uint256 boostInstance = (packed >> offset) & 0xFFFF;
-            boostPercents[i] = uint8(boostInstance >> 8);
-            boostCounts[i] = uint8((boostInstance >> 1) & 0x7F);
-            isMul[i] = (boostInstance & 0x1) == 1;
-        }
-    }
-
-    function packBoostDataWithArrays(
-        uint168 key,
-        bool perm,
-        uint8[5] memory boostPercents,
-        uint8[5] memory boostCounts,
-        bool[5] memory isMul
-    ) internal pure returns (bytes32) {
-        uint256 packed = perm ? (uint256(1) << PERM_FLAG_OFFSET) : 0;
-        packed |= uint256(key) << KEY_OFFSET;
-        for (uint256 i = 0; i < 5; i++) {
-            uint256 offset = i * 16;
-            uint256 boostInstance =
-                (uint256(boostPercents[i]) << 8) | (uint256(boostCounts[i]) << 1) | (isMul[i] ? 1 : 0);
-            packed |= boostInstance << offset;
-        }
-        return bytes32(packed);
-    }
-
     function generateKeyNoSalt(uint256 targetIndex, uint256 monIndex, address caller) internal pure returns (uint168) {
         // Layout: [160 bits address | 7 bits monIndex | 1 bit targetIndex]
         return uint168((uint256(uint160(caller)) << 8) | (monIndex << 1) | targetIndex);
-    }
-
-    // Accumulate boost contributions into running totals (modifies arrays in place). Multiplication
-    // is unchecked: high stack counts wrap mod 2^256 instead of reverting; the apply step clamps the
-    // final boosted stat to int32, so the wrap is observable as a weird stat value but never a revert.
-    function accumulateBoosts(
-        uint32[5] memory baseStats,
-        uint8[5] memory boostPercents,
-        uint8[5] memory boostCounts,
-        bool[5] memory isMul,
-        uint32[5] memory numBoostsPerStat,
-        uint256[5] memory accumulatedNumeratorPerStat
-    ) internal pure {
-        for (uint256 k = 0; k < 5; k++) {
-            if (boostCounts[k] == 0) {
-                continue;
-            }
-            _accumulateOne(
-                k, boostPercents[k], boostCounts[k], isMul[k], baseStats, numBoostsPerStat, accumulatedNumeratorPerStat
-            );
-        }
-    }
-
-    /// @dev Shared accumulation core for one stat lane (see accumulateBoosts for the unchecked
-    ///      rationale).
-    function _accumulateOne(
-        uint256 k,
-        uint256 boostPercent,
-        uint256 boostCount,
-        bool isMul,
-        uint32[5] memory baseStats,
-        uint32[5] memory numBoostsPerStat,
-        uint256[5] memory accumulatedNumeratorPerStat
-    ) private pure {
-        // Seed off the boost COUNT, not the numerator: a 100% Divide gives factor 0, so a numerator
-        // of 0 is a legitimately zeroed stat, not an empty lane. Reading it as empty would re-seed
-        // from base and resurrect the stat, diverging from the accumulator (which seeds off count).
-        uint256 existingStatValue =
-            (numBoostsPerStat[k] == 0) ? baseStats[k] : accumulatedNumeratorPerStat[k];
-        uint256 scalingFactor = boostFactor(boostPercent, isMul);
-        unchecked {
-            accumulatedNumeratorPerStat[k] = existingStatValue * (scalingFactor ** boostCount);
-            numBoostsPerStat[k] += uint32(boostCount);
-        }
     }
 
     function denomPower(uint256 exp) internal pure returns (uint256) {
@@ -272,57 +169,6 @@ library StatBoostLib {
         unchecked {
             uint256 result = DENOM ** exp;
             return result == 0 ? 1 : result;
-        }
-    }
-
-    // Compute final boosted stats from aggregated numerators, clamping each to [1, MAX_BOOSTED_STAT].
-    // Stats with no boosts fall back to baseStats. Lower bound matters: the snapshot uses 0 as a
-    // "no snapshot" sentinel, so a wrapped-to-0 result must store 1 to keep delta telescoping intact.
-    function finalizeBoostedStats(
-        uint32[5] memory baseStats,
-        uint32[5] memory numBoostsPerStat,
-        uint256[5] memory accumulatedNumeratorPerStat
-    ) internal pure returns (uint32[5] memory newBoostedStats) {
-        for (uint256 i = 0; i < 5; i++) {
-            if (numBoostsPerStat[i] > 0) {
-                uint256 raw = accumulatedNumeratorPerStat[i] / denomPower(numBoostsPerStat[i]);
-                if (raw > MAX_BOOSTED_STAT) {
-                    newBoostedStats[i] = MAX_BOOSTED_STAT;
-                } else if (raw == 0) {
-                    newBoostedStats[i] = 1;
-                } else {
-                    newBoostedStats[i] = uint32(raw);
-                }
-            } else {
-                newBoostedStats[i] = baseStats[i];
-            }
-        }
-    }
-
-    function mergeExistingAndNewBoosts(
-        uint8[5] memory existingBoostPercents,
-        uint8[5] memory existingBoostCounts,
-        bool[5] memory existingIsMul,
-        StatBoostToApply[] memory newBoostsToApply
-    )
-        internal
-        pure
-        returns (uint8[5] memory mergedBoostPercents, uint8[5] memory mergedBoostCounts, bool[5] memory mergedIsMul)
-    {
-        mergedBoostPercents = existingBoostPercents;
-        mergedBoostCounts = existingBoostCounts;
-        mergedIsMul = existingIsMul;
-        for (uint256 i; i < newBoostsToApply.length; i++) {
-            uint256 statIndex = monStateIndexToStatBoostIndex(newBoostsToApply[i].stat);
-            if (existingBoostPercents[statIndex] != 0) {
-                if (mergedBoostCounts[statIndex] < MAX_BOOST_COUNT_PER_INSTANCE) {
-                    mergedBoostCounts[statIndex]++;
-                }
-            } else {
-                mergedBoostPercents[statIndex] = newBoostsToApply[i].boostPercent;
-                mergedBoostCounts[statIndex] = 1;
-                mergedIsMul[statIndex] = newBoostsToApply[i].boostType == StatBoostType.Multiply;
-            }
         }
     }
 

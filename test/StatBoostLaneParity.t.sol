@@ -6,6 +6,7 @@ import "../lib/forge-std/src/Test.sol";
 import {MonStateIndexName, StatBoostType} from "../src/Enums.sol";
 import {StatBoostToApply} from "../src/Structs.sol";
 import {StatBoostLib} from "../src/lib/StatBoostLib.sol";
+import {StatBoostReference} from "./abstract/StatBoostReference.sol";
 
 /// @notice Parity of the Engine's stat-boost helpers against the array-form reference: the per-lane
 ///         fold vs the full recompute, and the calldata word packers vs the array packers.
@@ -18,10 +19,11 @@ contract StatBoostLaneParity is Test {
         uint32[5] memory numBoosts;
         uint256[5] memory accNum;
         for (uint256 i; i < words.length; ++i) {
-            (,, uint8[5] memory bp, uint8[5] memory bc, bool[5] memory im) = StatBoostLib.unpackBoostData(words[i]);
-            StatBoostLib.accumulateBoosts(baseStats, bp, bc, im, numBoosts, accNum);
+            (,, uint8[5] memory bp, uint8[5] memory bc, bool[5] memory im) =
+                StatBoostReference.unpackBoostData(words[i]);
+            StatBoostReference.accumulateBoosts(baseStats, bp, bc, im, numBoosts, accNum);
         }
-        return StatBoostLib.finalizeBoostedStats(baseStats, numBoosts, accNum);
+        return StatBoostReference.finalizeBoostedStats(baseStats, numBoosts, accNum);
     }
 
     /// boostPercent is a uint8, so a Divide can be handed anything up to 255. `DENOM - pct` would
@@ -39,7 +41,7 @@ contract StatBoostLaneParity is Test {
         StatBoostToApply[] memory boosts = new StatBoostToApply[](1);
         boosts[0] = StatBoostToApply({stat: MonStateIndexName(2), boostPercent: 255, boostType: StatBoostType.Divide});
         bytes32[] memory words = new bytes32[](1);
-        words[0] = StatBoostLib.packBoostData(uint168(1), true, boosts);
+        words[0] = StatBoostReference.packBoostData(uint168(1), true, boosts);
 
         uint32[5] memory ref = _referenceStats(words, baseStats);
         for (uint256 k; k < 5; ++k) {
@@ -90,19 +92,19 @@ contract StatBoostLaneParity is Test {
 
     function testFuzz_packFreshWordMatchesPackBoostData(uint168 key, bool perm, uint256 seed, uint8 nRaw) public view {
         StatBoostToApply[] memory boosts = _mkBoosts(seed, nRaw % 8);
-        assertEq(this.packFreshWord(key, perm, boosts), StatBoostLib.packBoostData(key, perm, boosts));
+        assertEq(this.packFreshWord(key, perm, boosts), StatBoostReference.packBoostData(key, perm, boosts));
     }
 
     function testFuzz_mergeIntoWordMatchesArrayMerge(bytes32 lanes, uint168 key, bool perm, uint256 seed, uint8 nRaw)
         public
         view
     {
-        bytes32 word = StatBoostLib.packBoostData(key, perm, new StatBoostToApply[](0));
+        bytes32 word = StatBoostReference.packBoostData(key, perm, new StatBoostToApply[](0));
         word = word | (lanes & bytes32((uint256(1) << 80) - 1));
         StatBoostToApply[] memory boosts = _mkBoosts(seed, nRaw % 8);
-        (,, uint8[5] memory p, uint8[5] memory c, bool[5] memory m) = StatBoostLib.unpackBoostData(word);
-        (p, c, m) = StatBoostLib.mergeExistingAndNewBoosts(p, c, m, boosts);
-        assertEq(this.mergeIntoWord(word, boosts), StatBoostLib.packBoostDataWithArrays(key, perm, p, c, m));
+        (,, uint8[5] memory p, uint8[5] memory c, bool[5] memory m) = StatBoostReference.unpackBoostData(word);
+        (p, c, m) = StatBoostReference.mergeExistingAndNewBoosts(p, c, m, boosts);
+        assertEq(this.mergeIntoWord(word, boosts), StatBoostReference.packBoostDataWithArrays(key, perm, p, c, m));
     }
 
     function test_laneMask() public pure {
