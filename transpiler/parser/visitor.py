@@ -15,6 +15,15 @@ def iter_child_nodes(node: ASTNode) -> Iterator[ASTNode]:
         yield from _iter_node_values(getattr(node, field.name))
 
 
+def walk_nodes(root) -> Iterator[ASTNode]:
+    """Yield every AST node under ``root`` in pre-order (node before its children, children in
+    field order). ``root`` may be a node, None, or a list / tuple / dict of nodes."""
+    for node in _iter_node_values(root):
+        yield node
+        for child in iter_child_nodes(node):
+            yield from walk_nodes(child)
+
+
 def _iter_node_values(value) -> Iterator[ASTNode]:
     if isinstance(value, ASTNode):
         yield value
