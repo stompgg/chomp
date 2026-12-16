@@ -128,14 +128,14 @@ run time from `$CHOMP_ROOT`, so a stat or move edit takes effect on the next run
 
 ```bash
 cd transpiler/rs-output
-CHOMP_ROOT=../.. ./target/release/analyze  --games 6000 [--mode doubles] [--p0 greedy --p1 greedy]
-CHOMP_ROOT=../.. ./target/release/montrace --mon Mulong --games 800
-CHOMP_ROOT=../.. ./target/release/teams    --games-per-team 150
+CHOMP_ROOT=../.. ./target/release/analyze --games 6000 [--mode doubles] [--p0 greedy --p1 greedy]
+CHOMP_ROOT=../.. ./target/release/analyze --mon Mulong --games 800
+CHOMP_ROOT=../.. ./target/release/teams   --games-per-team 150
 ```
 
 - **`analyze`** — per-mon win%, active turns, KOs dealt/taken, and the mon-vs-mon KO matrix.
   `--p0`/`--p1` pin the pilots; results shift a lot with bot strength, so state which you used.
-- **`montrace`** — one mon's doubles diagnostic: move usage, survival, and KOs per 100 active
+- **`analyze --mon`** — one mon's doubles diagnostic: move usage, survival, and KOs per 100 active
   turns for its *teammates* and *opponents* against a no-target control. That last one separates
   "this mon kills things" from "this mon makes its partner's kills happen".
 - **`teams`** — the exhaustive team search and main effect described above.

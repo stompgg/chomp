@@ -4,6 +4,9 @@
 //!
 //!   cargo run --release -p chomp-strategies --bin ordercost -- --mode singles --games 40 \
 //!     --variants shipped,d3 --dump decisions.txt
+//!
+//! Variants — singles: shipped, d2, d3; doubles: d1, d2, sparse-shipped, sparse, sparse-lean.
+//! Forks are the TS-port budget proxy (TS pays a roughly fixed cost per fork).
 
 use chomp_strategies::cli::{arg, chomp_root};
 use std::fmt::Write as _;
@@ -11,8 +14,8 @@ use std::time::Instant;
 
 use chomp_strategies::arena::{build_specs_with, build_team_mon, draw_team, Wrand};
 use chomp_strategies::doubles::{
-    pick_side_moves, search_side_moves, search_side_moves_sparse, Difficulty, DoublesEvalW, SPARSE_LEAN,
-    SPARSE_SHIPPED,
+    pick_side_moves, search_side_moves, search_side_moves_sparse, Difficulty, DoublesEvalW, SPARSE_DEFAULT,
+    SPARSE_LEAN, SPARSE_SHIPPED,
 };
 use chomp_strategies::evaluator::{DEFAULT_WEIGHTS, HELL_WEIGHTS};
 use chomp_strategies::game::play_game_hooked;
@@ -125,6 +128,7 @@ fn doubles(games: usize, variants: &[&str], dump: &mut String) {
                     "d1" => search_side_moves(&mut sim, bk, 1, 1, &eval, bm),
                     "d2" => search_side_moves(&mut sim, bk, 1, 2, &eval, bm),
                     "sparse-shipped" => search_side_moves_sparse(&mut sim, bk, 1, &eval, SPARSE_SHIPPED, bm),
+                    "sparse" => search_side_moves_sparse(&mut sim, bk, 1, &eval, SPARSE_DEFAULT, bm),
                     "sparse-lean" => search_side_moves_sparse(&mut sim, bk, 1, &eval, SPARSE_LEAN, bm),
                     _ => panic!("unknown doubles variant {v}"),
                 };

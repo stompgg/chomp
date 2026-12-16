@@ -5,8 +5,7 @@
 use chomp_engine::Structs::Mon;
 use crate::doubles::{run_doubles_games, Difficulty, DoublesEvalW, DoublesSpec};
 use crate::bot::InfoMode;
-use crate::bots;
-use crate::evaluator::{Weights, DEFAULT_WEIGHTS};
+use crate::evaluator::DEFAULT_WEIGHTS;
 use crate::game::{run_games, GameSpec, BotName};
 use crate::sim::Field;
 use crate::roster::{self, Roster, RosterMon};
@@ -242,61 +241,6 @@ pub fn run_arena(
     stats
 }
 
-/// The win share of a candidate weight vector — played on p1 by `p1_strat` at `p1_search_depth`
-/// (0 = 1-ply, ≥1 = maximin search) — against a baseline field (`p0_strat` scoring with the linear
-/// [`DEFAULT_WEIGHTS`]) over `games` matched drafts. Draws excluded from the denominator. Passing
-/// `DEFAULT_WEIGHTS` at depth 0 reproduces the corresponding STRAT_PAIRS row exactly.
-#[allow(clippy::too_many_arguments)]
-pub fn eval_weights_winrate(
-    roster: &Roster,
-    cand: &Weights,
-    p1_search_depth: u32,
-    p1_search_peek: bool,
-    p1_strat: BotName,
-    p0_strat: BotName,
-    p0_search_depth: u32,
-    cand_opts: crate::search::SearchOpts,
-    games: usize,
-    wseed: u32,
-    seed_base: u32,
-    threads: usize,
-    field: Field,
-) -> f64 {
-    let book = roster::address_book();
-    let (mut specs, _) = build_specs_full(roster, games, wseed, seed_base, &[(p1_strat, p0_strat)], false, field);
-    for s in &mut specs {
-        s.p1_weights = *cand; // candidate under test
-        s.p1_search_depth = p1_search_depth; // 0 = 1-ply greedy; ≥1 = maximin search
-        s.p1_search_peek = p1_search_peek; // peek-at-root best-response
-        s.p1_search_opts = cand_opts;
-        s.p0_weights = DEFAULT_WEIGHTS; // frozen baseline
-        s.p0_search_depth = p0_search_depth; // 0 = the named p0 strategy; ≥1 = same-depth baseline search
-    }
-    // Chunked so long runs stream a running tally to stderr (check-in friendly).
-    let chunk = (specs.len() / 8).max(50);
-    let (mut p1_wins, mut decisive) = (0u32, 0u32);
-    let mut done = 0usize;
-    for block in specs.chunks(chunk) {
-        let outcomes = run_games(block, &book, threads, false);
-        for o in &outcomes {
-            if let Ok(g) = o {
-                match g.winner_seat {
-                    Some(1) => {
-                        p1_wins += 1;
-                        decisive += 1;
-                    }
-                    Some(0) => decisive += 1,
-                    _ => {}
-                }
-            }
-        }
-        done += block.len();
-        let running = if decisive == 0 { 0.0 } else { p1_wins as f64 * 100.0 / decisive as f64 };
-        eprintln!("[{done}/{}] win {running:.1}%", specs.len());
-    }
-    if decisive == 0 { 0.0 } else { p1_wins as f64 / decisive as f64 }
-}
-
 // ── Doubles arena (difficulty matchups) ──────────────────────────────────────
 
 /// [p1_difficulty, p0_difficulty] pairs. Doubles has no commit-reveal peek, so the sides are
@@ -325,41 +269,6 @@ impl DiffPairStats {
         let decisive = self.p1_wins + self.p0_wins;
         if decisive == 0 { 0.0 } else { self.p1_wins as f64 / decisive as f64 }
     }
-}
-
-/// Play `games` doubles matchups (DIFF_PAIRS rotation, two random team draws each) and tally per pair.
-/// Win share of the doubles maximin search (side 1, depth `depth`) vs the epsilon-greedy `Hard`
-/// pilot (side 0) over `games` matched drafts. The Phase-3 substrate exit check.
-pub fn doubles_search_winrate(roster: &Roster, depth: u32, games: usize, wseed: u32, seed_base: u32, threads: usize) -> f64 {
-    let book = roster::address_book();
-    let mut rng = Wrand::new(wseed);
-    let mut specs = Vec::with_capacity(games);
-    for i in 0..games {
-        let (p0_team, p0_ids) = draw_built_team(roster, &mut rng);
-        let (p1_team, p1_ids) = draw_built_team(roster, &mut rng);
-        specs.push(doubles_spec(
-            seed_base.wrapping_add(i as u32),
-            p0_team,
-            p0_ids,
-            DoublesSideCfg::default(), // side 0 = epsilon-greedy Hard baseline
-            p1_team,
-            p1_ids,
-            DoublesSideCfg { depth, ..Default::default() },
-        ));
-    }
-    let outcomes = run_doubles_games(&specs, &book, threads);
-    let (mut p1, mut decisive) = (0u32, 0u32);
-    for o in &outcomes {
-        match o.winner_side {
-            Some(1) => {
-                p1 += 1;
-                decisive += 1;
-            }
-            Some(0) => decisive += 1,
-            _ => {}
-        }
-    }
-    if decisive == 0 { 0.0 } else { p1 as f64 / decisive as f64 }
 }
 
 /// Build the doubles field (DIFF_PAIRS rotation, two random team draws each). `rotate` draws each
@@ -407,6 +316,7 @@ pub fn build_doubles_specs(
     (specs, pair_of)
 }
 
+/// Play `games` doubles matchups (DIFF_PAIRS rotation, two random team draws each) and tally per pair.
 pub fn run_doubles_arena(roster: &Roster, games: usize, wseed: u32, seed_base: u32, threads: usize) -> Vec<DiffPairStats> {
     let book = roster::address_book();
     let (specs, pair_of) = build_doubles_specs(roster, games, wseed, seed_base, false, 0);
@@ -477,72 +387,6 @@ fn doubles_spec(
         p1_search_depth: p1.depth,
         p0_eval: p0.eval,
         p1_eval: p1.eval,
-    }
-}
-
-pub struct DoublesAbResult {
-    /// Candidate's win share of decisive games.
-    pub share: f64,
-    pub cand_wins: u32,
-    pub base_wins: u32,
-    pub draws: u32,
-}
-
-/// A/B two search configs: every drawn team pair plays twice with the same teams and seats but the
-/// CONFIGS exchanged, so team-matchup luck and any engine side bias cancel per pair. Returns the
-/// candidate (`cand`) side's record vs the baseline (`base`).
-pub fn doubles_ab_winrate(
-    roster: &Roster,
-    cand: DoublesSideCfg,
-    base: DoublesSideCfg,
-    games: usize,
-    wseed: u32,
-    seed_base: u32,
-    threads: usize,
-) -> DoublesAbResult {
-    let book = roster::address_book();
-    let mut rng = Wrand::new(wseed);
-    // Weight A/Bs compare two SEARCH configs, so depth 0 is bumped to 1 — otherwise the
-    // comparison silently falls back to the un-evaluated greedy pilot. A named bot opts out:
-    // its name selects the pilot and this would misreport what actually played.
-    let bump = |c: DoublesSideCfg| {
-        if c.bot.is_empty() { DoublesSideCfg { depth: c.depth.max(1), ..c } } else { c }
-    };
-    let (cand, base) = (bump(cand), bump(base));
-    let pairs = (games / 2).max(1);
-    let mut specs = Vec::with_capacity(pairs * 2);
-    for i in 0..pairs {
-        let (p0_team, p0_ids) = draw_built_team(roster, &mut rng);
-        let (p1_team, p1_ids) = draw_built_team(roster, &mut rng);
-        // Game A: candidate in the p1 seat; game B: same everything, configs swapped.
-        for &(c1, c0) in &[(cand, base), (base, cand)] {
-            specs.push(doubles_spec(
-                seed_base.wrapping_add(i as u32),
-                p0_team.clone(),
-                p0_ids.clone(),
-                c0,
-                p1_team.clone(),
-                p1_ids.clone(),
-                c1,
-            ));
-        }
-    }
-    let outcomes = run_doubles_games(&specs, &book, threads);
-    let (mut cand_wins, mut base_wins, mut draws) = (0u32, 0u32, 0u32);
-    for (i, o) in outcomes.iter().enumerate() {
-        let cand_seat = if i % 2 == 0 { 1 } else { 0 };
-        match o.winner_side {
-            Some(s) if s == cand_seat => cand_wins += 1,
-            Some(_) => base_wins += 1,
-            None => draws += 1,
-        }
-    }
-    let decisive = cand_wins + base_wins;
-    DoublesAbResult {
-        share: if decisive == 0 { 0.0 } else { cand_wins as f64 / decisive as f64 },
-        cand_wins,
-        base_wins,
-        draws,
     }
 }
 
@@ -651,56 +495,6 @@ impl BenchRow {
         let p = self.win_rate();
         1.96 * (p * (1.0 - p) / decisive).sqrt()
     }
-}
-
-/// Head-to-head between two SHAPES of the same search: identical depth, weights and peek,
-/// differing only in [`SearchOpts`]. Answers "does the cheaper shape hold its strength".
-///
-/// Both levers rotate independently — the candidate's seat on `(i >> 1) & 1`, the peek seat on
-/// `i & 1` — so across each run of four specs every (seat, peek) combination appears once. Sharing
-/// one parity between them would pin the candidate to a fixed side of the reveal, which is the
-/// whole thing the peek asymmetry makes it easy to get wrong.
-pub fn shape_ab_winrate(
-    roster: &Roster,
-    depth: u32,
-    cand_opts: crate::search::SearchOpts,
-    base_opts: crate::search::SearchOpts,
-    games: usize,
-    wseed: u32,
-    seed_base: u32,
-    threads: usize,
-    field: Field,
-) -> BenchRow {
-    let book = roster::address_book();
-    let pairs = [(bots::SEARCH, bots::SEARCH)];
-    let (mut specs, _) = build_specs_full(roster, games, wseed, seed_base, &pairs, false, field);
-    let mut cand_seats: Vec<u8> = Vec::with_capacity(specs.len());
-    for (i, spec) in specs.iter_mut().enumerate() {
-        let cand_seat = ((i >> 1) & 1) as u8;
-        spec.peek_seat = Some((i & 1) as u8);
-        spec.p0_search_depth = depth;
-        spec.p1_search_depth = depth;
-        spec.p0_search_peek = true;
-        spec.p1_search_peek = true;
-        spec.p0_weights = DEFAULT_WEIGHTS;
-        spec.p1_weights = DEFAULT_WEIGHTS;
-        let (p0, p1) = if cand_seat == 1 { (base_opts, cand_opts) } else { (cand_opts, base_opts) };
-        spec.p0_search_opts = p0;
-        spec.p1_search_opts = p1;
-        cand_seats.push(cand_seat);
-    }
-    let outcomes = run_games(&specs, &book, threads, false);
-    let mut row = BenchRow { opponent: "shipped", games: 0, drafts: 0, wins: 0, losses: 0, draws: 0 };
-    for (i, outcome) in outcomes.iter().enumerate() {
-        row.games += 1;
-        row.drafts += 1;
-        match outcome.as_ref().ok().and_then(|o| o.winner_seat) {
-            Some(sd) if sd == cand_seats[i] => row.wins += 1,
-            Some(_) => row.losses += 1,
-            None => row.draws += 1,
-        }
-    }
-    row
 }
 
 /// Score `cand` against every opponent in `ladder` (singles).
@@ -856,46 +650,41 @@ pub fn doubles_paired_ab(
     r
 }
 
-/// Doubles lane diagnostic: `cfg` against `opp` with the config on each side of every draft.
-/// Per game: (config won? Some(true/false), None on a draw), turns, max |boost|, max stamina.
-pub fn doubles_probe(
+/// Doubles direct head-to-head: every draft played twice on the same teams and seed, with the
+/// candidate on side 1 and then side 0. Scored like `study::h2h_blind` (the paired difference is
+/// the candidate's per-draft share minus the even split).
+pub fn doubles_h2h(
     roster: &Roster,
-    cfg: DoublesSideCfg,
-    opp: DoublesSideCfg,
+    cand: DoublesSideCfg,
+    base: DoublesSideCfg,
     drafts: usize,
     wseed: u32,
     seed_base: u32,
     threads: usize,
-) -> Vec<(Option<bool>, u32, f64, i64)> {
+) -> crate::study::Paired {
     let book = roster::address_book();
     let mut rng = Wrand::new(wseed);
     let mut specs = Vec::with_capacity(drafts * 2);
     for i in 0..drafts {
         let (t0, i0) = draw_built_team(roster, &mut rng);
         let (t1, i1) = draw_built_team(roster, &mut rng);
-        specs.push((doubles_spec(seed_base.wrapping_add(i as u32), t0.clone(), i0.clone(), opp, t1.clone(), i1.clone(), cfg), 1u8));
-        specs.push((doubles_spec(seed_base.wrapping_add(i as u32), t0, i0, cfg, t1, i1, opp), 0u8));
+        specs.push(doubles_spec(seed_base.wrapping_add(i as u32), t0.clone(), i0.clone(), base, t1.clone(), i1.clone(), cand));
+        specs.push(doubles_spec(seed_base.wrapping_add(i as u32), t0, i0, cand, t1, i1, base));
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let out = std::sync::Mutex::new(vec![None; specs.len()]);
-    std::thread::scope(|sc| {
-        for _ in 0..threads {
-            sc.spawn(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if i >= specs.len() {
-                    break;
-                }
-                let (spec, seat) = &specs[i];
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    crate::doubles::doubles_lane_extremes(spec, &book)
-                }));
-                let row = match r {
-                    Ok((o, b, s)) => (o.winner_side.map(|w| w == *seat), o.turns, b, s),
-                    Err(_) => (None, 0, 0.0, 0),
-                };
-                out.lock().unwrap()[i] = Some(row);
-            });
-        }
-    });
-    out.into_inner().unwrap().into_iter().map(|r| r.unwrap()).collect()
+    let out = run_doubles_games(&specs, &book, threads);
+    let mut r = crate::study::Paired { drafts, ..Default::default() };
+    let score = |w: Option<u8>, seat: u8| match w {
+        Some(s) if s == seat => 1.0,
+        Some(_) => 0.0,
+        None => 0.5,
+    };
+    for d in 0..drafts {
+        let (wa, wb) = (out[d * 2].winner_side, out[d * 2 + 1].winner_side);
+        let (a, b) = (score(wa, 1), score(wb, 0));
+        r.cand_draws += wa.is_none() as u32 + wb.is_none() as u32;
+        r.cand_score += a + b;
+        r.base_score += 2.0 - a - b;
+        r.diffs.push((a + b) / 2.0 - 0.5);
+    }
+    r
 }

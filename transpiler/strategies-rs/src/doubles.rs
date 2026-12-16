@@ -1213,32 +1213,6 @@ pub fn play_doubles_game_hooked(
     DoublesOutcome { winner_side: if fw != 2 { Some(fw) } else { None }, turns: spec.max_turns }
 }
 
-/// Per-game doubles eval-lane extremes: the largest |Σ delta/base| over live actives and the largest
-/// live-mon stamina seen at any turn.
-pub fn doubles_lane_extremes(spec: &DoublesSpec, book: &HashMap<String, Address>) -> (DoublesOutcome, f64, i64) {
-    let (mut max_boost, mut max_stam) = (0.0f64, 0i64);
-    let out = play_doubles_game_hooked(spec, book, |sim, _| {
-        let bk = sim.battle_key;
-        let slots = active_slots(sim, bk);
-        for side in 0..2u8 {
-            let ko = ko_bitmap(sim, bk, side);
-            for &abs in &side_slots(side) {
-                let mon = slots[abs];
-                if mon == EMPTY_LANE || ko & (1 << mon) != 0 {
-                    continue;
-                }
-                max_boost = max_boost.max(stat_delta_score(sim, OBS, bk, side, mon as usize).abs());
-            }
-            for i in 0..team_size_of(sim, bk, side) {
-                if ko & (1 << i) == 0 {
-                    max_stam = max_stam.max(mon_current_stamina(sim, OBS, bk, side, i));
-                }
-            }
-        }
-    });
-    (out, max_boost, max_stam)
-}
-
 fn run_one_doubles(spec: &DoublesSpec, book: &HashMap<String, Address>) -> DoublesOutcome {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play_doubles_game(spec, book)))
         .unwrap_or(DoublesOutcome { winner_side: None, turns: 0 }) // engine panic → counted as a draw

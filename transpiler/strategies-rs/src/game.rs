@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use chomp_engine::Engine;
-use chomp_engine::Enums::MonStateIndexName;
 use chomp_engine::Structs::Mon;
 use chomp_rt::{Address, B256};
 
@@ -28,7 +27,7 @@ use crate::nopeek;
 use crate::sim::{Field, Sim};
 use crate::view::{
     active_mon_indices, capture_view, ko_bitmap, mon_current_hp, mon_current_stamina, mon_max_hp,
-    mon_state, mon_value, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP,
+    Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP,
 };
 
 /// A seat's bot, named by its registry key (see [`crate::bots::NAMES`]).
@@ -758,16 +757,12 @@ pub struct InstrRecord {
     pub active_turns_p0: Vec<u32>,
     pub active_turns_p1: Vec<u32>,
     pub kos: Vec<KoEvent>,
-    /// Largest (base + delta) any combat stat reached, and which mon-id held it — stat boosts are
-    /// multiplicative, so this shows how far compounding actually runs in a real game.
-    pub peak_stat: i64,
-    pub peak_stat_mon: u32,
 }
 
 pub fn play_game_instrumented(spec: &GameSpec, book: &HashMap<String, Address>) -> InstrRecord {
-    let mut h = Instrumented { spec, kos: KoTally::new(spec), peak_stat: 0, peak_stat_mon: 0 };
+    let mut h = Instrumented { spec, kos: KoTally::new(spec) };
     let out = play_game_with(spec, book, false, &mut h);
-    h.kos.record(spec, &out, h.peak_stat, h.peak_stat_mon)
+    h.kos.record(spec, &out)
 }
 
 /// Active-turn credit and KO attribution, shared by the instrumented and mock loops.
@@ -822,7 +817,7 @@ impl KoTally {
         }
     }
 
-    fn record(self, spec: &GameSpec, out: &GameOutcome, peak_stat: i64, peak_stat_mon: u32) -> InstrRecord {
+    fn record(self, spec: &GameSpec, out: &GameOutcome) -> InstrRecord {
         InstrRecord {
             winner_seat: out.winner_seat,
             turns: out.turns,
@@ -831,45 +826,17 @@ impl KoTally {
             active_turns_p0: self.active_turns_p0,
             active_turns_p1: self.active_turns_p1,
             kos: self.kos,
-            peak_stat,
-            peak_stat_mon,
         }
     }
 }
 
-/// [`play_game_instrumented`]'s hook: KO attribution plus the peak combat stat.
+/// [`play_game_instrumented`]'s hook: KO attribution.
 struct Instrumented<'a> {
     spec: &'a GameSpec,
     kos: KoTally,
-    peak_stat: i64,
-    peak_stat_mon: u32,
 }
 
 impl TurnHooks for Instrumented<'_> {
-    fn turn_start(&mut self, sim: &mut Sim, _t: u32) {
-        // Boosts are multiplicative and stack per source, so track how far the combat stats actually
-        // compound; MAX_BOOSTED_STAT lets a stat reach int32::max, which the damage formula then
-        // scales by base power.
-        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
-        let spec = self.spec;
-        for (vp, ids) in [(VOPP, &spec.p0_ids), (VCPU, &spec.p1_ids)] {
-            for (mi, &id) in ids.iter().enumerate() {
-                for ix in [
-                    MonStateIndexName::Attack,
-                    MonStateIndexName::SpecialAttack,
-                    MonStateIndexName::Defense,
-                    MonStateIndexName::SpecialDefense,
-                ] {
-                    let v = mon_value(sim, obs, bk, vp, mi, ix) + mon_state(sim, obs, bk, vp, mi, ix);
-                    if v > self.peak_stat {
-                        self.peak_stat = v;
-                        self.peak_stat_mon = id;
-                    }
-                }
-            }
-        }
-    }
-
     fn before_execute(&mut self, sim: &mut Sim, _t: u32, _moves: [Option<Mv>; 2], _salts: [u128; 2]) {
         self.kos.before_execute(sim);
     }
@@ -903,7 +870,7 @@ pub fn play_game_mock(
 ) -> InstrRecord {
     let mut h = MockLoop { spec, target_id, lane, mock, kos: KoTally::new(spec), last_dmg: [0; 2], adapted: [None, None], mhp_before: [None; 2] };
     let out = play_game_with(spec, book, false, &mut h);
-    h.kos.record(spec, &out, 0, 0)
+    h.kos.record(spec, &out)
 }
 
 /// [`play_game_mock`]'s hook.
