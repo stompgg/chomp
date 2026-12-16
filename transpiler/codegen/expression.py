@@ -377,18 +377,27 @@ class ExpressionGenerator(BaseGenerator):
     # FUNCTION CALLS
     # =========================================================================
 
+    def _is_address_receiver(self, expr: Expression) -> bool:
+        """False only when ``expr`` statically has a non-address type (a contract, an interface or
+        a struct); unresolved receivers (payable(x), msg.sender, address(this)) stay addresses."""
+        resolved = self._type_converter.resolve_access_type(expr)
+        if resolved is None or resolved.is_array or resolved.is_mapping:
+            return True
+        return resolved.name in ('address', 'address payable')
+
     def generate_function_call(self, call: FunctionCall) -> str:
         """Generate TypeScript code for a function call."""
         # Handle new expressions
         if isinstance(call.function, NewExpression):
             return self._generate_new_call(call)
 
-        # Handle low-level calls (.call, .send, .transfer, .delegatecall, .staticcall)
-        # These are ETH transfer operations meaningless in simulation
-        # Return [true, "0x"] to match the (bool success, bytes returnData) shape
-        if isinstance(call.function, MemberAccess) and call.function.member in (
-            'call', 'send', 'transfer', 'delegatecall', 'staticcall'
-        ):
+        # Handle low-level calls on an address (.call, .send, .transfer, .delegatecall,
+        # .staticcall): ETH transfer operations meaningless in simulation. Return [true, "0x"] to
+        # match the (bool success, bytes returnData) shape. A same-named method on a variable of a
+        # contract or interface type is an ordinary call (token.transfer(to, amount)).
+        if (isinstance(call.function, MemberAccess)
+                and call.function.member in ('call', 'send', 'transfer', 'delegatecall', 'staticcall')
+                and self._is_address_receiver(call.function.expression)):
             return '[true, "0x"]'
 
         func = self.generate(call.function)

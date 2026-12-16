@@ -20,6 +20,7 @@ extruder = "transpiler.sol2ts:main"
 packages = [
   "transpiler",
   "transpiler.codegen",
+  "transpiler.codegen_rs",
   "transpiler.dependency_resolver",
   "transpiler.lexer",
   "transpiler.parser",
