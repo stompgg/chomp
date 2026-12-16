@@ -70,10 +70,16 @@ pub fn decide(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Option<Mv>, rng:
     pick_uniform(best.len(), rng).map(|i| best[i]).unwrap_or(best[0])
 }
 
-/// Like `decide`, but also returns greedy's forward-model score for every candidate action — the
-/// substrate for the breadth (dominance / dead-slot margin) and close-call metrics. Kept separate
-/// so the hot arena path stays allocation-free.
-pub fn decide_scored(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, rng: &mut JsRng, w: &Weights) -> (Mv, Vec<(Mv, f64)>) {
+/// Like `decide` (same pick, same draws), but also returns greedy's forward-model score for every
+/// candidate action — the substrate for the breadth (dominance / dead-slot margin) and close-call
+/// metrics. Blind, a candidate's score is its expectation over the opponent's replies, which is
+/// what the blind pick maximizes. Kept separate so the hot arena path stays allocation-free.
+pub fn decide_scored(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Option<Mv>, rng: &mut JsRng, w: &Weights) -> (Mv, Vec<(Mv, f64)>) {
+    let pm = match pm {
+        Some(pm) => pm,
+        None if view.switch_flag != 1 => return crate::nopeek::decide_expect_scored(sim, seat, view, rng, w),
+        None => Mv { move_index: NO_OP_INDEX, extra_data: 0 },
+    };
     let bk = view.bk;
     let valid = calculate_valid_moves(sim, seat, bk, rng);
     let candidates: Vec<Mv> = valid

@@ -2,10 +2,12 @@
 //! arena also implements (`sim-tests/arena/game.ts`), driving [`Sim`]
 //! natively.
 //!
-//! RNG stream discipline (must match TS turn-for-turn): the p0 seat
-//! decides first (its candidate enumeration + tie-breaks draw from the
-//! shared rng), then the p1 seat with the true reveal, then salts are
-//! drawn ONLY for acting sides, p0 before p1.
+//! RNG stream discipline: each seat draws from its own stream; the seat
+//! without the reveal decides first (p0 in blind mode), then the other, given
+//! the reveal only if it is the spec's peek seat; then salts are drawn ONLY
+//! for acting sides, p0 before p1. Every game variant (trace rows, yomi,
+//! breadth, instrumented, mock, narration) is a set of [`TurnHooks`] on the
+//! one loop in [`run_turns`], so they all play exactly the games `play_game` does.
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -121,46 +123,38 @@ pub struct GameOutcome {
 struct SeatState {
     seat: Seat,
     bot: Box<dyn Bot>,
-    last_own_move: Mv,
+}
+
+/// The two seats for a pair of pilots.
+fn build_seats(pilots: [(BotName, BotConfig); 2]) -> [SeatState; 2] {
+    let [(n0, c0), (n1, c1)] = pilots;
+    let build = |cpu: u8, name: BotName, cfg: BotConfig| SeatState {
+        seat: Seat { cpu },
+        bot: bots::build(name, cfg).unwrap_or_else(|| panic!("unknown bot {name:?}")),
+    };
+    [build(0, n0, c0), build(1, n1, c1)]
 }
 
 /// The two seats for a spec — the one place per-seat bot config gets wired in.
 fn init_seats(spec: &GameSpec) -> [SeatState; 2] {
-    let build = |name: BotName, cfg: BotConfig| {
-        bots::build(name, cfg).unwrap_or_else(|| panic!("unknown bot {name:?}"))
+    let cfg = |weights, search_depth, search_peek, search_mixed, search_opts| BotConfig {
+        doubles_eval: Default::default(),
+        weights,
+        search_depth,
+        search_peek,
+        search_mixed,
+        search_opts,
     };
-    [
-        SeatState {
-            seat: Seat { cpu: 0 },
-            bot: build(
-                spec.p0_strategy,
-                BotConfig {
-                    doubles_eval: Default::default(),
-                    weights: spec.p0_weights,
-                    search_depth: spec.p0_search_depth,
-                    search_peek: spec.p0_search_peek,
-                    search_mixed: spec.p0_search_mixed,
-                    search_opts: spec.p0_search_opts,
-                },
-            ),
-            last_own_move: Mv { move_index: 0, extra_data: 0 },
-        },
-        SeatState {
-            seat: Seat { cpu: 1 },
-            bot: build(
-                spec.p1_strategy,
-                BotConfig {
-                    doubles_eval: Default::default(),
-                    weights: spec.p1_weights,
-                    search_depth: spec.p1_search_depth,
-                    search_peek: spec.p1_search_peek,
-                    search_mixed: spec.p1_search_mixed,
-                    search_opts: spec.p1_search_opts,
-                },
-            ),
-            last_own_move: Mv { move_index: 0, extra_data: 0 },
-        },
-    ]
+    build_seats([
+        (
+            spec.p0_strategy,
+            cfg(spec.p0_weights, spec.p0_search_depth, spec.p0_search_peek, spec.p0_search_mixed, spec.p0_search_opts),
+        ),
+        (
+            spec.p1_strategy,
+            cfg(spec.p1_weights, spec.p1_search_depth, spec.p1_search_peek, spec.p1_search_mixed, spec.p1_search_opts),
+        ),
+    ])
 }
 
 fn decide_one(sim: &mut Sim, s: &mut SeatState, peek: Option<Mv>, rng: &mut JsRng) -> Mv {
@@ -176,6 +170,32 @@ fn decide_one(sim: &mut Sim, s: &mut SeatState, peek: Option<Mv>, rng: &mut JsRn
     s.bot.decide(&mut ctx).single()
 }
 
+/// Observation points of the turn loop ([`run_turns`]). Every method defaults to doing nothing,
+/// so a game variant implements only what it records. A hook may fork the live state but must
+/// restore `sim.battle_key` and dispose what it creates; only [`TurnHooks::decide`] may draw from
+/// a seat's stream.
+trait TurnHooks {
+    /// Top of every turn, before the winner check (so also on the turn that finds the game over).
+    fn turn_start(&mut self, _sim: &mut Sim, _t: u32) {}
+    /// After the winner check, before either seat decides. `flag` is the engine's switch flag;
+    /// `rngs` are copies of the two seat streams (draw from a copy to leave the game unperturbed).
+    fn before_decide(&mut self, _sim: &mut Sim, _t: u32, _flag: u8, _rngs: [JsRng; 2]) {}
+    /// Seat `i`'s decision, given exactly the reveal the spec's peek seat entitles it to. The
+    /// default asks the seat's bot.
+    fn decide(&mut self, sim: &mut Sim, _i: usize, seat: &mut SeatState, peek: Option<Mv>, rng: &mut JsRng) -> Mv {
+        decide_one(sim, seat, peek, rng)
+    }
+    /// After both seats decide and the salts are drawn, before the turn executes (the fork counter
+    /// is restored afterwards).
+    fn before_execute(&mut self, _sim: &mut Sim, _t: u32, _moves: [Option<Mv>; 2], _salts: [u128; 2]) {}
+    /// After the turn executes.
+    fn after_execute(&mut self, _sim: &mut Sim, _t: u32, _moves: [Option<Mv>; 2]) {}
+}
+
+/// No observation: the plain game.
+struct NoHooks;
+impl TurnHooks for NoHooks {}
+
 /// Both seats decide one turn under the spec's information mode.
 ///
 /// The seat without the reveal moves first; in blind mode neither is given
@@ -186,38 +206,73 @@ fn decide_turn(
     rngs: &mut GameRngs,
     peek_seat: Option<u8>,
     acts: [bool; 2],
+    hooks: &mut impl TurnHooks,
 ) -> [Option<Mv>; 2] {
     let first = if peek_seat == Some(0) { 1usize } else { 0usize };
     let second = 1 - first;
     let mut moves: [Option<Mv>; 2] = [None, None];
 
     if acts[first] {
-        let mv = decide_one(sim, &mut seats[first], None, rngs.seat_mut(first));
-        seats[first].last_own_move = mv;
-        moves[first] = Some(mv);
+        moves[first] = Some(hooks.decide(sim, first, &mut seats[first], None, rngs.seat_mut(first)));
     }
     if acts[second] {
         let peek = if peek_seat == Some(second as u8) { moves[first] } else { None };
-        let mv = decide_one(sim, &mut seats[second], peek, rngs.seat_mut(second));
-        seats[second].last_own_move = mv;
-        moves[second] = Some(mv);
+        moves[second] = Some(hooks.decide(sim, second, &mut seats[second], peek, rngs.seat_mut(second)));
     }
     moves
 }
 
-pub fn play_game(spec: &GameSpec, book: &HashMap<String, Address>, trace: bool) -> GameOutcome {
-    play_game_hooked(spec, book, trace, |_, _, _, _| {})
+/// The turn loop every game variant runs — the one home of the seat/peek/salt discipline. Plays
+/// the battle at the sim's live key for up to `max_turns` turns, recording submissions into
+/// `trace` when given. Returns the winning seat (None on the turn cap) and the turns played.
+fn run_turns(
+    sim: &mut Sim,
+    seats: &mut [SeatState; 2],
+    rngs: &mut GameRngs,
+    peek_seat: Option<u8>,
+    max_turns: u32,
+    mut trace: Option<&mut Vec<TurnTrace>>,
+    hooks: &mut impl TurnHooks,
+) -> (Option<u8>, u32) {
+    for t in 0..max_turns {
+        hooks.turn_start(sim, t);
+        let winner = sim.winner_index();
+        if winner != 2 {
+            return (Some(winner), t);
+        }
+
+        let bk: B256 = sim.battle_key;
+        let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
+        hooks.before_decide(sim, t, flag, [rngs.p0, rngs.p1]);
+        let moves = decide_turn(sim, seats, rngs, peek_seat, [flag != 1, flag != 0], hooks);
+        let [p0_move, p1_move] = moves;
+
+        if let Some(tr) = trace.as_deref_mut() {
+            tr.push(TurnTrace { p0: p0_move, p1: p1_move });
+        }
+
+        // Salt only for an acting side, p0 before p1.
+        let p0_salt = if p0_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
+        let p1_salt = if p1_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
+        let fc = sim.fork_counter();
+        hooks.before_execute(sim, t, moves, [p0_salt, p1_salt]);
+        sim.set_fork_counter(fc);
+        sim.execute_turn(
+            p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX),
+            p0_salt,
+            p0_move.map(|m| m.extra_data).unwrap_or(0),
+            p1_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX),
+            p1_salt,
+            p1_move.map(|m| m.extra_data).unwrap_or(0),
+        );
+        hooks.after_execute(sim, t, moves);
+    }
+    let winner = sim.winner_index();
+    (if winner != 2 { Some(winner) } else { None }, max_turns)
 }
 
-/// [`play_game`] with a callback after both seats decide and before the turn executes:
-/// `(sim, turn, [p0, p1] moves, [p0, p1] salts)`. The callback may fork the live state but
-/// must restore `sim.battle_key` and dispose what it creates.
-pub fn play_game_hooked(
-    spec: &GameSpec,
-    book: &HashMap<String, Address>,
-    trace: bool,
-    mut hook: impl FnMut(&mut Sim, u32, [Option<Mv>; 2], [u128; 2]),
-) -> GameOutcome {
+/// A fresh battle for `spec` played through [`run_turns`] with `hooks`.
+fn play_game_with(spec: &GameSpec, book: &HashMap<String, Address>, trace: bool, hooks: &mut impl TurnHooks) -> GameOutcome {
     let mut rngs = GameRngs::new(spec.seed);
     let mut sim = Sim::new_with_field(
         spec.mons_per_team,
@@ -228,51 +283,40 @@ pub fn play_game_hooked(
         book,
         spec.field,
     );
-
     let mut seats = init_seats(spec);
-
     let mut traces: Vec<TurnTrace> = Vec::new();
+    let (winner_seat, turns) = run_turns(
+        &mut sim,
+        &mut seats,
+        &mut rngs,
+        spec.peek_seat,
+        spec.max_turns,
+        trace.then_some(&mut traces),
+        hooks,
+    );
+    GameOutcome { winner_seat, turns, trace: traces }
+}
 
-    for t in 0..spec.max_turns {
-        let winner = sim.winner_index();
-        if winner != 2 {
-            return GameOutcome { winner_seat: Some(winner), turns: t, trace: traces };
+pub fn play_game(spec: &GameSpec, book: &HashMap<String, Address>, trace: bool) -> GameOutcome {
+    play_game_with(spec, book, trace, &mut NoHooks)
+}
+
+/// [`play_game`] with a callback after both seats decide and before the turn executes:
+/// `(sim, turn, [p0, p1] moves, [p0, p1] salts)`. The callback may fork the live state but
+/// must restore `sim.battle_key` and dispose what it creates.
+pub fn play_game_hooked(
+    spec: &GameSpec,
+    book: &HashMap<String, Address>,
+    trace: bool,
+    hook: impl FnMut(&mut Sim, u32, [Option<Mv>; 2], [u128; 2]),
+) -> GameOutcome {
+    struct Callback<F>(F);
+    impl<F: FnMut(&mut Sim, u32, [Option<Mv>; 2], [u128; 2])> TurnHooks for Callback<F> {
+        fn before_execute(&mut self, sim: &mut Sim, t: u32, moves: [Option<Mv>; 2], salts: [u128; 2]) {
+            (self.0)(sim, t, moves, salts)
         }
-
-        let bk: B256 = sim.battle_key;
-        let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
-        let p0_acts = flag != 1;
-        let p1_acts = flag != 0;
-
-        let [p0_move, p1_move] =
-            decide_turn(&mut sim, &mut seats, &mut rngs, spec.peek_seat, [p0_acts, p1_acts]);
-
-        if trace {
-            traces.push(TurnTrace { p0: p0_move, p1: p1_move });
-        }
-
-        // Salt only for an acting side, p0 before p1.
-        let p0_salt = if p0_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        let p1_salt = if p1_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        let fc = sim.fork_counter();
-        hook(&mut sim, t, [p0_move, p1_move], [p0_salt, p1_salt]);
-        sim.set_fork_counter(fc);
-        sim.execute_turn(
-            p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX),
-            p0_salt,
-            p0_move.map(|m| m.extra_data).unwrap_or(0),
-            p1_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX),
-            p1_salt,
-            p1_move.map(|m| m.extra_data).unwrap_or(0),
-        );
     }
-
-    let final_winner = sim.winner_index();
-    if final_winner != 2 {
-        GameOutcome { winner_seat: Some(final_winner), turns: spec.max_turns, trace: traces }
-    } else {
-        GameOutcome { winner_seat: None, turns: spec.max_turns, trace: traces }
-    }
+    play_game_with(spec, book, trace, &mut Callback(hook))
 }
 
 /// Play the battle at the sim's live key to the end from its current state with two fresh
@@ -291,36 +335,17 @@ pub fn rollout_from(
     let fork = sim.snapshot(live);
     sim.battle_key = fork;
     let mut rngs = GameRngs::new(seed);
-    let build = |name: BotName, cfg: BotConfig| bots::build(name, cfg).unwrap_or_else(|| panic!("unknown bot {name:?}"));
-    let mut seats = [
-        SeatState { seat: Seat { cpu: 0 }, bot: build(pilots[0].0, pilots[0].1), last_own_move: Mv { move_index: 0, extra_data: 0 } },
-        SeatState { seat: Seat { cpu: 1 }, bot: build(pilots[1].0, pilots[1].1), last_own_move: Mv { move_index: 0, extra_data: 0 } },
-    ];
-    let mut result = None;
+    let mut seats = build_seats(pilots);
     let r = catch_unwind(AssertUnwindSafe(|| {
-        for _ in 0..max_turns {
-            let w = sim.world.Engine.battleData.get(&sim.battle_key).winnerIndex;
-            if w != 2 {
-                return Some(w);
-            }
-            let bk = sim.battle_key;
-            let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
-            let [m0, m1] = decide_turn(sim, &mut seats, &mut rngs, peek_seat, [flag != 1, flag != 0]);
-            let s0 = if m0.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-            let s1 = if m1.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-            sim.execute_turn(
-                m0.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), s0, m0.map(|m| m.extra_data).unwrap_or(0),
-                m1.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), s1, m1.map(|m| m.extra_data).unwrap_or(0),
-            );
-        }
-        let w = sim.world.Engine.battleData.get(&sim.battle_key).winnerIndex;
-        if w != 2 { Some(w) } else { None }
+        run_turns(sim, &mut seats, &mut rngs, peek_seat, max_turns, None, &mut NoHooks).0
     }));
-    if let Ok(w) = r {
-        result = w;
-    } else {
-        sim.world.reset_transient();
-    }
+    let result = match r {
+        Ok(w) => w,
+        Err(_) => {
+            sim.world.reset_transient();
+            None
+        }
+    };
     sim.battle_key = live;
     sim.world.env.block_timestamp = ts;
     sim.dispose_fork(fork);
@@ -337,119 +362,106 @@ pub fn narrate_game(
     name_mon: impl Fn(u32) -> String,
     name_move: impl Fn(u32, u8) -> String,
 ) -> GameOutcome {
-    let mut rngs = GameRngs::new(spec.seed);
-    let mut sim = Sim::new_with_field(
-        spec.mons_per_team,
-        spec.p0_team.clone(),
-        spec.p1_team.clone(),
-        spec.p0_ids.clone(),
-        spec.p1_ids.clone(),
-        book,
-        spec.field,
-    );
-    // Non-flipped observer seat: VOPP reads physical p0, VCPU reads physical p1.
-    let obs = Seat { cpu: 1 };
-
-    let mut seats = init_seats(spec);
-
     let team_str = |ids: &[u32]| ids.iter().map(|&id| name_mon(id)).collect::<Vec<_>>().join(", ");
     println!(
         "seed {:#x}  p0({:?})=[{}]  vs  p1({:?})=[{}]",
         spec.seed, spec.p0_strategy, team_str(&spec.p0_ids), spec.p1_strategy, team_str(&spec.p1_ids)
     );
+    let mut n = Narrator { spec, name_mon: &name_mon, name_move: &name_move, pre: Default::default(), greedy_cf: None, deviations: 0 };
+    let out = play_game_with(spec, book, false, &mut n);
+    let deviations = n.deviations;
+    match out.winner_seat {
+        Some(w) if out.turns < spec.max_turns => println!(
+            "== {} wins after {} turns · p1 diverged from greedy on {deviations} turns ==",
+            if w == 1 { "p1" } else { "p0" },
+            out.turns
+        ),
+        w => println!(
+            "== turn cap after {} turns (winner_index {}) · p1 diverged from greedy on {deviations} turns ==",
+            spec.max_turns,
+            w.unwrap_or(2)
+        ),
+    }
+    out
+}
 
-    // Resolve a chosen move to a display label for the acting side.
-    let label = |mv: Mv, ids: &[u32], active: usize| -> String {
+/// [`narrate_game`]'s hook: one printed line per turn, flagging where p1 left the greedy baseline.
+struct Narrator<'a, N: Fn(u32) -> String, M: Fn(u32, u8) -> String> {
+    spec: &'a GameSpec,
+    name_mon: &'a N,
+    name_move: &'a M,
+    /// Pre-decision actives and HP: (p0 active, p1 active, p0 hp, p1 hp, p0 max, p1 max).
+    pre: (usize, usize, i64, i64, i64, i64),
+    /// What greedy would have picked for p1 this turn (None when p1 is greedy or did not act).
+    greedy_cf: Option<Mv>,
+    /// p1 turns where it diverged from the greedy baseline.
+    deviations: u32,
+}
+
+impl<N: Fn(u32) -> String, M: Fn(u32, u8) -> String> Narrator<'_, N, M> {
+    /// A chosen move as a display label for the acting side.
+    fn label(&self, mv: Mv, ids: &[u32], active: usize) -> String {
         if mv.move_index == SWITCH_MOVE_INDEX {
-            format!("switch→{}", name_mon(ids[mv.extra_data as usize]))
+            format!("switch→{}", (self.name_mon)(ids[mv.extra_data as usize]))
         } else if mv.move_index == NO_OP_INDEX {
             "rest".to_string()
         } else {
-            let base = name_move(ids[active], mv.move_index);
+            let base = (self.name_move)(ids[active], mv.move_index);
             if mv.extra_data != 0 { format!("{base}(tgt {})", mv.extra_data) } else { base }
         }
-    };
+    }
+}
 
-    let mut deviations = 0u32; // p1(hard) turns where it diverged from the greedy baseline
-    for t in 0..spec.max_turns {
-        let winner = sim.winner_index();
-        if winner != 2 {
-            println!(
-                "== {} wins after {t} turns · p1 diverged from greedy on {deviations} turns ==",
-                if winner == 1 { "p1" } else { "p0" }
-            );
-            return GameOutcome { winner_seat: Some(winner), turns: t, trace: vec![] };
+impl<N: Fn(u32) -> String, M: Fn(u32, u8) -> String> TurnHooks for Narrator<'_, N, M> {
+    fn before_decide(&mut self, sim: &mut Sim, _t: u32, _flag: u8, _rngs: [JsRng; 2]) {
+        // Non-flipped observer seat: VOPP reads physical p0, VCPU reads physical p1.
+        let obs = Seat { cpu: 1 };
+        let bk = sim.battle_key;
+        let (p0a, p1a) = active_mon_indices(sim, obs, bk);
+        self.pre = (
+            p0a,
+            p1a,
+            mon_current_hp(sim, obs, bk, VOPP, p0a),
+            mon_current_hp(sim, obs, bk, VCPU, p1a),
+            mon_max_hp(sim, obs, bk, VOPP, p0a),
+            mon_max_hp(sim, obs, bk, VCPU, p1a),
+        );
+        self.greedy_cf = None;
+    }
+
+    fn decide(&mut self, sim: &mut Sim, i: usize, seat: &mut SeatState, peek: Option<Mv>, rng: &mut JsRng) -> Mv {
+        // Counterfactual: what would greedy pick in this exact state, with the same reveal? A copied
+        // rng + restored fork counter + greedy's own dispose_all leave the live decision fully
+        // unperturbed. Run it for a search seat too (the search overrides the strategy), so
+        // `⟂ greedy→` flags where the search diverges from the greedy baseline.
+        if i == 1 && seat.bot.name() != bots::GREEDY {
+            let cf_view = capture_view(sim, seat.seat, sim.battle_key);
+            let mut cf_rng = *rng;
+            let saved_fc = sim.fork_counter();
+            self.greedy_cf = Some(greedy::decide(sim, seat.seat, &cf_view, peek, &mut cf_rng, &self.spec.p1_weights));
+            sim.set_fork_counter(saved_fc);
         }
+        decide_one(sim, seat, peek, rng)
+    }
 
-        let bk: B256 = sim.battle_key;
-        let (p0_active, p1_active) = active_mon_indices(&mut sim, obs, bk);
-        let p0_hp = mon_current_hp(&mut sim, obs, bk, VOPP, p0_active);
-        let p1_hp = mon_current_hp(&mut sim, obs, bk, VCPU, p1_active);
-        let p0_mhp = mon_max_hp(&mut sim, obs, bk, VOPP, p0_active);
-        let p1_mhp = mon_max_hp(&mut sim, obs, bk, VCPU, p1_active);
-
-        let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
-        let (p0_acts, p1_acts) = (flag != 1, flag != 0);
-
-        let mut p0_move: Option<Mv> = None;
-        if p0_acts {
-            let peek = seats[1].last_own_move;
-            let mv = decide_one(&mut sim, &mut seats[0], Some(peek), &mut rngs.p0);
-            seats[0].last_own_move = mv;
-            p0_move = Some(mv);
-        }
-        let mut p1_move: Option<Mv> = None;
-        let mut p1_greedy_cf: Option<Mv> = None;
-        if p1_acts {
-            let peek = p0_move.unwrap_or(Mv { move_index: 0, extra_data: 0 });
-            // Counterfactual: what would greedy pick in this exact state? A copied rng + restored
-            // fork counter + greedy's own dispose_all leave the live decision fully unperturbed.
-            // Run it for a search seat too (the search overrides the strategy), so `⟂ greedy→`
-            // flags where the search diverges from the greedy baseline.
-            if seats[1].bot.name() != bots::GREEDY {
-                let cf_view = capture_view(&mut sim, seats[1].seat, bk);
-                let mut cf_rng = rngs.p1; // JsRng: Copy — a throwaway snapshot of the live stream
-                let saved_fc = sim.fork_counter();
-                p1_greedy_cf = Some(greedy::decide(&mut sim, seats[1].seat, &cf_view, Some(peek), &mut cf_rng, &spec.p1_weights));
-                sim.set_fork_counter(saved_fc);
-            }
-            let mv = decide_one(&mut sim, &mut seats[1], Some(peek), &mut rngs.p1);
-            seats[1].last_own_move = mv;
-            p1_move = Some(mv);
-        }
-
-        let p0_lbl = p0_move.map(|m| label(m, &spec.p0_ids, p0_active)).unwrap_or_else(|| "—".into());
-        let p1_lbl = p1_move.map(|m| label(m, &spec.p1_ids, p1_active)).unwrap_or_else(|| "—".into());
-        // Flag where hard diverges from the greedy baseline.
-        let cf_note = match (p1_move, p1_greedy_cf) {
+    fn before_execute(&mut self, _sim: &mut Sim, t: u32, moves: [Option<Mv>; 2], _salts: [u128; 2]) {
+        let spec = self.spec;
+        let (p0a, p1a, p0_hp, p1_hp, p0_mhp, p1_mhp) = self.pre;
+        let [p0_move, p1_move] = moves;
+        let p0_lbl = p0_move.map(|m| self.label(m, &spec.p0_ids, p0a)).unwrap_or_else(|| "—".into());
+        let p1_lbl = p1_move.map(|m| self.label(m, &spec.p1_ids, p1a)).unwrap_or_else(|| "—".into());
+        let cf_note = match (p1_move, self.greedy_cf) {
             (Some(h), Some(g)) if (h.move_index, h.extra_data) != (g.move_index, g.extra_data) => {
-                deviations += 1;
-                format!("  ⟂ greedy→{}", label(g, &spec.p1_ids, p1_active))
+                self.deviations += 1;
+                format!("  ⟂ greedy→{}", self.label(g, &spec.p1_ids, p1a))
             }
             _ => String::new(),
         };
         println!(
             "T{t:<3} p0 {:>10}({p0_hp:>4}/{p0_mhp:<4}) {p0_lbl:<26}| p1 {:>10}({p1_hp:>4}/{p1_mhp:<4}) {p1_lbl:<26}{cf_note}",
-            name_mon(spec.p0_ids[p0_active]), name_mon(spec.p1_ids[p1_active]),
+            (self.name_mon)(spec.p0_ids[p0a]),
+            (self.name_mon)(spec.p1_ids[p1a]),
         );
-
-        let p0_salt = if p0_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        let p1_salt = if p1_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        sim.execute_turn(
-            p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), p0_salt, p0_move.map(|m| m.extra_data).unwrap_or(0),
-            p1_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), p1_salt, p1_move.map(|m| m.extra_data).unwrap_or(0),
-        );
-    }
-
-    let final_winner = sim.winner_index();
-    println!(
-        "== turn cap after {} turns (winner_index {final_winner}) · p1 diverged from greedy on {deviations} turns ==",
-        spec.max_turns
-    );
-    GameOutcome {
-        winner_seat: if final_winner != 2 { Some(final_winner) } else { None },
-        turns: spec.max_turns,
-        trace: vec![],
     }
 }
 
@@ -535,63 +547,38 @@ pub struct TraceRecord {
 }
 
 pub fn play_game_traced(spec: &GameSpec, book: &HashMap<String, Address>) -> TraceRecord {
-    let mut rngs = GameRngs::new(spec.seed);
-    let mut sim = Sim::new_with_field(
-        spec.mons_per_team,
-        spec.p0_team.clone(),
-        spec.p1_team.clone(),
-        spec.p0_ids.clone(),
-        spec.p1_ids.clone(),
-        book,
-        spec.field,
-    );
-    let mut seats = init_seats(spec);
-    let obs = Seat { cpu: 1 };
-    let mut rows: Vec<TurnRow> = Vec::new();
+    let mut h = TraceRows::default();
+    let out = play_game_with(spec, book, false, &mut h);
+    TraceRecord { winner_seat: out.winner_seat, p0_ids: spec.p0_ids.clone(), p1_ids: spec.p1_ids.clone(), rows: h.rows }
+}
 
-    for t in 0..spec.max_turns {
-        let winner = sim.winner_index();
-        if winner != 2 {
-            return TraceRecord { winner_seat: Some(winner), p0_ids: spec.p0_ids.clone(), p1_ids: spec.p1_ids.clone(), rows };
-        }
+/// [`play_game_traced`]'s hook.
+#[derive(Default)]
+struct TraceRows {
+    rows: Vec<TurnRow>,
+    forced: bool,
+    /// Pre-execute actives and their HP (damage this turn = HP removed from each active).
+    pre: (usize, usize, i64, i64),
+}
 
-        let bk: B256 = sim.battle_key;
-        let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
-        let p0_acts = flag != 1;
-        let p1_acts = flag != 0;
-        let forced = flag != 2;
+impl TurnHooks for TraceRows {
+    fn before_decide(&mut self, _sim: &mut Sim, _t: u32, flag: u8, _rngs: [JsRng; 2]) {
+        self.forced = flag != 2;
+    }
 
-        let mut p0_move: Option<Mv> = None;
-        if p0_acts {
-            let peek = seats[1].last_own_move;
-            let mv = decide_one(&mut sim, &mut seats[0], Some(peek), &mut rngs.p0);
-            seats[0].last_own_move = mv;
-            p0_move = Some(mv);
-        }
-        let mut p1_move: Option<Mv> = None;
-        if p1_acts {
-            let peek = p0_move.unwrap_or(Mv { move_index: 0, extra_data: 0 });
-            let mv = decide_one(&mut sim, &mut seats[1], Some(peek), &mut rngs.p1);
-            seats[1].last_own_move = mv;
-            p1_move = Some(mv);
-        }
+    fn before_execute(&mut self, sim: &mut Sim, _t: u32, _moves: [Option<Mv>; 2], _salts: [u128; 2]) {
+        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
+        let (p0a, p1a) = active_mon_indices(sim, obs, bk);
+        self.pre = (p0a, p1a, mon_current_hp(sim, obs, bk, VOPP, p0a), mon_current_hp(sim, obs, bk, VCPU, p1a));
+    }
 
-        // Pre-execute actives + their HP (damage this turn = HP removed from each active).
-        let (p0a, p1a) = active_mon_indices(&mut sim, obs, bk);
-        let p0_hp_pre = mon_current_hp(&mut sim, obs, bk, VOPP, p0a);
-        let p1_hp_pre = mon_current_hp(&mut sim, obs, bk, VCPU, p1a);
-
-        let p0_salt = if p0_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        let p1_salt = if p1_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        sim.execute_turn(
-            p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), p0_salt, p0_move.map(|m| m.extra_data).unwrap_or(0),
-            p1_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), p1_salt, p1_move.map(|m| m.extra_data).unwrap_or(0),
-        );
-
-        let bk2: B256 = sim.battle_key;
-        let p0_hp_post = mon_current_hp(&mut sim, obs, bk2, VOPP, p0a);
-        let p1_hp_post = mon_current_hp(&mut sim, obs, bk2, VCPU, p1a);
-        rows.push(TurnRow {
+    fn after_execute(&mut self, sim: &mut Sim, t: u32, moves: [Option<Mv>; 2]) {
+        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
+        let (p0a, p1a, p0_hp_pre, p1_hp_pre) = self.pre;
+        let [p0_move, p1_move] = moves;
+        let p0_hp_post = mon_current_hp(sim, obs, bk, VOPP, p0a);
+        let p1_hp_post = mon_current_hp(sim, obs, bk, VCPU, p1a);
+        self.rows.push(TurnRow {
             turn: t,
             p0_active: p0a as u8,
             p1_active: p1a as u8,
@@ -599,16 +586,13 @@ pub fn play_game_traced(spec: &GameSpec, book: &HashMap<String, Address>) -> Tra
             p1_move: p1_move.map(|m| m.move_index as i16).unwrap_or(-1),
             p0_dmg_out: (p1_hp_pre - p1_hp_post).max(0) as i32,
             p1_dmg_out: (p0_hp_pre - p0_hp_post).max(0) as i32,
-            p0_stam: mon_current_stamina(&mut sim, obs, bk2, VOPP, p0a) as i16,
-            p1_stam: mon_current_stamina(&mut sim, obs, bk2, VCPU, p1a) as i16,
-            p0_ko: ko_bitmap(&mut sim, obs, bk2, VOPP),
-            p1_ko: ko_bitmap(&mut sim, obs, bk2, VCPU),
-            forced,
+            p0_stam: mon_current_stamina(sim, obs, bk, VOPP, p0a) as i16,
+            p1_stam: mon_current_stamina(sim, obs, bk, VCPU, p1a) as i16,
+            p0_ko: ko_bitmap(sim, obs, bk, VOPP),
+            p1_ko: ko_bitmap(sim, obs, bk, VCPU),
+            forced: self.forced,
         });
     }
-
-    let fw = sim.winner_index();
-    TraceRecord { winner_seat: if fw != 2 { Some(fw) } else { None }, p0_ids: spec.p0_ids.clone(), p1_ids: spec.p1_ids.clone(), rows }
 }
 
 /// Threaded traced batch (see `run_batch`).
@@ -634,73 +618,40 @@ pub struct YomiSample {
 }
 
 pub fn play_game_yomi(spec: &GameSpec, book: &HashMap<String, Address>) -> Vec<YomiSample> {
-    let mut rngs = GameRngs::new(spec.seed);
-    let mut sim = Sim::new_with_field(
-        spec.mons_per_team,
-        spec.p0_team.clone(),
-        spec.p1_team.clone(),
-        spec.p0_ids.clone(),
-        spec.p1_ids.clone(),
-        book,
-        spec.field,
-    );
-    let mut seats = init_seats(spec);
-    let obs = Seat { cpu: 1 };
-    let mut samples: Vec<YomiSample> = Vec::new();
+    let mut h = YomiSampler { spec, samples: Vec::new() };
+    play_game_with(spec, book, false, &mut h);
+    h.samples
+}
 
-    for _t in 0..spec.max_turns {
-        let winner = sim.winner_index();
-        if winner != 2 {
-            return samples;
-        }
-        let bk: B256 = sim.battle_key;
-        let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
-        let p0_acts = flag != 1;
-        let p1_acts = flag != 0;
+/// [`play_game_yomi`]'s hook.
+struct YomiSampler<'a> {
+    spec: &'a GameSpec,
+    samples: Vec<YomiSample>,
+}
 
+impl TurnHooks for YomiSampler<'_> {
+    fn before_decide(&mut self, sim: &mut Sim, _t: u32, flag: u8, rngs: [JsRng; 2]) {
         // Yomi tension only exists where both sides genuinely choose (flag == 2).
-        if flag == 2 {
-            let (p0a, p1a) = active_mon_indices(&mut sim, obs, bk);
-            let saved_fc = sim.fork_counter();
-            for (si, seat_slot, mon_id) in [(1usize, p1a, spec.p1_ids[p1a]), (0usize, p0a, spec.p0_ids[p0a])] {
-                let _ = seat_slot;
-                let seat = seats[si].seat;
-                let view = capture_view(&mut sim, seat, bk);
-                // JsRng: Copy — snapshot the analysed seat's own stream, leaving it untouched.
-                let mut scratch = if si == 0 { rngs.p0 } else { rngs.p1 };
-                let mut fc = ForkCache::new(DEFAULT_WEIGHTS);
-                let (_my, _opp, grid) = nopeek::action_grid(&mut sim, seat, &view, &mut scratch, &mut fc);
-                fc.dispose_all(&mut sim);
-                if let Some(e) = nopeek::yomi_tension(&grid) {
-                    samples.push(YomiSample { mon_id, evpi: e, seat: si as u8 });
-                }
+        if flag != 2 {
+            return;
+        }
+        let bk = sim.battle_key;
+        let (p0a, p1a) = active_mon_indices(sim, Seat { cpu: 1 }, bk);
+        let saved_fc = sim.fork_counter();
+        for (si, mon_id) in [(1usize, self.spec.p1_ids[p1a]), (0usize, self.spec.p0_ids[p0a])] {
+            let seat = Seat { cpu: si as u8 };
+            let view = capture_view(sim, seat, bk);
+            // A copy of the analysed seat's own stream, leaving the live one untouched.
+            let mut scratch = rngs[si];
+            let mut fc = ForkCache::new(DEFAULT_WEIGHTS);
+            let (_my, _opp, grid) = nopeek::action_grid(sim, seat, &view, &mut scratch, &mut fc);
+            fc.dispose_all(sim);
+            if let Some(e) = nopeek::yomi_tension(&grid) {
+                self.samples.push(YomiSample { mon_id, evpi: e, seat: si as u8 });
             }
-            sim.set_fork_counter(saved_fc);
         }
-
-        let mut p0_move: Option<Mv> = None;
-        if p0_acts {
-            let peek = seats[1].last_own_move;
-            let mv = decide_one(&mut sim, &mut seats[0], Some(peek), &mut rngs.p0);
-            seats[0].last_own_move = mv;
-            p0_move = Some(mv);
-        }
-        let mut p1_move: Option<Mv> = None;
-        if p1_acts {
-            let peek = p0_move.unwrap_or(Mv { move_index: 0, extra_data: 0 });
-            let mv = decide_one(&mut sim, &mut seats[1], Some(peek), &mut rngs.p1);
-            seats[1].last_own_move = mv;
-            p1_move = Some(mv);
-        }
-
-        let p0_salt = if p0_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        let p1_salt = if p1_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        sim.execute_turn(
-            p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), p0_salt, p0_move.map(|m| m.extra_data).unwrap_or(0),
-            p1_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), p1_salt, p1_move.map(|m| m.extra_data).unwrap_or(0),
-        );
+        sim.set_fork_counter(saved_fc);
     }
-    samples
 }
 
 /// Threaded yomi batch (see `run_batch`).
@@ -745,58 +696,30 @@ fn summarize_scored(scored: &[(Mv, f64)]) -> ([f64; 4], f64, f64, f64) {
 }
 
 pub fn play_game_breadth(spec: &GameSpec, book: &HashMap<String, Address>) -> Vec<BreadthSample> {
-    let mut rngs = GameRngs::new(spec.seed);
-    let mut sim = Sim::new(
-        spec.mons_per_team, spec.p0_team.clone(), spec.p1_team.clone(),
-        spec.p0_ids.clone(), spec.p1_ids.clone(), book,
-    );
-    let seat0 = Seat { cpu: 0 };
-    let seat1 = Seat { cpu: 1 };
-    let obs = Seat { cpu: 1 };
-    let mut last1 = Mv { move_index: 0, extra_data: 0 }; // p1's previous move — the p0 seat's stale peek
-    let mut samples: Vec<BreadthSample> = Vec::new();
+    let mut h = BreadthSampler { spec, samples: Vec::new() };
+    play_game_with(spec, book, false, &mut h);
+    h.samples
+}
 
-    for _t in 0..spec.max_turns {
-        if sim.winner_index() != 2 {
-            return samples;
-        }
-        let bk: B256 = sim.battle_key;
-        let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
-        let p0_acts = flag != 1;
-        let p1_acts = flag != 0;
-        let (p0a, p1a) = active_mon_indices(&mut sim, obs, bk);
+/// [`play_game_breadth`]'s hook: both seats play greedy (default weights) through its scored entry.
+struct BreadthSampler<'a> {
+    spec: &'a GameSpec,
+    samples: Vec<BreadthSample>,
+}
 
-        let mut p0_move: Option<Mv> = None;
-        if p0_acts {
-            let view = capture_view(&mut sim, seat0, bk);
-            let (chosen, scored) = greedy::decide_scored(&mut sim, seat0, &view, last1, &mut rngs.p0, &DEFAULT_WEIGHTS);
-            if !scored.is_empty() {
-                let (lane, t1, t2, w) = summarize_scored(&scored);
-                samples.push(BreadthSample { mon_id: spec.p0_ids[p0a], chosen_move: chosen.move_index as i16, lane_scores: lane, top1: t1, top2: t2, worst: w });
-            }
-            p0_move = Some(chosen);
+impl TurnHooks for BreadthSampler<'_> {
+    fn decide(&mut self, sim: &mut Sim, i: usize, seat: &mut SeatState, peek: Option<Mv>, rng: &mut JsRng) -> Mv {
+        let bk = sim.battle_key;
+        let (p0a, p1a) = active_mon_indices(sim, Seat { cpu: 1 }, bk);
+        let view = capture_view(sim, seat.seat, bk);
+        let (chosen, scored) = greedy::decide_scored(sim, seat.seat, &view, peek, rng, &DEFAULT_WEIGHTS);
+        if !scored.is_empty() {
+            let mon_id = if i == 0 { self.spec.p0_ids[p0a] } else { self.spec.p1_ids[p1a] };
+            let (lane, top1, top2, worst) = summarize_scored(&scored);
+            self.samples.push(BreadthSample { mon_id, chosen_move: chosen.move_index as i16, lane_scores: lane, top1, top2, worst });
         }
-        let mut p1_move: Option<Mv> = None;
-        if p1_acts {
-            let peek = p0_move.unwrap_or(Mv { move_index: 0, extra_data: 0 });
-            let view = capture_view(&mut sim, seat1, bk);
-            let (chosen, scored) = greedy::decide_scored(&mut sim, seat1, &view, peek, &mut rngs.p1, &DEFAULT_WEIGHTS);
-            if !scored.is_empty() {
-                let (lane, t1, t2, w) = summarize_scored(&scored);
-                samples.push(BreadthSample { mon_id: spec.p1_ids[p1a], chosen_move: chosen.move_index as i16, lane_scores: lane, top1: t1, top2: t2, worst: w });
-            }
-            last1 = chosen;
-            p1_move = Some(chosen);
-        }
-
-        let p0_salt = if p0_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        let p1_salt = if p1_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        sim.execute_turn(
-            p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), p0_salt, p0_move.map(|m| m.extra_data).unwrap_or(0),
-            p1_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), p1_salt, p1_move.map(|m| m.extra_data).unwrap_or(0),
-        );
+        chosen
     }
-    samples
 }
 
 /// Threaded breadth batch (see `run_batch`).
@@ -842,130 +765,117 @@ pub struct InstrRecord {
 }
 
 pub fn play_game_instrumented(spec: &GameSpec, book: &HashMap<String, Address>) -> InstrRecord {
-    let mut rngs = GameRngs::new(spec.seed);
-    let mut sim = Sim::new_with_field(
-        spec.mons_per_team,
-        spec.p0_team.clone(),
-        spec.p1_team.clone(),
-        spec.p0_ids.clone(),
-        spec.p1_ids.clone(),
-        book,
-        spec.field,
-    );
+    let mut h = Instrumented { spec, kos: KoTally::new(spec), peak_stat: 0, peak_stat_mon: 0 };
+    let out = play_game_with(spec, book, false, &mut h);
+    h.kos.record(spec, &out, h.peak_stat, h.peak_stat_mon)
+}
 
-    let mut seats = init_seats(spec);
+/// Active-turn credit and KO attribution, shared by the instrumented and mock loops.
+struct KoTally {
+    active_turns_p0: Vec<u32>,
+    active_turns_p1: Vec<u32>,
+    kos: Vec<KoEvent>,
+    /// This turn's fighters and the KO bitmaps before it executed.
+    pre: (usize, usize, u32, u32),
+}
 
-    // Non-flipped observer: active_mon_indices → (p0_active, p1_active);
-    // ko_bitmap(VOPP) = physical p0, ko_bitmap(VCPU) = physical p1.
-    let obs = Seat { cpu: 1 };
-    let mut active_turns_p0 = vec![0u32; spec.p0_ids.len()];
-    let mut active_turns_p1 = vec![0u32; spec.p1_ids.len()];
-    let mut kos: Vec<KoEvent> = Vec::new();
-    let (mut peak_stat, mut peak_stat_mon) = (0i64, 0u32);
+impl KoTally {
+    fn new(spec: &GameSpec) -> Self {
+        KoTally {
+            active_turns_p0: vec![0; spec.p0_ids.len()],
+            active_turns_p1: vec![0; spec.p1_ids.len()],
+            kos: Vec::new(),
+            pre: (0, 0, 0, 0),
+        }
+    }
 
-    for t in 0..spec.max_turns {
+    /// Credit the fighters and snapshot the KO bitmaps, just before the turn executes.
+    fn before_execute(&mut self, sim: &mut Sim) {
+        // Non-flipped observer: active_mon_indices → (p0_active, p1_active);
+        // ko_bitmap(VOPP) = physical p0, ko_bitmap(VCPU) = physical p1.
+        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
+        let (p0a, p1a) = active_mon_indices(sim, obs, bk);
+        if let Some(c) = self.active_turns_p0.get_mut(p0a) {
+            *c += 1;
+        }
+        if let Some(c) = self.active_turns_p1.get_mut(p1a) {
+            *c += 1;
+        }
+        self.pre = (p0a, p1a, ko_bitmap(sim, obs, bk, VOPP), ko_bitmap(sim, obs, bk, VCPU));
+    }
+
+    /// Attribute this turn's fresh KOs to the opposing active mon.
+    fn after_execute(&mut self, sim: &mut Sim, spec: &GameSpec, t: u32) {
+        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
+        let (p0a, p1a, ko_before_p0, ko_before_p1) = self.pre;
+        let new_p0 = ko_bitmap(sim, obs, bk, VOPP) & !ko_before_p0;
+        let new_p1 = ko_bitmap(sim, obs, bk, VCPU) & !ko_before_p1;
+        for (fresh, killer_seat, killer, victims) in
+            [(new_p0, 1u8, spec.p1_ids.get(p1a), &spec.p0_ids), (new_p1, 0u8, spec.p0_ids.get(p0a), &spec.p1_ids)]
+        {
+            let Some(&killer_id) = killer else { continue };
+            for (slot, &victim_id) in victims.iter().enumerate() {
+                if fresh & (1u32 << slot) != 0 {
+                    self.kos.push(KoEvent { turn: t, killer_seat, killer_id, victim_id });
+                }
+            }
+        }
+    }
+
+    fn record(self, spec: &GameSpec, out: &GameOutcome, peak_stat: i64, peak_stat_mon: u32) -> InstrRecord {
+        InstrRecord {
+            winner_seat: out.winner_seat,
+            turns: out.turns,
+            p0_ids: spec.p0_ids.clone(),
+            p1_ids: spec.p1_ids.clone(),
+            active_turns_p0: self.active_turns_p0,
+            active_turns_p1: self.active_turns_p1,
+            kos: self.kos,
+            peak_stat,
+            peak_stat_mon,
+        }
+    }
+}
+
+/// [`play_game_instrumented`]'s hook: KO attribution plus the peak combat stat.
+struct Instrumented<'a> {
+    spec: &'a GameSpec,
+    kos: KoTally,
+    peak_stat: i64,
+    peak_stat_mon: u32,
+}
+
+impl TurnHooks for Instrumented<'_> {
+    fn turn_start(&mut self, sim: &mut Sim, _t: u32) {
         // Boosts are multiplicative and stack per source, so track how far the combat stats actually
         // compound; MAX_BOOSTED_STAT lets a stat reach int32::max, which the damage formula then
         // scales by base power.
-        {
-            let bk_now: B256 = sim.battle_key;
-            for (vp, ids) in [(VOPP, &spec.p0_ids), (VCPU, &spec.p1_ids)] {
-                for (mi, &id) in ids.iter().enumerate() {
-                    for ix in [
-                        MonStateIndexName::Attack,
-                        MonStateIndexName::SpecialAttack,
-                        MonStateIndexName::Defense,
-                        MonStateIndexName::SpecialDefense,
-                    ] {
-                        let v = mon_value(&mut sim, obs, bk_now, vp, mi, ix)
-                            + mon_state(&mut sim, obs, bk_now, vp, mi, ix);
-                        if v > peak_stat {
-                            peak_stat = v;
-                            peak_stat_mon = id;
-                        }
-                    }
-                }
-            }
-        }
-        let winner = sim.winner_index();
-        if winner != 2 {
-            return InstrRecord {
-                winner_seat: Some(winner), turns: t,
-                p0_ids: spec.p0_ids.clone(), p1_ids: spec.p1_ids.clone(),
-                active_turns_p0, active_turns_p1, kos,
-                peak_stat, peak_stat_mon,
-            };
-        }
-
-        let bk: B256 = sim.battle_key;
-        let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
-        let p0_acts = flag != 1;
-        let p1_acts = flag != 0;
-
-        let mut p0_move: Option<Mv> = None;
-        if p0_acts {
-            let peek = seats[1].last_own_move;
-            let mv = decide_one(&mut sim, &mut seats[0], Some(peek), &mut rngs.p0);
-            seats[0].last_own_move = mv;
-            p0_move = Some(mv);
-        }
-        let mut p1_move: Option<Mv> = None;
-        if p1_acts {
-            let peek = p0_move.unwrap_or(Mv { move_index: 0, extra_data: 0 });
-            let mv = decide_one(&mut sim, &mut seats[1], Some(peek), &mut rngs.p1);
-            seats[1].last_own_move = mv;
-            p1_move = Some(mv);
-        }
-
-        // Fighters this turn (active-turn credit) + KO bitmap before execute.
-        let (p0a, p1a) = active_mon_indices(&mut sim, obs, bk);
-        if let Some(c) = active_turns_p0.get_mut(p0a) { *c += 1; }
-        if let Some(c) = active_turns_p1.get_mut(p1a) { *c += 1; }
-        let ko_before_p0 = ko_bitmap(&mut sim, obs, bk, VOPP);
-        let ko_before_p1 = ko_bitmap(&mut sim, obs, bk, VCPU);
-
-        let p0_salt = if p0_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        let p1_salt = if p1_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        sim.execute_turn(
-            p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX),
-            p0_salt,
-            p0_move.map(|m| m.extra_data).unwrap_or(0),
-            p1_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX),
-            p1_salt,
-            p1_move.map(|m| m.extra_data).unwrap_or(0),
-        );
-
-        // Fresh KOs this turn → attribute to the opposing active mon.
-        let bk2: B256 = sim.battle_key;
-        let new_p0 = ko_bitmap(&mut sim, obs, bk2, VOPP) & !ko_before_p0;
-        let new_p1 = ko_bitmap(&mut sim, obs, bk2, VCPU) & !ko_before_p1;
-        if new_p0 != 0 {
-            if let Some(&killer_id) = spec.p1_ids.get(p1a) {
-                for slot in 0..spec.p0_ids.len() {
-                    if new_p0 & (1u32 << slot) != 0 {
-                        kos.push(KoEvent { turn: t, killer_seat: 1, killer_id, victim_id: spec.p0_ids[slot] });
-                    }
-                }
-            }
-        }
-        if new_p1 != 0 {
-            if let Some(&killer_id) = spec.p0_ids.get(p0a) {
-                for slot in 0..spec.p1_ids.len() {
-                    if new_p1 & (1u32 << slot) != 0 {
-                        kos.push(KoEvent { turn: t, killer_seat: 0, killer_id, victim_id: spec.p1_ids[slot] });
+        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
+        let spec = self.spec;
+        for (vp, ids) in [(VOPP, &spec.p0_ids), (VCPU, &spec.p1_ids)] {
+            for (mi, &id) in ids.iter().enumerate() {
+                for ix in [
+                    MonStateIndexName::Attack,
+                    MonStateIndexName::SpecialAttack,
+                    MonStateIndexName::Defense,
+                    MonStateIndexName::SpecialDefense,
+                ] {
+                    let v = mon_value(sim, obs, bk, vp, mi, ix) + mon_state(sim, obs, bk, vp, mi, ix);
+                    if v > self.peak_stat {
+                        self.peak_stat = v;
+                        self.peak_stat_mon = id;
                     }
                 }
             }
         }
     }
 
-    let fw = sim.winner_index();
-    InstrRecord {
-        winner_seat: if fw != 2 { Some(fw) } else { None },
-        turns: spec.max_turns,
-        p0_ids: spec.p0_ids.clone(), p1_ids: spec.p1_ids.clone(),
-        active_turns_p0, active_turns_p1, kos,
-        peak_stat, peak_stat_mon,
+    fn before_execute(&mut self, sim: &mut Sim, _t: u32, _moves: [Option<Mv>; 2], _salts: [u128; 2]) {
+        self.kos.before_execute(sim);
+    }
+
+    fn after_execute(&mut self, sim: &mut Sim, t: u32, _moves: [Option<Mv>; 2]) {
+        self.kos.after_execute(sim, self.spec, t);
     }
 }
 
@@ -991,95 +901,69 @@ pub fn play_game_mock(
     lane: usize,
     mock: &crate::mock2::MockMove,
 ) -> InstrRecord {
-    let mut rngs = GameRngs::new(spec.seed);
-    let mut sim = Sim::new(
-        spec.mons_per_team, spec.p0_team.clone(), spec.p1_team.clone(),
-        spec.p0_ids.clone(), spec.p1_ids.clone(), book,
-    );
-    let mut seats = init_seats(spec);
-    let obs = Seat { cpu: 1 };
-    let mut active_turns_p0 = vec![0u32; spec.p0_ids.len()];
-    let mut active_turns_p1 = vec![0u32; spec.p1_ids.len()];
-    let mut kos: Vec<KoEvent> = Vec::new();
-    let mut last_dmg = [0i32; 2]; // HP the mock mon lost last turn (for the counter power rule)
-    let mut adapted: [Option<chomp_engine::Enums::Type>; 2] = [None, None]; // the mock mon's Adapted type per side
+    let mut h = MockLoop { spec, target_id, lane, mock, kos: KoTally::new(spec), last_dmg: [0; 2], adapted: [None, None], mhp_before: [None; 2] };
+    let out = play_game_with(spec, book, false, &mut h);
+    h.kos.record(spec, &out, 0, 0)
+}
 
-    for t in 0..spec.max_turns {
-        let winner = sim.winner_index();
-        if winner != 2 {
-            return InstrRecord { winner_seat: Some(winner), turns: t, p0_ids: spec.p0_ids.clone(), p1_ids: spec.p1_ids.clone(), active_turns_p0, active_turns_p1, kos, peak_stat: 0, peak_stat_mon: 0 };
-        }
-        let bk: B256 = sim.battle_key;
+/// [`play_game_mock`]'s hook.
+struct MockLoop<'a> {
+    spec: &'a GameSpec,
+    target_id: u32,
+    lane: usize,
+    mock: &'a crate::mock2::MockMove,
+    kos: KoTally,
+    /// HP the mock mon lost last turn, per side (for the counter power rule).
+    last_dmg: [i32; 2],
+    /// The mock mon's Adapted type, per side.
+    adapted: [Option<chomp_engine::Enums::Type>; 2],
+    /// The mock mon's HP before this turn, per side (None = not the active mon this turn).
+    mhp_before: [Option<i64>; 2],
+}
 
+impl TurnHooks for MockLoop<'_> {
+    fn before_decide(&mut self, sim: &mut Sim, _t: u32, _flag: u8, _rngs: [JsRng; 2]) {
         // T2: recompute the mock move's word from live state before the pilots decide.
-        crate::mock2::repack_turn(&mut sim, bk, spec, target_id, lane, mock, &last_dmg);
-
-        let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
-        let p0_acts = flag != 1;
-        let p1_acts = flag != 0;
-
-        let mut p0_move: Option<Mv> = None;
-        if p0_acts {
-            let peek = seats[1].last_own_move;
-            let mv = decide_one(&mut sim, &mut seats[0], Some(peek), &mut rngs.p0);
-            seats[0].last_own_move = mv;
-            p0_move = Some(mv);
-        }
-        let mut p1_move: Option<Mv> = None;
-        if p1_acts {
-            let peek = p0_move.unwrap_or(Mv { move_index: 0, extra_data: 0 });
-            let mv = decide_one(&mut sim, &mut seats[1], Some(peek), &mut rngs.p1);
-            seats[1].last_own_move = mv;
-            p1_move = Some(mv);
-        }
-
-        let (p0a, p1a) = active_mon_indices(&mut sim, obs, bk);
-        if let Some(c) = active_turns_p0.get_mut(p0a) { *c += 1; }
-        if let Some(c) = active_turns_p1.get_mut(p1a) { *c += 1; }
-        let ko_before_p0 = ko_bitmap(&mut sim, obs, bk, VOPP);
-        let ko_before_p1 = ko_bitmap(&mut sim, obs, bk, VCPU);
-        // T2: opp-action mocks get their power set now, from the opponent's chosen move.
-        crate::mock2::repack_postdecide(&mut sim, bk, spec, target_id, lane, mock, p0_move, p1_move, &adapted);
-        // Mock mon's HP before the turn (sentinel = not the active mon this turn), for the counter rule.
-        let mhp0_before = if spec.p0_ids.get(p0a) == Some(&target_id) { mon_current_hp(&mut sim, obs, bk, VOPP, p0a) } else { i64::MIN };
-        let mhp1_before = if spec.p1_ids.get(p1a) == Some(&target_id) { mon_current_hp(&mut sim, obs, bk, VCPU, p1a) } else { i64::MIN };
-
-        let p0_salt = if p0_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        let p1_salt = if p1_move.is_some() { random_salt(&mut rngs.salt) } else { 0 };
-        sim.execute_turn(
-            p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), p0_salt, p0_move.map(|m| m.extra_data).unwrap_or(0),
-            p1_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX), p1_salt, p1_move.map(|m| m.extra_data).unwrap_or(0),
-        );
-
-        let bk2: B256 = sim.battle_key;
-        if mhp0_before != i64::MIN { last_dmg[0] = (mhp0_before - mon_current_hp(&mut sim, obs, bk2, VOPP, p0a)).max(0) as i32; }
-        if mhp1_before != i64::MIN { last_dmg[1] = (mhp1_before - mon_current_hp(&mut sim, obs, bk2, VCPU, p1a)).max(0) as i32; }
-        // Adaptor: record the mock mon's adapted type the first time it takes damage.
-        if last_dmg[0] > 0 && adapted[0].is_none() { adapted[0] = p1_move.and_then(|m| crate::mock2::move_type_of(&mut sim, bk2, obs, VCPU, p1a, m.move_index)); }
-        if last_dmg[1] > 0 && adapted[1].is_none() { adapted[1] = p0_move.and_then(|m| crate::mock2::move_type_of(&mut sim, bk2, obs, VOPP, p0a, m.move_index)); }
-        // Write-mutator post-effect (MockPost rider): applies if the mock mon used the mock lane this
-        // turn. Uses the pre-execute active indices (the mon that acted) at the post-execute key.
-        crate::mock2::apply_post(&mut sim, bk2, spec, target_id, lane, mock, p0a, p1a, p0_move, p1_move);
-        let new_p0 = ko_bitmap(&mut sim, obs, bk2, VOPP) & !ko_before_p0;
-        let new_p1 = ko_bitmap(&mut sim, obs, bk2, VCPU) & !ko_before_p1;
-        if new_p0 != 0 {
-            if let Some(&killer_id) = spec.p1_ids.get(p1a) {
-                for slot in 0..spec.p0_ids.len() {
-                    if new_p0 & (1u32 << slot) != 0 { kos.push(KoEvent { turn: t, killer_seat: 1, killer_id, victim_id: spec.p0_ids[slot] }); }
-                }
-            }
-        }
-        if new_p1 != 0 {
-            if let Some(&killer_id) = spec.p0_ids.get(p0a) {
-                for slot in 0..spec.p1_ids.len() {
-                    if new_p1 & (1u32 << slot) != 0 { kos.push(KoEvent { turn: t, killer_seat: 0, killer_id, victim_id: spec.p1_ids[slot] }); }
-                }
-            }
-        }
+        let bk = sim.battle_key;
+        crate::mock2::repack_turn(sim, bk, self.spec, self.target_id, self.lane, self.mock, &self.last_dmg);
     }
 
-    let fw = sim.winner_index();
-    InstrRecord { winner_seat: if fw != 2 { Some(fw) } else { None }, turns: spec.max_turns, p0_ids: spec.p0_ids.clone(), p1_ids: spec.p1_ids.clone(), active_turns_p0, active_turns_p1, kos, peak_stat: 0, peak_stat_mon: 0 }
+    fn before_execute(&mut self, sim: &mut Sim, _t: u32, moves: [Option<Mv>; 2], _salts: [u128; 2]) {
+        self.kos.before_execute(sim);
+        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
+        let (p0a, p1a, _, _) = self.kos.pre;
+        // T2: opp-action mocks get their power set now, from the opponent's chosen move.
+        crate::mock2::repack_postdecide(
+            sim, bk, self.spec, self.target_id, self.lane, self.mock, moves[0], moves[1], &self.adapted,
+        );
+        self.mhp_before = [
+            (self.spec.p0_ids.get(p0a) == Some(&self.target_id)).then(|| mon_current_hp(sim, obs, bk, VOPP, p0a)),
+            (self.spec.p1_ids.get(p1a) == Some(&self.target_id)).then(|| mon_current_hp(sim, obs, bk, VCPU, p1a)),
+        ];
+    }
+
+    fn after_execute(&mut self, sim: &mut Sim, t: u32, moves: [Option<Mv>; 2]) {
+        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
+        let (p0a, p1a, _, _) = self.kos.pre;
+        let [p0_move, p1_move] = moves;
+        if let Some(hp) = self.mhp_before[0] {
+            self.last_dmg[0] = (hp - mon_current_hp(sim, obs, bk, VOPP, p0a)).max(0) as i32;
+        }
+        if let Some(hp) = self.mhp_before[1] {
+            self.last_dmg[1] = (hp - mon_current_hp(sim, obs, bk, VCPU, p1a)).max(0) as i32;
+        }
+        // Adaptor: record the mock mon's adapted type the first time it takes damage.
+        if self.last_dmg[0] > 0 && self.adapted[0].is_none() {
+            self.adapted[0] = p1_move.and_then(|m| crate::mock2::move_type_of(sim, bk, obs, VCPU, p1a, m.move_index));
+        }
+        if self.last_dmg[1] > 0 && self.adapted[1].is_none() {
+            self.adapted[1] = p0_move.and_then(|m| crate::mock2::move_type_of(sim, bk, obs, VOPP, p0a, m.move_index));
+        }
+        // Write-mutator post-effect (MockPost rider): applies if the mock mon used the mock lane this
+        // turn. Uses the pre-execute active indices (the mon that acted) at the post-execute key.
+        crate::mock2::apply_post(sim, bk, self.spec, self.target_id, self.lane, self.mock, p0a, p1a, p0_move, p1_move);
+        self.kos.after_execute(sim, self.spec, t);
+    }
 }
 
 /// Threaded mock batch (see `run_batch`); the mock's word is repacked each turn in play_game_mock.
