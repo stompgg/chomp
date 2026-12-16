@@ -92,13 +92,13 @@ When you transpile with `--emit-metadata`, the tool generates:
 ```ts
 export const contracts: Record<string, { cls: new (...args: any[]) => any; deps: string[] }> = {
   Engine: { cls: Engine, deps: [] },
-  DefaultValidator: { cls: DefaultValidator, deps: ['Engine'] },
+  BullRush: { cls: BullRush, deps: ['TypeCalculator'] },
   // ...
 };
 
 export const interfaceAliases: Record<string, string> = {
   IEngine: 'Engine',
-  IValidator: 'DefaultValidator',
+  ITypeCalculator: 'TypeCalculator',
   // ...
 };
 
@@ -210,6 +210,5 @@ Event plumbing:
 
 The runtime ships reference replacements such as `Ownable.ts` and
 `EnumerableSetLib.ts`. See [`runtime-replacements.md`](runtime-replacements.md)
-for the full authoring workflow; the short version is that you scaffold via
-`--emit-replacement-stub`, fill in bodies, and register in
-`transpiler-config.json`.
+for the full authoring workflow; the short version is that you write the
+class by hand and register it in `transpiler-config.json`.

@@ -137,10 +137,6 @@ class Lexer:
             result += self.advance()
         return result
 
-    def add_token(self, token_type: TokenType, value: str) -> None:
-        """Add a token to the token list."""
-        self.tokens.append(Token(token_type, value, self.line, self.column))
-
     def tokenize(self) -> List[Token]:
         """
         Tokenize the entire source and return a list of tokens.

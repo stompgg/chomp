@@ -412,13 +412,24 @@ class TestWholeSlotAccess(unittest.TestCase):
         self.assertIn('_storageRead', out)
 
     def test_generated_engines_have_no_unmodelled_assembly(self):
+        from transpiler.config import TranspilerConfig
+
         with tempfile.TemporaryDirectory() as d:
             for target, out in (('rust', 'rs'), ('ts', 'ts')):
                 cmd = [sys.executable, '-m', 'transpiler', 'src/', '-o', f'{d}/{out}']
-                cmd += ['--target', 'rust'] if target == 'rust' else ['-d', 'src']
-                subprocess.run(cmd, cwd=self.ROOT, check=True, capture_output=True)
+                cmd += ['--target', 'rust'] if target == 'rust' else ['-d', 'src', '--emit-metadata']
+                proc = subprocess.run(cmd, cwd=self.ROOT, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertNotRegex(proc.stdout + proc.stderr, r'(?m)^Error', target)
             rust = Path(d, 'rs/engine/src/Engine.rs').read_text()
             ts = Path(d, 'ts/Engine.ts').read_text()
+            # Every source the config does not skip must come out as a .ts file.
+            src, ts_root = self.ROOT / 'src', Path(d, 'ts')
+            cfg = TranspilerConfig.load()
+            expected = {str(p.relative_to(src).with_suffix('.ts')) for p in src.glob('**/*.sol')
+                        if cfg.should_emit(str(p.relative_to(src)))}
+            emitted = {str(p.relative_to(ts_root)) for p in ts_root.glob('**/*.ts')}
+        self.assertEqual(expected - emitted, set())
         self.assertNotIn('unrecognized inline assembly', rust)
         self.assertNotIn('BigInt((battle as any))', ts)
 
@@ -769,43 +780,6 @@ class TestTranspilerConfig(unittest.TestCase):
         self.assertIn('Ownable', cfg.runtime_replacement_classes)
         self.assertEqual(cfg.runtime_replacement_methods['Ownable'], {'owner'})
         self.assertEqual(cfg.runtime_replacement_mixins['Ownable'], 'mixin code')
-
-    def test_merge_config_preserves_existing_conflicts_and_adds_new_entries(self):
-        from transpiler.config import merge_config_updates
-
-        merged = merge_config_updates(
-            {
-                'skipFiles': ['legacy\\A.sol'],
-                'interfaceAliases': {'IFoo': 'Foo'},
-                'dependencyOverrides': {'UsesFoo': {'_foo': 'OldFoo'}},
-                'runtimeReplacements': [{
-                    'source': 'legacy\\Replacement.sol',
-                    'exports': ['OldReplacement'],
-                }],
-            },
-            skip_files=['new\\B.sol', 'legacy/A.sol'],
-            interface_aliases={'IFoo': 'NewFoo', 'IBar': 'Bar'},
-            dependency_overrides={
-                'UsesFoo': {'_foo': 'NewFoo', '_bar': 'Bar'},
-                'UsesBaz': {'_baz': ['Baz']},
-            },
-            runtime_replacements=[
-                {'source': 'legacy/Replacement.sol', 'exports': ['Duplicate']},
-                {'source': 'new/Replacement.sol', 'exports': ['NewReplacement']},
-            ],
-        )
-
-        self.assertEqual(merged['skipFiles'], ['legacy/A.sol', 'new/B.sol'])
-        self.assertEqual(merged['interfaceAliases']['IFoo'], 'Foo')
-        self.assertEqual(merged['interfaceAliases']['IBar'], 'Bar')
-        self.assertEqual(merged['dependencyOverrides']['UsesFoo']['_foo'], 'OldFoo')
-        self.assertEqual(merged['dependencyOverrides']['UsesFoo']['_bar'], 'Bar')
-        self.assertEqual(merged['dependencyOverrides']['UsesBaz']['_baz'], ['Baz'])
-        self.assertEqual(len(merged['runtimeReplacements']), 2)
-        self.assertEqual(
-            merged['runtimeReplacements'][1]['source'],
-            'new/Replacement.sol',
-        )
 
     def test_dependency_resolver_uses_shared_config_loader(self):
         from transpiler.dependency_resolver import DependencyResolver
@@ -1182,316 +1156,21 @@ class TestTranspileDirectoryCaching(unittest.TestCase):
         self.assertEqual(parse_count[0], 2)
         self.assertEqual(len(results), 2)
 
-
-# =============================================================================
-# extruder init — scan phase
-# =============================================================================
-
-class TestInitScan(unittest.TestCase):
-    """Unit tests for `extruder init`'s file classification heuristics.
-
-    These are the tests that let us change heuristics without regressing.
-    Each case boils down to: "given this Solidity source, does the scan
-    produce the expected verdict?"
-    """
-
-    def _classify(self, source: str, rel_path: str = 'Test.sol'):
-        """Write a temp file with `source`, classify it, return the verdict."""
-        from transpiler.init import _classify_file
-        with tempfile.NamedTemporaryFile(
-            mode='w', suffix='.sol', delete=False
-        ) as f:
-            f.write(source)
-            path = Path(f.name)
-        try:
-            verdict, _ast = _classify_file(path, rel_path)
-            return verdict
-        finally:
-            path.unlink()
-
-    def test_plain_contract_is_ok(self):
-        source = '''
-        contract Plain {
-            uint256 x;
-            function set(uint256 v) external { x = v; }
-            function get() external view returns (uint256) { return x; }
-        }
-        '''
-        v = self._classify(source)
-        self.assertEqual(v.verdict, 'OK')
-
-    def test_path_under_test_dir_is_skip(self):
-        self.assertEqual(self._classify('contract X {}', 'test/Foo.sol').verdict, 'SKIP')
-
-    def test_foundry_t_sol_is_skip(self):
-        self.assertEqual(self._classify('contract X {}', 'Foo.t.sol').verdict, 'SKIP')
-
-    def test_array_allocation_is_not_flagged(self):
-        """`new bytes(n)` and `new uint[](n)` are memory allocation, not
-        contract deployment — should NOT trip the REPLACE flag."""
-        source = '''
-        contract AllocsArrays {
-            function alloc(uint256 n) external pure returns (bytes memory, uint256[] memory) {
-                bytes memory b = new bytes(n);
-                uint256[] memory arr = new uint256[](n);
-                return (b, arr);
-            }
-        }
-        '''
-        v = self._classify(source)
-        self.assertEqual(v.verdict, 'OK', f'reasons={v.reasons}')
-
-    def test_contract_deployment_is_replace(self):
-        """`new Foo()` actually deploys; we don't have a bytecode model."""
-        source = '''
-        contract Foo { constructor(uint256) {} }
-        contract Factory {
-            function make() external returns (Foo) { return new Foo(42); }
-        }
-        '''
-        # Note: _classify walks both contracts; Factory has the new expression.
-        v = self._classify(source)
-        self.assertEqual(v.verdict, 'REPLACE')
-        self.assertTrue(any('new Foo' in r for r in v.reasons))
-
-    def test_ecrecover_call_is_replace(self):
-        source = '''
-        contract Verifies {
-            function check(bytes32 h, uint8 v, bytes32 r, bytes32 s)
-                external pure returns (address) {
-                return ecrecover(h, v, r, s);
-            }
-        }
-        '''
-        v = self._classify(source)
-        self.assertEqual(v.verdict, 'REPLACE')
-        self.assertTrue(any('ecrecover' in r for r in v.reasons))
-
-    def test_low_level_call_is_replace(self):
-        source = '''
-        contract Forwarder {
-            function fwd(address target, bytes calldata data) external
-                returns (bool, bytes memory) {
-                return target.call(data);
-            }
-        }
-        '''
-        v = self._classify(source)
-        self.assertEqual(v.verdict, 'REPLACE')
-        self.assertTrue(any('.call()' in r for r in v.reasons))
-
-    def test_yul_sload_sstore_alone_is_ok(self):
-        """Magic-number slot constants + sload/sstore are now handled by the
-        transpiler (bigint `_yulStorageKey` fix). No red flag expected."""
-        source = '''
-        contract UsesMagicSlot {
-            uint256 private constant _OWNER_SLOT = 0xffffffffffffffffffffffffffffffffffffffffffffffffffffffff74873927;
-            function setOwner(address newOwner) external {
-                assembly {
-                    sstore(_OWNER_SLOT, newOwner)
-                }
-            }
-        }
-        '''
-        v = self._classify(source)
-        self.assertEqual(v.verdict, 'OK', f'reasons={v.reasons}')
-
-    def test_yul_keccak_for_slot_is_replace(self):
-        """`sstore(keccak256(...), v)` collapses to slot 0 under the current
-        no-memory-model scheme."""
-        source = '''
-        contract PerUserSlot {
-            function set(uint256 v) external {
-                assembly {
-                    mstore(0x00, caller())
-                    sstore(keccak256(0x00, 0x20), v)
-                }
-            }
-        }
-        '''
-        v = self._classify(source)
-        self.assertEqual(v.verdict, 'REPLACE')
-        self.assertTrue(any('keccak256' in r for r in v.reasons))
-
-    def test_precompile_staticcall_is_replace(self):
-        """`staticcall(gas(), 1, ...)` is ecrecover via the precompile."""
-        source = '''
-        contract UsesPrecompile {
-            function recover(bytes32 h) external view returns (address r) {
-                assembly {
-                    mstore(0x00, h)
-                    let ok := staticcall(gas(), 1, 0x00, 0x20, 0x00, 0x20)
-                    r := mload(0x00)
-                }
-            }
-        }
-        '''
-        v = self._classify(source)
-        self.assertEqual(v.verdict, 'REPLACE')
-        self.assertTrue(any('precompile' in r for r in v.reasons))
-
-    def test_interface_inference_single_impl(self):
-        """Single implementer → IFACE_AUTO classification."""
-        from transpiler.init import _infer_interfaces, IFACE_AUTO
-        src = '''
-        interface IFoo { function bar() external; }
-        contract FooImpl is IFoo { function bar() external {} }
-        '''
-        reg = TypeRegistry()
-        reg.discover_from_source(src)
-        mappings = _infer_interfaces(reg)
-        m = next(m for m in mappings if m.interface_name == 'IFoo')
-        self.assertEqual(m.classification, IFACE_AUTO)
-        self.assertEqual(m.implementers, ['FooImpl'])
-
-    def test_interface_inference_multi_impl_prompts(self):
-        from transpiler.init import _infer_interfaces, IFACE_PROMPT
-        src = '''
-        interface IFoo { function bar() external; }
-        contract A is IFoo { function bar() external {} }
-        contract B is IFoo { function bar() external {} }
-        '''
-        reg = TypeRegistry()
-        reg.discover_from_source(src)
-        mappings = _infer_interfaces(reg)
-        m = next(m for m in mappings if m.interface_name == 'IFoo')
-        self.assertEqual(m.classification, IFACE_PROMPT)
-        self.assertEqual(sorted(m.implementers), ['A', 'B'])
-
-    def test_interface_inference_many_impls_is_tag(self):
-        from transpiler.init import (
-            _infer_interfaces, IFACE_TAG, TAG_INTERFACE_THRESHOLD,
-        )
-        # Build a source with TAG_INTERFACE_THRESHOLD implementers.
-        n = TAG_INTERFACE_THRESHOLD
-        src = 'interface IFoo { function bar() external; }\n'
-        for i in range(n):
-            src += f'contract C{i} is IFoo {{ function bar() external {{}} }}\n'
-        reg = TypeRegistry()
-        reg.discover_from_source(src)
-        mappings = _infer_interfaces(reg)
-        m = next(m for m in mappings if m.interface_name == 'IFoo')
-        self.assertEqual(m.classification, IFACE_TAG)
-
-    def test_dependency_resolver_dry_run_reports_ambiguous(self):
-        """Constructor param whose interface has two implementers and no
-        override should surface in unresolved_deps with both implementers as
-        candidates."""
-        from transpiler.init import scan
-
-        src = '''
-        interface IFoo { function bar() external; }
-        contract FooA is IFoo { function bar() external {} }
-        contract FooB is IFoo { function bar() external {} }
-        contract UsesFoo {
-            IFoo _foo;
-            constructor(IFoo foo) { _foo = foo; }
-        }
-        '''
+    def test_a_failing_file_fails_the_run(self):
+        # Emission errors are reported per file, the rest is still written, and the
+        # run exits nonzero.
         with tempfile.TemporaryDirectory() as td:
-            tree = Path(td)
-            (tree / 'Sample.sol').write_text(src)
-            reg = TypeRegistry()
-            reg.discover_from_directory(str(tree))
-            report = scan(tree, reg)
-
-        deps = [d for d in report.unresolved_deps if d.contract_name == 'UsesFoo']
-        self.assertEqual(len(deps), 1)
-        d = deps[0]
-        self.assertEqual(d.param_name, 'foo')
-        self.assertEqual(d.type_name, 'IFoo')
-        self.assertEqual(sorted(d.implementers), ['FooA', 'FooB'])
-
-    def test_modifier_use_is_maybe_not_ok(self):
-        """A contract whose functions apply modifiers transpiles fine but
-        silently drops the access-control check — should surface as MAYBE."""
-        source = '''
-        contract HasModifier {
-            address owner;
-            modifier onlyOwner() { require(msg.sender == owner); _; }
-            function setOwner(address newOwner) external onlyOwner {
-                owner = newOwner;
-            }
-        }
-        '''
-        v = self._classify(source)
-        self.assertEqual(v.verdict, 'MAYBE')
-        self.assertTrue(any('W001' in r for r in v.reasons))
-
-    def test_receive_function_is_maybe(self):
-        source = '''
-        contract AcceptsEth {
-            receive() external payable {}
-            function foo() external {}
-        }
-        '''
-        v = self._classify(source)
-        self.assertEqual(v.verdict, 'MAYBE')
-        self.assertTrue(any('W003' in r for r in v.reasons))
-
-    def test_build_plan_skips_matching_existing_alias(self):
-        """If existing config already has the alias set to the same value
-        the scan suggests, the plan should not re-add it."""
-        from transpiler.init import scan, build_plan
-
-        src = '''
-        interface IFoo { function bar() external; }
-        contract Foo is IFoo { function bar() external {} }
-        '''
-        with tempfile.TemporaryDirectory() as td:
-            tree = Path(td)
-            (tree / 'Sample.sol').write_text(src)
-            reg = TypeRegistry()
-            reg.discover_from_directory(str(tree))
-            report = scan(tree, reg)
-        existing = {'interfaceAliases': {'IFoo': 'Foo'}}
-        plan = build_plan(report, yes_all=True, existing_config=existing)
-        self.assertNotIn('IFoo', plan.interface_aliases,
-            'matching existing alias should be a silent no-op')
-
-    def test_build_plan_preserves_existing_alias_on_conflict_under_yes(self):
-        """Under --yes, a conflicting existing alias wins silently — the
-        plan should not schedule an overwrite."""
-        from transpiler.init import scan, build_plan
-
-        src = '''
-        interface IFoo { function bar() external; }
-        contract Foo is IFoo { function bar() external {} }
-        '''
-        with tempfile.TemporaryDirectory() as td:
-            tree = Path(td)
-            (tree / 'Sample.sol').write_text(src)
-            reg = TypeRegistry()
-            reg.discover_from_directory(str(tree))
-            report = scan(tree, reg)
-        existing = {'interfaceAliases': {'IFoo': 'SomethingElse'}}
-        plan = build_plan(report, yes_all=True, existing_config=existing)
-        # Plan should NOT contain IFoo — existing value wins. Apply then
-        # merges and preserves the existing entry.
-        self.assertNotIn('IFoo', plan.interface_aliases)
-
-    def test_dependency_resolver_dry_run_skips_resolved(self):
-        """Single-implementer interfaces are resolved via the `I`-prefix-strip
-        fallback path and should NOT appear in unresolved_deps."""
-        from transpiler.init import scan
-
-        src = '''
-        interface IFoo { function bar() external; }
-        contract Foo is IFoo { function bar() external {} }
-        contract UsesFoo {
-            IFoo _foo;
-            constructor(IFoo foo) { _foo = foo; }
-        }
-        '''
-        with tempfile.TemporaryDirectory() as td:
-            tree = Path(td)
-            (tree / 'Sample.sol').write_text(src)
-            reg = TypeRegistry()
-            reg.discover_from_directory(str(tree))
-            report = scan(tree, reg)
-
-        deps = [d for d in report.unresolved_deps if d.contract_name == 'UsesFoo']
-        self.assertEqual(len(deps), 0, f'expected auto-resolution, got {deps}')
+            tree = Path(td, 'src')
+            tree.mkdir()
+            (tree / 'A.sol').write_text('contract A { function a() public {} }')
+            (tree / 'B.sol').write_text('contract B { function b( public {} }')
+            proc = subprocess.run(
+                [sys.executable, '-m', 'transpiler', str(tree), '-o', str(Path(td, 'out'))],
+                cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn('Error transpiling', proc.stdout)
+            self.assertIn('B.sol', proc.stderr)
+            self.assertTrue(Path(td, 'out', 'A.ts').exists())
 
 
 class TestGasOptRegressions(unittest.TestCase):
@@ -1877,6 +1556,26 @@ class TestNumberTyping(unittest.TestCase):
             }''', level=0)
         self.assertIn('let w: bigint = __b2i(data);', out)
         self.assertIn('return __i2b(w + 1n);', out)
+
+    def test_bytes32_of_widened_number_local(self):
+        # bytes32(uint256(n)) with a number-typed n: the outer cast target is not an
+        # integer type, which used to crash the range check and drop the whole file
+        # (ZapStatus, InvokeTaboo, RiseFromTheGrave).
+        out = self._gen('''
+            function f(uint256 x) public pure returns (bytes32) {
+                uint8 state = uint8(x & 0x3);
+                return bytes32(uint256(state));
+            }''', level=2)
+        self.assertIn('let state: number', out)
+        self.assertIn('return __i2b(__BI[state]);', out)
+
+    def test_storage_struct_ref_evaluates_key_once(self):
+        out = self._gen('''
+            mapping(bytes32 => S) m;
+            function k(bytes32 x) internal view returns (bytes32) { return x; }
+            function f(bytes32 x) public { S storage s = m[k(x)]; s.wide = 1; }''', level=0)
+        self.assertIn('let s: Structs.S = (this.m[this.k(x)] ??= Structs.createDefaultS());', out)
+        self.assertEqual(out.count('this.k(x)'), 1)
 
 
 if __name__ == '__main__':

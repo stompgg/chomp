@@ -1,7 +1,7 @@
 """Shared loader for ``transpiler-config.json``.
 
-The config file is consumed by code generation, dependency resolution, and
-``extruder init``. This module keeps schema parsing and path normalization in
+The config file is consumed by code generation and dependency resolution.
+This module keeps schema parsing and path normalization in
 one place while preserving the existing public APIs that accept a config path.
 """
 
@@ -17,68 +17,6 @@ DependencyOverride = Union[str, List[str]]
 def normalize_config_path(path: str) -> str:
     """Normalize config paths to POSIX-style relative strings."""
     return str(Path(path)).replace('\\', '/')
-
-
-def merge_config_updates(
-    existing: Optional[dict] = None,
-    *,
-    skip_files: Optional[List[str]] = None,
-    interface_aliases: Optional[Dict[str, Optional[str]]] = None,
-    dependency_overrides: Optional[Dict[str, Dict[str, DependencyOverride]]] = None,
-    runtime_replacements: Optional[List[dict]] = None,
-) -> dict:
-    """Merge generated config updates without overwriting user choices.
-
-    Existing aliases, dependency overrides, and replacement sources win on
-    conflict. New skip paths are unioned and normalized for consistent writes.
-    """
-    existing = existing or {}
-    merged = dict(existing)
-
-    merged_skip_files = sorted({
-        normalize_config_path(str(path))
-        for path in existing.get('skipFiles', [])
-    } | {
-        normalize_config_path(str(path))
-        for path in (skip_files or [])
-    })
-
-    merged_aliases = dict(existing.get('interfaceAliases', {}))
-    for key, value in (interface_aliases or {}).items():
-        merged_aliases.setdefault(key, value)
-
-    merged_dep_overrides: Dict[str, Dict[str, DependencyOverride]] = {
-        key: dict(value)
-        for key, value in existing.get('dependencyOverrides', {}).items()
-    }
-    for contract_name, params in (dependency_overrides or {}).items():
-        dest = merged_dep_overrides.setdefault(contract_name, {})
-        for param_name, impl in params.items():
-            dest.setdefault(param_name, impl)
-
-    merged_replacements = list(existing.get('runtimeReplacements', []))
-    existing_sources = {
-        normalize_config_path(str(entry.get('source') or ''))
-        for entry in merged_replacements
-        if isinstance(entry, dict)
-    }
-    for replacement in runtime_replacements or []:
-        source = normalize_config_path(str(replacement.get('source') or ''))
-        if not source or source in existing_sources:
-            continue
-        merged_replacements.append(replacement)
-        existing_sources.add(source)
-
-    if merged_skip_files:
-        merged['skipFiles'] = merged_skip_files
-    if merged_aliases:
-        merged['interfaceAliases'] = merged_aliases
-    if merged_dep_overrides:
-        merged['dependencyOverrides'] = merged_dep_overrides
-    if merged_replacements:
-        merged['runtimeReplacements'] = merged_replacements
-
-    return merged
 
 
 @dataclass
@@ -165,12 +103,7 @@ class TranspilerConfig:
             for path in data.get('skipDirs', [])
         }
 
-        # Consolidated config uses dependencyOverrides; legacy
-        # dependency-overrides.json used a top-level overrides key.
-        cfg.dependency_overrides = data.get(
-            'dependencyOverrides',
-            data.get('overrides', {}),
-        )
+        cfg.dependency_overrides = data.get('dependencyOverrides', {})
         cfg.interface_aliases = data.get('interfaceAliases', {})
         nt = data.get('numberTyping', {})
         cfg.number_typing_level = int(nt.get('level', 0))
@@ -184,6 +117,12 @@ class TranspilerConfig:
     def should_skip_dir(self, rel_path: str) -> bool:
         rel = normalize_config_path(rel_path)
         return any(rel == d or rel.startswith(d + '/') for d in self.skip_dirs)
+
+    def should_emit(self, rel_path: str) -> bool:
+        """A source file is emitted unless skipped; a runtime replacement overrides a skip."""
+        if self.runtime_replacement_for(rel_path) is not None:
+            return True
+        return not (self.should_skip_file(rel_path) or self.should_skip_dir(rel_path))
 
     def runtime_replacement_for(self, rel_path: str) -> Optional[dict]:
         rel = normalize_config_path(rel_path)

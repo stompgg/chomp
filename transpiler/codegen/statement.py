@@ -395,10 +395,8 @@ class StatementGenerator(BaseGenerator):
 
         default_value = self._type_converter.default_value(ts_type, decl.type_name)
 
-        lines = []
-        lines.append(f'{self.indent()}{mapping_expr}[{key_expr}] ??= {default_value};')
-        lines.append(f'{self.indent()}let {decl.name}: {ts_type} = {mapping_expr}[{key_expr}];')
-        return '\n'.join(lines)
+        # One expression, so the key is evaluated (and the entry looked up) once, as in Solidity.
+        return f'{self.indent()}let {decl.name}: {ts_type} = ({mapping_expr}[{key_expr}] ??= {default_value});'
 
     def _get_small_int_conversions_from_decode(self, stmt: VariableDeclarationStatement) -> List[str]:
         """Get list of variable names that need BigInt conversion from abi.decode.

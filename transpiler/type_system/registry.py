@@ -6,7 +6,6 @@ all types (structs, enums, contracts, interfaces, etc.) before code generation.
 """
 
 from typing import Dict, Set, List, Optional
-from pathlib import Path
 
 
 class TypeRegistry:
@@ -80,22 +79,6 @@ class TypeRegistry:
         parser = Parser(tokens)
         ast = parser.parse()
         self.discover_from_ast(ast, rel_path)
-
-    def discover_from_file(self, filepath: str, rel_path: Optional[str] = None) -> None:
-        """Discover types from a Solidity file."""
-        with open(filepath, 'r') as f:
-            source = f.read()
-        self.discover_from_source(source, rel_path)
-
-    def discover_from_directory(self, directory: str, pattern: str = '**/*.sol') -> None:
-        """Discover types from all Solidity files in a directory."""
-        base_dir = Path(directory)
-        for sol_file in base_dir.glob(pattern):
-            try:
-                rel_path = sol_file.relative_to(base_dir).with_suffix('')
-                self.discover_from_file(str(sol_file), str(rel_path))
-            except Exception as e:
-                print(f"Warning: Could not parse {sol_file} for type discovery: {e}")
 
     def discover_from_ast(self, ast: 'SourceUnit', rel_path: Optional[str] = None) -> None:
         """Extract type information from a parsed AST."""

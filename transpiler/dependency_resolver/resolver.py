@@ -268,10 +268,6 @@ class DependencyResolver:
 
         return None
 
-    def get_unresolved(self) -> List[UnresolvedDependency]:
-        """Get list of unresolved dependencies."""
-        return list(self.unresolved)
-
     def has_unresolved(self) -> bool:
         """Check if there are any unresolved dependencies."""
         return len(self.unresolved) > 0

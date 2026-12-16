@@ -306,10 +306,6 @@ class NFunc:
         self.param_num: List[bool] = []
         self.ret_num: List[bool] = []
 
-    @property
-    def any_num(self) -> bool:
-        return any(self.param_num) or any(self.ret_num)
-
 
 class _Loop:
     def __init__(self, upper: Dict[str, int], lower: Dict[str, int], sites: Dict[str, int],
@@ -1618,6 +1614,8 @@ class NumericAnalyzer:
                 return 'lit'
             return None
         if kin != 'num':
+            return None
+        if it is None:
             return None
         ir = getattr(inner, '_nr', None)
         tr = type_range(it)

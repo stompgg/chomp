@@ -16,7 +16,7 @@ Key features:
 
 Usage:
     python3 -m transpiler src/
-    python3 -m transpiler --emit-replacement-stub <Name> <file.sol>
+    python3 -m transpiler src/ --target rust
 
 Module layout:
 - lexer: Tokenization (tokens.py, lexer.py)
@@ -28,7 +28,7 @@ Module layout:
 
 import shutil
 from pathlib import Path
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Tuple
 
 # Import from refactored modules
 from .lexer import Lexer
@@ -60,6 +60,8 @@ class SolidityToTypeScriptTranspiler:
         self.emit_metadata = emit_metadata
         self.overrides_path = overrides_path
         self._discovery_roots: List[Path] = []
+        # (source file, error) for every file transpile_directory failed to emit.
+        self.failures: List[Tuple[str, str]] = []
 
         # Metadata extraction for factory generation
         self.metadata_extractor = MetadataExtractor() if emit_metadata else None
@@ -76,10 +78,6 @@ class SolidityToTypeScriptTranspiler:
             for dir_path in discovery_dirs:
                 self._discover_from_directory_cached(dir_path)
 
-    def discover_types(self, directory: str, pattern: str = '**/*.sol') -> None:
-        """Run type discovery on a directory of Solidity files."""
-        self._discover_from_directory_cached(directory, pattern)
-
     def _discover_from_directory_cached(self, directory: str, pattern: str = '**/*.sol') -> None:
         """Discover types from Solidity files while reusing parsed ASTs.
 
@@ -91,11 +89,7 @@ class SolidityToTypeScriptTranspiler:
         """
         base_dir = Path(directory)
         for sol_file in base_dir.glob(pattern):
-            rel_str = normalize_config_path(str(sol_file.relative_to(base_dir)))
-            has_replacement = self.config.runtime_replacement_for(rel_str) is not None
-            if not has_replacement and (
-                self.config.should_skip_file(rel_str) or self.config.should_skip_dir(rel_str)
-            ):
+            if not self.config.should_emit(str(sol_file.relative_to(base_dir))):
                 continue
             try:
                 rel_path = sol_file.relative_to(base_dir).with_suffix('')
@@ -240,16 +234,15 @@ class SolidityToTypeScriptTranspiler:
         return '\n'.join(lines) + '\n'
 
     def transpile_directory(self, pattern: str = '**/*.sol') -> Dict[str, str]:
-        """Transpile all Solidity files matching the pattern."""
+        """Transpile all Solidity files matching the pattern.
+
+        A file that fails is reported and recorded in ``self.failures`` and the
+        remaining files are still emitted; callers must treat a non-empty
+        ``failures`` as a failed run.
+        """
         results = {}
         for sol_file in self.source_dir.glob(pattern):
-            # Check if file or directory should be skipped
-            rel = sol_file.relative_to(self.source_dir)
-            rel_str = normalize_config_path(str(rel))
-            has_replacement = self.config.runtime_replacement_for(rel_str) is not None
-            if not has_replacement and self.config.should_skip_file(rel_str):
-                continue
-            if not has_replacement and self.config.should_skip_dir(rel_str):
+            if not self.config.should_emit(str(sol_file.relative_to(self.source_dir))):
                 continue
 
             try:
@@ -259,6 +252,7 @@ class SolidityToTypeScriptTranspiler:
                 results[str(ts_path)] = ts_code
             except Exception as e:
                 print(f"Error transpiling {sol_file}: {e}")
+                self.failures.append((str(sol_file), str(e)))
         return results
 
     def write_output(self, results: Dict[str, str]) -> None:
@@ -322,63 +316,6 @@ class SolidityToTypeScriptTranspiler:
 
 
 # =============================================================================
-# REPLACEMENT STUB EMISSION
-# =============================================================================
-
-def emit_replacement_stub(
-    contract_name: str,
-    source_file: str,
-    output_file: str,
-    discovery_dirs: Optional[List[str]] = None,
-) -> None:
-    """Emit a TypeScript scaffold + JSON config snippet for a runtime replacement.
-
-    The scaffold has every function signature mapped to TypeScript types, bodies
-    that throw `Error('Not implemented')`, and sensible defaults for state
-    variables and constants. Fill in the bodies, then register the file under
-    `transpiler-config.json -> runtimeReplacements` using the snippet printed to
-    stdout.
-    """
-    from .codegen.replacement_stub import ReplacementStubGenerator, format_config_snippet
-
-    source_path = Path(source_file)
-    try:
-        source = source_path.read_text()
-    except FileNotFoundError:
-        print(f"Error: source file not found: {source_file}")
-        raise SystemExit(1)
-
-    registry = TypeRegistry()
-    for d in (discovery_dirs or [str(source_path.parent)]):
-        if Path(d).is_dir():
-            registry.discover_from_directory(d)
-
-    ast = Parser(Lexer(source).tokenize()).parse()
-
-    contract = next((c for c in ast.contracts if c.name == contract_name), None)
-    if contract is None:
-        names = [c.name for c in ast.contracts]
-        print(
-            f"Error: no contract named '{contract_name}' in {source_file}. "
-            f"Found: {names}"
-        )
-        raise SystemExit(1)
-
-    generator = ReplacementStubGenerator(registry)
-    ts_source, config_entry = generator.emit(contract, source_file)
-
-    out_path = Path(output_file)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(out_path, 'w') as f:
-        f.write(ts_source)
-    print(f"Written: {out_path}")
-    print()
-    print("Add this entry to your transpiler-config.json `runtimeReplacements` array:")
-    print()
-    print(format_config_snippet(config_entry))
-
-
-# =============================================================================
 # CLI INTERFACE
 # =============================================================================
 
@@ -386,46 +323,15 @@ def main():
     import argparse
     import sys
 
-    # Fast-path the `init` subcommand. Mixing argparse subparsers with the
-    # top-level positional `input` is awkward (any non-`init` first argument
-    # fails subcommand validation), so we dispatch init manually.
-    if len(sys.argv) > 1 and sys.argv[1] == 'init':
-        init_parser = argparse.ArgumentParser(
-            prog='python3 -m transpiler init',
-            description=(
-                'Scan a Solidity source tree and scaffold a starter '
-                'transpiler-config.json. Classifies each file '
-                '(OK/SKIP/REPLACE/MAYBE), infers interface aliases, and '
-                'emits runtime-replacement stubs for files that need them.'
-            ),
-        )
-        init_parser.add_argument('source_root', help='Solidity source directory to scan')
-        init_parser.add_argument('--yes', action='store_true',
-                                 help='Non-interactive: accept auto-classifications, punt ambiguous decisions')
-        init_parser.add_argument('--stub-output-dir',
-                                 help='Where to write scaffolded stubs (default: ./runtime-replacements)')
-        init_parser.add_argument('--config-path',
-                                 help='Where to write the config (default: ./transpiler-config.json)')
-        init_args = init_parser.parse_args(sys.argv[2:])
-        from .init import run_init
-        run_init(
-            source_root=init_args.source_root,
-            yes=init_args.yes,
-            stub_output_dir=init_args.stub_output_dir,
-            config_path=init_args.config_path,
-        )
-        return
-
     parser = argparse.ArgumentParser(
         prog='python3 -m transpiler',
         description='extruder — source-to-source Solidity → TypeScript/Rust transpiler',
-        epilog='Subcommands: `python3 -m transpiler init <src>` to scaffold a config for a new project.',
     )
     parser.add_argument('input', nargs='?', help='Input Solidity file or directory')
     parser.add_argument('--target', choices=('ts', 'rust'), default='ts',
                         help='Output language: ts (default) emits the TypeScript sim, '
                              'rust emits the cargo workspace in transpiler/rs-output')
-    parser.add_argument('-o', '--output', default=None, help='Output directory (or output file for --emit-replacement-stub); defaults to transpiler/ts-output or transpiler/rs-output per --target')
+    parser.add_argument('-o', '--output', default=None, help='Output directory; defaults to transpiler/ts-output or transpiler/rs-output per --target')
     parser.add_argument('--stdout', action='store_true', help='Print to stdout instead of file')
     parser.add_argument('-d', '--discover', action='append', metavar='DIR',
                         help='Directory to scan for type discovery')
@@ -433,10 +339,6 @@ def main():
                         help='Emit dependency manifest and factory functions')
     parser.add_argument('--overrides', metavar='FILE',
                         help='Path to transpiler-config.json for manual dependency mappings')
-    parser.add_argument('--emit-replacement-stub', nargs=2, metavar=('CONTRACT', 'SOL_FILE'),
-                        help='Emit a TypeScript scaffold for a runtime replacement. '
-                             'Pass the contract name and the .sol path. '
-                             'Use -o to choose the output .ts path.')
 
     args = parser.parse_args()
 
@@ -451,24 +353,8 @@ def main():
         run_rust_target(args.input, args.output, args.overrides)
         return
 
-    # Mode: emit replacement stub
-    if args.emit_replacement_stub:
-        contract_name, sol_file = args.emit_replacement_stub
-        out_path = args.output
-        # If -o was left at the default directory, write into that dir by contract name.
-        if out_path == 'transpiler/ts-output':
-            out_path = f'{contract_name}.ts'
-        emit_replacement_stub(
-            contract_name=contract_name,
-            source_file=sol_file,
-            output_file=out_path,
-            discovery_dirs=args.discover,
-        )
-        return
-
-    # Normal transpilation requires an input.
     if not args.input:
-        parser.error('input is required unless --emit-replacement-stub is used')
+        parser.error('input is required')
 
     input_path = Path(args.input)
     discovery_dirs = args.discover or ([str(input_path)] if input_path.is_dir() else [str(input_path.parent)])
@@ -512,6 +398,11 @@ def main():
         )
         results = transpiler.transpile_directory()
         transpiler.write_output(results)
+        if transpiler.failures:
+            print(f"Error: {len(transpiler.failures)} file(s) failed to transpile:", file=sys.stderr)
+            for path, err in transpiler.failures:
+                print(f"  {path}: {err}", file=sys.stderr)
+            raise SystemExit(1)
     else:
         print(f"Error: {args.input} is not a valid file or directory")
         raise SystemExit(1)

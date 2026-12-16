@@ -15,8 +15,7 @@ wire it into codegen, add a test.
   `ImportGenerator` so generated files pull it in.
 - **Runtime replacement** — if the Solidity source is too gnarly to codegen at
   all, hand-write the module and add a `runtimeReplacements` entry. See
-  [`runtime-replacements.md`](runtime-replacements.md). The
-  `--emit-replacement-stub` CLI scaffolds the skeleton for you.
+  [`runtime-replacements.md`](runtime-replacements.md).
 
 ## Where things live
 
@@ -32,7 +31,6 @@ wire it into codegen, add a test.
 | `abi.encode` / `abi.decode` type inference | `codegen/abi.py` |
 | Default import list for generated files | `codegen/imports.py` |
 | Warnings emitted during transpilation | `codegen/diagnostics.py` (accessed via `CodeGenerationContext`) |
-| `init` scan heuristics (red flags, MAYBE signals, interface inference) | `transpiler/init.py` |
 | Storage, events, DI container, `Contract.at`, call proxy, BigInt helpers | `runtime/base.ts`, `runtime/index.ts` |
 
 ## Two examples
