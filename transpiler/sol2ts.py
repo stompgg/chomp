@@ -78,10 +78,6 @@ class SolidityToTypeScriptTranspiler:
             for dir_path in discovery_dirs:
                 self._discover_from_directory_cached(dir_path)
 
-    def discover_types(self, directory: str, pattern: str = '**/*.sol') -> None:
-        """Run type discovery on a directory of Solidity files."""
-        self._discover_from_directory_cached(directory, pattern)
-
     def _discover_from_directory_cached(self, directory: str, pattern: str = '**/*.sol') -> None:
         """Discover types from Solidity files while reusing parsed ASTs.
 

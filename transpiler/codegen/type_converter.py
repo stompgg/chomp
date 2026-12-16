@@ -580,21 +580,6 @@ class TypeConverter(BaseGenerator):
             return self.get_mapping_value_type(value_type)
         return self.solidity_type_to_ts(value_type)
 
-    def get_array_element_type(self, type_name: TypeName) -> str:
-        """Get the element type of an array."""
-        if not type_name.is_array:
-            return self.solidity_type_to_ts(type_name)
-
-        # Create a copy without the array flag to get the element type
-        element_type = TypeName(
-            name=type_name.name,
-            is_array=False,
-            is_mapping=type_name.is_mapping,
-            key_type=type_name.key_type,
-            value_type=type_name.value_type,
-        )
-        return self.solidity_type_to_ts(element_type)
-
     # =========================================================================
     # EXPRESSION ANALYSIS
     # =========================================================================

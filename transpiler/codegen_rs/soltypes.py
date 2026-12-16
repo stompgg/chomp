@@ -91,10 +91,6 @@ class SolType:
         return self.kind in ('uint', 'int', 'intlit')
 
     @property
-    def is_signed(self) -> bool:
-        return self.kind == 'int'
-
-    @property
     def mapped_bits(self) -> int:
         """Bit width of the Rust representation (native width or 256)."""
         for w in _NATIVE_WIDTHS:
