@@ -390,6 +390,78 @@ fn doubles_spec(
     }
 }
 
+// ── One-mon drafts: a mon forced onto one side of every game ─────────────────
+
+/// A draft carrying one mon on a known side: the per-mon diagnosis and kit tools (monprofile,
+/// movevalue, mock --kit) all use it, so a mon accrues turns on every game.
+pub struct MonDraft {
+    pub seed: u32,
+    /// The side carrying the mon (alternates game by game).
+    pub mon_seat: u8,
+    /// The mon's team position (uniform).
+    pub mon_pos: usize,
+    pub p0_ids: Vec<u32>,
+    pub p1_ids: Vec<u32>,
+}
+
+/// `games` drafts with `mon_id` at a random position of three random teammates, on p0 for even
+/// games and p1 for odd ones; the opposing team is four random mons other than it.
+pub fn mon_drafts(roster: &Roster, mon_id: u32, games: usize, wseed: u32, seed_base: u32) -> Vec<MonDraft> {
+    let mut rng = Wrand::new(wseed);
+    let others: Vec<u32> = roster.mons.iter().map(|m| m.id).filter(|&id| id != mon_id).collect();
+    let mut out = Vec::with_capacity(games);
+    for i in 0..games {
+        let mut pool = others.clone();
+        let mut mine: Vec<u32> =
+            (0..TEAM_SIZE - 1).map(|_| pool.remove((rng.next() * pool.len() as f64) as usize)).collect();
+        let pos = ((rng.next() * TEAM_SIZE as f64) as usize).min(TEAM_SIZE - 1);
+        mine.insert(pos, mon_id);
+        let mut pool = others.clone();
+        let theirs: Vec<u32> = (0..TEAM_SIZE).map(|_| pool.remove((rng.next() * pool.len() as f64) as usize)).collect();
+        let mon_seat = (i % 2) as u8;
+        let (p0_ids, p1_ids) = if mon_seat == 0 { (mine, theirs) } else { (theirs, mine) };
+        out.push(MonDraft { seed: seed_base.wrapping_add(i as u32), mon_seat, mon_pos: pos, p0_ids, p1_ids });
+    }
+    out
+}
+
+/// The blind self-play spec for a [`MonDraft`] under `pilot`, with default loadouts — or `kit` in
+/// place of the drafted mon's.
+pub fn mon_draft_spec(roster: &Roster, d: &MonDraft, pilot: BotName, kit: Option<&Mon>) -> GameSpec {
+    let team = |ids: &[u32], mon_side: bool| -> Vec<Mon> {
+        ids.iter()
+            .enumerate()
+            .map(|(k, &id)| match kit {
+                Some(m) if mon_side && k == d.mon_pos => m.clone(),
+                _ => build_team_mon(roster.mon_by_id(id).expect("drafted mon id in roster")),
+            })
+            .collect()
+    };
+    GameSpec {
+        seed: d.seed,
+        max_turns: MAX_TURNS,
+        mons_per_team: TEAM_SIZE as u64,
+        p0_team: team(&d.p0_ids, d.mon_seat == 0),
+        p1_team: team(&d.p1_ids, d.mon_seat == 1),
+        p0_ids: d.p0_ids.clone(),
+        p1_ids: d.p1_ids.clone(),
+        field: Field::None,
+        p0_strategy: pilot,
+        p1_strategy: pilot,
+        peek_seat: None,
+        p0_weights: DEFAULT_WEIGHTS,
+        p1_weights: DEFAULT_WEIGHTS,
+        p0_search_depth: 0,
+        p1_search_depth: 0,
+        p0_search_peek: false,
+        p1_search_peek: false,
+        p0_search_mixed: false,
+        p1_search_mixed: false,
+        p0_search_opts: Default::default(),
+        p1_search_opts: Default::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
