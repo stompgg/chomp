@@ -46,10 +46,6 @@ contract StatBoostAccParity is Test {
         return StatBoostLib.finalizeBoostedStats(baseStats, numBoosts, accNum);
     }
 
-    function test_repro() public pure {
-        _run(3, 12, 41968);
-    }
-
     /// Regression: a 100% Divide zeroes a lane's numerator. The recompute used to read a 0
     /// numerator as "lane not seeded yet" and restart from baseStats, resurrecting the stat and
     /// diverging from the accumulator (which seeds off the boost count).

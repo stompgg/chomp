@@ -28,9 +28,6 @@ contract CPUTest is Test {
 
     address constant ALICE = address(1);
 
-    // Probe event for the batched-event gas measurement.
-    event _BatchEvProbe(bytes32 indexed battleKey, bytes payload);
-
     function setUp() public {
         defaultOracle = new DefaultRandomnessOracle();
         engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
@@ -128,40 +125,6 @@ contract CPUTest is Test {
         assertEq(engine.getTurnIdForBattleState(battleKey), 3, "all 3 turns executed");
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -2, "p0 mon0 took 2 dmg");
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -2, "cpu mon0 took 2 dmg");
-    }
-
-    // Measures the marginal gas the BattleCompleteWithBatchTurns event adds over a no-event batched
-    // tx: exactly the build (abi.encodePacked of winner + 19B/turn) + the LOG2 emit, at realistic
-    // turn counts. This is the whole delta — executeBatchedTurns does nothing else new.
-    function test_gas_batchEventOverhead() public {
-        uint256[3] memory counts = [uint256(11), 26, 40];
-        for (uint256 c; c < 3; c++) {
-            uint256 N = counts[c];
-            uint256[] memory entries = new uint256[](N);
-            for (uint256 i; i < N; i++) {
-                uint104 salt = uint104(uint256(keccak256(abi.encode("salt", i))));
-                // p0Move 1 | p0Salt | p1Move 1 (CPU salt 0) — a typical attack-vs-attack turn.
-                entries[i] = uint256(1) | (uint256(salt) << 24) | (uint256(1) << 128);
-            }
-            address winner = address(0x1234);
-            uint256 g0 = gasleft();
-            // Mirror the engine's O(n) single-buffer build (memory-array variant of the calldata
-            // assembly in executeBatchedTurns).
-            bytes memory payload = new bytes(20 + N * 19);
-            assembly {
-                let ptr := add(payload, 32)
-                mstore(ptr, shl(96, winner))
-                ptr := add(ptr, 20)
-                let src := add(entries, 32)
-                for { let i := 0 } lt(i, N) { i := add(i, 1) } {
-                    mstore(ptr, shl(104, mload(add(src, mul(i, 0x20)))))
-                    ptr := add(ptr, 19)
-                }
-            }
-            emit _BatchEvProbe(bytes32(uint256(0xABCD)), payload);
-            uint256 used = g0 - gasleft();
-            emit log_named_uint(string(abi.encodePacked("batch-event gas N=", vm.toString(N))), used);
-        }
     }
 
     // A batched CPU game that CONCLUDES emits exactly one BattleCompleteWithBatchTurns (winner +

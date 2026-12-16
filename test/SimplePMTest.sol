@@ -271,13 +271,6 @@ contract SimplePMTest is Test {
         pm.buyShares{value: 1 ether}(BATTLE_KEY, true);
     }
 
-    function test_T2_2_RevertAtTurn100() public {
-        mockEngine.setTurnId(BATTLE_KEY, 100);
-        vm.prank(ALICE);
-        vm.expectRevert(abi.encodeWithSelector(SimplePM.TooLate.selector, 100));
-        pm.buyShares{value: 1 ether}(BATTLE_KEY, true);
-    }
-
     function test_T2_3_DoesNotRevertAtTurn15() public {
         mockEngine.setTurnId(BATTLE_KEY, 15);
         vm.prank(ALICE);

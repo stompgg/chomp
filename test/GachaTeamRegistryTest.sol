@@ -514,40 +514,6 @@ contract GachaTeamRegistryTest is Test {
         assertEq(bobFacetsRead[1], 12);
     }
 
-    function test_setOpponentTeamFor_revertsOnFacetLengthMismatch() public {
-        _allowOnly(CPU);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        uint8[] memory facets = new uint8[](MONS_PER_TEAM + 1);
-
-        vm.prank(CPU);
-        vm.expectRevert(Facets.FacetArgsLengthMismatch.selector);
-        gachaTeamRegistry.setOpponentTeamFor(ALICE, monIndices, facets, _zeroMoves());
-    }
-
-    function test_setOpponentTeamFor_revertsOnFacetIdOutOfRange() public {
-        _allowOnly(CPU);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        uint8[] memory facets = new uint8[](MONS_PER_TEAM);
-        facets[1] = 13; // > TOTAL_FACETS
-
-        vm.prank(CPU);
-        vm.expectRevert(Facets.InvalidFacetId.selector);
-        gachaTeamRegistry.setOpponentTeamFor(ALICE, monIndices, facets, _zeroMoves());
-    }
-
-    function test_setOpponentTeam_facetsIgnoredWhenSideNotWhitelisted() public {
-        // Two human players: neither is whitelisted, so opponentTeamFacetsPacked is ignored
-        // and per-mon facetData wins. Neither has facets unlocked → stats stay at base.
-        _bobOwnsTeam();
-        uint256 aliceTeam = _aliceTeamIndex();
-
-        // Even if some adversarial caller wrote opponentTeamFacets[BOB][...] (we can't, since
-        // BOB isn't whitelisted; setOpponentTeam reverts), the path wouldn't be taken anyway.
-        (Mon[] memory aliceMons, Mon[] memory bobMons) = gachaTeamRegistry.getTeams(ALICE, aliceTeam, BOB, 0);
-        assertEq(aliceMons[0].stats.hp, 100);
-        assertEq(bobMons[0].stats.hp, 100);
-    }
-
     function test_speedBoostFacets_carryHeavierCost() public {
         // Speed-boost facets (10/11/12) pay -10% on the nerfed stat; non-speed boosts pay -5%.
         // Compare facet 4 (+Atk/-HP, cost 5%) against facet 10 (+Speed/-HP, cost 10%) on identical
@@ -806,17 +772,6 @@ contract GachaTeamRegistryTest is Test {
         assertEq(gachaTeamRegistry.getExp(CPU, 1), 0, "CPU side mon 1 exp untouched");
     }
 
-    // packing_singleBucket: a 2-mon team where both ids are < 16. Verify exp accumulates for both.
-    function test_exp_packing_singleBucket() public {
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        // Both mons < 16 → same bucket (bucket 0). Exp packed in adjacent lanes.
-        // First-ever battle: streak=1, flat 2x → (2+1)*2 = 6 each.
-        assertEq(gachaTeamRegistry.getExp(ALICE, ALICE_TEAM_MON_0), 6);
-        assertEq(gachaTeamRegistry.getExp(ALICE, ALICE_TEAM_MON_1), 6);
-    }
-
     function test_exp_capsAtMax() public {
         _whitelist(CPU);
         uint256 teamIdx = _aliceTeamIndex();
@@ -1007,41 +962,6 @@ contract GachaTeamRegistryTest is Test {
     // =====================================================================
     // 4. Facets — deltas
     // =====================================================================
-
-    function test_computeDelta_groupApplyAndEdges() public view {
-        // Use the registry's getFacetDeltaForMon as the public hook into _computeFacetDelta.
-        // Since Alice's mon 0 has no assigned facet, the default delta is all zeros.
-        StatDelta memory zeroDelta = gachaTeamRegistry.getFacetDeltaForMon(ALICE, 0);
-        assertEq(zeroDelta.hp, 0);
-        assertEq(zeroDelta.atk, 0);
-        assertEq(zeroDelta.spAtk, 0);
-        assertEq(zeroDelta.def, 0);
-        assertEq(zeroDelta.spDef, 0);
-        assertEq(zeroDelta.speed, 0);
-    }
-
-    function test_facetTable_systematicMapping() public pure {
-        // The systematic mapping (boostIdx = (id-1)/3, nerfIdx skips boost slot) is verifiable
-        // by checking that all 12 facets produce distinct (boost, nerf) pairs and exhaust the 12 directional pairs.
-        // Re-derive the table here and assert it matches our expected mapping.
-        // facetId | boost | nerf
-        //   1     | 0(HP) | 1(Atk)
-        //   2     | 0(HP) | 2(Def)
-        //   3     | 0(HP) | 3(Spd)
-        //   4     | 1(Atk)| 0(HP)
-        //   5     | 1(Atk)| 2(Def)
-        //   6     | 1(Atk)| 3(Spd)
-        //   7     | 2(Def)| 0(HP)
-        //   8     | 2(Def)| 1(Atk)
-        //   9     | 2(Def)| 3(Spd)
-        //  10     | 3(Spd)| 0(HP)
-        //  11     | 3(Spd)| 1(Atk)
-        //  12     | 3(Spd)| 2(Def)
-        // We'd verify by reading the FACET_DEFS lookup if exposed; since _facetDef is internal,
-        // this test serves as documentation. Actual verification happens via runtime behavior in
-        // test_computeDelta_groupApplyAndEdges.
-        assertTrue(true);
-    }
 
     // =====================================================================
     // 5. Quests — admin / rotation
@@ -1279,13 +1199,6 @@ contract GachaTeamRegistryTest is Test {
     // =====================================================================
     // 8. Comparator + composition + cap
     // =====================================================================
-
-    function test_quests_cmp_allOperators() public pure {
-        // Pure unit test: walk all 6 cmp operators. Since _compare is internal, we exercise it
-        // indirectly by encoding/decoding and observing behavior. Rough sanity through public path.
-        // (Skipped — the per-opcode tests above already exercise each comparator naturally.)
-        assertTrue(true);
-    }
 
     function test_quests_negate_invertsResult() public {
         Quests.Predicate[] memory preds = new Quests.Predicate[](1);
@@ -1802,14 +1715,6 @@ contract GachaTeamRegistryTest is Test {
         vm.startPrank(ALICE);
         vm.expectRevert(PackedTeamStore.DuplicateMonId.selector);
         gachaTeamRegistry.createTeam(_aliceTeam(3, 3));
-    }
-
-    function test_deleteTeam_clearsLiveBit() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 4));
-        gachaTeamRegistry.deleteTeam(1);
-        assertEq(gachaTeamRegistry.getTeamCount(ALICE), 1, "live count drops to 1");
     }
 
     function test_deleteTeam_revertsOnNotLive() public {

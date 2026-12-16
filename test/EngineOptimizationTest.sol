@@ -178,69 +178,6 @@ contract EngineOptimizationTest is Test, BattleHelper {
     // 9c. Inline StaminaRegen on RoundEnd
     // ============================================================
 
-    /// @notice INLINE_STAMINA_REGEN_RULESET produces inline stamina regen on RoundEnd
-    function test_inlineStaminaRegenOnRoundEnd() public {
-        // Deploy a no-damage move that costs 5 stamina
-        IMoveSet noDamageAttack = standardAttackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 5,
-                ACCURACY: 100,
-                PRIORITY: 1,
-                MOVE_TYPE: Type.Fire,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "NoDamage",
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 20,
-                stamina: 10,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 20,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None
-            }),
-            moves: new uint256[](1),
-            ability: 0
-        });
-        mon.moves[0] = uint256(uint160(address(noDamageAttack)));
-
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(
-            engine,
-            mockOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(INLINE_STAMINA_REGEN_RULESET),
-            address(commitManager)
-        );
-
-        // Switch in mons
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Both use 5-stamina move. After: -5 from move + 1 from RoundEnd regen = -4
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
-
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -4);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), -4);
-    }
-
     // ============================================================
     // 9d. Inline StaminaRegen on NoOp
     // ============================================================

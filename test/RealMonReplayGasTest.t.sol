@@ -259,43 +259,9 @@ contract RealMonReplayGasTest is
         return key;
     }
 
-    // Old submit struct shape, kept only to measure the calldata delta of the flat+compact refactor.
-    struct _OldTurnSubmission {
-        uint256 packedMoves;
-        bytes revealerSig;
-    }
-
-    /// @notice Deterministic calldata-cost comparison (immune to the optimizer-layout shift in the full
-    ///         replay): old `submitTurnMoves(bytes32, TurnSubmission{uint256, bytes})` vs new flat
-    ///         `submitTurnMoves(bytes32, uint256, bytes32, bytes32)`. Asserts the new form is cheaper.
-    function test_submitCalldataCompression() public pure {
-        bytes32 bk = keccak256("battleKey");
-        uint256 pm = uint256(keccak256("packedMoves")); // realistic high-entropy move word
-        bytes32 r = keccak256("r");
-        bytes32 s = keccak256("s") & bytes32(type(uint256).max >> 1); // low-s (yParity bit free)
-        bytes memory sig65 = abi.encodePacked(r, s, uint8(27)); // standard (r,s,v) 65-byte sig
-        bytes32 vs = s; // v == 27 → no yParity bit set
-
-        // Args-only calldata (selector is identical 4 bytes in both, so excluded).
-        uint256 costOld = _calldataCost(abi.encode(bk, _OldTurnSubmission(pm, sig65)));
-        uint256 costNew = _calldataCost(abi.encode(bk, pm, r, vs));
-        assertLt(costNew, costOld, "flat+compact must be cheaper calldata");
-        console.log("submit calldata gas  OLD (struct + bytes sig):", costOld);
-        console.log("submit calldata gas  NEW (flat + compact sig) :", costNew);
-        console.log("saved per submit                             :", costOld - costNew);
-        console.log("saved over a 26-submit game                  :", (costOld - costNew) * 26);
-    }
-
     function _coolEngineAndMgr() internal {
         vm.cool(address(engine));
         vm.cool(address(mgr));
-    }
-
-    /// @dev EIP-2028 calldata cost: 16 gas per non-zero byte, 4 per zero byte.
-    function _calldataCost(bytes memory cd) internal pure returns (uint256 cost) {
-        for (uint256 i; i < cd.length; i++) {
-            cost += cd[i] == bytes1(0) ? 4 : 16;
-        }
     }
 
     /// @dev One transaction's gas. The ABI encode is done by the caller, outside this bracket: the

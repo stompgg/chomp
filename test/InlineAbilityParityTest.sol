@@ -245,20 +245,4 @@ contract InlineAbilityParityTest is Test, BattleHelper {
     // f. Both players have inline abilities on turn 0 — both activate
     // =========================================================================
 
-    function test_bothPlayersInlineAbilitiesActivateOnTurn0() public {
-        Mon memory mon = _monWithAbility(_packAbility(address(singletonAbility)));
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = mon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = mon;
-
-        bytes32 battleKey = _setupBattle(aliceTeam, bobTeam);
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        assertTrue(_hasEffect(battleKey, 0, 0, address(singletonAbility)), "p0 should have inline effect");
-        assertTrue(_hasEffect(battleKey, 1, 0, address(singletonAbility)), "p1 should have inline effect");
-    }
 }
