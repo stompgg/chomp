@@ -4,12 +4,11 @@
 //! proxy object wrapping the engine.
 //!
 //! Convention (inherited from the on-chain CPUs): strategy code sees the
-//! CPU as p1 and the opponent as p0 — VIRTUAL indices. `Seat` maps virtual
-//! player indices to physical ones on exactly the reads the TS proxy
-//! flips; everything else (MoveSlotLib meta/priority calls, globalKV keys
-//! computed inside external moves) receives the VIRTUAL index unmapped,
-//! reproducing the TS proxy's reach precisely — including its known hole:
-//! HeatBeacon-style priority boosts read the KV slot of the VIRTUAL index.
+//! CPU as p1 and the opponent as p0 — VIRTUAL indices. `Seat` maps a virtual
+//! player index to the physical one on every engine read that takes a player
+//! index, MoveSlotLib meta/priority calls included (see the move-slot
+//! wrappers below), so per-player move state is read for the right side from
+//! either seat.
 
 use chomp_engine::moves::MoveSlotLib;
 use chomp_engine::types::TypeCalcLib;
@@ -384,8 +383,8 @@ fn validate(sim: &mut Sim, seat: Seat, bk: B256, move_index: u8, extra_data: u16
     sim.validate_move(bk, seat.phys(VCPU), move_index, extra_data)
 }
 
-/// The three candidate buckets. `_rng` is retained for signature parity — it drew ExtraDataType
-/// payload targets before that getter was dropped (extraData is now an opaque, stamina-only payload).
+/// The three candidate buckets. `rng` draws the one team-slot target offered for a move whose
+/// off-chain InputType takes one (self-mon / opponent-mon); other moves draw nothing.
 pub fn calculate_valid_moves(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRng) -> ValidMoves {
     let t_id = turn_id(sim, bk);
     let p1_team_size = team_size(sim, seat, VCPU);

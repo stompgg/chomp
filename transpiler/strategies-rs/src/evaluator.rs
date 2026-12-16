@@ -17,9 +17,10 @@ use crate::view::{
     stat_delta_score, BattleView, MonSnap, Seat, VCPU, VOPP,
 };
 
-/// Feature-vector lanes (indices into [`features`] / [`Weights`]). This is the
-/// BASELINE linear evaluator the `heuristic`/`greedy` pilots score with; the
-/// learned CPU uses the raw-obs MLP in `mlp.rs` instead.
+/// Feature-vector lanes (indices into [`features`] / [`Weights`]). Every built-in
+/// singles pilot that scores positions uses this linear evaluator: greedy, nopeek,
+/// the heuristic/override eval veto and the search tiers (the shipped Hell with
+/// [`HELL_WEIGHTS`]).
 pub const F_HP: usize = 0;
 pub const F_KO: usize = 1;
 pub const F_MATCHUP: usize = 2;

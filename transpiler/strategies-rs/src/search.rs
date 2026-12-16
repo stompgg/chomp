@@ -1,16 +1,19 @@
 //! Depth-limited simultaneous-move **maximin** search over the forward model.
 //!
-//! No-peek / production-faithful: at every ply the CPU maximizes and the
-//! opponent minimizes the CPU-perspective value (a per-turn matrix game backed
-//! up by its security value). Leaves score through the linear evaluator
-//! (`score_state`, seat weights). Depth is capped at [`MAX_DEPTH`].
+//! At every interior ply the CPU maximizes and the opponent minimizes the CPU-perspective value
+//! (a per-turn matrix game backed up by its security value, searched fail-soft alpha-beta). With
+//! `peek` the root instead best-responds to the revealed opponent move. Leaves score through the
+//! linear evaluator (`score_state`, seat weights). Depth is capped at [`MAX_DEPTH`].
 //!
 //! Determinism: runs on a scratch rng copy + restored fork counter, disposes
 //! every fork depth-first (only O(depth) live at once), and breaks ties by the
 //! earliest candidate — so the choice is a pure function of the position.
 //!
-//! Combos: switches are enumerated at every node and never pruned by a 1-ply
-//! score (which would hide a switch→attack line whose payoff is a turn away).
+//! Width: the default [`SearchOpts`] is full width — every node offers all moves, switches and
+//! rest. The shipped shape ([`MUNCH_SINGLES`]) is not: a depth-1 guidance pass ranks the root rows
+//! and only the top `beam_k` are deepened, and interior candidate lists are capped
+//! (`int_actions` / `int_actions_deep`), which drops trailing switches and then the weakest moves
+//! while always keeping rest.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -120,8 +123,7 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
 
 /// Hard cap on search depth (ruled 2026-07-12).
 pub const MAX_DEPTH: u32 = 3;
-/// Branching cap per side per node — moves then switches (both combo-relevant)
-/// are kept ahead of rest, so the cap trims trailing switches, never moves.
+/// Branching cap per side per node when no tighter cap is set.
 const MAX_ACTIONS: usize = 8; // 4 moves + 3 switches + rest — singles never truncates
 const WIN: f64 = 1e9;
 const LOSS: f64 = -1e9;
@@ -289,10 +291,6 @@ impl<'a> Node<'a> {
     }
 }
 
-/// Recursive value of the position at `key`, CPU-perspective. `int_cap` bounds interior
-/// candidate lists (0 = full width). Fail-soft alpha-beta: a value outside `(alpha, beta)` is
-/// only a bound on the side it fell, which is all the caller reads. The mean-blend model needs
-/// exact child values, so it searches children with an open window and returns exact values.
 /// Per-remaining-depth move-ordering hints shared by sibling nodes: the CPU row that last won a
 /// node and the opponent reply that last refuted a row. Ordering never changes a node's value.
 type Killers = [[Option<Mv>; 2]; MAX_DEPTH as usize + 1];
@@ -307,6 +305,10 @@ fn hint_first(list: &mut [Option<Mv>], hint: Option<Mv>) {
     }
 }
 
+/// Recursive value of the position at `key`, CPU-perspective. `int_cap` bounds interior
+/// candidate lists (0 = full width). Fail-soft alpha-beta: a value outside `(alpha, beta)` is
+/// only a bound on the side it fell, which is all the caller reads. The mean-blend model needs
+/// exact child values, so it searches children with an open window and returns exact values.
 fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64, beta: f64, k: &mut Killers) -> f64 {
     let view = capture_view(sim, seat, key);
     let (cpu_alive, opp_alive) = alive(&view);
