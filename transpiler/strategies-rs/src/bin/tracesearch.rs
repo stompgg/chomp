@@ -7,7 +7,7 @@
 use chomp_strategies::arena::{build_team_mon, draw_team, Wrand};
 use chomp_strategies::evaluator::{Weights, DEFAULT_WEIGHTS, N_FEATURES};
 use chomp_strategies::bots;
-use chomp_strategies::game::{narrate_game, run_games_traced, GameSpec, BotName};
+use chomp_strategies::game::{narrate_game, run_games_traced, GameSpec};
 use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::view::{NO_OP_INDEX, SWITCH_MOVE_INDEX};
 use std::path::PathBuf;

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::arena::build_specs_with;
 use crate::bots;
-use crate::game::{run_games_breadth, BotName};
+use crate::game::run_games_breadth;
 use crate::roster::{self, Roster};
 
 /// Top two within this many eval-score units = "within noise".

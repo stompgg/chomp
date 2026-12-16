@@ -2,7 +2,6 @@
 //!   cargo run --release -p chomp-strategies --bin mock2 -- --games 10000
 
 use chomp_strategies::bots;
-use chomp_strategies::game::BotName;
 use chomp_strategies::mock2::{batch1, run_mock_ab, run_mock_ab_with};
 use chomp_strategies::roster::load_roster;
 use std::path::PathBuf;

@@ -3,7 +3,6 @@
 //!   cargo run --release -p chomp-strategies --bin statpeak -- --games 20000
 
 use chomp_strategies::arena::{build_specs, build_specs_full, STRAT_PAIRS};
-use chomp_strategies::bots;
 use chomp_strategies::game::{run_games_instrumented, BotName};
 use chomp_strategies::roster::{self, load_roster};
 use std::path::PathBuf;

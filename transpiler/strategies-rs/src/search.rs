@@ -22,7 +22,7 @@ use crate::sim::{HypoMove, Sim};
 use crate::shared::get_move_base_power;
 use crate::view::{
     active_mon_indices, apply_hypothetical_from, calculate_valid_moves, capture_view,
-    mon_current_stamina, move_slot, switch_flag, winner_index, BattleView, Mv, Seat, NO_OP_INDEX,
+    mon_current_stamina, move_slot, winner_index, BattleView, Mv, Seat, NO_OP_INDEX,
     VCPU,
 };
 
@@ -229,32 +229,34 @@ fn action_lists(
     (my, opp)
 }
 
-/// Score a leaf, optionally after `settle_rounds` rest-vs-rest turns (stops early on a
-/// forced-switch flag or terminal — the settled score's HP/KO terms then carry the payoff).
-fn leaf_score(sim: &mut Sim, seat: Seat, key: B256, w: &Weights, settle_rounds: u32) -> f64 {
-    let rest = Mv { move_index: NO_OP_INDEX, extra_data: 0 };
-    let mut at = key;
+/// Live mons per side, `(cpu, opp)`, from a view's KO bitmaps.
+fn alive(view: &BattleView) -> (i64, i64) {
+    (
+        view.p1.len() as i64 - (view.cpu_ko & 0xff).count_ones() as i64,
+        view.p0.len() as i64 - (view.opp_ko & 0xff).count_ones() as i64,
+    )
+}
+
+/// Score a leaf after up to `settle_rounds` rest-vs-rest turns (stops early on a forced-switch
+/// flag or terminal — the settled score's HP/KO terms then carry the payoff). `view` is the
+/// leaf's own view, already captured by the caller.
+fn leaf_score(sim: &mut Sim, seat: Seat, mut view: BattleView, w: &Weights, settle_rounds: u32) -> f64 {
     let mut owned: Vec<B256> = Vec::new();
     for _ in 0..settle_rounds {
         // The KO counts below can lag the engine's verdict, and the engine panics on a battle it
         // considers finished, so test the winner before every settling step (as `value` does).
-        if winner_index(sim, at, seat) != 2 || switch_flag(sim, seat, at) != 2 {
+        if winner_index(sim, view.bk, seat) != 2 || view.switch_flag != 2 {
             break;
         }
-        let child = step(sim, seat, at, Some(rest), Some(rest));
+        let child = step(sim, seat, view.bk, Some(REST_MV), Some(REST_MV));
         owned.push(child);
-        at = child;
-        let v = capture_view(sim, seat, at);
-        let cpu_dead = v.p1.len() as i64 - (v.cpu_ko & 0xff).count_ones() as i64 <= 0;
-        let opp_dead = v.p0.len() as i64 - (v.opp_ko & 0xff).count_ones() as i64 <= 0;
-        if cpu_dead || opp_dead {
+        view = capture_view(sim, seat, child);
+        let (cpu_alive, opp_alive) = alive(&view);
+        if cpu_alive <= 0 || opp_alive <= 0 {
             break;
         }
     }
-    let score = {
-        let view = capture_view(sim, seat, at);
-        score_state(sim, seat, &view, w)
-    };
+    let score = score_state(sim, seat, &view, w);
     for f in owned.into_iter().rev() {
         sim.dispose_fork(f);
     }
@@ -307,8 +309,7 @@ fn hint_first(list: &mut [Option<Mv>], hint: Option<Mv>) {
 
 fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64, beta: f64, k: &mut Killers) -> f64 {
     let view = capture_view(sim, seat, key);
-    let cpu_alive = view.p1.len() as i64 - (view.cpu_ko & 0xff).count_ones() as i64;
-    let opp_alive = view.p0.len() as i64 - (view.opp_ko & 0xff).count_ones() as i64;
+    let (cpu_alive, opp_alive) = alive(&view);
     // Mate-distance discounting: more remaining depth = terminal reached sooner.
     // Faster wins and later losses score strictly better — no dithering at the kill.
     if opp_alive <= 0 {
@@ -324,11 +325,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
         return if winner == VCPU { WIN + depth as f64 } else { LOSS - depth as f64 };
     }
     if depth == 0 {
-        if n.settle_rounds == 0 {
-            // Unsettled leaf: score the view captured above instead of capturing it again.
-            return score_state(sim, seat, &view, n.w);
-        }
-        return leaf_score(sim, seat, key, n.w, n.settle_rounds);
+        return leaf_score(sim, seat, view, n.w, n.settle_rounds);
     }
 
     let cap = if depth >= 2 || n.int_cap_deep == 0 { n.int_cap } else { n.int_cap_deep };
@@ -446,7 +443,7 @@ fn apply_vetoes(sim: &mut Sim, seat: Seat, view: &BattleView, my: Vec<Option<Mv>
 /// A safe legal move for the fallback path (first move → switch → rest).
 fn fallback(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng) -> Mv {
     if view.switch_flag == 0 {
-        return Mv { move_index: NO_OP_INDEX, extra_data: 0 };
+        return REST_MV;
     }
     let v = calculate_valid_moves(sim, seat, view.bk, rng);
     v.moves
@@ -454,7 +451,7 @@ fn fallback(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng) -> Mv
         .or_else(|| v.switches.first())
         .or_else(|| v.no_op.first())
         .copied()
-        .unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 })
+        .unwrap_or(REST_MV)
 }
 
 /// Nash mixed strategy of the row player in the zero-sum matrix game `g[i][j]` (row payoff), via
@@ -649,7 +646,7 @@ fn decide_inner(
     // CPU passive (opp forced-switch) — nothing to choose.
     if view.switch_flag == 0 {
         sim.set_fork_counter(saved_fc);
-        return Mv { move_index: NO_OP_INDEX, extra_data: 0 };
+        return REST_MV;
     }
 
     let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
@@ -700,7 +697,7 @@ fn decide_inner(
     if my.len() == 1 {
         // One legal row: the search can only return it.
         sim.set_fork_counter(saved_fc);
-        return my[0].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
+        return my[0].unwrap_or(REST_MV);
     }
 
     if opts.beam_k > 0 && depth >= 2 && !mixed {
@@ -748,7 +745,7 @@ fn decide_inner(
         }
 
 
-        let mut best = my[guided[0].0].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
+        let mut best = my[guided[0].0].unwrap_or(REST_MV);
         let mut best_val = f64::NEG_INFINITY;
         let samples = opts.salt_samples.max(1);
         for &(i, _) in &guided {
@@ -807,15 +804,15 @@ fn decide_inner(
         for (i, &p) in mix.iter().enumerate() {
             acc += p;
             if r < acc {
-                return my[i].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
+                return my[i].unwrap_or(REST_MV);
             }
         }
-        return my[my.len() - 1].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
+        return my[my.len() - 1].unwrap_or(REST_MV);
     }
 
     // Pure maximin argmax (strict >: ties keep the earliest candidate — deterministic), with the
     // argmax-invariant row prune (a row whose running min can't beat the best row stops early).
-    let mut best = my[0].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
+    let mut best = my[0].unwrap_or(REST_MV);
     let mut best_val = f64::NEG_INFINITY;
     for a in &my {
         let mut worst = f64::INFINITY;

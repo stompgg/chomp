@@ -530,13 +530,7 @@ const SETUP_LANE_BIT_OFFSET: usize = 8;
 /// (never truncated behind damaging options — the singles rest-bug lesson). Empty lane → rest only.
 /// `move_used_bitmap` excludes a one-shot setup whose lane bit is set (the engine blocks re-use
 /// until the mon switches out, so it would search as a guaranteed no-op).
-fn slot_candidates(
-    sim: &mut Sim, bk: B256, side: u8, abs_slot: usize, slots: &[u32; 4], team_size: usize, move_used_bitmap: u32,
-) -> Vec<SlotMove> {
-    slot_candidates_capped(sim, bk, side, abs_slot, slots, team_size, MAX_DAMAGING, MAX_STATUS, move_used_bitmap)
-}
-
-/// `slot_candidates` with explicit caps — the sparse search's interior nodes run leaner.
+/// `max_dmg`/`max_status` cap the two option groups (the sparse search's interior nodes run leaner).
 #[allow(clippy::too_many_arguments)]
 fn slot_candidates_capped(
     sim: &mut Sim,

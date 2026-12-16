@@ -21,11 +21,8 @@ use crate::bot::{BattleMode, Bot, BotConfig, DecisionCtx};
 use crate::bots;
 use crate::evaluator::{Weights, DEFAULT_WEIGHTS};
 use crate::greedy;
-use crate::heuristic::{self, HeuristicState};
 use crate::jsrng::{derive, random_salt, JsRng, STREAM_P0, STREAM_P1, STREAM_SALT};
 use crate::nopeek;
-use crate::override_cpu::{self, OverrideState};
-use crate::search;
 use crate::sim::{Field, Sim};
 use crate::view::{
     active_mon_indices, capture_view, ko_bitmap, mon_current_hp, mon_current_stamina, mon_max_hp,
