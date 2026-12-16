@@ -1,14 +1,20 @@
-//! Trace analysis — why does hard underperform greedy?
+//! Trace analysis — how do the pilots play, and where does p1 lose?
 //!
 //!   cargo run --release -p chomp-strategies --bin trace -- --games 6000 [--narrate N]
+//!   cargo run --release -p chomp-strategies --bin trace -- --p1 search-d2 --p0 greedy --games 300
 //!
 //! Two views:
-//!  1. A per-strategy behavioral profile (switches / rests / attacks / turns per game, split by
-//!     win vs loss) for every STRAT_PAIRS matchup — tests the over-switching hypothesis directly.
-//!  2. A turn-by-turn narration of the Nth game where hard (p1) LOSES to greedy (p0).
+//!  1. A per-strategy behavioral profile (switches / rests / turns per game, split by win vs
+//!     loss) for every STRAT_PAIRS matchup — tests the over-switching hypothesis directly.
+//!  2. A turn-by-turn narration of the Nth game where hard (p1) LOSES to greedy (p0), with the
+//!     `⟂ greedy→` counterfactual wherever p1 left the greedy baseline.
+//!
+//! `--p1 BOT --p0 BOT` replaces the STRAT_PAIRS rotation with that one matchup (on the same
+//! drafts) and narrates the Nth game p1 loses — e.g. a search bot against a baseline.
 
-use chomp_strategies::cli::{arg_u, chomp_root};
-use chomp_strategies::arena::{build_specs, STRAT_PAIRS};
+use chomp_strategies::cli::{arg, arg_u, chomp_root};
+use chomp_strategies::arena::{build_specs_with, STRAT_PAIRS};
+use chomp_strategies::bots;
 use chomp_strategies::game::{narrate_game, run_games};
 use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::view::{NO_OP_INDEX, SWITCH_MOVE_INDEX};
@@ -70,18 +76,27 @@ fn main() {
     let seed_base = arg_u(&args, "--seed-base", 10_000) as u32;
     let narrate_n = arg_u(&args, "--narrate", 0) as usize; // narrate the Nth hard-loses-to-greedy game
     let threads = arg_u(&args, "--threads", 8) as u64 as usize;
+    let bot = |flag: &str| arg(&args, flag).map(|n| bots::parse(&n).unwrap_or_else(|| panic!("{flag}: unknown bot {n}")));
+    // One explicit matchup (narrating its p1 losses), or the STRAT_PAIRS rotation (narrating pair 1:
+    // heuristic, historically "hard", at p1 against greedy).
+    let (pairs, narrate_pair): (Vec<(&'static str, &'static str)>, usize) = match (bot("--p1"), bot("--p0")) {
+        (Some(p1), Some(p0)) => (vec![(p1, p0)], 0),
+        (None, None) => (STRAT_PAIRS.to_vec(), 1),
+        _ => panic!("--p1 and --p0 go together"),
+    };
+    let single = pairs.len() == 1;
 
     let chomp_root = chomp_root();
 
     let roster = load_roster(&chomp_root);
     let book = roster::address_book();
-    let (specs, pair_of) = build_specs(&roster, games, wseed, seed_base);
+    let (specs, pair_of) = build_specs_with(&roster, games, wseed, seed_base, &pairs);
     let outcomes = run_games(&specs, &book, threads, true);
 
     // Per-pair, per-side behavioral aggregate.
-    let mut p0_agg = vec![SideAgg::default(); STRAT_PAIRS.len()];
-    let mut p1_agg = vec![SideAgg::default(); STRAT_PAIRS.len()];
-    let mut hard_loses: Vec<usize> = Vec::new(); // game indices: pair 1 (hard p1 vs greedy p0), p0 wins
+    let mut p0_agg = vec![SideAgg::default(); pairs.len()];
+    let mut p1_agg = vec![SideAgg::default(); pairs.len()];
+    let mut p1_loses: Vec<usize> = Vec::new(); // game indices in `narrate_pair` that p0 won
 
     for (i, out) in outcomes.iter().enumerate() {
         let Ok(o) = out else { continue };
@@ -97,14 +112,14 @@ fn main() {
             p0_agg[pair].add(p0_won, &m0, o.turns);
             p1_agg[pair].add(p1_won, &m1, o.turns);
         }
-        if pair == 1 && p0_won {
-            hard_loses.push(i);
+        if pair == narrate_pair && p0_won {
+            p1_loses.push(i);
         }
     }
 
     println!("\nBEHAVIORAL PROFILE — avg per game, won vs lost (switches / rests / turns)\n");
     println!("{:>9} {:>9} │ {:>26} │ {:>26}", "p1", "p0", "p1 side (won | lost)", "p0 side (won | lost)");
-    for (pi, &(p1s, p0s)) in STRAT_PAIRS.iter().enumerate() {
+    for (pi, &(p1s, p0s)) in pairs.iter().enumerate() {
         let a1 = &p1_agg[pi];
         let a0 = &p0_agg[pi];
         println!(
@@ -117,10 +132,17 @@ fn main() {
         );
     }
 
-    // Narrate a hard-loses-to-greedy game.
-    println!("\n{} games where hard(p1) loses to greedy(p0).", hard_loses.len());
-    if let Some(&gi) = hard_loses.get(narrate_n) {
-        println!("\n═══ NARRATION: hard-loses game #{narrate_n} (spec index {gi}) ═══");
+    // Narrate a game p1 loses.
+    let (p1n, p0n) = pairs[narrate_pair];
+    let (who, tag) = if single { (format!("{p1n}(p1) loses to {p0n}(p0)"), "p1-loses") } else { ("hard(p1) loses to greedy(p0)".to_string(), "hard-loses") };
+    if single {
+        let a = &p1_agg[0];
+        let decisive = a.won_games + a.lost_games;
+        println!("\n{p1n}(p1) vs {p0n}(p0): win {:.1}% of {decisive} decisive games", a.won_games as f64 * 100.0 / decisive.max(1) as f64);
+    }
+    println!("\n{} games where {who}.", p1_loses.len());
+    if let Some(&gi) = p1_loses.get(narrate_n) {
+        println!("\n═══ NARRATION: {tag} game #{narrate_n} (spec index {gi}) ═══");
         narrate_game(
             &specs[gi],
             &book,
