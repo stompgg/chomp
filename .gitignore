@@ -69,3 +69,6 @@ __pycache__/
 
 out-fast/
 cache-fast/
+
+# trace.sh scratch test (copied in for the run, removed by its exit trap)
+test/ScratchFrameCensus.t.sol

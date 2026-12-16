@@ -4,7 +4,7 @@ pragma solidity ^0.8.0;
 import {MainnetReplayGasTest} from "./MainnetReplayGasTest.t.sol";
 import {console} from "forge-std/console.sol";
 
-// Template copied into test/ by trace.sh and removed afterwards.
+// Template copied into test/ by trace.sh and removed afterwards (trap on exit; gitignored).
 contract ScratchFrameCensus is MainnetReplayGasTest {
     function test_scratchState() public {
         vm.warp(vm.getBlockTimestamp() + 1);
