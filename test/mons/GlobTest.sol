@@ -2,48 +2,31 @@
 
 pragma solidity ^0.8.0;
 
-import {Test} from "forge-std/Test.sol";
-
 import "../../src/Constants.sol";
 import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {IEngine} from "../../src/IEngine.sol";
 import {BlessedStatus} from "../../src/effects/status/BlessedStatus.sol";
-import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 
 import {ChosenOne} from "../../src/mons/glob/ChosenOne.sol";
 import {GetSlippery} from "../../src/mons/glob/GetSlippery.sol";
 import {HolyMolt} from "../../src/mons/glob/HolyMolt.sol";
 
-import {defaultBattle, sideWord, targetBits} from "../abstract/SlotWire.sol";
+import {DoublesHelper} from "../abstract/DoublesHelper.sol";
+import {targetBits} from "../abstract/SlotWire.sol";
 import {CustomAttack} from "../mocks/CustomAttack.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
-contract GlobTest is Test {
-    address constant ALICE = address(0x1);
-    address constant BOB = address(0x2);
-
-    uint256 constant A0 = 0;
-    uint256 constant B0 = 2;
-
-    Engine engine;
-    TestTeamRegistry registry;
-    TestTypeCalculator typeCalc;
+contract GlobTest is DoublesHelper {
     BlessedStatus blessed;
     HolyMolt holyMolt;
     GetSlippery getSlippery;
     ChosenOne chosenOne;
     IMoveSet filler;
-    bytes32 battleKey;
 
     function setUp() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        registry = new TestTeamRegistry();
-        typeCalc = new TestTypeCalculator();
+        _setUpDoubles();
         blessed = new BlessedStatus();
         holyMolt = new HolyMolt(blessed);
         getSlippery = new GetSlippery();
@@ -54,34 +37,18 @@ contract GlobTest is Test {
                 TYPE: Type.Fire, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: DEFAULT_PRIORITY
             })
         );
-
-        address[] memory toAdd = new address[](1);
-        toAdd[0] = address(this);
-        vm.prank(ALICE);
-        engine.updateMatchmakers(toAdd, new address[](0));
-        vm.prank(BOB);
-        engine.updateMatchmakers(toAdd, new address[](0));
     }
 
-    function _mkMon(uint32 hp, uint32 speed, IMoveSet move0, address ability) internal pure returns (Mon memory mon) {
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(move0)));
-        moves[1] = 0;
-        mon = Mon({
-            stats: MonStats({
-                hp: hp,
-                stamina: 5,
-                speed: speed,
-                attack: 100,
-                defense: 100,
-                specialAttack: 100,
-                specialDefense: 100,
-                type1: Type.Liquid,
-                type2: Type.Faith
-            }),
-            ability: uint256(uint160(ability)),
-            moves: moves
-        });
+    /// @dev Liquid/Faith, every combat stat 100; two move slots, the second empty.
+    function _mkMon(uint32 hp, uint32 speed, IMoveSet move0, address ability) internal pure returns (Mon memory) {
+        MonStats memory stats = _stats(hp, speed);
+        stats.attack = 100;
+        stats.defense = 100;
+        stats.specialAttack = 100;
+        stats.specialDefense = 100;
+        stats.type1 = Type.Liquid;
+        stats.type2 = Type.Faith;
+        return _mon(stats, _moves(move0, IMoveSet(address(0))), uint256(uint160(ability)));
     }
 
     function _mkMonWithSecond(uint32 hp, uint32 speed, IMoveSet move0, IMoveSet move1, address ability)
@@ -93,34 +60,13 @@ contract GlobTest is Test {
         mon.moves[1] = uint256(uint160(address(move1)));
     }
 
-    function _start(Mon[] memory aTeam, Mon[] memory bTeam) internal {
-        registry.setTeam(ALICE, aTeam);
-        registry.setTeam(BOB, bTeam);
-        Battle memory battle = defaultBattle(ALICE, BOB, registry, address(this), IMatchmaker(address(this)));
-        (battleKey,) = engine.computeBattleKey(ALICE, BOB);
-        engine.startBattleWithMode(battle, BATTLE_MODE_DOUBLES);
-        vm.warp(vm.getBlockTimestamp() + 1);
+    function _sideSalt() internal pure override returns (uint104) {
+        return uint104(1);
     }
 
     /// Glob acts from slot 0; its ally idles in slot 1.
     function _side(uint8 m, uint16 e) internal pure returns (uint256) {
-        return sideWord(m, e, NO_OP_MOVE_INDEX, 0, uint104(1));
-    }
-
-    function _turn0Leads() internal {
-        engine.executeWithSlotMoves(
-            battleKey,
-            sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, uint104(1)),
-            sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, uint104(1))
-        );
-    }
-
-    function _hp(uint256 side, uint256 mon) internal view returns (int32) {
-        return engine.getMonStateForBattle(battleKey, side, mon, MonStateIndexName.Hp);
-    }
-
-    function _stamina(uint256 side, uint256 mon) internal view returns (int32) {
-        return engine.getMonStateForBattle(battleKey, side, mon, MonStateIndexName.Stamina);
+        return _side(m, e, NO_OP_MOVE_INDEX, 0);
     }
 
     /// Glob leads slot 0 with `globMove`; Bob is inert. Mon 2 is the bench for switch tests.
@@ -133,7 +79,7 @@ contract GlobTest is Test {
         bTeam[0] = _mkMon(1000, 10, filler, address(0));
         bTeam[1] = _mkMon(1000, 8, filler, address(0));
         bTeam[2] = _mkMon(1000, 5, filler, address(0));
-        _start(aTeam, bTeam);
+        _startDoubles(aTeam, bTeam);
         _turn0Leads();
     }
 
@@ -243,7 +189,7 @@ contract GlobTest is Test {
         bTeam[0] = _mkMon(1000, 10, filler, address(0));
         bTeam[1] = _mkMon(1000, 8, filler, address(0));
         bTeam[2] = _mkMon(1000, 5, filler, address(0));
-        _start(aTeam, bTeam);
+        _startDoubles(aTeam, bTeam);
         _turn0Leads();
 
         engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));

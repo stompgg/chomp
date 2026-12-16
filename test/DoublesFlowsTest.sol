@@ -10,25 +10,22 @@ import {SignedMatchmaker} from "../src/matchmaker/SignedMatchmaker.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 
 import {BatchHelper} from "./abstract/BatchHelper.sol";
+import {DoublesHelper} from "./abstract/DoublesHelper.sol";
 import {defaultBattle, sideWord, signOffer, targetBits} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
 
 /// @notice Doubles signed offers + the built-in dual-signed slot buffer flows.
-contract DoublesFlowsTest is BatchHelper {
+contract DoublesFlowsTest is BatchHelper, DoublesHelper {
     uint256 constant P0_PK = 0xA11CE;
     uint256 constant P1_PK = 0xB0B;
     address p0;
     address p1;
 
-    Engine engine;
     SignedMatchmaker signedMatchmaker;
-    TestTeamRegistry registry;
-    TestTypeCalculator typeCalc;
     IMoveSet weakAttack; // BP 10 (neutral typing), stamina 1
     IMoveSet killAttack; // BP 100, stamina 1
-    bytes32 battleKey;
 
     function setUp() public {
         p0 = vm.addr(P0_PK);
@@ -57,26 +54,6 @@ contract DoublesFlowsTest is BatchHelper {
         engine.updateMatchmakers(toAdd, toRemove);
         vm.prank(p1);
         engine.updateMatchmakers(toAdd, toRemove);
-    }
-
-    function _mkMon(uint32 hp, uint32 speed, IMoveSet move0) internal view returns (Mon memory mon) {
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(move0)));
-        mon = Mon({
-            stats: MonStats({
-                hp: hp,
-                stamina: 5,
-                speed: speed,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 10,
-                type1: Type.Air, // neutral into Fire attacks
-                type2: Type.None
-            }),
-            ability: 0,
-            moves: moves
-        });
     }
 
     function _offer(uint8 battleMode) internal view returns (BattleOffer memory offer) {

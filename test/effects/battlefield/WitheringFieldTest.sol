@@ -26,10 +26,6 @@ contract WitheringFieldTest is FieldHarness {
         ruleset = _ruleset(IEffect(address(field)), INLINE_STAMINA_REGEN_RULESET);
     }
 
-    function _hp(uint256 side, uint256 monIndex) internal view returns (int32) {
-        return engine.getMonStateForBattle(battleKey, side, monIndex, MonStateIndexName.Hp);
-    }
-
     function _restBoth() internal {
         _singlesTurn(NO_OP_MOVE_INDEX, 0, 0, NO_OP_MOVE_INDEX, 0, 0);
     }

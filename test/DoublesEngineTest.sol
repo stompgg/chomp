@@ -16,12 +16,11 @@ import {IRandomnessOracle} from "../src/rng/IRandomnessOracle.sol";
 
 import {IEngine} from "../src/IEngine.sol";
 
-import {defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {DoublesHelper} from "./abstract/DoublesHelper.sol";
+import {defaultBattle, targetBits} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {OrderRecorderAbility} from "./mocks/OrderRecorderAbility.sol";
 import {StatBoostsMove} from "./mocks/StatBoostsMove.sol";
-import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
 
 /// @dev Priority +2 ally-speed boost (+127% Temp on own side's mon from the payload low 2 bits):
 ///      resolves before default-priority attacks so the dynamic scheduler's re-pick is visible.
@@ -70,30 +69,15 @@ contract FastAllySpeedBoost is IMoveSet {
 }
 
 /// @notice Doubles engine core: scheduler, fizzle, forced switches, per-slot regen.
-contract DoublesEngineTest is Test {
-    address constant ALICE = address(0x1);
-    address constant BOB = address(0x2);
-
-    // Absolute slots
-    uint256 constant A0 = 0;
-    uint256 constant A1 = 1;
-    uint256 constant B0 = 2;
-    uint256 constant B1 = 3;
-
-    Engine engine;
-    TestTeamRegistry registry;
-    TestTypeCalculator typeCalc;
+contract DoublesEngineTest is DoublesHelper {
     OrderRecorderAbility recorder;
     IMoveSet weakAttack; // BP 10, stamina 2, default priority
     IMoveSet killAttack; // BP 100, stamina 2, default priority
     IMoveSet fastAttack; // BP 10, stamina 2, priority +2
     StatBoostsMove boostMove;
-    bytes32 battleKey;
 
     function setUp() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        registry = new TestTeamRegistry();
-        typeCalc = new TestTypeCalculator();
+        _setUpDoubles();
         recorder = new OrderRecorderAbility();
         weakAttack = new CustomAttack(
             typeCalc,
@@ -114,50 +98,12 @@ contract DoublesEngineTest is Test {
             })
         );
         boostMove = new StatBoostsMove();
-
-        address[] memory toAdd = new address[](1);
-        toAdd[0] = address(this);
-        address[] memory toRemove = new address[](0);
-        vm.prank(ALICE);
-        engine.updateMatchmakers(toAdd, toRemove);
-        vm.prank(BOB);
-        engine.updateMatchmakers(toAdd, toRemove);
     }
 
-    function _mkMon(uint32 hp, uint32 speed, IMoveSet move0) internal view returns (Mon memory mon) {
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(move0)));
-        moves[1] = uint256(uint160(address(boostMove)));
-        mon = Mon({
-            stats: MonStats({
-                hp: hp,
-                stamina: 5,
-                speed: speed,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 10,
-                type1: Type.Air,
-                type2: Type.None
-            }),
-            ability: uint256(uint160(address(recorder))),
-            moves: moves
-        });
-    }
-
-    function _startDoubles(Mon[] memory aTeam, Mon[] memory bTeam, address ruleset) internal {
-        registry.setTeam(ALICE, aTeam);
-        registry.setTeam(BOB, bTeam);
-        Battle memory battle = defaultBattle(ALICE, BOB, registry, address(this), IMatchmaker(address(this)));
-        battle.ruleset = IRuleset(ruleset);
-        (battleKey,) = engine.computeBattleKey(ALICE, BOB);
-        engine.startBattleWithMode(battle, BATTLE_MODE_DOUBLES);
-        // Game over in the same block as start reverts; every test may finish the battle.
-        vm.warp(vm.getBlockTimestamp() + 1);
-    }
-
-    function _side(uint8 m0, uint16 e0, uint8 m1, uint16 e1) internal pure returns (uint256) {
-        return sideWord(m0, e0, m1, e1, uint104(0xABCDEF));
+    /// @dev Overrides the default mon: second move is the stat-boost move, ability is the order
+    ///      recorder.
+    function _mkMon(uint32 hp, uint32 speed, IMoveSet move0) internal view override returns (Mon memory) {
+        return _mon(_stats(hp, speed), _moves(move0, boostMove), uint256(uint160(address(recorder))));
     }
 
     function _turn0(uint16 a0Lead, uint16 a1Lead, uint16 b0Lead, uint16 b1Lead) internal {
@@ -218,7 +164,7 @@ contract DoublesEngineTest is Test {
 
     function test_turn0_sendIns_fillLanes() public {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
         _assertSlots(0, 1, 0, 1);
 
@@ -242,7 +188,7 @@ contract DoublesEngineTest is Test {
 
     function test_turn0_nonSwitchSubmission_coerced() public {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         // A submits attacks on turn 0 — engine coerces both lanes to legal send-ins.
         engine.executeWithSlotMoves(
             battleKey, _side(0, targetBits(B0), 0, targetBits(B0)), _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1)
@@ -255,7 +201,7 @@ contract DoublesEngineTest is Test {
     function test_actionOrder_speedThenPriority() public {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
         bTeam[1] = _mkMon(1000, 10, fastAttack); // B1: slowest but priority +2 attack
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
         recorder.clear();
 
@@ -279,7 +225,7 @@ contract DoublesEngineTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMon(1000, 20, weakAttack);
         bTeam[1] = _mkMon(1000, 10, weakAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
         recorder.clear();
 
@@ -305,7 +251,7 @@ contract DoublesEngineTest is Test {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
         bTeam[0] = _mkMon(100, 20, weakAttack); // B0 dies to one killAttack
         aTeam[0] = _mkMon(1000, 40, killAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
         recorder.clear();
 
@@ -329,7 +275,7 @@ contract DoublesEngineTest is Test {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
         bTeam[0] = _mkMon(100, 20, weakAttack);
         aTeam[0] = _mkMon(1000, 40, killAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
 
         // Both A slots target B0; A0 kills it, A1's attack fizzles (D2) but the stamina is spent.
@@ -343,7 +289,7 @@ contract DoublesEngineTest is Test {
 
     function test_allyTargeting_damagesOwnSlot() public {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
 
         // A0 punches its ally A1 (D4).
@@ -361,7 +307,7 @@ contract DoublesEngineTest is Test {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
         bTeam[0] = _mkMon(100, 20, weakAttack);
         aTeam[0] = _mkMon(1000, 40, killAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
         engine.executeWithSlotMoves(
             battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
@@ -382,7 +328,7 @@ contract DoublesEngineTest is Test {
         bTeam[1] = _mkMon(100, 10, weakAttack);
         aTeam[0] = _mkMon(1000, 40, killAttack);
         aTeam[1] = _mkMon(1000, 30, killAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
 
         engine.executeWithSlotMoves(
@@ -404,7 +350,7 @@ contract DoublesEngineTest is Test {
         bTeam[1] = _mkMon(100, 10, weakAttack);
         aTeam[0] = _mkMon(1000, 40, killAttack);
         aTeam[1] = _mkMon(1000, 30, killAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
         engine.executeWithSlotMoves(
             battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
@@ -425,7 +371,7 @@ contract DoublesEngineTest is Test {
         bTeam[0] = _mkMon(100, 20, weakAttack);
         bTeam[1] = _mkMon(100, 10, weakAttack);
         bTeam[2] = _mkMon(1000, 15, weakAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
         engine.executeWithSlotMoves(
             battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
@@ -444,7 +390,7 @@ contract DoublesEngineTest is Test {
         Mon[] memory bTeam = new Mon[](2); // both active, no bench
         bTeam[0] = _mkMon(100, 20, weakAttack);
         bTeam[1] = _mkMon(1000, 10, weakAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
 
         // A0 kills B0. No replacement exists -> no mask; the slot is exhausted (D6).
@@ -470,7 +416,7 @@ contract DoublesEngineTest is Test {
 
     function test_doublesBenchCollision_secondSwitchNoOps() public {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
 
         // Both A slots try to grab bench mon 2; A0 (faster) wins, A1's switch no-ops.
@@ -484,7 +430,7 @@ contract DoublesEngineTest is Test {
 
     function test_switchToAllyActiveMon_noOps() public {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
 
         engine.executeWithSlotMoves(
@@ -499,7 +445,7 @@ contract DoublesEngineTest is Test {
 
     function test_regen_perSlotRestAndRoundEnd() public {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
-        _startDoubles(aTeam, bTeam, INLINE_STAMINA_REGEN_RULESET);
+        _startDoubles(aTeam, bTeam, IRuleset(INLINE_STAMINA_REGEN_RULESET));
         _turn0(0, 1, 0, 1);
 
         // Turn 1: everyone attacks (cost 2), round-end regen +1 -> all at -1.
@@ -525,7 +471,7 @@ contract DoublesEngineTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMon(100, 20, weakAttack);
         bTeam[1] = _mkMon(100, 10, weakAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
         recorder.clear();
 
@@ -589,7 +535,7 @@ contract DoublesEngineTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMon(1000, 2, weakAttack);
         bTeam[1] = _mkMon(1000, 1, weakAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
 
         vm.expectRevert(Engine.WrongBattleMode.selector);
         engine.executeWithMoves(battleKey, SWITCH_MOVE_INDEX, uint104(1), 0, SWITCH_MOVE_INDEX, uint104(2), 0);
@@ -637,7 +583,7 @@ contract DoublesEngineTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMon(1000, 2, weakAttack);
         bTeam[1] = _mkMon(1000, 1, weakAttack);
-        _startDoubles(aTeam, bTeam, address(0));
+        _startDoubles(aTeam, bTeam);
 
         uint256[] memory entries = new uint256[](2);
         entries[0] = _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1);

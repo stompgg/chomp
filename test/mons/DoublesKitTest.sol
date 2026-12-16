@@ -7,8 +7,6 @@ import "../../src/Constants.sol";
 import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
-import {Engine} from "../../src/Engine.sol";
-import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 
 import {Q5} from "../../src/mons/embursa/Q5.sol";
@@ -19,74 +17,24 @@ import {Interweaving} from "../../src/mons/inutia/Interweaving.sol";
 import {CarrotHarvest} from "../../src/mons/sofabbi/CarrotHarvest.sol";
 import {Somniphobia} from "../../src/mons/xmon/Somniphobia.sol";
 
-import {defaultBattle, sideWord, targetBits} from "../abstract/SlotWire.sol";
+import {DoublesHelper} from "../abstract/DoublesHelper.sol";
+import {sideWord, targetBits} from "../abstract/SlotWire.sol";
 import {CustomAttack} from "../mocks/CustomAttack.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
 /// @notice Doubles rulings on real kits (see docs/DOUBLES_KIT_RULINGS.md): Q5's slot-bound
 ///         detonation, pivot moves vacating the caster's slot, and mirror-slot ability debuffs.
-contract DoublesKitTest is Test {
-    address constant ALICE = address(0x1);
-    address constant BOB = address(0x2);
-
-    Engine engine;
-    TestTeamRegistry registry;
-    TestTypeCalculator typeCalc;
-    bytes32 battleKey;
-
+contract DoublesKitTest is DoublesHelper {
     function setUp() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        registry = new TestTeamRegistry();
-        typeCalc = new TestTypeCalculator();
-        address[] memory toAdd = new address[](1);
-        toAdd[0] = address(this);
-        vm.prank(ALICE);
-        engine.updateMatchmakers(toAdd, new address[](0));
-        vm.prank(BOB);
-        engine.updateMatchmakers(toAdd, new address[](0));
+        _setUpDoubles();
     }
 
-    function _mkMon(IMoveSet move0, uint256 ability) internal pure returns (Mon memory mon) {
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(move0)));
-        mon = Mon({
-            stats: MonStats({
-                hp: 1000,
-                stamina: 5,
-                speed: 10,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 10,
-                type1: Type.Air,
-                type2: Type.None
-            }),
-            ability: ability,
-            moves: moves
-        });
+    /// @dev 1000 HP, speed 10, one move.
+    function _mkMon(IMoveSet move0, uint256 ability) internal pure returns (Mon memory) {
+        return _mon(_stats(1000, 10), _moves(move0), ability);
     }
 
-    function _start(Mon[] memory aTeam, Mon[] memory bTeam) internal {
-        registry.setTeam(ALICE, aTeam);
-        registry.setTeam(BOB, bTeam);
-        (battleKey,) = engine.computeBattleKey(ALICE, BOB);
-        engine.startBattleWithMode(
-            defaultBattle(ALICE, BOB, registry, address(this), IMatchmaker(address(this))), BATTLE_MODE_DOUBLES
-        );
-        vm.warp(vm.getBlockTimestamp() + 1);
-    }
-
-    function _side(uint8 m0, uint16 e0, uint8 m1, uint16 e1) internal pure returns (uint256) {
-        return sideWord(m0, e0, m1, e1, uint104(0xC0FFEE));
-    }
-
-    function _turn0() internal {
-        engine.executeWithSlotMoves(
-            battleKey,
-            _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1),
-            _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1)
-        );
+    function _sideSalt() internal pure override returns (uint104) {
+        return uint104(0xC0FFEE);
     }
 
     function _noOpTurn() internal {
@@ -106,8 +54,8 @@ contract DoublesKitTest is Test {
         bTeam[0] = _mkMon(IMoveSet(address(q5)), 0);
         bTeam[1] = _mkMon(IMoveSet(address(q5)), 0);
         bTeam[2] = _mkMon(IMoveSet(address(q5)), 0);
-        _start(aTeam, bTeam);
-        _turn0();
+        _startDoubles(aTeam, bTeam);
+        _turn0Leads();
 
         // A0 arms Q5 at absolute slot 3 (B slot 1, occupied by B mon 1).
         engine.executeWithSlotMoves(
@@ -140,8 +88,8 @@ contract DoublesKitTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMon(IMoveSet(address(hitAndDip)), 0);
         bTeam[1] = _mkMon(IMoveSet(address(hitAndDip)), 0);
-        _start(aTeam, bTeam);
-        _turn0();
+        _startDoubles(aTeam, bTeam);
+        _turn0Leads();
 
         // A1 hits B0 and dips to bench mon 2.
         engine.executeWithSlotMoves(
@@ -168,10 +116,6 @@ contract DoublesKitTest is Test {
         mon.stats.specialAttack = specialAttack;
     }
 
-    function _hp(uint256 side, uint256 mon) internal view returns (int32) {
-        return engine.getMonStateForBattle(battleKey, side, mon, MonStateIndexName.Hp);
-    }
-
     /// @dev Rock Pull's self-hit (target didn't switch) computes from the CASTER's own stats
     ///      via the damage-calc view path: a slot-1 Gorillax with Atk 120 self-hits for 324+,
     ///      not the slot-0 ally's Atk-10 ~30.
@@ -183,8 +127,8 @@ contract DoublesKitTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMon(IMoveSet(address(rockPull)), 0);
         bTeam[1] = _mkMon(IMoveSet(address(rockPull)), 0);
-        _start(aTeam, bTeam);
-        _turn0();
+        _startDoubles(aTeam, bTeam);
+        _turn0Leads();
 
         // A1 pulls at B0, which did NOT commit a switch -> the self-hit branch.
         engine.executeWithSlotMoves(
@@ -205,8 +149,8 @@ contract DoublesKitTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMon(IMoveSet(address(somni)), 0);
         bTeam[1] = _mkMon(IMoveSet(address(somni)), 0);
-        _start(aTeam, bTeam);
-        _turn0();
+        _startDoubles(aTeam, bTeam);
+        _turn0Leads();
 
         engine.executeWithSlotMoves(
             battleKey, _side(0, targetBits(2), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
@@ -230,8 +174,8 @@ contract DoublesKitTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMonEx(IMoveSet(address(q5)), 0, 5000, 10, 10);
         bTeam[1] = _mkMon(IMoveSet(address(q5)), 0);
-        _start(aTeam, bTeam);
-        _turn0();
+        _startDoubles(aTeam, bTeam);
+        _turn0Leads();
 
         // A1 arms Q5 at B0, then pivots out before D-day.
         engine.executeWithSlotMoves(
@@ -265,8 +209,8 @@ contract DoublesKitTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMon(IMoveSet(address(atk100)), 0);
         bTeam[1] = _mkMon(IMoveSet(address(atk100)), 0);
-        _start(aTeam, bTeam);
-        _turn0();
+        _startDoubles(aTeam, bTeam);
+        _turn0Leads();
 
         // Round 1: both B mons hit A0 for 100 each — 2 charges, below the trigger.
         engine.executeWithSlotMoves(
@@ -292,8 +236,8 @@ contract DoublesKitTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMon(IMoveSet(address(0)), 0);
         bTeam[1] = _mkMon(IMoveSet(address(0)), 0);
-        _start(aTeam, bTeam);
-        _turn0();
+        _startDoubles(aTeam, bTeam);
+        _turn0Leads();
 
         engine.executeWithSlotMoves(
             battleKey,
@@ -319,8 +263,8 @@ contract DoublesKitTest is Test {
         Mon[] memory bTeam = new Mon[](2);
         bTeam[0] = _mkMon(IMoveSet(address(filler)), 0);
         bTeam[1] = _mkMon(IMoveSet(address(filler)), 0);
-        _start(aTeam, bTeam);
-        _turn0();
+        _startDoubles(aTeam, bTeam);
+        _turn0Leads();
 
         assertLt(engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Attack), 0, "mirror slot debuffed");
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Attack), 0, "other slot untouched");
