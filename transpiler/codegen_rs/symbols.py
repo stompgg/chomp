@@ -17,10 +17,12 @@ from typing import Dict, List, Optional, Tuple
 from ..parser.ast_nodes import (
     BinaryOperation,
     ContractDefinition,
+    DeleteStatement,
     Expression,
     FunctionCall,
     FunctionDefinition,
     Identifier,
+    IndexAccess,
     Literal,
     MemberAccess,
     SourceUnit,
@@ -28,7 +30,9 @@ from ..parser.ast_nodes import (
     TupleExpression,
     TypeCast,
     UnaryOperation,
+    VariableDeclaration,
 )
+from ..parser.visitor import iter_child_nodes
 from .soltypes import SolType, parse_elementary, UNKNOWN
 
 
@@ -110,6 +114,43 @@ class RustSymbols:
         self.contract_defs: Dict[str, object] = {}  # name -> ContractDefinition
         # (container, name) -> [(FuncSig, FunctionDefinition)] per overload
         self.overloads: Dict[Tuple[Optional[str], str], list] = {}
+        # State-variable mapping names some contract deletes entries from; '*' when a delete goes
+        # through a mapping-typed local or parameter. Computed on first use.
+        self._deleted_mappings: Optional[set] = None
+
+    def mapping_handles_allowed(self, var: str) -> bool:
+        """Whether generated code may resolve entries of the top-level state mapping `var` once
+        to a slot handle (`Mapping::slot`, then `at_mut`). A handle stays exact until its entry is
+        removed, so this is false when any contract deletes `var[k]` (matched by name, which covers
+        inherited and shadowing declarations alike), and false for every mapping once a delete goes
+        through a mapping-typed local or parameter that could alias one."""
+        if self._deleted_mappings is None:
+            self._deleted_mappings = self._scan_mapping_deletes()
+        return '*' not in self._deleted_mappings and var not in self._deleted_mappings
+
+    def _scan_mapping_deletes(self) -> set:
+        state_names = {n for vars_ in self.state_vars.values() for n in vars_}
+        out: set = set()
+        for cdef in self.contract_defs.values():
+            for fn in list(cdef.functions) + list(cdef.modifiers):
+                declared = set()
+                deletes = []
+                stack = [fn]
+                while stack:
+                    node = stack.pop()
+                    if isinstance(node, VariableDeclaration):
+                        declared.add(node.name)
+                    elif isinstance(node, DeleteStatement) and isinstance(node.expression, IndexAccess):
+                        deletes.append(node.expression.base)
+                    stack.extend(iter_child_nodes(node))
+                for base in deletes:
+                    if not isinstance(base, Identifier):
+                        continue  # nested mapping: the top-level entry is untouched
+                    if base.name in declared or base.name not in state_names:
+                        out.add('*')
+                    else:
+                        out.add(base.name)
+        return out
 
     # ------------------------------------------------------------------
     # Construction
