@@ -3,7 +3,10 @@
 //!
 //! A plan ([`PlanDef`]) is data plus small predicates: which pieces it binds on the board
 //! (`enable`), the current step's preference/forbid rule (`step`), and how a turn arms, pays off or
-//! aborts it (`check` at the next decision, `observe` right after both seats commit). Steps go through
+//! aborts it (`pick` on the own decision, `check` at the next decision, `observe` right after both
+//! seats commit). Plans bind ROLES ([`ROLES`]: status source, cash-in, field setter/user, charge
+//! and release, trap per habit), not mons, so any team member that fills a role enrolls; a new mon
+//! joins by adding rows. Mon-specific mechanics (Chronoffense, Baselight) stay name-keyed roles. Steps go through
 //! the same band as the play styles, so a step never costs more than `delta` against Hell's best
 //! row (`cat` for forbids).
 //!
@@ -13,7 +16,7 @@
 //! best by (flavour, gain) starts. Selection never sees the reveal.
 //!
 //! Habits come from the opponent's past actions only ([`Habits`], fed by `Bot::observe`). A trap
-//! move that the reveal would make free (Rock Pull) is `reserved`: outside its own step it is
+//! role that the reveal would make free (Rock Pull, parked) is `reserved`: outside its own step it is
 //! forbidden, and inside the step it is committed from BLIND root values, so the reveal cannot
 //! decide whether the trap is sprung.
 //!
@@ -328,11 +331,13 @@ fn status_chance(name: &str, class: Option<u8>) -> u32 {
         .sum()
 }
 
-/// A primer must land its status at least this often.
-const PRIMER_CHANCE: u32 = 50;
+/// A primer must land a paying status at least this often (summed over classes; 50 cost a point
+/// with lower payoff on the Alchemist team).
+const PRIMER_CHANCE: u32 = 100;
 
 fn is_primer(name: &str, class: Option<u8>) -> bool {
-    status_chance(name, class) >= PRIMER_CHANCE
+    let min = std::env::var("PLAN_PRIMER_CHANCE").ok().and_then(|v| v.parse().ok()).unwrap_or(PRIMER_CHANCE);
+    status_chance(name, class) >= min
 }
 
 impl Board {

@@ -103,7 +103,7 @@ pub const NAMED_TEAMS: &[(&str, &str)] = &[
         "Nirvamma,Ghouliath:Infernal Flame/Wither Away/Osteoporosis/Grave Affliction,\
          Xmon:Contagious Slumber/Vital Siphon/Somniphobia/Old Vengeance,Embursa",
     ),
-    ("alchemist-c", "Pengym,Nirvamma,Glob,Gorillax"),
+    ("alchemist-c", "Xmon,Ghouliath:Infernal Flame/Wither Away/Osteoporosis/Grave Affliction,Volthare,Glob"),
     (
         "trickster-b",
         "Xmon:Contagious Slumber/Vital Siphon/Old Vengeance/Invoke Taboo,Nirvamma,\
