@@ -1619,6 +1619,8 @@ class NumericAnalyzer:
             return None
         if kin != 'num':
             return None
+        if it is None:
+            return None
         ir = getattr(inner, '_nr', None)
         tr = type_range(it)
         if ir is not None and ir.within(tr.lo, tr.hi):

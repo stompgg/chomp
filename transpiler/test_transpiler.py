@@ -2056,6 +2056,18 @@ class TestNumberTyping(unittest.TestCase):
         self.assertIn('let w: bigint = __b2i(data);', out)
         self.assertIn('return __i2b(w + 1n);', out)
 
+    def test_bytes32_of_widened_number_local(self):
+        # bytes32(uint256(n)) with a number-typed n: the outer cast target is not an
+        # integer type, which used to crash the range check and drop the whole file
+        # (ZapStatus, InvokeTaboo, RiseFromTheGrave).
+        out = self._gen('''
+            function f(uint256 x) public pure returns (bytes32) {
+                uint8 state = uint8(x & 0x3);
+                return bytes32(uint256(state));
+            }''', level=2)
+        self.assertIn('let state: number', out)
+        self.assertIn('return __i2b(__BI[state]);', out)
+
 
 if __name__ == '__main__':
     # Run tests with verbosity
