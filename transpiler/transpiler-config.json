@@ -175,7 +175,10 @@
       "_resolveStorageKey",
       "_setBoostCountOf",
       "_setMoveInternal",
-      "_statusLaneShift"
+      "_statusLaneShift",
+      "_decodeMove",
+      "_lockSlotPriorities",
+      "_pickNextSlot"
     ]
   }
 }
