@@ -2,8 +2,9 @@
 //!
 //! Every draft is played by the candidate, by the baseline (Hell, `search-shipped`) and by the
 //! baseline again on different game salts (`floor`), each in both seats, with the pilots peeking.
-//! The candidate plays on its own salts too, so the three runs are independent (the win difference
-//! is noisier than humanlab's shared-salt pairing; use humanlab for strength).
+//! The candidate plays on its own salts too, so the three runs are independent. Strength is paired
+//! instead: Hell also replays the candidate's own salts (`pair`), and the win difference is taken
+//! per draft against it, so team-matchup luck, seat bias and shared game RNG cancel.
 //! The floor is Hell against itself on the same teams: every number below is reported next to it,
 //! and the distances as candidate minus floor ("excess"). Significance: distances get a permutation
 //! null (candidate and floor games exchanged per (opponent, draft) unit: no duplicated games, same
@@ -26,12 +27,8 @@
 //!   and the investments per game followed within 5 turns by a big hit (an opposing mon losing 40%
 //!   of its max HP in one turn, or a KO).
 //! * **Combos** (lines): the same distance and breadth over consecutive own free-action pairs.
-//! * **Concentration**: share of the board distance carried by the 10 most over-visited states
-//!   (diagnostic: high = one repeated pattern).
 //! * **Arc**: own minus opposing summed HP fraction at turns 3, 6, 9, 12 and 15 (a finished game
-//!   holds its final value), against Hell's: a CPU that ramps trails early and leads late. Also the
-//!   investments made in the first 10 turns.
-//! * Context: engineered features per decision, lead changes, turns, distinct moves per game.
+//!   holds its final value), against Hell's: a CPU that ramps trails early and leads late.
 //!
 //!   trajlab --cand clockwork --team set:clockwork --games 300
 //!   trajlab --cand heuristic --games 300            # Hard, for calibration
@@ -40,22 +37,24 @@
 //! Games are cached per (pilot, team, opponent, drafts, seed, behaviour overrides) under
 //! `--cache` (default `transpiler/rs-output/trajlab-cache`): Hell's baseline and floor runs are
 //! played once per team set and reused by every candidate, and `--matrix` reuses every candidate's.
+//! A new candidate costs two runs: its own and Hell's on its salts.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use chomp_engine::Engine;
 use chomp_rt::{Address, B256, U256};
-use chomp_strategies::arena::{build_specs_full, fixed_team, role_team, seat_fixed_team, FixedTeam};
+use chomp_strategies::arena::{build_specs_full, persona_team_set, seat_fixed_team};
 use chomp_strategies::bots;
 use chomp_strategies::evaluator::stat_sat_score;
 use chomp_strategies::game::{play_game_hooked, run_batch_indexed, GameSpec};
 use chomp_strategies::jsrng::derive;
-use chomp_strategies::plans::{Lanes, PERSONAS};
+use chomp_strategies::plans::persona_by_name;
 use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::sim::{Field, Sim};
 use chomp_strategies::view::{
-    active_mon_indices, capture_view, move_slot, slot_is_damaging, MonSnap, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX,
+    active_mon_indices, capture_view, is_statused, mon_status_class, move_slot, slot_is_damaging, MonSnap, Seat, NO_OP_INDEX,
+    SWITCH_MOVE_INDEX,
 };
 
 fn arg(args: &[String], flag: &str) -> Option<String> {
@@ -77,7 +76,7 @@ fn cand_salt(label: &str) -> u32 {
 }
 
 /// Bump when `Game` or what `play` records changes: cached games from another version are ignored.
-const CACHE_VERSION: &str = "v1";
+const CACHE_VERSION: &str = "v2";
 const PAYOFF_TURNS: usize = 5;
 const BIG_HIT: f64 = 0.4;
 const SIG_RATIO: f64 = 5.0;
@@ -97,16 +96,12 @@ type Pair = (&'static str, &'static str);
 #[derive(Default)]
 struct Traj {
     pairs: Vec<Pair>,
-    states: Vec<String>,
-    rich_sum: u64,
-    free: u64,
+    states: Vec<&'static str>,
     /// Per turn start: (own summed HP fraction, opposing summed HP fraction, opposing per-mon fractions).
     hp: Vec<(f64, f64, Vec<f64>)>,
     /// Turn indices (into `hp`) of own investments.
     invest: Vec<usize>,
     won: bool,
-    lead_changes: u64,
-    kit: usize,
 }
 
 /// Per-game summary, the bootstrap unit's ingredients.
@@ -114,20 +109,12 @@ struct Traj {
 #[serde(from = "GameRec", into = "GameRec")]
 struct Game {
     pairs: HashMap<Pair, u64>,
-    states: HashMap<String, u64>,
-    state_set: BTreeSet<String>,
-    pair_set: BTreeSet<Pair>,
+    states: HashMap<&'static str, u64>,
     invest: f64,
     swing_sum: f64,
     payoffs: f64,
-    rich_sum: f64,
-    free: f64,
-    lead: f64,
-    turns: f64,
-    kit: f64,
     score: f64,
     arc: [f64; 5],
-    early_invest: f64,
 }
 
 /// `Game` on disk (move names as strings; interned back to `&'static str` on load).
@@ -135,7 +122,7 @@ struct Game {
 struct GameRec {
     pairs: Vec<(String, String, u64)>,
     states: Vec<(String, u64)>,
-    nums: [f64; 10],
+    nums: [f64; 4],
     arc: [f64; 5],
 }
 
@@ -154,8 +141,8 @@ impl From<Game> for GameRec {
     fn from(g: Game) -> GameRec {
         GameRec {
             pairs: g.pairs.iter().map(|((a, b), c)| (a.to_string(), b.to_string(), *c)).collect(),
-            states: g.states.iter().map(|(k, c)| (k.clone(), *c)).collect(),
-            nums: [g.invest, g.swing_sum, g.payoffs, g.rich_sum, g.free, g.lead, g.turns, g.kit, g.score, g.early_invest],
+            states: g.states.iter().map(|(k, c)| (k.to_string(), *c)).collect(),
+            nums: [g.invest, g.swing_sum, g.payoffs, g.score],
             arc: g.arc,
         }
     }
@@ -163,31 +150,17 @@ impl From<Game> for GameRec {
 
 impl From<GameRec> for Game {
     fn from(r: GameRec) -> Game {
-        let pairs: HashMap<Pair, u64> = r.pairs.iter().map(|(a, b, c)| ((intern(a), intern(b)), *c)).collect();
-        let states: HashMap<String, u64> = r.states.into_iter().collect();
-        let [invest, swing_sum, payoffs, rich_sum, free, lead, turns, kit, score, early_invest] = r.nums;
+        let [invest, swing_sum, payoffs, score] = r.nums;
         Game {
-            pair_set: pairs.keys().copied().collect(),
-            state_set: states.keys().cloned().collect(),
-            pairs,
-            states,
+            pairs: r.pairs.iter().map(|(a, b, c)| ((intern(a), intern(b)), *c)).collect(),
+            states: r.states.iter().map(|(k, c)| (intern(k), *c)).collect(),
             invest,
             swing_sum,
             payoffs,
-            rich_sum,
-            free,
-            lead,
-            turns,
-            kit,
             score,
             arc: r.arc,
-            early_invest,
         }
     }
-}
-
-fn status(sim: &mut Sim, bk: B256, phys: usize, mon: usize) -> u8 {
-    u64::try_from(Engine::getMonStatusClass(&mut sim.world, bk, U256::from(phys as u64), U256::from(mon as u64))).unwrap_or(0) as u8
 }
 
 fn names(sim: &mut Sim, bk: B256, target: u64, mon: u64, rev: &HashMap<Address, String>) -> BTreeSet<String> {
@@ -202,46 +175,33 @@ fn frac(ms: &[MonSnap]) -> f64 {
 fn play(spec: &GameSpec, seat: usize, book: &HashMap<String, Address>, rev: &HashMap<Address, String>) -> (Option<u8>, Traj) {
     let mut tr = Traj::default();
     let vp = seat as u8; // OBS view: virtual index == physical index
-    let opp_phys = 1 - seat;
+    let opp_vp = 1 - vp;
     let mut base_fields: Option<BTreeSet<String>> = None;
     let mut first_effects: HashMap<usize, BTreeSet<String>> = HashMap::new();
     let mut prev_token: Option<&'static str> = None;
-    let mut prev_adv = 0i32;
-    let mut used: BTreeSet<&'static str> = BTreeSet::new();
-    let cseat = Seat { cpu: seat as u8 };
+    let cseat = Seat { cpu: vp };
     let out = play_game_hooked(spec, book, false, |sim, t, moves, _| {
         let bk = sim.battle_key;
         let view = capture_view(sim, cseat, bk);
-        let (own_f, opp_f) = (frac(&view.p1), frac(&view.p0));
         let per: Vec<f64> = view.p0.iter().map(|m| m.hp.max(0) as f64 / m.max_hp.max(1) as f64).collect();
-        let opp_statused_n = (0..view.p0.len()).filter(|&m| !view.p0[m].ko && matches!(status(sim, bk, opp_phys, m), 1..=5)).count();
-        tr.hp.push((own_f, opp_f, per));
-        let adv = own_f - opp_f;
-        let sign = if adv > 0.05 { 1 } else if adv < -0.05 { -1 } else { 0 };
-        if sign != 0 {
-            if prev_adv != 0 && sign != prev_adv {
-                tr.lead_changes += 1;
-            }
-            prev_adv = sign;
-        }
+        tr.hp.push((frac(&view.p1), frac(&view.p0), per));
+        // The battle's default fields and each mon's effects when first seen (any turn): the board
+        // label counts only what was added since.
         let (a0, a1) = active_mon_indices(sim, OBS, bk);
         let (me, opp) = if seat == 0 { (a0, a1) } else { (a1, a0) };
         let fields_now = names(sim, bk, 2, 2, rev);
-        let base = base_fields.get_or_insert_with(|| fields_now.clone()).clone();
-        let fields: Vec<String> = fields_now.difference(&base).cloned().collect();
+        let base = base_fields.get_or_insert_with(|| fields_now.clone());
+        let fields: Vec<String> = fields_now.difference(base).cloned().collect();
         let mine = names(sim, bk, seat as u64, me as u64, rev);
-        let first = first_effects.entry(me).or_insert_with(|| mine.clone()).clone();
-        let acquired: Vec<String> = mine.difference(&first).cloned().collect();
-        let boosted = stat_sat_score(sim, OBS, bk, vp, me) > 0.05;
-        let opp_boosted = stat_sat_score(sim, OBS, bk, opp_phys as u8, opp) > 0.05;
-        let own_st = status(sim, bk, seat, me);
-        let opp_st = status(sim, bk, opp_phys, opp);
-        let rich = (!fields.is_empty()) as u64 + boosted as u64 + matches!(opp_st, 1..=5) as u64 + (!acquired.is_empty()) as u64;
+        let first = first_effects.entry(me).or_insert_with(|| mine.clone());
+        let acquired: Vec<String> = mine.difference(first).cloned().collect();
         let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
         let Some(mv) = moves[seat] else { return };
         if flag != 2 || t == 0 {
             return;
         }
+        let opp_statused_n =
+            (0..view.p0.len()).filter(|&m| !view.p0[m].ko && is_statused(mon_status_class(sim, OBS, bk, opp_vp, m))).count();
         let (token, damaging): (&'static str, bool) = match mv.move_index {
             SWITCH_MOVE_INDEX => ("switch", false),
             NO_OP_INDEX => ("rest", false),
@@ -250,31 +210,25 @@ fn play(spec: &GameSpec, seat: usize, book: &HashMap<String, Address>, rev: &Has
                 None => ("?", false),
             },
         };
-        if mv.move_index < 4 {
-            used.insert(token);
-            if !damaging {
-                tr.invest.push(tr.hp.len() - 1);
-            }
+        if mv.move_index < 4 && !damaging {
+            tr.invest.push(tr.hp.len() - 1);
         }
         if let Some(p) = prev_token {
             tr.pairs.push((p, token));
         }
         prev_token = Some(token);
-        tr.free += 1;
-        tr.rich_sum += rich;
-        tr.states.push(format!(
+        tr.states.push(intern(&format!(
             "F[{}] boost={}/{} st={}/{} opp-statused={} acq[{}]",
             fields.join(","),
-            boosted as u8,
-            opp_boosted as u8,
-            own_st,
-            opp_st,
+            (stat_sat_score(sim, OBS, bk, vp, me) > 0.05) as u8,
+            (stat_sat_score(sim, OBS, bk, opp_vp, opp) > 0.05) as u8,
+            mon_status_class(sim, OBS, bk, vp, me),
+            mon_status_class(sim, OBS, bk, opp_vp, opp),
             opp_statused_n.min(2),
             acquired.join(",")
-        ));
+        )));
     });
-    tr.kit = used.len();
-    tr.won = out.winner_seat == Some(seat as u8);
+    tr.won = out.winner_seat == Some(vp);
     (out.winner_seat, tr)
 }
 
@@ -282,11 +236,9 @@ fn summarize(tr: &Traj, score: f64) -> Game {
     let mut g = Game { score, ..Default::default() };
     for p in &tr.pairs {
         *g.pairs.entry(*p).or_default() += 1;
-        g.pair_set.insert(*p);
     }
     for s in &tr.states {
-        *g.states.entry(s.clone()).or_default() += 1;
-        g.state_set.insert(s.clone());
+        *g.states.entry(*s).or_default() += 1;
     }
     let n = tr.hp.len();
     // A big hit on turn j: some opposing mon lost BIG_HIT of its max HP between turn starts j and
@@ -304,37 +256,24 @@ fn summarize(tr: &Traj, score: f64) -> Game {
         g.payoffs += ((i + 1)..=(i + PAYOFF_TURNS)).any(|j| j < n && big(j)) as u8 as f64;
     }
     g.invest = tr.invest.len() as f64;
-    g.early_invest = tr.invest.iter().filter(|&&i| i < 10).count() as f64;
     for (k, &t) in ARC.iter().enumerate() {
         let (o, p, _) = &tr.hp[t.min(n - 1)];
         // A game that ended before turn t holds its result: +1 per side's team won outright.
         g.arc[k] = if t < n { o - p } else if tr.won { tr.hp[0].0 } else { -tr.hp[0].1 };
     }
-    g.rich_sum = tr.rich_sum as f64;
-    g.free = tr.free as f64;
-    g.lead = tr.lead_changes as f64;
-    g.turns = n as f64;
-    g.kit = tr.kit as f64;
     g
 }
 
-/// Pooled counts and per-game means over a set of games.
+/// Pooled counts and sums over a set of games.
 #[derive(Default)]
 struct Pool {
     pairs: HashMap<Pair, u64>,
-    states: HashMap<String, u64>,
+    states: HashMap<&'static str, u64>,
     games: f64,
     invest: f64,
     swing: f64,
     payoffs: f64,
-    rich: f64,
-    free: f64,
-    lead: f64,
-    turns: f64,
-    kit: f64,
-    score: f64,
     arc: [f64; 5],
-    early_invest: f64,
 }
 
 fn pool<'a>(games: impl Iterator<Item = &'a Game>) -> Pool {
@@ -344,19 +283,12 @@ fn pool<'a>(games: impl Iterator<Item = &'a Game>) -> Pool {
             *p.pairs.entry(*k).or_default() += v;
         }
         for (k, v) in &g.states {
-            *p.states.entry(k.clone()).or_default() += v;
+            *p.states.entry(*k).or_default() += v;
         }
         p.games += 1.0;
         p.invest += g.invest;
         p.swing += g.swing_sum;
         p.payoffs += g.payoffs;
-        p.rich += g.rich_sum;
-        p.free += g.free;
-        p.lead += g.lead;
-        p.turns += g.turns;
-        p.kit += g.kit;
-        p.score += g.score;
-        p.early_invest += g.early_invest;
         for k in 0..5 {
             p.arc[k] += g.arc[k];
         }
@@ -364,54 +296,45 @@ fn pool<'a>(games: impl Iterator<Item = &'a Game>) -> Pool {
     p
 }
 
+fn total<K>(a: &HashMap<K, u64>) -> f64 {
+    a.values().sum::<u64>().max(1) as f64
+}
+
 fn tv<K: std::hash::Hash + Eq>(a: &HashMap<K, u64>, b: &HashMap<K, u64>) -> f64 {
-    let (na, nb) = (a.values().sum::<u64>().max(1) as f64, b.values().sum::<u64>().max(1) as f64);
-    let mut s = 0.0;
-    for (k, &c) in a {
-        s += (c as f64 / na - *b.get(k).unwrap_or(&0) as f64 / nb).max(0.0);
-    }
-    s // = TV: the positive part of p - q sums to the total variation
+    let (na, nb) = (total(a), total(b));
+    // The positive part of p - q sums to the total variation.
+    a.iter().map(|(k, &c)| (c as f64 / na - *b.get(k).unwrap_or(&0) as f64 / nb).max(0.0)).sum()
 }
 
 /// Keys visited at least SIG_RATIO x as often as in `b` (Laplace-smoothed), with SIG_MIN visits.
-fn signature<K: std::hash::Hash + Eq + Clone>(a: &HashMap<K, u64>, b: &HashMap<K, u64>) -> BTreeSet<K>
-where
-    K: Ord,
-{
-    let (na, nb) = (a.values().sum::<u64>().max(1) as f64, b.values().sum::<u64>().max(1) as f64);
+fn signature<K: std::hash::Hash + Eq + Ord + Copy>(a: &HashMap<K, u64>, b: &HashMap<K, u64>) -> BTreeSet<K> {
+    let (na, nb) = (total(a), total(b));
     a.iter()
         .filter(|(k, &c)| c >= SIG_MIN && (c as f64 / na) >= SIG_RATIO * ((*b.get(*k).unwrap_or(&0) as f64 + 1.0) / nb))
-        .map(|(k, _)| k.clone())
+        .map(|(k, _)| *k)
         .collect()
 }
 
 /// Mean distinct signature keys reached per game.
-fn breadth<K: Ord>(games: &[&BTreeSet<K>], sig: &BTreeSet<K>) -> f64 {
-    games.iter().map(|s| s.intersection(sig).count() as f64).sum::<f64>() / games.len().max(1) as f64
-}
-
-fn concentration<K: std::hash::Hash + Eq>(a: &HashMap<K, u64>, b: &HashMap<K, u64>, top: usize) -> f64 {
-    let (na, nb) = (a.values().sum::<u64>().max(1) as f64, b.values().sum::<u64>().max(1) as f64);
-    let mut ex: Vec<f64> = a.iter().map(|(k, &c)| (c as f64 / na - *b.get(k).unwrap_or(&0) as f64 / nb).max(0.0)).collect();
-    ex.sort_by(|x, y| y.total_cmp(x));
-    let tot: f64 = ex.iter().sum();
-    if tot <= 0.0 {
-        0.0
-    } else {
-        ex.iter().take(top).sum::<f64>() / tot
+fn breadth<'a, K: Ord + 'a>(games: impl Iterator<Item = &'a HashMap<K, u64>>, sig: &BTreeSet<K>) -> f64 {
+    let (mut hits, mut n) = (0usize, 0usize);
+    for g in games {
+        hits += g.keys().filter(|k| sig.contains(k)).count();
+        n += 1;
     }
+    hits as f64 / n.max(1) as f64
 }
 
-fn over<K: std::hash::Hash + Eq + Clone>(a: &HashMap<K, u64>, b: &HashMap<K, u64>, n: usize) -> Vec<(K, f64, f64)> {
-    let (na, nb) = (a.values().sum::<u64>().max(1) as f64, b.values().sum::<u64>().max(1) as f64);
+fn over<K: std::hash::Hash + Eq + Copy>(a: &HashMap<K, u64>, b: &HashMap<K, u64>, n: usize) -> Vec<(K, f64, f64)> {
+    let (na, nb) = (total(a), total(b));
     let mut v: Vec<(K, f64, f64)> =
-        a.iter().map(|(k, &c)| (k.clone(), 100.0 * c as f64 / na, 100.0 * *b.get(k).unwrap_or(&0) as f64 / nb)).collect();
+        a.iter().map(|(k, &c)| (*k, 100.0 * c as f64 / na, 100.0 * *b.get(k).unwrap_or(&0) as f64 / nb)).collect();
     v.sort_by(|x, y| (y.1 - y.2).total_cmp(&(x.1 - x.2)));
     v.truncate(n);
     v
 }
 
-/// The metrics compared on one (resampled) set of units: candidate, base, floor.
+/// The metrics compared on one (resampled) set of units: candidate and floor against base.
 struct Row {
     states_x: f64,
     pairs_x: f64,
@@ -419,33 +342,35 @@ struct Row {
     breadth_p_x: f64,
     swing_x: f64,
     payoff_x: f64,
-    win: f64,
     arc: [f64; 5],
 }
 
 /// The metrics on `units`, with the candidate's and the floor's games exchanged in the units where
 /// `swap` holds (the permutation null: under "the candidate is just another Hell replicate" the
 /// labels are exchangeable). Signature sets are selected on the same data, so the null includes the
-/// selection.
-fn row(units: &[usize], swap: &[bool], g: &[Vec<Vec<Game>>; 3]) -> Row {
+/// selection. `base` = Hell's pool over `units`, when already built (it never swaps).
+fn row(units: &[usize], swap: &[bool], g: &[Vec<Vec<Game>>; 3], base: Option<&Pool>) -> Row {
     let who = |p: usize, u: usize| if p != 1 && swap[u] { 2 - p } else { p };
     let pick = |p: usize| units.iter().flat_map(move |&u| g[who(p, u)][u].iter());
-    let (c, b, f) = (pool(pick(0)), pool(pick(1)), pool(pick(2)));
-    let (sig_sc, sig_sf) = (&signature(&c.states, &b.states), &signature(&f.states, &b.states));
-    let (sig_pc, sig_pf) = (&signature(&c.pairs, &b.pairs), &signature(&f.pairs, &b.pairs));
-    let sets = |p: usize| -> (Vec<&BTreeSet<String>>, Vec<&BTreeSet<Pair>>) {
-        (pick(p).map(|x| &x.state_set).collect(), pick(p).map(|x| &x.pair_set).collect())
+    let (c, f) = (pool(pick(0)), pool(pick(2)));
+    let built;
+    let b = match base {
+        Some(b) => b,
+        None => {
+            built = pool(pick(1));
+            &built
+        }
     };
-    let ((sc, pc), (sf, pf)) = (sets(0), sets(2));
     let per = |x: f64, d: f64| x / d.max(1.0);
+    let brd_s = |p: usize, pl: &Pool| breadth(pick(p).map(|x| &x.states), &signature(&pl.states, &b.states));
+    let brd_p = |p: usize, pl: &Pool| breadth(pick(p).map(|x| &x.pairs), &signature(&pl.pairs, &b.pairs));
     Row {
         states_x: tv(&c.states, &b.states) - tv(&f.states, &b.states),
         pairs_x: tv(&c.pairs, &b.pairs) - tv(&f.pairs, &b.pairs),
-        breadth_s_x: breadth(&sc, sig_sc) - breadth(&sf, sig_sf),
-        breadth_p_x: breadth(&pc, sig_pc) - breadth(&pf, sig_pf),
+        breadth_s_x: brd_s(0, &c) - brd_s(2, &f),
+        breadth_p_x: brd_p(0, &c) - brd_p(2, &f),
         swing_x: per(c.swing, c.invest) - per(b.swing, b.invest),
         payoff_x: per(c.payoffs, c.games) - per(b.payoffs, b.games),
-        win: 100.0 * (per(c.score, c.games) - per(b.score, b.games)),
         arc: std::array::from_fn(|k| per(c.arc[k], c.games) - per(b.arc[k], b.games)),
     }
 }
@@ -456,8 +381,8 @@ fn row(units: &[usize], swap: &[bool], g: &[Vec<Vec<Game>>; 3]) -> Row {
 /// AND above its practical minimum.
 fn matrix(names: &[&'static str], per: &[Vec<Vec<Game>>], hb: &[Vec<Game>], hf: &[Vec<Game>], seed: u32) {
     let n_units = hb.len();
-    let floor_s = tv(&pool(hf.iter().flatten()).states, &pool(hb.iter().flatten()).states);
-    let floor_p = tv(&pool(hf.iter().flatten()).pairs, &pool(hb.iter().flatten()).pairs);
+    let (pb, pf) = (pool(hb.iter().flatten()), pool(hf.iter().flatten()));
+    let (floor_s, floor_p) = (tv(&pf.states, &pb.states), tv(&pf.pairs, &pb.pairs));
     println!("\n# pairwise distance minus the Hell-vs-Hell floor (boards / combos), p from a permutation null");
     println!("# floor: boards {floor_s:.3}, combos {floor_p:.3}");
     let mut rng = derive(seed, 0x3a7);
@@ -504,32 +429,19 @@ fn main() {
     let book = roster::address_book();
     let rev: HashMap<Address, String> = book.iter().map(|(n, a)| (*a, n.clone())).collect();
 
-    let set_for = team_arg.as_deref().and_then(|t| t.strip_prefix("set:")).map(|n| {
-        PERSONAS.iter().find(|(_, pn)| *pn == n).unwrap_or_else(|| panic!("unknown persona {n}")).0
+    // `set:PERSONA`: a different role-filling team per draft (`arena::persona_team_set`), the same
+    // for every pilot; otherwise each draft keeps its drafted teams.
+    let teams = team_arg.as_deref().filter(|&t| t != "drafted").map(|t| {
+        let p = t.strip_prefix("set:").unwrap_or_else(|| panic!("--team takes set:PERSONA or drafted, got {t}"));
+        persona_team_set(&roster, persona_by_name(p), drafts, wseed)
     });
-    let teams: Option<Vec<FixedTeam>> = match (set_for, team_arg.as_deref()) {
-        (Some(p), _) => {
-            let score = |t: &[Lanes]| p.support(t, false).len();
-            Some(
-                (0..drafts)
-                    .map(|d| {
-                        (0..10_000u32)
-                            .find_map(|k| role_team(&roster, &mut derive(wseed ^ 0x5e75, (d as u32) * 10_000 + k), &score))
-                            .expect("set: no role-filling team")
-                    })
-                    .collect(),
-            )
-        }
-        (None, Some(t)) if t != "drafted" => Some(vec![fixed_team(&roster, t); drafts]),
-        _ => None,
-    };
     let team_name = team_arg.as_deref().unwrap_or("drafted");
     println!("# trajlab cand={cand} base={base} drafts={drafts} per opponent, team {team_name}, pilots peek, seat-swapped; floor = base on other game salts");
     // The candidate label carries every behaviour override in the environment, so a sweep never
     // reads another setting's cached games.
     let overrides: String = {
         let mut v: Vec<String> = std::env::vars()
-            .filter(|(k, _)| ["STYLE_", "PLAN_", "RAMP_", "ARCH_"].iter().any(|p| k.starts_with(p)))
+            .filter(|(k, _)| ["STYLE_", "PLAN_", "RAMP_"].iter().any(|p| k.starts_with(p)))
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         v.sort();
@@ -607,41 +519,42 @@ fn main() {
     }
 
     let cand_label = format!("{cand}{overrides}");
+    let salt = cand_salt(&cand_label);
     // games[pilot][unit] = the unit's games (both seats); a unit is one (opponent, draft).
     let mut games: [Vec<Vec<Game>>; 3] = Default::default();
-    let mut win_rows = Vec::new();
+    // Paired strength: per-draft score difference against Hell on the candidate's own salts.
+    let mut wins: Vec<f64> = Vec::new();
+    println!("{:>15} {:>8} {:>8} {:>16}", "opponent", "cand", "Hell", "cand-Hell");
     for o in opps.split(',') {
-        let u = [
-            units_for(cand, &cand_label, cand_salt(&cand_label), o),
-            units_for(base, &base_label, 0, o),
-            units_for(base, &floor_label, FLOOR_SALT, o),
-        ];
-        let score: Vec<Vec<f64>> = u.iter().map(|x| x.iter().flat_map(|g| g.iter().map(|g| g.score)).collect()).collect();
-        for (pi, x) in u.into_iter().enumerate() {
+        let cu = units_for(cand, &cand_label, salt, o);
+        let pu = units_for(base, &format!("{base}@{cand_label}"), salt, o);
+        let mean = |u: &[Game]| u.iter().map(|g| g.score).sum::<f64>() / u.len().max(1) as f64;
+        let diff: Vec<f64> = cu.iter().zip(&pu).map(|(c, p)| mean(c) - mean(p)).collect();
+        let all = |u: &[Vec<Game>]| u.iter().map(|x| mean(x)).sum::<f64>() / u.len().max(1) as f64;
+        let (dm, dc) = mean_ci(&diff);
+        println!("{o:>15} {:>7.1}% {:>7.1}% {:>+8.1} ±{:>4.1}pt", all(&cu) * 100.0, all(&pu) * 100.0, dm * 100.0, dc * 100.0);
+        wins.extend(diff);
+        for (pi, x) in [cu, units_for(base, &base_label, 0, o), units_for(base, &floor_label, FLOOR_SALT, o)].into_iter().enumerate() {
             games[pi].extend(x);
         }
-        let diff: Vec<f64> = score[0].iter().zip(&score[1]).map(|(a, b)| a - b).collect();
-        let fdiff: Vec<f64> = score[2].iter().zip(&score[1]).map(|(a, b)| a - b).collect();
-        win_rows.push((o.to_string(), mean_ci(&score[0]).0, mean_ci(&score[1]).0, mean_ci(&diff), mean_ci(&fdiff)));
     }
-    println!("{:>15} {:>8} {:>8} {:>16} {:>16}", "opponent", "cand", "base", "cand-base", "floor-base");
-    for (o, c, b, (dm, dc), (fm, fc)) in &win_rows {
-        println!("{o:>15} {:>7.1}% {:>7.1}% {:>+8.1} ±{:>4.1}pt {:>+8.1} ±{:>4.1}pt", c * 100.0, b * 100.0, dm * 100.0, dc * 100.0, fm * 100.0, fc * 100.0);
-    }
+    let (win, win_ci) = mean_ci(&wins);
 
     let n_units = games[0].len();
     let all: Vec<usize> = (0..n_units).collect();
     let no_swap = vec![false; n_units];
-    let point = row(&all, &no_swap, &games);
+    let pk = |p: usize| pool(all.iter().flat_map(|&u| games[p][u].iter()));
+    let (c, b) = (pk(0), pk(1));
+    let point = row(&all, &no_swap, &games, Some(&b));
     let mut rng = derive(wseed, 0xb007);
-    // Means (win, swing, payoffs, arc): paired bootstrap over units, unbiased for a mean.
+    // Means (swing, payoffs, arc): paired bootstrap over units, unbiased for a mean.
     let boots: Vec<Row> = (0..BOOT)
-        .map(|_| row(&(0..n_units).map(|_| (rng.next() * n_units as f64) as usize % n_units).collect::<Vec<_>>(), &no_swap, &games))
+        .map(|_| row(&(0..n_units).map(|_| (rng.next() * n_units as f64) as usize % n_units).collect::<Vec<_>>(), &no_swap, &games, None))
         .collect();
     // Distances (boards, combos and their breadth): permutation null, candidate and floor games
     // exchanged per unit; no duplicated games, same sample size.
     let perms: Vec<Row> =
-        (0..BOOT).map(|_| row(&all, &(0..n_units).map(|_| rng.next() < 0.5).collect::<Vec<_>>(), &games)).collect();
+        (0..BOOT).map(|_| row(&all, &(0..n_units).map(|_| rng.next() < 0.5).collect::<Vec<_>>(), &games, Some(&b))).collect();
     let ci = |f: &dyn Fn(&Row) -> f64| -> (f64, f64) {
         let mut v: Vec<f64> = boots.iter().map(f).collect();
         v.sort_by(|a, b| a.total_cmp(b));
@@ -662,40 +575,18 @@ fn main() {
         let (q, p) = null(v, f);
         println!("{name:<34} {v:>+8.3}   null 95% {q:+.3}, p={p:.3}");
     };
-    let pk = |p: usize| pool(all.iter().flat_map(|&u| games[p][u].iter()));
-    let (c, b, f) = (pk(0), pk(1), pk(2));
     println!("\n# distances: excess over the floor (candidate vs Hell minus Hell-on-other-salts vs Hell), permutation null");
     show_d("board novelty (states TV)", point.states_x, &|r| r.states_x);
     show_d("board breadth (signature/game)", point.breadth_s_x, &|r| r.breadth_s_x);
     show_d("combo novelty (pairs TV)", point.pairs_x, &|r| r.pairs_x);
     show_d("combo breadth (signature/game)", point.breadth_p_x, &|r| r.breadth_p_x);
     println!("# means: candidate minus Hell, 90% paired bootstrap");
-    show("win diff vs Hell (points)", point.win, &|r| r.win);
+    println!("{:<34} {:>+8.3}   95% ±{:.3} (paired on salts)", "win diff vs Hell (points)", win * 100.0, win_ci * 100.0);
     show("set-up swing (HP frac/investment)", point.swing_x, &|r| r.swing_x);
     show("set-up payoffs (big hits/game)", point.payoff_x, &|r| r.payoff_x);
     for (k, t) in ARC.iter().enumerate() {
         show(&format!("arc: HP advantage vs Hell at turn {t}"), point.arc[k], &|r| r.arc[k]);
     }
-    let per = |x: f64, d: f64| x / d.max(1.0);
-    println!("\n# raw (cand / base / floor)");
-    println!("investments in the first 10 turns/game {:.2}/{:.2}/{:.2}", per(c.early_invest, c.games), per(b.early_invest, b.games), per(f.early_invest, f.games));
-    println!(
-        "investments/game {:.2}/{:.2}/{:.2}; swing per investment {:+.3}/{:+.3}/{:+.3}; set-up payoffs/game {:.2}/{:.2}/{:.2}",
-        per(c.invest, c.games), per(b.invest, b.games), per(f.invest, f.games),
-        per(c.swing, c.invest), per(b.swing, b.invest), per(f.swing, f.invest),
-        per(c.payoffs, c.games), per(b.payoffs, b.games), per(f.payoffs, f.games)
-    );
-    let (sig_s, sig_p) = (signature(&c.states, &b.states), signature(&c.pairs, &b.pairs));
-    println!(
-        "signature boards {} (floor {}), signature combos {} (floor {}); board concentration top-10 {:.0}% (floor {:.0}%)",
-        sig_s.len(), signature(&f.states, &b.states).len(), sig_p.len(), signature(&f.pairs, &b.pairs).len(),
-        100.0 * concentration(&c.states, &b.states, 10), 100.0 * concentration(&f.states, &b.states, 10)
-    );
-    println!(
-        "engineered features/decision {:.3}/{:.3}/{:.3}; lead changes/game {:.2}/{:.2}/{:.2}; turns/game {:.1}/{:.1}/{:.1}; distinct moves/game {:.2}/{:.2}/{:.2}",
-        per(c.rich, c.free), per(b.rich, b.free), per(f.rich, f.free), per(c.lead, c.games), per(b.lead, b.games), per(f.lead, f.games),
-        per(c.turns, c.games), per(b.turns, b.games), per(f.turns, f.games), per(c.kit, c.games), per(b.kit, b.games), per(f.kit, f.games)
-    );
     // A family passes when it is significant (p < 0.05 / interval above 0) AND clears its practical
     // minimum: tiny differences on near-identical paired games are real but not worth a persona.
     let mut pass: Vec<&str> = Vec::new();
@@ -718,7 +609,7 @@ fn main() {
     }
     println!(
         "SUMMARY cand={cand} team={team_name} win={:+.2} board={:+.3} breadth={:+.2} combos={:+.3} combo-breadth={:+.2} swing={:+.3} payoffs={:+.2} arc={} verdict={}",
-        point.win, point.states_x, point.breadth_s_x, point.pairs_x, point.breadth_p_x, point.swing_x, point.payoff_x,
+        win * 100.0, point.states_x, point.breadth_s_x, point.pairs_x, point.breadth_p_x, point.swing_x, point.payoff_x,
         point.arc.iter().map(|a| format!("{a:+.2}")).collect::<Vec<_>>().join("/"),
         if pass.is_empty() { "VETO(similar-to-Hell)".to_string() } else { format!("distinct[{}]", pass.join(",")) }
     );

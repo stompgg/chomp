@@ -444,3 +444,38 @@ pub fn pick_uniform(len: usize, rng: &mut JsRng) -> Option<usize> {
     }
     Some((rng.next() * len as f64).floor() as usize)
 }
+
+// ---------------------------------------------------------------------------
+// Status classes and the mon in front: shared by the persona bots and the measurement labs.
+
+/// `Engine::getMonStatusClass` values.
+pub const STATUS_BURN: u8 = 1;
+pub const STATUS_FROSTBITE: u8 = 2;
+pub const STATUS_SLEEP: u8 = 3;
+pub const STATUS_PANIC: u8 = 4;
+pub const STATUS_ZAP: u8 = 5;
+
+/// A mon's status class (0 = none, see `STATUS_*`).
+pub fn mon_status_class(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> u8 {
+    u64::try_from(Engine::getMonStatusClass(&mut sim.world, bk, seat.phys(vp), U256::from(mon as u64))).unwrap_or(0) as u8
+}
+
+/// An affliction (burn, frostbite, sleep, panic, zap): not none, not Blessed.
+pub fn is_statused(class: u8) -> bool {
+    (STATUS_BURN..=STATUS_ZAP).contains(&class)
+}
+
+/// The mon skips its next action: the engine's skip flag, asleep, or zapped.
+pub fn skips_turn(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> bool {
+    let c = mon_status_class(sim, seat, bk, vp, mon);
+    c == STATUS_SLEEP || c == STATUS_ZAP || mon_skip_turn(sim, seat, bk, vp, mon)
+}
+
+/// The opposing mon that will be in front when moves land: the peeked switch target when the
+/// opponent is switching, else its active.
+pub fn front_of(view: &BattleView, peek: Option<Mv>) -> usize {
+    match peek {
+        Some(m) if m.move_index == SWITCH_MOVE_INDEX && (m.extra_data as usize) < view.p0.len() => m.extra_data as usize,
+        _ => view.opp_active,
+    }
+}

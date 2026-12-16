@@ -272,7 +272,7 @@ pub fn stat_sat_score(sim: &mut Sim, seat: Seat, bk: chomp_rt::B256, vp: u8, mon
 
 /// Best deterministic damage `vp`'s active can deal the other active this turn with a move
 /// it can afford (physical/special only).
-pub fn best_affordable_damage(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) -> i64 {
+fn best_affordable_damage(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) -> i64 {
     let bk = view.bk;
     let (atk, def, def_vp) =
         if vp == VCPU { (view.cpu_active, view.opp_active, VOPP) } else { (view.opp_active, view.cpu_active, VCPU) };

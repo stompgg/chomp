@@ -3,14 +3,11 @@
 //!   evalab --cand "ip" --opps greedy,heuristic,nopeek,hell-blind --games 400
 //!   evalab --cand "f8=2" --base "" --opps h2h --games 2000
 //!
-//!   evalab --cand "" --base "" --team alchemist --opps greedy,hell-blind --games 500
-//!
 //! `h2h` as an opponent plays the candidate directly against the baseline, both blind.
 
 use chomp_strategies::roster::load_roster;
 use chomp_strategies::sim::Field;
-use chomp_strategies::arena::fixed_team;
-use chomp_strategies::study::{h2h_blind, paired_ab_team, HellCfg, Pilot};
+use chomp_strategies::study::{h2h_blind, paired_ab, HellCfg, Pilot};
 use std::path::PathBuf;
 
 fn arg(args: &[String], flag: &str) -> Option<String> {
@@ -38,8 +35,6 @@ fn main() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
     });
     let roster = load_roster(&root);
-    // --team NAME|SPEC: the configs under test pilot this fixed team against drafted opponents.
-    let team = arg(&args, "--team").map(|t| fixed_team(&roster, &t));
     eprintln!("cand {cand:?}\nbase {base:?}");
     println!(
         "{:>12} {:>6} {:>15} {:>15} {:>16} {:>9} {:>16} {:>6}",
@@ -50,7 +45,7 @@ fn main() {
         let r = if o == "h2h" {
             h2h_blind(&roster, &cand, &base, games, seed, seed_base, threads, Field::None)
         } else {
-            paired_ab_team(&roster, &cand, &base, &Pilot::parse(o), games, seed, seed_base, threads, Field::None, team.as_ref())
+            paired_ab(&roster, &cand, &base, &Pilot::parse(o), games, seed, seed_base, threads, Field::None)
         };
         println!(
             "{:>12} {:>6} {:>6.1}% ±{:>4.1}  {:>6.1}% ±{:>4.1}  {:>+6.1} ±{:>4.1}pt {:>4}/{:<4} {:>+6.1} ±{:>4.1}pt {:>6.0}",

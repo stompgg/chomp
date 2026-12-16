@@ -33,26 +33,17 @@ pub const SEARCH_SHIPPED: &str = "search-shipped";
 pub const SWEEPER: &str = "sweeper";
 pub const BRAWLER: &str = "brawler";
 /// Weak early, strong late: plan families with a shrinking opening budget (`plans.rs`,
-/// `Persona::Ramp`); `ramp-band` is the first, band-only version (`persona.rs`, `Style::Ramp`).
+/// `Persona::Ramp`).
 pub const RAMP: &str = "ramp";
-pub const RAMP_BAND: &str = "ramp-band";
 /// Archetype prototypes (`archetypes.rs`): role-based orderings through the same band.
 pub const HEXER: &str = "hexer";
-pub const SABOTEUR: &str = "saboteur";
 pub const FORTRESS: &str = "fortress";
 pub const COUNTDOWN: &str = "countdown";
 pub const FIELDLORD: &str = "fieldlord";
-pub const ACE: &str = "ace";
-pub const SNOWBALL: &str = "snowball";
-pub const MARTYR: &str = "martyr";
 /// Plan personas (`plans.rs`): multi-turn plans through the same band.
-pub const ALCHEMIST: &str = "alchemist";
 pub const TRICKSTER: &str = "trickster";
 pub const STORMCALLER: &str = "stormcaller";
 pub const CLOCKWORK: &str = "clockwork";
-/// Epsilon-random noise on the blind shipped search — the "easy tier" baseline.
-pub const SEARCH_EPS15: &str = "search-eps15";
-pub const SEARCH_EPS30: &str = "search-eps30";
 pub const DOUBLES_SEARCH_D1: &str = "doubles-search-d1";
 pub const DOUBLES_SEARCH_D2: &str = "doubles-search-d2";
 pub const DOUBLES_EASY: &str = "doubles-easy";
@@ -66,8 +57,8 @@ pub const DOUBLES_SPARSE_SHIPPED: &str = "doubles-sparse-shipped";
 /// Every registered bot, in ladder order (weakest first).
 pub const NAMES: &[&str] =
     &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED,
-      SEARCH_EPS30, SEARCH_EPS15, BRAWLER, SWEEPER, RAMP_BAND, ALCHEMIST, TRICKSTER, STORMCALLER, CLOCKWORK, RAMP,
-      HEXER, SABOTEUR, FORTRESS, COUNTDOWN, FIELDLORD, ACE, SNOWBALL, MARTYR];
+      BRAWLER, SWEEPER, TRICKSTER, STORMCALLER, CLOCKWORK, RAMP,
+      HEXER, FORTRESS, COUNTDOWN, FIELDLORD];
 
 /// Registered doubles bots, weakest first.
 pub const DOUBLES_NAMES: &[&str] = &[
@@ -391,11 +382,9 @@ impl Bot for SearchBot {
         self.history.clear();
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let t = std::time::Instant::now();
         let (pm, peek, opts) = self.prepare(ctx);
         let mv = search::decide_with(ctx.sim, ctx.seat, ctx.singles_view(), pm, &self.weights, self.depth, peek, self.mixed, ctx.rng, &opts);
         self.record(mv);
-        crate::persona::add_decide_time(t.elapsed());
         Action::Single(mv)
     }
 }
@@ -408,10 +397,9 @@ impl Bot for SearchBot {
 pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
     let pinned = matches!(
         name,
-        SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 | SWEEPER | BRAWLER | RAMP_BAND
-            | ALCHEMIST | TRICKSTER | STORMCALLER | CLOCKWORK | RAMP
-            | HEXER | SABOTEUR | FORTRESS | COUNTDOWN | FIELDLORD | ACE | SNOWBALL | MARTYR
-            | SEARCH_EPS15 | SEARCH_EPS30
+        SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 | SWEEPER | BRAWLER
+            | TRICKSTER | STORMCALLER | CLOCKWORK | RAMP
+            | HEXER | FORTRESS | COUNTDOWN | FIELDLORD
     );
     if cfg.search_depth >= 1 && name != RANDOM && !pinned && !DOUBLES_NAMES.contains(&name) {
         return Some(Box::new(SearchBot {
@@ -444,27 +432,20 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             window_at: 0,
             history: Vec::new(),
         })),
-        SWEEPER | BRAWLER | RAMP_BAND => {
+        SWEEPER | BRAWLER => {
             use crate::persona::{Style, StyleBot, StyleCfg};
-            let style = match name {
-                SWEEPER => Style::Sweeper,
-                BRAWLER => Style::Brawler,
-                _ => Style::Ramp,
-            };
+            let style = if name == SWEEPER { Style::Sweeper } else { Style::Brawler };
             Some(Box::new(StyleBot::new(parse(name).expect("registered"), StyleCfg::from_env(style))))
         }
-        HEXER | SABOTEUR | FORTRESS | COUNTDOWN | FIELDLORD | ACE | SNOWBALL | MARTYR => {
+        HEXER | FORTRESS | COUNTDOWN | FIELDLORD => {
             use crate::archetypes::{ArchBot, ARCHES};
             let a = ARCHES.iter().find(|(_, n)| *n == name).expect("archetype").0;
             Some(Box::new(ArchBot::new(parse(name).expect("registered"), a)))
         }
-        ALCHEMIST | TRICKSTER | STORMCALLER | CLOCKWORK | RAMP => {
-            use crate::plans::{PlanBot, PlanCfg, PERSONAS};
-            let p = PERSONAS.iter().find(|(_, n)| *n == name).expect("persona").0;
-            Some(Box::new(PlanBot::new(parse(name).expect("registered"), PlanCfg::from_env(p))))
+        TRICKSTER | STORMCALLER | CLOCKWORK | RAMP => {
+            use crate::plans::{persona_by_name, PlanBot, PlanCfg};
+            Some(Box::new(PlanBot::new(parse(name).expect("registered"), PlanCfg::from_env(persona_by_name(name)))))
         }
-        SEARCH_EPS15 => Some(Box::new(crate::persona::EpsBot::new(SEARCH_EPS15, 0.15))),
-        SEARCH_EPS30 => Some(Box::new(crate::persona::EpsBot::new(SEARCH_EPS30, 0.30))),
         SEARCH_D1 | SEARCH_D2 => Some(Box::new(SearchBot {
             weights: w,
             depth: if name == SEARCH_D1 { 1 } else { 2 },
