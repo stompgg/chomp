@@ -12,6 +12,7 @@ import os
 # to avoid conflict with local 'types' package and Python's built-in 'types' module
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -227,58 +228,81 @@ class TestYulTranspiler(unittest.TestCase):
         self.transpiler.transpile('let slot := myVar.slot\nif sload(slot) { sstore(slot, 0) }')
         self.assertFalse(self.transpiler.unmodelable)
 
-    def test_arithmetic_operations(self):
-        """Test add, sub, mul, div, mod transpilation."""
-        yul_code = 'let x := add(1, 2)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('+', result)
+    # Exact translation of every value opcode. Distinct operands make operand order visible:
+    # shl/shr/sar take (shift, value), sub/div/mod/lt/gt are order-sensitive, and the signed
+    # family reads words as int256 and wraps results back to uint256.
+    OPERATOR_TRANSLATIONS = {
+        'add(a, b)': '(BigInt(a) + BigInt(b))',
+        'sub(a, b)': '(BigInt(a) - BigInt(b))',
+        'mul(a, b)': '(BigInt(a) * BigInt(b))',
+        'exp(a, b)': '(BigInt(a) ** BigInt(b))',
+        'div(a, b)': '((__d) => __d === 0n ? 0n : BigInt(a) / __d)(BigInt(b))',
+        'div(a, 10)': '(BigInt(a) / 10n)',
+        'mod(a, b)': '((__d) => __d === 0n ? 0n : BigInt(a) % __d)(BigInt(b))',
+        'sdiv(a, b)': ('((__d) => __d === 0n ? 0n : BigInt.asUintN(256, BigInt.asIntN(256, BigInt(a)) / __d))'
+                       '(BigInt.asIntN(256, BigInt(b)))'),
+        'smod(a, b)': ('((__d) => __d === 0n ? 0n : BigInt.asUintN(256, BigInt.asIntN(256, BigInt(a)) % __d))'
+                       '(BigInt.asIntN(256, BigInt(b)))'),
+        'and(a, b)': '(BigInt(a) & BigInt(b))',
+        'or(a, b)': '(BigInt(a) | BigInt(b))',
+        'xor(a, b)': '(BigInt(a) ^ BigInt(b))',
+        'not(a)': '(~BigInt(a))',
+        'shl(a, b)': '(BigInt(b) << BigInt(a))',
+        'shr(a, b)': '(BigInt(b) >> BigInt(a))',
+        'sar(a, b)': 'BigInt.asUintN(256, BigInt.asIntN(256, BigInt(b)) >> BigInt(a))',
+        'byte(a, b)': '((BigInt(b) >> (248n - BigInt(a) * 8n)) & 0xFFn)',
+        'lt(a, b)': '(BigInt(a) < BigInt(b) ? 1n : 0n)',
+        'gt(a, b)': '(BigInt(a) > BigInt(b) ? 1n : 0n)',
+        'slt(a, b)': '(BigInt.asIntN(256, BigInt(a)) < BigInt.asIntN(256, BigInt(b)) ? 1n : 0n)',
+        'sgt(a, b)': '(BigInt.asIntN(256, BigInt(a)) > BigInt.asIntN(256, BigInt(b)) ? 1n : 0n)',
+        'eq(a, b)': '(BigInt(a) === BigInt(b) ? 1n : 0n)',
+        'iszero(a)': '(BigInt(a) === 0n ? 1n : 0n)',
+    }
 
-        yul_code = 'let x := sub(10, 3)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('-', result)
+    def test_operator_translation_exact(self):
+        for yul, ts in self.OPERATOR_TRANSLATIONS.items():
+            with self.subTest(yul=yul):
+                self.assertEqual(YulTranspiler().transpile(f'let x := {yul}').strip(), f'let x = {ts};')
 
-        yul_code = 'let x := mul(4, 5)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('*', result)
-
-        yul_code = 'let x := div(10, 2)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('/', result)
-
-        yul_code = 'let x := mod(10, 3)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('%', result)
-
-    def test_bitwise_operations(self):
-        """Test and, or, xor, shl, shr transpilation."""
-        yul_code = 'let x := and(0xff, 0x0f)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('&', result)
-
-        yul_code = 'let x := or(0xf0, 0x0f)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('|', result)
-
-        yul_code = 'let x := shl(8, 1)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('<<', result)
-
-        yul_code = 'let x := shr(8, 256)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('>>', result)
-
-    def test_comparison_operations(self):
-        """Test eq, lt, gt, iszero transpilation."""
-        yul_code = 'let x := eq(1, 1)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('===', result)
-        self.assertIn('1n', result)
-        self.assertIn('0n', result)
-
-        yul_code = 'let x := iszero(0)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('=== 0n', result)
-
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_operator_semantics_match_evm(self):
+        """Evaluate every translation in node over edge-case words and compare with EVM semantics
+        (mod 2^256: the TS port leaves add/sub/mul unwrapped, which a mask downstream recovers)."""
+        M = 1 << 256
+        def s(x):
+            return x - M if x >> 255 else x
+        def trunc_div(x, y):
+            q = abs(x) // abs(y)
+            return q if (x < 0) == (y < 0) else -q
+        evm = {
+            'add': lambda a, b: a + b, 'sub': lambda a, b: a - b, 'mul': lambda a, b: a * b,
+            'div': lambda a, b: a // b if b else 0, 'mod': lambda a, b: a % b if b else 0,
+            'sdiv': lambda a, b: trunc_div(s(a), s(b)) if b else 0,
+            'smod': lambda a, b: (abs(s(a)) % abs(s(b))) * (-1 if s(a) < 0 else 1) if b else 0,
+            'and': lambda a, b: a & b, 'or': lambda a, b: a | b, 'xor': lambda a, b: a ^ b,
+            'lt': lambda a, b: int(a < b), 'gt': lambda a, b: int(a > b),
+            'slt': lambda a, b: int(s(a) < s(b)), 'sgt': lambda a, b: int(s(a) > s(b)),
+            'eq': lambda a, b: int(a == b),
+            'shl': lambda a, b: b << a, 'shr': lambda a, b: b >> a, 'sar': lambda a, b: s(b) >> a,
+            'byte': lambda a, b: (b >> (248 - 8 * a)) & 0xFF,
+        }
+        words = [0, 1, 7, (1 << 255) + 3, M - 1, M - 2, 1 << 200]
+        shifts = [0, 1, 4, 64, 255]
+        cases = []
+        for op, ref in evm.items():
+            lhs = shifts if op in ('shl', 'shr', 'sar') else ([0, 5, 31] if op == 'byte' else words)
+            for a in lhs:
+                for b in words:
+                    cases.append((op, a, b, ref(a, b) % M))
+        lines = []
+        for i, (op, a, b, _) in enumerate(cases):
+            expr = YulTranspiler().transpile(f'let x := {op}(a, b)').strip()[len('let x = '):-1]
+            lines.append(f'{{ const a = {a}n, b = {b}n; out.push((BigInt.asUintN(256, {expr})).toString()); }}')
+        script = 'const out = [];\n' + '\n'.join(lines) + '\nconsole.log(out.join(" "));'
+        got = subprocess.run(['node'], input=script, capture_output=True, text=True, check=True).stdout.split()
+        for (op, a, b, want), g in zip(cases, got):
+            with self.subTest(op=op, a=a, b=b):
+                self.assertEqual(int(g), want)
 
     def test_for_loop(self):
         """Test Yul for loop transpilation."""
@@ -925,6 +949,22 @@ class TestTranspilerConfig(unittest.TestCase):
         self.assertIn("export { Replaced } from '../runtime-replacements';", output)
 
 
+class TestPackaging(unittest.TestCase):
+    """The setuptools package list is explicit, so a new subpackage must be added by hand."""
+
+    def test_every_python_package_is_listed(self):
+        import tomllib
+        root = Path(__file__).parent
+        with open(root / 'pyproject.toml', 'rb') as f:
+            listed = set(tomllib.load(f)['tool']['setuptools']['packages'])
+        on_disk = {
+            '.'.join(('transpiler',) + init.parent.relative_to(root).parts)
+            for init in root.rglob('__init__.py')
+            if not {'rs-output', 'ts-output', 'node_modules', '__pycache__'} & set(init.parts)
+        }
+        self.assertEqual(on_disk - listed, set(), 'subpackages missing from pyproject packages')
+
+
 class TestStructDefaultValues(unittest.TestCase):
     """Test struct default value generation."""
 
@@ -1030,13 +1070,50 @@ class TestTypeCastGeneration(unittest.TestCase):
         generator = TypeScriptCodeGenerator()
         output = generator.generate(ast)
 
-        # A statically-bigint operand needs no BigInt() wrap — the cast elides to the
-        # operand itself (int256 params are already bigint in TS).
-        self.assertIn('return x;', output)
+        # Solidity reinterprets the 256-bit word: a negative int256 becomes a value >= 2^255.
+        # The operand is already a bigint, so the wrap is the only code emitted.
+        self.assertIn('return BigInt.asUintN(256, x);', output)
         self.assertNotIn('BigInt(x)', output)
 
     def _generate(self, source):
         return TypeScriptCodeGenerator().generate(Parser(Lexer(source).tokenize()).parse())
+
+    def test_unsized_uint_of_signed_wraps(self):
+        """`uint` is uint256, so uint(int256) wraps exactly like uint256(int256)."""
+        output = self._generate('''
+        contract TestContract {
+            function cast(int256 x) public pure returns (uint) {
+                return uint(x);
+            }
+        }
+        ''')
+        self.assertIn('return BigInt.asUintN(256, x);', output)
+
+    def test_int256_of_unsigned_wraps(self):
+        """int256(uint256) reinterprets the word: values >= 2^255 come out negative."""
+        output = self._generate('''
+        contract TestContract {
+            function cast(uint256 x) public pure returns (int256) {
+                return int256(x);
+            }
+        }
+        ''')
+        self.assertIn('return BigInt.asIntN(256, x);', output)
+
+    def test_same_signedness_256_cast_elides(self):
+        """Widening within one signedness is value-preserving: no wrap is emitted."""
+        output = self._generate('''
+        contract TestContract {
+            function u(uint128 x) public pure returns (uint256) {
+                return uint256(x);
+            }
+            function i(int128 x) public pure returns (int256) {
+                return int256(x);
+            }
+        }
+        ''')
+        self.assertNotIn('asUintN(256', output)
+        self.assertNotIn('asIntN(256', output)
 
     def test_bytes32_bitwise_inside_uint_cast(self):
         """bytesN values are hex strings in TS, so a bitwise op over them must run on bigints."""
@@ -1104,6 +1181,43 @@ class TestTypeCastGeneration(unittest.TestCase):
 
         # Should produce something for the address cast
         self.assertIn('getAddr', output)
+
+
+class TestLowLevelCallDetection(unittest.TestCase):
+    """ETH transfers on an address are no-ops in the simulation; a same-named method on a
+    contract or interface is an ordinary call and must be emitted."""
+
+    def _generate(self, source):
+        return TypeScriptCodeGenerator().generate(Parser(Lexer(source).tokenize()).parse())
+
+    def test_interface_method_named_transfer_is_called(self):
+        output = self._generate('''
+        interface IToken {
+            function transfer(address to, uint256 amount) external returns (bool);
+        }
+        contract TestContract {
+            IToken token;
+            function pay(address to) public returns (bool) {
+                return token.transfer(to, 5);
+            }
+        }
+        ''')
+        self.assertNotIn('[true, "0x"]', output)
+        self.assertIn('.transfer(to, 5n)', output)
+
+    def test_eth_transfer_on_address_is_stubbed(self):
+        output = self._generate('''
+        contract TestContract {
+            function pay(address to) public {
+                payable(to).transfer(1);
+            }
+            function refund() public {
+                payable(msg.sender).transfer(1);
+            }
+        }
+        ''')
+        self.assertEqual(output.count('[true, "0x"]'), 2)
+        self.assertNotIn('.transfer(', output)
 
 
 class TestDeleteGeneration(unittest.TestCase):

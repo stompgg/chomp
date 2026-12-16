@@ -550,13 +550,21 @@ class YulParser:
 
 # Dispatch tables for Yul opcode -> TypeScript translation
 _BINARY_OPS = {
-    'add': '+', 'sub': '-', 'mul': '*', 'div': '/', 'sdiv': '/', 'mod': '%', 'exp': '**',
+    'add': '+', 'sub': '-', 'mul': '*', 'exp': '**',
     'and': '&', 'or': '|', 'xor': '^',
 }
 
-_SHIFT_OPS = {'shl': '<<', 'shr': '>>', 'sar': '>>'}
+_SHIFT_OPS = {'shl': '<<', 'shr': '>>'}
 
-_COMPARISON_OPS = {'eq': '===', 'lt': '<', 'gt': '>', 'slt': '<', 'sgt': '>'}
+_COMPARISON_OPS = {'eq': '===', 'lt': '<', 'gt': '>'}
+
+# Signed comparisons read both words as two's-complement int256.
+_SIGNED_COMPARISON_OPS = {'slt': '<', 'sgt': '>'}
+
+# Division-family ops: x / 0 and x % 0 are 0 on the EVM, where JS BigInt throws. The signed pair
+# reads both words as int256 (BigInt division and remainder truncate toward zero, as sdiv and
+# smod do) and wraps the result back to a uint256 word.
+_DIVISION_OPS = {'div': ('/', False), 'mod': ('%', False), 'sdiv': ('/', True), 'smod': ('%', True)}
 
 _TERNARY_MOD_OPS = {'addmod': '+', 'mulmod': '*'}
 
@@ -1164,6 +1172,23 @@ class YulTranspiler:
             m = self._bi(self._generate_expression(args[2], slot_vars))
             return f'(({a} {_TERNARY_MOD_OPS[func]} {b}) % {m})'
 
+        if func in _DIVISION_OPS and len(args) == 2:
+            op, signed = _DIVISION_OPS[func]
+            left = self._bi(self._generate_expression(args[0], slot_vars))
+            right = self._bi(self._generate_expression(args[1], slot_vars))
+            if signed:
+                left, right = f'BigInt.asIntN(256, {left})', f'BigInt.asIntN(256, {right})'
+            nonzero_literal = (isinstance(args[1], YulLiteral) and args[1].kind in ('number', 'hex')
+                               and int(args[1].value, 0) != 0)
+            if nonzero_literal:
+                quotient = f'({left} {op} {right})'
+                return f'BigInt.asUintN(256, {quotient})' if signed else quotient
+            # Evaluate the divisor once (it may be a call), then guard the zero case.
+            quotient = f'{left} {op} __d'
+            if signed:
+                quotient = f'BigInt.asUintN(256, {quotient})'
+            return f'((__d) => __d === 0n ? 0n : {quotient})({right})'
+
         # Unary not
         if func == 'not' and len(args) >= 1:
             operand = self._bi(self._generate_expression(args[0], slot_vars))
@@ -1174,6 +1199,12 @@ class YulTranspiler:
             shift = self._bi(self._generate_expression(args[0], slot_vars))
             val = self._bi(self._generate_expression(args[1], slot_vars))
             return f'({val} {_SHIFT_OPS[func]} {shift})'
+
+        # Arithmetic shift right: the word as int256, shifted, wrapped back to uint256.
+        if func == 'sar' and len(args) == 2:
+            shift = self._bi(self._generate_expression(args[0], slot_vars))
+            val = self._bi(self._generate_expression(args[1], slot_vars))
+            return f'BigInt.asUintN(256, BigInt.asIntN(256, {val}) >> {shift})'
 
         # byte extraction
         if func == 'byte' and len(args) == 2:
@@ -1192,6 +1223,12 @@ class YulTranspiler:
             left = self._bi(self._generate_expression(args[0], slot_vars))
             right = self._bi(self._generate_expression(args[1], slot_vars))
             return f'({left} {_COMPARISON_OPS[func]} {right} ? 1n : 0n)'
+
+        if func in _SIGNED_COMPARISON_OPS and len(args) == 2:
+            left = self._bi(self._generate_expression(args[0], slot_vars))
+            right = self._bi(self._generate_expression(args[1], slot_vars))
+            return (f'(BigInt.asIntN(256, {left}) {_SIGNED_COMPARISON_OPS[func]} '
+                    f'BigInt.asIntN(256, {right}) ? 1n : 0n)')
 
         # iszero
         if func == 'iszero' and len(args) >= 1:

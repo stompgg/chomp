@@ -372,6 +372,16 @@ class TypeConverter(BaseGenerator):
         # For numeric types (uint160, int128, etc.), mask to the correct bit width.
         # Solidity truncates on cast; BigInt does not, so we must mask explicitly.
         if type_name.startswith('uint') or type_name.startswith('int'):
+            # Extract bit width (e.g., 'uint160' -> 160, 'int32' -> 32; unsized = 256)
+            signed = type_name.startswith('int')
+            width_str = type_name[3:] if signed else type_name[4:]
+            width = int(width_str) if width_str.isdigit() else 256
+            # A narrowing cast keeps only the low bits, which a 256-bit integer cast underneath
+            # never changes: int32(int256(x)) is int32(x).
+            if width < 256 and isinstance(inner_expr, TypeCast):
+                under = self._integer_type(inner_expr.type_name.name)
+                if under is not None and under[1] == 256 and self._integer_kind(inner_expr.expression) is not None:
+                    inner_expr = inner_expr.expression
             bytes_bitwise = self._bytes_bitwise_as_bigint(inner_expr, generate_expression_fn)
             if bytes_bitwise is not None:
                 bigint_expr = bytes_bitwise
@@ -384,16 +394,20 @@ class TypeConverter(BaseGenerator):
                     bigint_expr = f'__b2i({expr})'
                 else:
                     bigint_expr = self._ensure_bigint(expr, inner_expr)
-            # Extract bit width (e.g., 'uint160' -> 160, 'int32' -> 32)
-            width_str = type_name[4:] if type_name.startswith('uint') else type_name[3:]
-            if width_str.isdigit():
-                width = int(width_str)
-                if width < 256:
-                    if type_name.startswith('int'):
-                        # Signed: wrap to width bits, two's complement.
-                        return f'BigInt.asIntN({width}, {bigint_expr})'
-                    else:
-                        return f'({bigint_expr} & {hex((1 << width) - 1)}n)'
+            if width < 256:
+                if signed:
+                    # Signed: wrap to width bits, two's complement.
+                    return f'BigInt.asIntN({width}, {bigint_expr})'
+                return f'({bigint_expr} & {hex((1 << width) - 1)}n)'
+            # 256 bits: a value-preserving cast is free, but crossing signedness can reinterpret the
+            # word: uint256(int256(-1)) == 2^256 - 1, and int256 of a uint256 >= 2^255 is negative.
+            # Only a full-width unsigned value can reach 2^255.
+            source = self._integer_kind(inner_expr)
+            if source is not None:
+                if not signed and source[0]:
+                    return f'BigInt.asUintN(256, {bigint_expr})'
+                if signed and not source[0] and source[1] == 256:
+                    return f'BigInt.asIntN(256, {bigint_expr})'
             return bigint_expr
 
         # Default: generate the inner expression
@@ -441,6 +455,30 @@ class TypeConverter(BaseGenerator):
         left = generate_expression_fn(node.left)
         right = generate_expression_fn(node.right)
         return f'(BigInt({left}) {node.operator} BigInt({right}))'
+
+    _INTEGER_TYPE = re.compile(r'(u?)int(\d*)')
+
+    @classmethod
+    def _integer_type(cls, name: Optional[str]) -> Optional[Tuple[bool, int]]:
+        """(signed, bits) for an integer type name such as 'uint32' or 'int', else None."""
+        m = cls._INTEGER_TYPE.fullmatch(name or '')
+        return None if m is None else (not m.group(1), int(m.group(2) or 256))
+
+    def _integer_kind(self, node: 'Expression') -> Optional[Tuple[bool, int]]:
+        """(signed, bits) of the integer value ``node`` statically holds, else None. A widening
+        cast within one signedness keeps its operand's range (uint256(uint32 x) is 32 bits)."""
+        if isinstance(node, TypeCast):
+            target = self._integer_type(node.type_name.name)
+            if target is None:
+                return None
+            inner = self._integer_kind(node.expression)
+            if inner is not None and inner[0] == target[0] and inner[1] <= target[1]:
+                return inner
+            return target
+        resolved = self.resolve_access_type(node)
+        if not resolved or resolved.is_array or resolved.is_mapping:
+            return None
+        return self._integer_type(resolved.name)
 
     def _is_bytes32_value(self, node: 'Expression') -> bool:
         resolved = self.resolve_access_type(node)
