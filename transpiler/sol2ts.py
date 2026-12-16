@@ -28,7 +28,7 @@ Module layout:
 
 import shutil
 from pathlib import Path
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Tuple
 
 # Import from refactored modules
 from .lexer import Lexer
@@ -60,6 +60,8 @@ class SolidityToTypeScriptTranspiler:
         self.emit_metadata = emit_metadata
         self.overrides_path = overrides_path
         self._discovery_roots: List[Path] = []
+        # (source file, error) for every file transpile_directory failed to emit.
+        self.failures: List[Tuple[str, str]] = []
 
         # Metadata extraction for factory generation
         self.metadata_extractor = MetadataExtractor() if emit_metadata else None
@@ -91,11 +93,7 @@ class SolidityToTypeScriptTranspiler:
         """
         base_dir = Path(directory)
         for sol_file in base_dir.glob(pattern):
-            rel_str = normalize_config_path(str(sol_file.relative_to(base_dir)))
-            has_replacement = self.config.runtime_replacement_for(rel_str) is not None
-            if not has_replacement and (
-                self.config.should_skip_file(rel_str) or self.config.should_skip_dir(rel_str)
-            ):
+            if not self.config.should_emit(str(sol_file.relative_to(base_dir))):
                 continue
             try:
                 rel_path = sol_file.relative_to(base_dir).with_suffix('')
@@ -240,16 +238,15 @@ class SolidityToTypeScriptTranspiler:
         return '\n'.join(lines) + '\n'
 
     def transpile_directory(self, pattern: str = '**/*.sol') -> Dict[str, str]:
-        """Transpile all Solidity files matching the pattern."""
+        """Transpile all Solidity files matching the pattern.
+
+        A file that fails is reported and recorded in ``self.failures`` and the
+        remaining files are still emitted; callers must treat a non-empty
+        ``failures`` as a failed run.
+        """
         results = {}
         for sol_file in self.source_dir.glob(pattern):
-            # Check if file or directory should be skipped
-            rel = sol_file.relative_to(self.source_dir)
-            rel_str = normalize_config_path(str(rel))
-            has_replacement = self.config.runtime_replacement_for(rel_str) is not None
-            if not has_replacement and self.config.should_skip_file(rel_str):
-                continue
-            if not has_replacement and self.config.should_skip_dir(rel_str):
+            if not self.config.should_emit(str(sol_file.relative_to(self.source_dir))):
                 continue
 
             try:
@@ -259,6 +256,7 @@ class SolidityToTypeScriptTranspiler:
                 results[str(ts_path)] = ts_code
             except Exception as e:
                 print(f"Error transpiling {sol_file}: {e}")
+                self.failures.append((str(sol_file), str(e)))
         return results
 
     def write_output(self, results: Dict[str, str]) -> None:
@@ -512,6 +510,11 @@ def main():
         )
         results = transpiler.transpile_directory()
         transpiler.write_output(results)
+        if transpiler.failures:
+            print(f"Error: {len(transpiler.failures)} file(s) failed to transpile:", file=sys.stderr)
+            for path, err in transpiler.failures:
+                print(f"  {path}: {err}", file=sys.stderr)
+            raise SystemExit(1)
     else:
         print(f"Error: {args.input} is not a valid file or directory")
         raise SystemExit(1)
