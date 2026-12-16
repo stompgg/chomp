@@ -28,17 +28,13 @@ fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
 /// (settlement is off there and the deepest ply caps at 2) — see `MUNCH_SINGLES`. Kept as the
 /// baseline the existing rows' historical numbers are comparable to.
 const SHIPPED: SearchOpts = SearchOpts {
-    vetoes: 0,
     settle_rounds: 2,
-    opp_streak: 0,
     beam_k: 2,
     guide_actions: 0,
     int_actions: 4,
     int_actions_deep: 0,
     rank_capped: false,
     salt_samples: 0,
-    interior_peek: false,
-    opp_mean_w: 0.0,
     stall_break: 0,
     stall_any: false,
     stall_veto: None,

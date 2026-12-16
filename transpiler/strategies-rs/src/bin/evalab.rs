@@ -1,6 +1,6 @@
 //! Paired A/B of a singles search config against the shipped Hell, across several opponents.
 //!
-//!   evalab --cand "ip" --opps greedy,heuristic,nopeek,hell-blind --games 400
+//!   evalab --cand "settle=1" --opps greedy,heuristic,nopeek,hell-blind --games 400
 //!   evalab --cand "f8=2" --base "" --opps h2h --games 2000
 //!
 //! `h2h` as an opponent plays the candidate directly against the baseline, both blind.

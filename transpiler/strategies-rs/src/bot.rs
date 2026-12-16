@@ -107,7 +107,7 @@ pub struct BotConfig {
     pub search_depth: u32,
     pub search_peek: bool,
     pub search_mixed: bool,
-    /// Root vetoes + leaf settlement for the singles search tier; ignored elsewhere.
+    /// Search shape (beam, caps, settlement, root vetoes) for the singles search tier; ignored elsewhere.
     pub search_opts: crate::search::SearchOpts,
 }
 

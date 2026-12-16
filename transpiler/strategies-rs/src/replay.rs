@@ -431,15 +431,13 @@ fn singles_cfg(depth: u32, peek: bool) -> BotConfig {
     }
 }
 
-/// REPLAY_OPTS="veto-rest,settle=N" applies search shaping to every queried search policy.
+/// REPLAY_OPTS="settle=N,beam=N,int=N,intdeep=N" applies search shaping to every queried search policy.
 fn env_opts() -> crate::search::SearchOpts {
     let mut opts = crate::search::SearchOpts::default();
     let Ok(s) = std::env::var("REPLAY_OPTS") else { return opts };
     for tok in s.split(',') {
         let tok = tok.trim();
-        if tok == "veto-rest" {
-            opts.vetoes |= crate::search::VETO_DRAIN_LOCK_REST;
-        } else if let Some(n) = tok.strip_prefix("settle=") {
+        if let Some(n) = tok.strip_prefix("settle=") {
             opts.settle_rounds = n.parse().unwrap_or(0);
         } else if let Some(n) = tok.strip_prefix("beam=") {
             opts.beam_k = n.parse().unwrap_or(0);
