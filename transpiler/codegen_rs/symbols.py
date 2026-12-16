@@ -117,6 +117,12 @@ class RustSymbols:
         # State-variable mapping names some contract deletes entries from; '*' when a delete goes
         # through a mapping-typed local or parameter. Computed on first use.
         self._deleted_mappings: Optional[set] = None
+        self.dense_mappings: set = set()
+
+    def is_dense_mapping(self, t: SolType) -> bool:
+        """Whether mapping type `t` is configured as dense (`denseMappings`)."""
+        return bool(self.dense_mappings) and \
+            f'{_sol_type_name(t.key)} => {_sol_type_name(t.value)}' in self.dense_mappings
 
     def mapping_handles_allowed(self, var: str) -> bool:
         """Whether generated code may resolve entries of the top-level state mapping `var` once
@@ -304,8 +310,10 @@ class RustSymbols:
     def configure_world(self, stateful_contracts, interface_aliases, external_interfaces,
                         stub_calls=(), flatten=None, included_containers=None,
                         stub_functions=(), noop_calls=(),
-                        dispatch_interfaces=(), skip_bases=()) -> None:
+                        dispatch_interfaces=(), skip_bases=(), dense_mappings=()) -> None:
         self.skip_bases = set(skip_bases)
+        # Mapping types ('uint256 => EffectInstance') backed by rt::DenseMapping.
+        self.dense_mappings = {_norm_mapping_spec(m) for m in dense_mappings}
         self.stub_functions = set(stub_functions)
         self.stateful_contracts = set(stateful_contracts)
         self.interface_aliases = dict(interface_aliases)
@@ -1083,3 +1091,21 @@ class ConstEvaluator:
         if t.kind == 'int' and vi >= (1 << (t.bits - 1)):
             vi -= 1 << t.bits
         return (Fraction(vi), True)
+
+
+def _sol_type_name(t: Optional[SolType]) -> str:
+    """Solidity spelling of a mapping key/value type, as `denseMappings` writes it."""
+    if t is None:
+        return '?'
+    if t.kind in ('uint', 'int'):
+        return f'{t.kind}{t.bits}'
+    if t.kind == 'bytes_fixed':
+        return f'bytes{t.bytes_n}'
+    if t.kind in ('enum', 'struct', 'interface', 'contract', 'library'):
+        return t.name
+    return t.kind
+
+
+def _norm_mapping_spec(spec: str) -> str:
+    key, _, value = spec.partition('=>')
+    return f'{key.strip()} => {value.strip()}'

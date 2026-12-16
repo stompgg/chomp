@@ -112,6 +112,9 @@ class RustTranspilerConfig:
         # actually define it (None = target lacks the method).
         self.duck_dispatch_methods: List[str] = list(data.get('duckDispatchMethods', []))
         self.flatten: dict = data.get('flatten', {})
+        # Mapping types keyed by small dense integers ('uint256 => EffectInstance'), backed by a
+        # paged Vec (rt::DenseMapping) instead of a hashed slab.
+        self.dense_mappings: List[str] = list(data.get('denseMappings', []))
 
     @classmethod
     def load(cls, path: Optional[str] = None) -> 'RustTranspilerConfig':
@@ -198,6 +201,7 @@ class SolidityToRustTranspiler:
             noop_calls=self.config.noop_calls,
             dispatch_interfaces=self.config.dispatch_interfaces,
             skip_bases=self.config.skip_bases,
+            dense_mappings=self.config.dense_mappings,
         )
         symbols.compute_needs_world()
         self._symbols = symbols

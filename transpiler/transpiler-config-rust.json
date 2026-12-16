@@ -1,5 +1,5 @@
 {
-  "$comment": "Rust-backend config (see codegen_rs/README.md). includeFiles: emission allowlist (discovery always parses all of src/). statefulContracts get a <Name>State in the generated World; flatten merges base contracts into the child's module/state. interfaceAliases route interface-value calls to the single transpiled impl; externalInterfaces route to world.ext (harness mocks); dispatchInterfaces route by ContractId; anything unrouted stubs loudly at the call site. stubCalls are bare names from non-transpiled bases (EIP712 dual-signed flow \u2014 on-chain-only).",
+  "$comment": "Rust-backend config (see codegen_rs/README.md). includeFiles: emission allowlist (discovery always parses all of src/). statefulContracts get a <Name>State in the generated World; flatten merges base contracts into the child's module/state. interfaceAliases route interface-value calls to the single transpiled impl; externalInterfaces route to world.ext (harness mocks); dispatchInterfaces route by ContractId; anything unrouted stubs loudly at the call site. stubCalls are bare names from non-transpiled bases (EIP712 dual-signed flow \u2014 on-chain-only). denseMappings lists mapping types keyed by small dense integers (effect and boost-word slots; hook, free-key and KV key-slot indices), backed by a paged Vec (rt::DenseMapping) instead of a hashed slab; exact for any key.",
   "includeFiles": [
     "Enums.sol",
     "Constants.sol",
@@ -81,6 +81,12 @@
     "IEffectResolver",
     "IStatusEffect",
     "IAbility"
+  ],
+  "denseMappings": [
+    "uint256 => EffectInstance",
+    "uint256 => EngineHookInstance",
+    "uint256 => bytes32",
+    "uint256 => uint256"
   ],
   "duckDispatchMethods": [
     "accuracy"

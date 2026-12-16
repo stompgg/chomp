@@ -608,7 +608,8 @@ class RustExpressionGenerator:
         only thing that invalidates a handle."""
         return (isinstance(base, Identifier)
                 and self._is_state_var_root(base.name)
-                and self._symbols.mapping_handles_allowed(base.name))
+                and self._symbols.mapping_handles_allowed(base.name)
+                and not self._symbols.is_dense_mapping(self._infer.infer(base)))
 
     def _is_world_ident(self, name: str) -> bool:
         """Whether identifier `name` emits as a world place (mirrors the
