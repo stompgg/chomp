@@ -236,7 +236,9 @@ fn leaf_score(sim: &mut Sim, seat: Seat, key: B256, w: &Weights, settle_rounds: 
     let mut at = key;
     let mut owned: Vec<B256> = Vec::new();
     for _ in 0..settle_rounds {
-        if switch_flag(sim, seat, at) != 2 {
+        // The KO counts below can lag the engine's verdict, and the engine panics on a battle it
+        // considers finished, so test the winner before every settling step (as `value` does).
+        if winner_index(sim, at, seat) != 2 || switch_flag(sim, seat, at) != 2 {
             break;
         }
         let child = step(sim, seat, at, Some(rest), Some(rest));
@@ -818,4 +820,72 @@ fn decide_inner(
     }
     sim.set_fork_counter(saved_fc);
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::build_team_mon;
+    use crate::game::{play_game_hooked, GameSpec};
+    use crate::roster::{address_book, load_roster};
+    use crate::study::HellCfg;
+    use crate::view::active_mon_indices;
+    use std::path::PathBuf;
+
+    /// Leaf settlement must not step a battle the engine has already decided. Seed 11229 (an
+    /// Embursa draft) reaches, at its turn-14 decision, a settled leaf whose KO counts lag the
+    /// engine's verdict; settling it used to fork the finished battle and panic with
+    /// GameAlreadyOver. `decide_inner` has no panic fallback, so the bug fails this test.
+    #[test]
+    fn settled_search_does_not_step_a_decided_battle() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
+        let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
+        let roster = load_roster(&root);
+        let book = address_book();
+        let cfg = HellCfg::parse("settle=5");
+        let team = |ids: &[u32]| ids.iter().map(|&i| build_team_mon(roster.mon_by_id(i).unwrap())).collect::<Vec<_>>();
+        let (p0_ids, p1_ids) = (vec![11, 0, 4, 8], vec![7, 2, 8, 14]);
+        let spec = GameSpec {
+            seed: 11229,
+            max_turns: 15,
+            mons_per_team: 4,
+            p0_team: team(&p0_ids),
+            p1_team: team(&p1_ids),
+            p0_ids,
+            p1_ids,
+            field: crate::sim::Field::None,
+            p0_strategy: crate::bots::SEARCH,
+            p1_strategy: crate::bots::SEARCH,
+            peek_seat: None,
+            p0_weights: cfg.weights,
+            p1_weights: cfg.weights,
+            p0_search_depth: cfg.depth,
+            p1_search_depth: cfg.depth,
+            p0_search_peek: cfg.peek,
+            p1_search_peek: cfg.peek,
+            p0_search_mixed: false,
+            p1_search_mixed: false,
+            p0_search_opts: cfg.opts,
+            p1_search_opts: cfg.opts,
+        };
+        let mut reached = false;
+        play_game_hooked(&spec, &book, false, |sim, t, moves, _| {
+            if t != 14 {
+                return;
+            }
+            reached = true;
+            let bk = sim.battle_key;
+            let _ = active_mon_indices(sim, Seat { cpu: 1 }, bk);
+            for side in 0..2u8 {
+                if moves[side as usize].is_none() {
+                    continue;
+                }
+                let seat = Seat { cpu: side };
+                let view = capture_view(sim, seat, bk);
+                let mut rng = JsRng::new(1);
+                decide_inner(sim, seat, &view, Mv { move_index: 0, extra_data: 0 }, &cfg.weights, cfg.depth, false, false, &mut rng, &cfg.opts);
+            }
+        });
+        assert!(reached, "the game ended before turn 14; the regression position moved");
+    }
 }
