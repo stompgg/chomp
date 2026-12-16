@@ -721,14 +721,11 @@ fn decide_inner(
         guided.sort_by(|a, b| b.1.total_cmp(&a.1));
         guided.truncate(beam_k);
         if opts.rest_first {
-            // `my` is already in tie order, so a lower index wins a tie. Rest moves ahead of any
-            // beam row after it in that order (a status row that out-guided it), so rest's
-            // deepened value is exact and such a row must beat it strictly.
+            // `my` is already in tie order, so a lower index wins a tie. Status rows that out-guided
+            // rest move behind it (damaging rows keep their place), so such a row must beat it strictly.
             if let Some(p) = guided.iter().position(|&(i, _)| my[i] == Some(REST_MV)) {
                 let rest = guided[p].0;
-                if let Some(q) = guided[..p].iter().position(|&(i, _)| i > rest) {
-                    guided[q..=p].rotate_right(1);
-                }
+                guided[..=p].sort_by_key(|&(i, _)| i > rest);
             }
         }
 
