@@ -55,7 +55,7 @@ abstract contract IblivionDeploy is Script {
             stamina: 5,
             speed: 256,
             attack: 199,
-            defense: 164,
+            defense: 190,
             specialAttack: 180,
             specialDefense: 168,
             type1: Type.Yang,

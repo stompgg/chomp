@@ -10,14 +10,15 @@ import {GachaTeamRegistry} from "../../src/game-layer/GachaTeamRegistry.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {Adaptor} from "../../src/mons/nirvamma/Adaptor.sol";
 import {Chronoffense} from "../../src/mons/nirvamma/Chronoffense.sol";
+import {Equilibrium} from "../../src/mons/nirvamma/Equilibrium.sol";
 import {HardReset} from "../../src/mons/nirvamma/HardReset.sol";
 import {ModalBolt} from "../../src/mons/nirvamma/ModalBolt.sol";
 
 abstract contract NirvammaDeploy is Script {
     function deployNirvamma(GachaTeamRegistry registry) internal returns (DeployData[] memory) {
-        DeployData[] memory deployedContracts = new DeployData[](4);
+        DeployData[] memory deployedContracts = new DeployData[](5);
 
-        address[4] memory addrs;
+        address[5] memory addrs;
 
         {
             addrs[0] = address(new HardReset());
@@ -32,8 +33,12 @@ abstract contract NirvammaDeploy is Script {
             deployedContracts[2] = DeployData({name: "Modal Bolt", contractAddress: addrs[2]});
         }
         {
-            addrs[3] = address(new Adaptor());
-            deployedContracts[3] = DeployData({name: "Adaptor", contractAddress: addrs[3]});
+            addrs[3] = address(new Equilibrium());
+            deployedContracts[3] = DeployData({name: "Equilibrium", contractAddress: addrs[3]});
+        }
+        {
+            addrs[4] = address(new Adaptor());
+            deployedContracts[4] = DeployData({name: "Adaptor", contractAddress: addrs[4]});
         }
 
         _registerNirvamma(registry, addrs);
@@ -41,7 +46,7 @@ abstract contract NirvammaDeploy is Script {
         return deployedContracts;
     }
 
-    function _registerNirvamma(GachaTeamRegistry registry, address[4] memory addrs) internal {
+    function _registerNirvamma(GachaTeamRegistry registry, address[5] memory addrs) internal {
         MonStats memory stats = MonStats({
             hp: 373,
             stamina: 5,
@@ -53,13 +58,14 @@ abstract contract NirvammaDeploy is Script {
             type1: Type.Math,
             type2: Type.None
         });
-        uint256[] memory moves = new uint256[](4);
+        uint256[] memory moves = new uint256[](5);
         moves[0] = 0x0030200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[0]));
         moves[1] = 0x500b314000000000000000000000000000000000000000000000000000000000 | uint256(uint160(vm.envAddress("PANIC_STATUS")));
         moves[2] = 0x0030200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[1]));
         moves[3] = 0x0030300000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[2]));
+        moves[4] = 0x0030200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[3]));
         uint256[] memory abilities = new uint256[](1);
-        abilities[0] = (uint256(1) << 248) | uint256(uint160(addrs[3]));
+        abilities[0] = (uint256(1) << 248) | uint256(uint160(addrs[4]));
         bytes32[] memory keys = new bytes32[](0);
         bytes32[] memory values = new bytes32[](0);
         registry.createMon(12, stats, moves, abilities, keys, values);

@@ -9,7 +9,7 @@ Pound Ground,Gorillax,95,3,100,0,Earth,Physical,Deals damage.,,,none,0,,opponent
 Blow,Gorillax,70,2,100,0,Air,Physical,Deals damage.,,,none,0,,opponent-slot
 Throw Pebble,Gorillax,40,1,100,0,Earth,Physical,Deals damage.,,,none,0,,opponent-slot
 Unbounded Strike,Iblivion,?,?,100,0,Air,Physical,"Consume 3 Baselight stacks to deal 130 damage at 1 stamina cost. Otherwise, deals 80 damage at 2 stamina cost.",Deals {power} damage at {stamina} stamina cost. Consumes 3 Baselight stacks when available; otherwise deals 80 at 2.,,none,0,,opponent-slot
-Loop,Iblivion,0,1,100,0,Yang,Self,Sets all stats to +{BOOST_PERCENT_LEVEL_1}/{BOOST_PERCENT_LEVEL_2}/{BOOST_PERCENT_LEVEL_3} based on Baselight level. Does not stack.,Raises all stats by {boost}% based on Baselight level.,,none,0,BOOST_PERCENT_LEVEL_1=20;BOOST_PERCENT_LEVEL_2=35;BOOST_PERCENT_LEVEL_3=50,self-only
+Loop,Iblivion,0,1,100,0,Yang,Self,Sets all stats to +{BOOST_PERCENT_LEVEL_1}/{BOOST_PERCENT_LEVEL_2}/{BOOST_PERCENT_LEVEL_3} based on Baselight level. Does not stack.,Raises all stats by {boost}% based on Baselight level.,,none,0,BOOST_PERCENT_LEVEL_1=30;BOOST_PERCENT_LEVEL_2=45;BOOST_PERCENT_LEVEL_3=60,self-only
 Brightback,Iblivion,70,2,100,0,Yang,Physical,Deals damage. Consume 1 Baselight stack to heal for {HEAL_DENOM} of damage dealt.,Deals damage. Heal for {HEAL_DENOM} of damage dealt by consuming 1 Baselight stack ({healStatus}).,,none,0,HEAL_DENOM=2,opponent-slot
 Renormalize,Iblivion,0,0,100,-1,Yang,Self,"Sets Baselight level to 3. Clears all stat boosts, positive or negative.",,,none,0,,self-only
 Chain Expansion,Inutia,0,1,100,0,Faith,Other,"Sets up battlefield effect with 4 charges. During a switch-in: an enemy takes damage scaled by its Faith weakness; a friendly switch-in heals {HEAL_DENOM} of max HP. ",,,none,0,HEAL_DENOM=8;DAMAGE_1_DENOM=16;DAMAGE_2_DENOM=8;DAMAGE_3_DENOM=4,none
@@ -30,6 +30,7 @@ Gachachacha,Sofabbi,?,3,100,0,Cyber,Physical,"Uniformly random power from 0 to 2
 Guest Feature,Sofabbi,75,3,100,0,Cyber,Physical,Attack Type is set to be the first Type of another selected party member.,,,self-mon,0,,opponent-slot
 Unexpected Carrot,Sofabbi,120,4,100,0,Nature,Physical,Deals damage.,,,none,0,,opponent-slot
 Snack Break,Sofabbi,0,1,100,0,Nature,Self,"Heal for {DEFAULT_HEAL_DENOM} of health. Effectiveness reduces by half each time.","Heal for {pct}% (1/{denom}) of max HP. Effectiveness halves each use, min 1/16 (6.25%).",,none,0,DEFAULT_HEAL_DENOM=2,self-only
+All In,Sofabbi,?,?,100,0,Cyber,Physical,Spends all of Sofabbi's stamina for {POWER_PER_STAMINA} power per stamina spent.,,,none,6,POWER_PER_STAMINA=30,opponent-slot
 Electrocute,Volthare,90,2,100,0,Lightning,Special,"Deals damage, {EFFECT_ACCURACY} chance to cause Zap. A Zapped mon skips its next turn.",,,none,0,EFFECT_ACCURACY=10,opponent-slot
 Round Trip,Volthare,30,1,100,0,Lightning,Special,"Deals damage, then switches out.",,,self-mon,0,,opponent-slot
 Mega Star Blast,Volthare,150,3,?,2,Lightning,Special,"If used during Overclock, clears Overclock and accuracy is 100%. Otherwise accuracy is 60%. Deals damage, {ZAP_ACCURACY} chance to inflict Zap.","+2 priority. Accuracy {accuracy}% (100 during Overclock, else 60). Deals damage, {ZAP_ACCURACY} chance to cause Zap. Clears Overclock if active.",,none,0,ZAP_ACCURACY=30,opponent-slot
@@ -57,11 +58,12 @@ Hard Reset,Nirvamma,0,2,100,0,Math,Other,"The next time your team rests, the res
 Scary Numbers,Nirvamma,80,3,100,0,Math,Physical,"Deals damage, {EFFECT_ACCURACY} chance to inflict Panic.",,,none,0,EFFECT_ACCURACY=20,opponent-slot
 Chronoffense,Nirvamma,?,2,100,0,Math,Physical,"First use boosts defenses. Second use deals damage based on how much time has passed, and then resets.",,,none,0,,opponent-slot
 Modal Bolt,Nirvamma,90,3,100,0,Math,Physical,"Choose between Fire, Ice, or Lightning each use. Each mode is usable once, and applies its corresponding status (Burn / Frostbite / Zap) at {EFFECT_ACCURACY} chance.",,,mode-select,0,EFFECT_ACCURACY=50,opponent-slot
+Equilibrium,Nirvamma,0,2,100,0,Math,Other,Sets both mons' HP to the average of their HP percentages (each scaled to its own max HP). Never KOs.,,,none,6,,opponent-slot
 Holy Molt,Glob,0,?,100,1,Faith,Self,"Spend half of current health to apply Bless to self. Stamina cost goes up per use, to a max of {MAX_STAMINA_COST}.",,,none,0,HP_DENOM=2;MAX_STAMINA_COST=3,self-only
 Water Claw,Glob,80,2,100,0,Liquid,Physical,Deals damage.,,,none,0,,opponent-slot
 Holy Water Claw,Glob,90,3,100,0,Faith,Physical,Deals damage.,,,none,0,,opponent-slot
 Get Slippery,Glob,0,2,100,0,Liquid,Self,Boosts ATK and Speed by {ATTACK_BUFF_PERCENT}.,,,none,0,ATTACK_BUFF_PERCENT=50;SPEED_BUFF_PERCENT=50,self-only
 Summon Storm,Mulong,0,4,100,0,Lightning,Other,"Summons a Storm for 5 turns that damages all active mons.",,,none,0,,none
 Grand Respite,Mulong,120,2,100,0,Air,Special,"The next time Mulong rests, it deals damage to the target.",,,none,0,BASE_POWER=120,opponent-slot
-Thunderclap,Mulong,120,3,100,0,Lightning,Special,"Deals damage, {EFFECT_ACCURACY} chance to inflict Zap.",,,none,0,EFFECT_ACCURACY=20,opponent-slot
+Thunderclap,Mulong,110,3,100,0,Lightning,Special,"Deals damage, {EFFECT_ACCURACY} chance to inflict Zap.",,,none,0,EFFECT_ACCURACY=20,opponent-slot
 Cloud Strike,Mulong,?,2,100,0,Ice,Special,"Deals damage, {EFFECT_ACCURACY} chance to inflict Frostbite. While Storm is active, power rises to {STORM_BASE_POWER} and Frostbite chance to {STORM_EFFECT_ACCURACY}.",,,none,0,BASE_POWER=70;STORM_BASE_POWER=100;EFFECT_ACCURACY=10;STORM_EFFECT_ACCURACY=30,opponent-slot

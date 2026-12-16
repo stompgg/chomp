@@ -623,7 +623,7 @@ contract IblivionTest is Test, BattleHelper {
 
     function test_loopBoostPercentages() public {
         // Test that Loop gives correct boosts at different Baselight levels
-        // Level 1: 15%, Level 2: 30%, Level 3: 50%
+        // Level 1: 30%, Level 2: 45%, Level 3: 60%
 
         uint256[] memory moves = new uint256[](4);
         moves[0] = uint256(uint160(address(brightback)));
@@ -669,11 +669,11 @@ contract IblivionTest is Test, BattleHelper {
         // Get stats before Loop
         int32 attackBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
 
-        // Alice uses Loop at level 3 - should get 50% boost
+        // Alice uses Loop at level 3 - should get 60% boost
         _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 attackAfter = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
-        assertEq(attackAfter - attackBefore, 50, "Attack should be boosted by 50% at level 3");
+        assertEq(attackAfter - attackBefore, 60, "Attack should be boosted by 60% at level 3");
     }
 
     // ============ Renormalize Tests ============
