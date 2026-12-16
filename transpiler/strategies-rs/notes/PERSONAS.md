@@ -264,3 +264,60 @@ munch already registers non-difficulty persona CPUs (`stall`, `mirror`) next to 
 The Rust arena stays the place to measure changes: `bin/humanlab.rs` (strength and tells, seat-swapped
 twin drafts, `--team NAME|drafted:PERSONA`, `--coverage`, `--narrate N`), with raw tables in
 `notes/persona_style_eval.txt`.
+
+## Archetype round (trajectory metrics)
+
+`bin/trajlab.rs` measures what a persona does to the game rather than how often it plays one
+hand-picked move. Each candidate, Hell, and Hell on other game salts (the floor) play the same
+drafts in both seats, every run on its own salts; games are cached per (pilot, team set, opponent,
+drafts, seed, overrides), so Hell's runs are played once per team set (about 3x faster per
+candidate). Families, each a distance or a mean against Hell:
+
+* **boards**: total-variation distance between the board states at the pilot's free decisions and
+  Hell's (fields up, own / opposing boost, active statuses, statused opposing mons, own active's
+  acquired effects), minus the floor's; **board breadth**: distinct signature boards (>= 5x Hell's
+  rate, >= 20 visits) reached per game.
+* **combos** / **combo breadth**: the same over consecutive own free actions (move sequences).
+* **payoff swing**: HP swing in the 5 turns after an own non-damaging move, vs Hell's; **payoff
+  hits**: such investments followed by a big hit (40% of a mon in one turn, or a KO).
+* context: game arc (HP advantage vs Hell at turns 3-15), lead changes, turns, distinct moves.
+
+Distances are tested with a permutation null (candidate and floor games exchanged per unit), means
+with a paired bootstrap. A persona is **distinct** when a family is significant AND above its
+practical minimum (boards / combos 0.03, breadths 0.25 per game, swing 0.02, hits 0.25 per game);
+otherwise it is vetoed as similar to Hell. Calibration: Hell scored as its own candidate is vetoed;
+Hell with 15% random moves passes boards and combos at -32 points, so novelty is always read next
+to cost. `--matrix a,b,c` gives pairwise distances with the same test; a pair failing both
+boards and combos is **redundant** and the weaker persona leaves the set.
+
+Archetype prototypes (`archetypes.rs`): role-tag orderings through the band at delta 40, no mon
+named; outside its own rule every row ties, so the band keeps Hell's pick.
+
+Results, random drafts unless noted, 150 drafts x 4 opponents (win diff is noisy, about +-3:
+humanlab is the strength measure):
+
+| Persona | Win diff | Families passed | Decision |
+|---|---|---|---|
+| Ramp | +1.5 | boards, board breadth, combos, combo breadth, payoff swing | keep (the only one strong on boards AND payoffs) |
+| Countdown | +2.0 | boards, board breadth, combos, combo breadth, payoff swing | keep |
+| Field Lord | +0.0 | boards, board breadth, combos, combo breadth | keep |
+| Stormcaller (its set) | -1.3 | boards, board breadth, combos, combo breadth | keep |
+| Clockwork (its set) | +1.8 | boards, board breadth, combos, combo breadth | keep |
+| Brawler | +2.1 | boards, combos, combo breadth, payoff swing | keep |
+| Hexer | -0.2 | boards, combos, combo breadth | keep |
+| Sweeper | +0.6 | boards, combos, payoff hits | keep (weak boards) |
+| Fortress | -2.4 | boards, combos | marginal |
+| Trickster (its set) | -0.3 | combo breadth | sequences only (Invoke Taboo lines) |
+| Martyr | -0.9 | combos | drop: boards identical to Hell, combos barely above the minimum |
+| Saboteur | -2.4 | boards, combos, combo breadth | drop: redundant with Hexer (boards +0.029, combos +0.007), weaker |
+| Ace, Snowball | ~0 | none | vetoed at delta 40 and 150 |
+| Alchemist (its set) | +1.0 | none | vetoed |
+
+Redundancy (`--matrix`): on random drafts every pair of live personas is distinct except Hexer and
+Saboteur. On Clockwork's and Stormcaller's sets, Ramp reaches nearly the same boards as the
+specialist (+0.022 and +0.030) but plays different sequences: it runs their plans inside its union.
+Clockwork vs Countdown and Stormcaller vs Field Lord are distinct on the specialists' own sets.
+
+Gaps: only Ramp, Countdown and Brawler improve the payoff swing; the other new archetypes create new
+boards and sequences without converting them. Wider bands raise novelty and cost together (delta 150:
+Saboteur -19, Hexer -9.5, Field Lord -4).
