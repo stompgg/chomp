@@ -44,6 +44,8 @@ struct GameRec {
     taken: i64,
     kos: u64,
     lines: Vec<String>,
+    // Storm ticks, isolated by replaying the turn with both sides resting: (opponent, me, them).
+    storm: Vec<(String, i64, i64, bool, bool)>, // (opp, me, them, clean, kings_leisure)
 }
 
 fn team_hp(sim: &mut Sim, bk: B256, vp: u8) -> i64 {
@@ -59,6 +61,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let games: usize = arg(&args, "--games").map(|v| v.parse().unwrap()).unwrap_or(1000);
     let narrate: usize = arg(&args, "--narrate").map(|v| v.parse().unwrap()).unwrap_or(0);
+    // Narrate only games in which this action was used (e.g. "Summon Storm").
+    let narrate_if = arg(&args, "--narrate-if");
     let threads: usize = arg(&args, "--threads").map(|v| v.parse().unwrap()).unwrap_or(2);
     let mon_name = arg(&args, "--mon").expect("--mon");
     let pilot_arg = arg(&args, "--pilot").unwrap_or_else(|| "search-shipped-v2".into());
@@ -148,6 +152,20 @@ fn main() {
             let kos = (ko_bitmap(sim, OBS, f, ovp) & !opp_ko0).count_ones() as u64;
             let died = (ko_bitmap(sim, OBS, f, vp) & !my_ko0 & (1 << pos)) != 0;
             sim.dispose_fork(f);
+            let mut storm_note = String::new();
+            if tags.contains(&"Storm") {
+                // Round-end damage with no moves: the Storm tick on each side (plus any status ticks).
+                let rest = |s: usize| Some(HypoMove { move_index: 126, salt: salts[s], extra_data: 0 });
+                let opp_act0 = mon_current_hp(sim, OBS, bk, ovp, them).max(0);
+                let g = sim.apply_hypothetical(rest(0), rest(1));
+                let me_tick = my_hp0 - mon_current_hp(sim, OBS, g, vp, pos).max(0);
+                let opp_tick = opp_act0 - mon_current_hp(sim, OBS, g, ovp, them).max(0);
+                sim.dispose_fork(g);
+                // Clean = Mulong alive and no Grand Respite armed (resting would fire it at the opponent).
+                let clean = my_hp0 > 0 && !tags.contains(&"GrandRespite");
+                rec.storm.push((roster.mon_name(opp_ids[them]).to_string(), me_tick, opp_tick, clean, tags.contains(&"KingsLeisure")));
+                storm_note = format!(" | storm tick: me {me_tick} them {opp_tick}");
+            }
             let bump = |a: &mut Act| {
                 a.n += 1;
                 a.dealt += dealt;
@@ -164,7 +182,7 @@ fn main() {
             if narrate > 0 {
                 let opp_name = roster.mon_name(opp_ids[them]);
                 rec.lines.push(format!(
-                    "  t{t:<3} {:<16} vs {:<10} [{tag}] dealt {dealt:>4} taken {taken:>4}{}{}",
+                    "  t{t:<3} {:<16} vs {:<10} [{tag}] dealt {dealt:>4} taken {taken:>4} hp {my_hp0:>4}{}{}{storm_note}",
                     label,
                     opp_name,
                     if kos > 0 { " KO!" } else { "" },
@@ -176,7 +194,7 @@ fn main() {
         rec
     });
 
-    let mut all: Vec<GameRec> = recs.into_iter().filter_map(|r| r.ok()).collect();
+    let all: Vec<GameRec> = recs.into_iter().filter_map(|r| r.ok()).collect();
     let wins = all.iter().filter(|r| r.won == Some(true)).count();
     println!("# {} pilot={} games={} win={:.1}%", mon_name, pilot, all.len(), 100.0 * wins as f64 / all.len() as f64);
     for (label, filt) in [("ALL", None), ("WON", Some(true)), ("LOST", Some(false))] {
@@ -220,7 +238,43 @@ fn main() {
             }
         }
     }
-    for (i, r) in all.iter_mut().take(narrate).enumerate() {
+    // Storm summary: who the storm actually hurts. Only clean ticks (see above), split by King's Leisure.
+    for kl in [false, true] {
+        let mut by: BTreeMap<String, (u64, i64, i64)> = BTreeMap::new();
+        let mut dirty = 0;
+        for r in &all {
+            for (o, m, t, clean, k) in &r.storm {
+                if *k != kl {
+                    continue;
+                }
+                if !clean {
+                    dirty += 1;
+                    continue;
+                }
+                let e = by.entry(o.clone()).or_default();
+                e.0 += 1;
+                e.1 += m;
+                e.2 += t;
+            }
+        }
+        let (n, m, t) = by.values().fold((0, 0, 0), |a, v| (a.0 + v.0, a.1 + v.1, a.2 + v.2));
+        println!(
+            "\n== storm ticks, King's Leisure {}: {n} clean ticks ({dirty} excluded), Mulong {:.1}/tick, opponent {:.1}/tick",
+            if kl { "ON" } else { "off" },
+            m as f64 / n.max(1) as f64,
+            t as f64 / n.max(1) as f64
+        );
+        for (o, (n, m, t)) in &by {
+            println!("  vs {:<10} {:>5} ticks  Mulong {:>6.1}  opponent {:>6.1}", o, n, *m as f64 / *n as f64, *t as f64 / *n as f64);
+        }
+    }
+    let cast = |r: &GameRec, a: &str| r.acts.get(a).map_or(false, |x| x.n > 0);
+    if let Some(a) = &narrate_if {
+        let (with, wwin) = all.iter().filter(|r| cast(r, a)).fold((0, 0), |c, r| (c.0 + 1, c.1 + (r.won == Some(true)) as u32));
+        println!("\n== games where {a} was used: {with}, won {wwin} ({:.1}%)", 100.0 * wwin as f64 / with.max(1) as f64);
+    }
+    let picked: Vec<&GameRec> = all.iter().filter(|r| narrate_if.as_ref().map_or(true, |a| cast(r, a))).take(narrate).collect();
+    for (i, r) in picked.into_iter().enumerate() {
         println!("\n-- game {i} ({}) --", match r.won { Some(true) => "won", Some(false) => "lost", None => "draw" });
         for l in &r.lines {
             println!("{l}");
