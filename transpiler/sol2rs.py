@@ -27,10 +27,11 @@ import shutil
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-from .lexer import Lexer
-from .parser import Parser, SourceUnit
+from .frontend import SourceLoader
+from .parser import SourceUnit
 from .codegen_rs import RustCodeGenerator, RustSymbols
 from .codegen_rs.symbols import _sanitize_module
+from .codegen_rs.yul import YulLoweringError
 
 
 DEFAULT_RUST_CONFIG = 'transpiler-config-rust.json'
@@ -131,23 +132,25 @@ class SolidityToRustTranspiler:
         self._asts: Dict[str, SourceUnit] = {}
         # contract name -> its .sol text, for source-level metadata (move-meta comments)
         self._contract_source: Dict[str, str] = {}
+        # rel path (no suffix) -> parse error, for files the front end could not parse
+        self._parse_errors: Dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Front-end
     # ------------------------------------------------------------------
 
     def _parse_all(self) -> None:
-        """Parse the whole tree for symbol discovery (emission is separate)."""
-        for sol_file in sorted(self.source_dir.glob('**/*.sol')):
-            rel = sol_file.relative_to(self.source_dir).with_suffix('')
-            try:
-                source = sol_file.read_text()
-                ast = Parser(Lexer(source).tokenize()).parse()
-                self._asts[str(rel)] = ast
-                for c in ast.contracts:
-                    self._contract_source[c.name] = source
-            except Exception as e:  # discovery is best-effort, like the TS target
-                print(f'Warning: could not parse {sol_file} for discovery: {e}')
+        """Parse the whole tree for symbol discovery (emission is separate). A file that fails
+        here is a warning; if it is in includeFiles, `run` then fails the run."""
+        parsed, failures = SourceLoader().load_tree(self.source_dir)
+        for src in parsed:
+            self._asts[src.rel] = src.ast
+            for c in src.ast.contracts:
+                self._contract_source[c.name] = src.source
+        for path, e in failures:
+            rel = str(path.relative_to(self.source_dir).with_suffix(''))
+            self._parse_errors[rel] = str(e)
+            print(f'Warning: could not parse {path} for discovery: {e}')
 
     # ------------------------------------------------------------------
     # Emission
@@ -214,11 +217,17 @@ class SolidityToRustTranspiler:
             rel = str(Path(include).with_suffix(''))
             ast = self._asts.get(rel)
             if ast is None:
-                print(f'Error: include file {include} was not parsed')
+                reason = self._parse_errors.get(rel, 'not found')
+                print(f'Error: include file {include} was not parsed: {reason}')
                 ok = False
                 continue
             generator = RustCodeGenerator(symbols, rel)
-            code = generator.generate(ast)
+            try:
+                code = generator.generate(ast)
+            except YulLoweringError as e:
+                print(f'Error: {self.source_dir / include}:{e.line}: {e}')
+                ok = False
+                continue
             all_notes.extend(generator.notes)
 
             out_path = engine_src / self._rust_rel_path(rel)

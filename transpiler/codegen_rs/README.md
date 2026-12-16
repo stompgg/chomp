@@ -20,6 +20,8 @@ transpiler/
     rust_types.py        SolType -> Rust types / defaults / literals / casts / coercions
     expression.py        typed expression emission (checked vs wrapping intrinsics)
     statement.py         statements incl. unchecked blocks + for-loop desugar
+    yul.py               inline assembly: lowers the front end's Yul AST (parser/yul.py);
+                         unsupported constructs fail the run with file:line
     function.py          fn signatures, &mut param modes, named returns
     definition.py        enums (explicit discriminants + checked from_u8), structs, constants
     contract.py          library -> module fns, interface -> trait, contract -> struct+impl

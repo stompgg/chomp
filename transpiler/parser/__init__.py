@@ -59,7 +59,7 @@ from .ast_nodes import (
     AssemblyStatement,
 )
 from .parser import Parser
-from .visitor import ASTVisitor, iter_child_nodes
+from .visitor import ASTVisitor, iter_child_nodes, walk_nodes
 
 __all__ = [
     # Base
@@ -118,4 +118,5 @@ __all__ = [
     'Parser',
     'ASTVisitor',
     'iter_child_nodes',
+    'walk_nodes',
 ]

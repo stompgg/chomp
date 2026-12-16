@@ -6,7 +6,10 @@ Abstract Syntax Tree (AST) produced by the Solidity parser.
 """
 
 from dataclasses import dataclass, field
-from typing import Optional, List, Dict, Tuple
+from typing import TYPE_CHECKING, Optional, List, Dict, Tuple
+
+if TYPE_CHECKING:
+    from .yul import YulBlock
 
 
 # =============================================================================
@@ -280,9 +283,16 @@ class TypeCast(Expression):
 
 @dataclass
 class AssemblyBlock(Expression):
-    """Represents an inline assembly/Yul block."""
+    """Represents an inline assembly/Yul block.
+
+    `code` is the body re-joined from Solidity tokens (one source line per text line), `yul` its
+    parsed Yul AST (None when it failed to parse; `yul_error` then says why), and `line` the
+    source line of the `assembly` keyword."""
     code: str
     flags: List[str] = field(default_factory=list)
+    yul: Optional['YulBlock'] = None
+    yul_error: Optional[str] = None
+    line: int = 0
 
 
 # =============================================================================

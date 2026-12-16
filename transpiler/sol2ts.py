@@ -31,8 +31,8 @@ from pathlib import Path
 from typing import Optional, List, Dict, Tuple
 
 # Import from refactored modules
-from .lexer import Lexer
-from .parser import Parser, SourceUnit
+from .frontend import SourceLoader
+from .parser import SourceUnit
 from .type_system import TypeRegistry
 from .codegen import TypeScriptCodeGenerator
 from .codegen.metadata import MetadataExtractor, FactoryGenerator
@@ -54,8 +54,7 @@ class SolidityToTypeScriptTranspiler:
     ):
         self.source_dir = Path(source_dir)
         self.output_dir = Path(output_dir)
-        self.parsed_files: Dict[str, SourceUnit] = {}
-        self._ast_cache: Dict[str, SourceUnit] = {}
+        self._loader = SourceLoader()
         self.registry = TypeRegistry()
         self.emit_metadata = emit_metadata
         self.overrides_path = overrides_path
@@ -86,17 +85,17 @@ class SolidityToTypeScriptTranspiler:
         the config's own contract nothing emitted can depend on its types —
         meaning there is no reason to parse it for discovery either. Skipping it
         here also keeps a skip-listed file from emitting spurious parse warnings.
+        Discovery is best-effort: a file that fails to parse here fails again,
+        fatally, when ``transpile_file`` emits it.
         """
-        base_dir = Path(directory)
-        for sol_file in base_dir.glob(pattern):
-            if not self.config.should_emit(str(sol_file.relative_to(base_dir))):
-                continue
+        parsed, failures = self._loader.load_tree(directory, pattern, keep=self.config.should_emit)
+        for src in parsed:
             try:
-                rel_path = sol_file.relative_to(base_dir).with_suffix('')
-                ast = self._parse_file_cached(sol_file)
-                self.registry.discover_from_ast(ast, str(rel_path))
+                self.registry.discover_from_ast(src.ast, src.rel)
             except Exception as e:
-                print(f"Warning: Could not parse {sol_file} for type discovery: {e}")
+                print(f"Warning: Could not parse {src.path} for type discovery: {e}")
+        for path, e in failures:
+            print(f"Warning: Could not parse {path} for type discovery: {e}")
         self._remember_discovery_root(directory)
 
     def _remember_discovery_root(self, directory: str) -> None:
@@ -117,29 +116,6 @@ class SolidityToTypeScriptTranspiler:
         except (OSError, RuntimeError):
             return False
         return any(resolved == root or resolved.is_relative_to(root) for root in self._discovery_roots)
-
-    def _cache_key(self, filepath: str | Path) -> str:
-        """Stable key for source/AST caches."""
-        try:
-            return str(Path(filepath).resolve())
-        except (OSError, RuntimeError):
-            return str(Path(filepath))
-
-    def _parse_file_cached(self, filepath: str | Path) -> SourceUnit:
-        """Read, lex, and parse a Solidity file once per transpiler instance."""
-        cache_key = self._cache_key(filepath)
-        if cache_key in self._ast_cache:
-            return self._ast_cache[cache_key]
-
-        source = Path(filepath).read_text()
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        self._ast_cache[cache_key] = ast
-        self.parsed_files[str(filepath)] = ast
-        return ast
 
     def transpile_file(self, filepath: str, use_registry: bool = True) -> str:
         """Transpile a single Solidity file to TypeScript."""
@@ -164,8 +140,7 @@ class SolidityToTypeScriptTranspiler:
             self.diagnostics.info_runtime_replacement(filepath, runtime_module)
             return self._generate_runtime_reexport(replacement, file_depth)
 
-        ast = self._parse_file_cached(filepath)
-        self.parsed_files[filepath] = ast
+        ast = self._loader.parse_file(filepath)
         if not self._is_covered_by_discovery(filepath):
             self.registry.discover_from_ast(ast)
 

@@ -32,7 +32,7 @@ from ..parser.ast_nodes import (
     UnaryOperation,
     VariableDeclaration,
 )
-from ..parser.visitor import iter_child_nodes
+from ..parser.visitor import iter_child_nodes, walk_nodes
 from .soltypes import SolType, parse_elementary, UNKNOWN
 
 
@@ -108,6 +108,13 @@ class RustSymbols:
         self.interface_aliases: Dict[str, str] = {} # IEngine -> Engine (transpiled impl)
         self.external_interfaces: set = set()       # routed to world.ext (harness mocks)
         self.stub_calls: set = set()                # bare fn names emitted as stubs
+        self.noop_calls: set = set()                # bare fn names whose calls are dropped
+        self.stub_functions: set = set()            # fn names whose bodies are stubbed
+        self.skip_bases: set = set()                # bases excluded from linearization
+        self.dispatch_interfaces: set = set()       # interfaces routed through dispatchers
+        # (leaf, defining_container, fname, arity) -> static super-dispatch target
+        self.super_targets: Dict[Tuple[str, str, str, int], Tuple[str, str]] = {}
+        self.base_contract_names: set = set()       # contracts emitted only flattened
         self.included_containers: Optional[set] = None  # containers whose files are emitted
         self.ext_calls: Dict[Tuple[str, str], Optional['FuncSig']] = {}
         self.flatten_bases: Dict[str, list] = {}
@@ -290,7 +297,7 @@ class RustSymbols:
         cdef = self.contract_defs.get(name)
         if cdef is None:
             return []
-        skip = getattr(self, 'skip_bases', set())
+        skip = self.skip_bases
         out: list = []
         for base in reversed(getattr(cdef, 'base_contracts', [])):
             bdef = self.contract_defs.get(base)
@@ -407,8 +414,6 @@ class RustSymbols:
         """True when the leaf's constructor CHAIN (own body, base-ctor args,
         base bodies) reads env (msg/block/tx/this) or calls a world-needing
         function — `construct` then takes `world: &mut World`."""
-        import dataclasses
-
         found = [False]
 
         def visit(node):
@@ -423,7 +428,7 @@ class RustSymbols:
                 fn = node.function
                 fcls = type(fn).__name__
                 if fcls == 'Identifier':
-                    if fn.name in getattr(self, 'noop_calls', set()):
+                    if fn.name in self.noop_calls:
                         return
                     sig = self.lookup_function(leaf, fn.name) or self.functions.get((None, fn.name))
                     if sig is not None and sig.needs_world:
@@ -452,7 +457,7 @@ class RustSymbols:
                         # impl's neediness (a public-state-var getter through an
                         # alias is a world field read).
                         for iface in (self.external_interfaces
-                                      | getattr(self, 'dispatch_interfaces', set())):
+                                      | self.dispatch_interfaces):
                             if (iface, fn.member) in self.functions:
                                 found[0] = True
                                 break
@@ -474,22 +479,11 @@ class RustSymbols:
                                         found[0] = True
                                         break
 
-        def walk(node):
-            if node is None or found[0]:
-                return
-            if isinstance(node, (list, tuple)):
-                for item in node:
-                    walk(item)
-                return
-            if isinstance(node, dict):
-                for item in node.values():
-                    walk(item)
-                return
-            if not dataclasses.is_dataclass(node):
-                return
-            visit(node)
-            for f in dataclasses.fields(node):
-                walk(getattr(node, f.name))
+        def walk(root):
+            for node in walk_nodes(root):
+                if found[0]:
+                    return
+                visit(node)
 
         def scan_chain(cname):
             cdef = self.contract_defs.get(cname)
@@ -520,7 +514,7 @@ class RustSymbols:
 
     def world_field_of(self, container: str) -> str:
         """World field owning this container's state (child for flattened bases)."""
-        for child, bases in getattr(self, 'flatten_bases', {}).items():
+        for child, bases in self.flatten_bases.items():
             if container in bases:
                 return child
         return container
@@ -536,25 +530,6 @@ class RustSymbols:
         from ..parser.ast_nodes import (
             Block as _Block, Expression as _Expr, Statement as _Stmt,
         )
-        import dataclasses
-
-        def walk(node, visit):
-            if node is None:
-                return
-            if isinstance(node, (list, tuple)):
-                for item in node:
-                    walk(item, visit)
-                return
-            if isinstance(node, dict):
-                # named_arguments / call_options are Dict[str, Expression]
-                for item in node.values():
-                    walk(item, visit)
-                return
-            if not dataclasses.is_dataclass(node):
-                return
-            visit(node)
-            for f in dataclasses.fields(node):
-                walk(getattr(node, f.name), visit)
 
         # Build per-function seed + call edges. EVERY overload body is
         # scanned (they share one FuncSig; the union decides).
@@ -618,7 +593,7 @@ class RustSymbols:
                             # (a pure impl keeps its callers pure); external
                             # dispatch always needs world (it lives on world.ext).
                             for iface in (self.external_interfaces
-                                          | getattr(self, 'dispatch_interfaces', set())):
+                                          | self.dispatch_interfaces):
                                 if (iface, fn.member) in self.functions:
                                     _seed[0] = True
                                     break
@@ -639,7 +614,8 @@ class RustSymbols:
                                 if (cname, fn.member) in self.functions:
                                     _callees.add((cname, fn.member))
 
-            walk(func.body, visit)
+            for node in walk_nodes(func.body):
+                visit(node)
             # No blanket seed for stateful contracts: precision keeps pure
             # bit-helpers worldless — fewer borrow conflicts at call sites
             # and no world threading through hot math.
@@ -802,7 +778,7 @@ class RustSymbols:
             return sig
         # Flattened inheritance: a child's bare call may resolve to a base
         # (Engine -> MappingAllocator).
-        for base in getattr(self, 'flatten_bases', {}).get(container, []):
+        for base in self.flatten_bases.get(container, []):
             sig = self.functions.get((base, name))
             if sig is not None:
                 return sig

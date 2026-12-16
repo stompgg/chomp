@@ -3,14 +3,8 @@
 import re
 from typing import List, Optional, Set, TYPE_CHECKING
 
-from ..parser.ast_nodes import (
-    Block,
-    FunctionDefinition,
-    IfStatement,
-    ReturnStatement,
-    Statement,
-    VariableDeclaration,
-)
+from ..parser.ast_nodes import FunctionDefinition, VariableDeclaration
+from ..parser.control_flow import all_paths_return
 from .soltypes import SolType, UNKNOWN
 from .rust_types import rust_ident
 from .statement import fill_sel_slots
@@ -163,7 +157,7 @@ class RustFunctionGenerator:
         ov = self._symbols.lookup_overload(container, func.name, len(func.parameters)) \
             if hasattr(self._symbols, 'lookup_overload') else None
         sig = ov[0] if ov else self._symbols.lookup_function(container, func.name)
-        if func.name in getattr(self._symbols, 'stub_functions', set()):
+        if func.name in self._symbols.stub_functions:
             return self._generate_stub(func, sig, name_suffix)
         self._register_params(func, sig)
         self._ctx.current_defining_container = container
@@ -233,14 +227,14 @@ class RustFunctionGenerator:
 
         has_body = func.body is not None and bool(func.body.statements)
         if named_returns:
-            if not has_body or not _all_paths_return(func.body.statements):
+            if not has_body or not all_paths_return(func.body.statements):
                 names = [rust_ident(n) for n in named_returns]
                 value = names[0] if len(names) == 1 else f'({", ".join(names)})'
                 lines.append(f'{self._ctx.indent()}return {value};')
         elif func.return_parameters:
             if not has_body:
                 lines.append(f'{self._ctx.indent()}unimplemented!("virtual function with no body");')
-            elif not _all_paths_return(func.body.statements):
+            elif not all_paths_return(func.body.statements):
                 # Solidity implicitly returns zero-values when control falls
                 # off the end of a function with unnamed returns.
                 defaults = [self._types.default_value(t) for t in return_types]
@@ -253,27 +247,3 @@ class RustFunctionGenerator:
         self._stmt.named_returns = []
         self._stmt.return_types = []
         return fill_sel_slots('\n'.join(lines), self._ctx.sel_slots)
-
-
-def _all_paths_return(statements: List[Statement]) -> bool:
-    """Mirror of the TS backend's control-flow check (function.py)."""
-    if not statements:
-        return False
-    last = statements[-1]
-    if isinstance(last, ReturnStatement):
-        return True
-    if isinstance(last, IfStatement):
-        if last.false_body is None:
-            return False
-        if isinstance(last.true_body, Block):
-            true_returns = _all_paths_return(last.true_body.statements)
-        else:
-            true_returns = isinstance(last.true_body, ReturnStatement)
-        if isinstance(last.false_body, Block):
-            false_returns = _all_paths_return(last.false_body.statements)
-        elif isinstance(last.false_body, IfStatement):
-            false_returns = _all_paths_return([last.false_body])
-        else:
-            false_returns = isinstance(last.false_body, ReturnStatement)
-        return true_returns and false_returns
-    return False
