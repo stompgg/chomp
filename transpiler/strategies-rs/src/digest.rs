@@ -6,8 +6,9 @@
 //! The state is a canonical snapshot of the battle's storage, formatted with `Debug`: `BattleData`,
 //! every non-mapping `BattleConfig` field (teams, mon states, counts, salts, move decisions), and the
 //! mapping-backed parts read through the engine's own views (`getEffects` per mon and for the global
-//! list, `_boostWordsView`, engine hooks and global KV entries by index). Mappings are never formatted
-//! directly, so the digest does not depend on runtime storage internals (slot order, cache state).
+//! list, `_boostWordsView`, engine hooks and global KV entries by index). Mapping fields are never
+//! formatted, so the digest does not depend on runtime storage internals (slot order, cache state, or
+//! which mapping type backs a field).
 //! (`getBattle` would be the obvious snapshot, but it reads levels from the team registry, which the
 //! arena does not deploy.) Each game also contributes its winner and turn count, which covers the
 //! final turn's outcome.
@@ -78,14 +79,31 @@ fn fold_state(h: &mut Fnv, sim: &mut Sim, turn: u32) {
         }
     }
 
-    // Every other config field: blank the mappings (read above) and format the rest.
-    cfg.globalEffects = Default::default();
-    cfg.p0Effects = Default::default();
-    cfg.p1Effects = Default::default();
-    cfg.engineHooks = Default::default();
-    cfg.p0BoostWords = Default::default();
-    cfg.p1BoostWords = Default::default();
-    write!(h, "{cfg:?}").unwrap();
+    // Every other config field (the mappings were read above).
+    write_without_mappings(h, &format!("{cfg:#?}"));
+}
+
+/// Hash a pretty-printed struct minus its top-level mapping fields, so the digest never depends on
+/// how a mapping type stores or prints itself (an empty `Mapping` and an empty `DenseMapping`
+/// format differently).
+fn write_without_mappings(h: &mut Fnv, pretty: &str) {
+    let mut skipping = false;
+    for line in pretty.lines() {
+        if skipping {
+            skipping = line != "    },";
+            continue;
+        }
+        let top_field = line.starts_with("    ") && !line.starts_with("     ");
+        if top_field {
+            if let Some((_, value)) = line.split_once(": ") {
+                if value.starts_with("Mapping {") || value.starts_with("DenseMapping {") {
+                    skipping = !value.ends_with("},");
+                    continue;
+                }
+            }
+        }
+        h.write_str(line).unwrap();
+    }
 }
 
 /// Singles: `(p0, p1, games, field, peek_seat)` per block; teams are drafted with loadout rotation.
@@ -140,7 +158,7 @@ mod tests {
 
     /// Pinned from the behaviour at the commit that introduced this test. A behaviour-preserving
     /// change must leave it unchanged.
-    const PINNED: u64 = 0xda54_094c_aad0_422e;
+    const PINNED: u64 = 0x6048_64dc_c38d_875f;
 
     fn chomp_root() -> std::path::PathBuf {
         std::env::var("CHOMP_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|_| {
