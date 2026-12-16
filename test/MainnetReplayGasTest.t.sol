@@ -21,7 +21,6 @@ import {VolthareDeploy} from "../script/mons/SetupVolthare.s.sol";
 import {XmonDeploy} from "../script/mons/SetupXmon.s.sol";
 import {Engine} from "../src/Engine.sol";
 import {IEngine} from "../src/IEngine.sol";
-import {IAbility} from "../src/abilities/IAbility.sol";
 import {IEffect} from "../src/effects/IEffect.sol";
 import {IEffectResolver} from "../src/effects/IEffectResolver.sol";
 import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
@@ -43,7 +42,6 @@ import {BattleOfferLib} from "../src/matchmaker/BattleOfferLib.sol";
 import {SignedMatchmaker} from "../src/matchmaker/SignedMatchmaker.sol";
 import {IRandomnessOracle} from "../src/rng/IRandomnessOracle.sol";
 import {IMoveResolver} from "../src/moves/IMoveResolver.sol";
-import {IMoveSet} from "../src/moves/IMoveSet.sol";
 
 import {GasMeasure} from "./abstract/GasMeasure.sol";
 import {sideWord} from "./abstract/SlotWire.sol";
@@ -91,8 +89,6 @@ contract MainnetReplayGasTest is
         CallBoundaryStorageTally callBoundaryStorage;
         EngineStorageCategoryTally storageCategories;
         MonStateStorageTally monStateStorage;
-        MonStateFrameModel monStateFrame;
-        PackedHeaderFrameModel packedHeaderFrame;
         uint256 roundStartCalls;
         uint256 roundEndCalls;
         uint256 afterMoveCalls;
@@ -106,10 +102,6 @@ contract MainnetReplayGasTest is
         uint256 moveResolverCalls;
         uint256 moveResolverContinuations;
         uint256 effectResolverCalls;
-        uint256 legacyMoveBoundaries;
-        uint256 legacyAbilityBoundaries;
-        uint256 legacyEffectBoundaries;
-        uint256 legacyBoundaryUpperBound;
     }
 
     // Real rosters from the mainnet config (getBattle). p1 is the CPU side.
@@ -333,21 +325,6 @@ contract MainnetReplayGasTest is
         c.callBoundaryStorage = _callBoundaryStorageTally(accesses, address(engine), address(mgr));
         c.storageCategories = _engineStorageCategoryTally(accesses, address(engine), battleKey, storageKey);
         c.monStateStorage = _monStateStorageTally(accesses, address(engine), storageKey);
-        c.monStateFrame =
-            _monStateFrameModel(accesses, address(engine), storageKey, _legacyBoundarySelectors());
-        c.packedHeaderFrame = _packedHeaderFrameModel(
-            accesses,
-            address(engine),
-            address(mgr),
-            battleKey,
-            storageKey,
-            _legacyBoundarySelectors()
-        );
-        uint256 classifiedHeaderOps = c.storageCategories.reads[STORAGE_BATTLE_DATA]
-            + c.storageCategories.writes[STORAGE_BATTLE_DATA]
-            + c.storageCategories.reads[STORAGE_CONFIG_HEADER]
-            + c.storageCategories.writes[STORAGE_CONFIG_HEADER];
-        require(c.packedHeaderFrame.currentStorageOps == classifiedHeaderOps, "header frame census mismatch");
         require(
             c.storageCategories.reads[STORAGE_OTHER] + c.storageCategories.writes[STORAGE_OTHER] == 0,
             "unclassified Engine storage"
@@ -372,12 +349,6 @@ contract MainnetReplayGasTest is
         );
         c.effectResolverCalls =
             _countCalls(accesses, address(engine), address(0), IEffectResolver.resolveEffect.selector);
-        c.legacyMoveBoundaries = _countCalls(accesses, address(engine), address(0), IMoveSet.move.selector);
-        c.legacyAbilityBoundaries =
-            _countCalls(accesses, address(engine), address(0), IAbility.activateOnSwitch.selector);
-        c.legacyEffectBoundaries = _legacyEffectBoundaryCount(accesses);
-        c.legacyBoundaryUpperBound =
-            c.legacyMoveBoundaries + c.legacyAbilityBoundaries + c.legacyEffectBoundaries;
 
         vm.snapshotValue(string.concat(name, "_execGas"), reusedGas);
         vm.snapshotValue(string.concat(name, "_effectHeaderReads"), c.effectStorage.headerReads);
@@ -436,86 +407,14 @@ contract MainnetReplayGasTest is
         vm.snapshotValue(string.concat(name, "_monStateUniqueWrittenLanes"), c.monStateStorage.uniqueWrittenLanes);
         vm.snapshotValue(string.concat(name, "_monStateFrameStorageOps"), c.monStateStorage.frameStorageOps);
         vm.snapshotValue(string.concat(name, "_monStateRemovableStorageOps"), c.monStateStorage.removableStorageOps);
-        vm.snapshotValue(string.concat(name, "_monStateFrameLoadsWithLegacy"), c.monStateFrame.loads);
-        vm.snapshotValue(string.concat(name, "_monStateFrameCommitsWithLegacy"), c.monStateFrame.commits);
-        vm.snapshotValue(string.concat(name, "_monStateFrameReloadedLanes"), c.monStateFrame.reloadedLanes);
-        vm.snapshotValue(string.concat(name, "_monStateDirtyFlushBoundaries"), c.monStateFrame.dirtyFlushBoundaries);
-        vm.snapshotValue(
-            string.concat(name, "_monStateCleanInvalidationBoundaries"), c.monStateFrame.cleanInvalidationBoundaries
-        );
-        vm.snapshotValue(
-            string.concat(name, "_monStateFrameStorageOpsWithLegacy"), c.monStateFrame.modeledStorageOps
-        );
-        vm.snapshotValue(
-            string.concat(name, "_monStateRemovableStorageOpsWithLegacy"), c.monStateFrame.removableStorageOps
-        );
-        vm.snapshotValue(string.concat(name, "_headerFrameLoadsWithLegacy"), c.packedHeaderFrame.loads);
-        vm.snapshotValue(string.concat(name, "_headerFrameCommitsWithLegacy"), c.packedHeaderFrame.commits);
-        vm.snapshotValue(
-            string.concat(name, "_headerFrameCallbackPassthroughOps"),
-            c.packedHeaderFrame.callbackPassthroughOps
-        );
-        vm.snapshotValue(string.concat(name, "_headerFrameReloadedWords"), c.packedHeaderFrame.reloadedWords);
-        vm.snapshotValue(
-            string.concat(name, "_headerFrameDirtyFlushBoundaries"),
-            c.packedHeaderFrame.dirtyFlushBoundaries
-        );
-        vm.snapshotValue(
-            string.concat(name, "_headerFrameCleanInvalidationBoundaries"),
-            c.packedHeaderFrame.cleanInvalidationBoundaries
-        );
-        vm.snapshotValue(
-            string.concat(name, "_headerFrameStorageOpsWithLegacy"), c.packedHeaderFrame.modeledStorageOps
-        );
-        vm.snapshotValue(
-            string.concat(name, "_headerFrameRemovableStorageOpsWithLegacy"),
-            c.packedHeaderFrame.removableStorageOps
-        );
         vm.snapshotValue(string.concat(name, "_moveResolverCalls"), c.moveResolverCalls);
         vm.snapshotValue(string.concat(name, "_moveResolverContinuations"), c.moveResolverContinuations);
         vm.snapshotValue(string.concat(name, "_effectResolverCalls"), c.effectResolverCalls);
-        vm.snapshotValue(string.concat(name, "_legacyMoveBoundaries"), c.legacyMoveBoundaries);
-        vm.snapshotValue(string.concat(name, "_legacyAbilityBoundaries"), c.legacyAbilityBoundaries);
-        vm.snapshotValue(string.concat(name, "_legacyEffectBoundaries"), c.legacyEffectBoundaries);
-        vm.snapshotValue(string.concat(name, "_legacyBoundaryUpperBound"), c.legacyBoundaryUpperBound);
 
         assertGt(c.effectStorage.headerReads, 0, "effect header census must be live");
         assertGt(c.roundEndCalls, 0, "round-end census must be live");
         assertGt(c.afterMoveCalls, 0, "after-move census must be live");
         assertGt(c.monStateStorage.reads, 0, "mon-state census must be live");
-    }
-
-    /// @dev Every mutating legacy effect hook is a conservative frame flush/invalidation boundary.
-    ///      This is an upper bound: consecutive calls with no intervening dirty lane need not flush.
-    function _legacyEffectBoundaryCount(Vm.AccountAccess[] memory accesses) private view returns (uint256 count) {
-        count = _countCalls(accesses, address(engine), address(0), IEffect.shouldApply.selector);
-        count += _countCalls(accesses, address(engine), address(0), IEffect.onRoundStart.selector);
-        count += _countCalls(accesses, address(engine), address(0), IEffect.onRoundEnd.selector);
-        count += _countCalls(accesses, address(engine), address(0), IEffect.onMonSwitchIn.selector);
-        count += _countCalls(accesses, address(engine), address(0), IEffect.onMonSwitchOut.selector);
-        count += _countCalls(accesses, address(engine), address(0), IEffect.onAfterDamage.selector);
-        count += _countCalls(accesses, address(engine), address(0), IEffect.onAfterMove.selector);
-        count += _countCalls(accesses, address(engine), address(0), IEffect.onUpdateMonState.selector);
-        count += _countCalls(accesses, address(engine), address(0), IEffect.onPreDamage.selector);
-        count += _countCalls(accesses, address(engine), address(0), IEffect.onApply.selector);
-        count += _countCalls(accesses, address(engine), address(0), IEffect.onRemove.selector);
-    }
-
-    function _legacyBoundarySelectors() private pure returns (bytes4[] memory selectors) {
-        selectors = new bytes4[](13);
-        selectors[0] = IMoveSet.move.selector;
-        selectors[1] = IAbility.activateOnSwitch.selector;
-        selectors[2] = IEffect.shouldApply.selector;
-        selectors[3] = IEffect.onRoundStart.selector;
-        selectors[4] = IEffect.onRoundEnd.selector;
-        selectors[5] = IEffect.onMonSwitchIn.selector;
-        selectors[6] = IEffect.onMonSwitchOut.selector;
-        selectors[7] = IEffect.onAfterDamage.selector;
-        selectors[8] = IEffect.onAfterMove.selector;
-        selectors[9] = IEffect.onUpdateMonState.selector;
-        selectors[10] = IEffect.onPreDamage.selector;
-        selectors[11] = IEffect.onApply.selector;
-        selectors[12] = IEffect.onRemove.selector;
     }
 
     function _logFrameCensus(ReplayCensus memory census) private pure {
@@ -565,24 +464,6 @@ contract MainnetReplayGasTest is
             console.logBytes32(census.storageCategories.firstOtherSlot);
         }
         console.log(
-            "  packed-header current/modeled/removable ops       :",
-            census.packedHeaderFrame.currentStorageOps,
-            census.packedHeaderFrame.modeledStorageOps,
-            census.packedHeaderFrame.removableStorageOps
-        );
-        console.log(
-            "  packed-header loads/commits/callback passthrough  :",
-            census.packedHeaderFrame.loads,
-            census.packedHeaderFrame.commits,
-            census.packedHeaderFrame.callbackPassthroughOps
-        );
-        console.log(
-            "  packed-header reloads / dirty flushes / clean bars:",
-            census.packedHeaderFrame.reloadedWords,
-            census.packedHeaderFrame.dirtyFlushBoundaries,
-            census.packedHeaderFrame.cleanInvalidationBoundaries
-        );
-        console.log(
             "  MonState reads/writes                            :",
             census.monStateStorage.reads,
             census.monStateStorage.writes
@@ -599,34 +480,11 @@ contract MainnetReplayGasTest is
             census.monStateStorage.removableStorageOps
         );
         console.log(
-            "  frame loads/commits with legacy boundaries       :",
-            census.monStateFrame.loads,
-            census.monStateFrame.commits
-        );
-        console.log(
-            "  frame reloaded lanes / dirty flushes / clean bars :",
-            census.monStateFrame.reloadedLanes,
-            census.monStateFrame.dirtyFlushBoundaries,
-            census.monStateFrame.cleanInvalidationBoundaries
-        );
-        console.log(
-            "  with-legacy frame/removable storage ops           :",
-            census.monStateFrame.modeledStorageOps,
-            census.monStateFrame.removableStorageOps
-        );
-        console.log(
             "  resolver move/continuation/effect calls           :",
             census.moveResolverCalls,
             census.moveResolverContinuations,
             census.effectResolverCalls
         );
-        console.log(
-            "  legacy move/ability/effect boundary upper bound   :",
-            census.legacyMoveBoundaries,
-            census.legacyAbilityBoundaries,
-            census.legacyEffectBoundaries
-        );
-        console.log("  total legacy boundary upper bound                 :", census.legacyBoundaryUpperBound);
     }
 
     function _logStorageCategory(string memory label, EngineStorageCategoryTally memory t, uint256 category)
