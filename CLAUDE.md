@@ -107,6 +107,7 @@ chomp/
 │   └── types/              # Type effectiveness calculator (TypeCalculator + TypeCalcLib)
 ├── test/                   # Foundry test suite
 │   ├── abstract/BattleHelper.sol  # Shared test helper (battle setup, commit-reveal)
+│   ├── abstract/DoublesHelper.sol # Shared 2-slot test base (direct Engine driving)
 │   ├── mocks/              # Mock contracts for testing
 │   ├── effects/            # Effect-specific tests
 │   ├── mons/               # Per-mon integration tests
@@ -446,6 +447,8 @@ The CSV files in `drool/` are the source of truth for mon stats, move parameters
   - `_startBattle()`: Full battle setup with matchmaker propose/accept/confirm
   - `_commitRevealExecuteForAliceAndBob()`: Execute a turn with commit-reveal
   - `ALICE` = `address(0x1)`, `BOB` = `address(0x2)`
+- 2-slot (Doubles / Multi) engine tests extend `DoublesHelper` (`test/abstract/DoublesHelper.sol`): the
+  test is the matchmaker and move manager, so it picks every turn's salts; wire helpers live in `SlotWire.sol`
 - Per-mon tests in `test/mons/` test specific move interactions
 - Mock contracts in `test/mocks/` for isolated testing
 - Gas benchmarks in `ProdPvPGasBenchmark.t.sol` (the production PvP flow), `FullyOptimizedInlineGasTest.sol`,
