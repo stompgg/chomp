@@ -464,6 +464,18 @@ impl Sim {
         self.fork_battle_from(src)
     }
 
+    /// Storage key for `bk`, as the engine's getters resolve it, without their per-read map lookup
+    /// for a fork: a fork's state lives under its own key, which has no storage-key mapping. The
+    /// live battle always resolves through the engine (a real key can share the fork prefix).
+    #[inline]
+    pub fn storage_key(&mut self, bk: B256) -> B256 {
+        if bk != self.battle_key && bk.0[0] == 0xf0 && bk.0[1] == 0xfc {
+            bk
+        } else {
+            Engine::_resolveStorageKey(&mut self.world, bk)
+        }
+    }
+
     /// Reclaim a fork's cloned state.
     pub fn dispose_fork(&mut self, fork: B256) {
         self.world.Engine.battleData.remove(&fork);

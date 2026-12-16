@@ -118,6 +118,12 @@ fn hp_percent(mon: &MonSnap) -> f64 {
 /// Raw feature vector, CPU-perspective. The lanes are the six original
 /// terms (see the `F_*` indices); their computation order is unchanged.
 pub fn features(sim: &mut Sim, seat: Seat, view: &BattleView) -> [f64; N_FEATURES] {
+    features_gated(sim, seat, view, true, true)
+}
+
+/// [`features`], skipping the stamina and stat-delta reads when their lanes are unweighted (the
+/// Hell weights zero both; `stat_sat_score` reads the same deltas again).
+fn features_gated(sim: &mut Sim, seat: Seat, view: &BattleView, stamina_lane: bool, stat_delta_lane: bool) -> [f64; N_FEATURES] {
     // 1. HP swing: Σ cpu hp% − Σ opp hp% over all roster slots.
     let mut cpu_hp_pct = 0.0f64;
     for m in &view.p1 {
@@ -143,10 +149,14 @@ pub fn features(sim: &mut Sim, seat: Seat, view: &BattleView) -> [f64; N_FEATURE
         let (o1, o2) = mon_types(sim, seat, bk, VOPP, view.opp_active);
         matchup = (offensive_matchup_score(c1, c2, o1, o2)
             - offensive_matchup_score(o1, o2, c1, c2)) as f64;
-        stamina = (mon_current_stamina(sim, seat, bk, VCPU, view.cpu_active)
-            - mon_current_stamina(sim, seat, bk, VOPP, view.opp_active)) as f64;
-        stat_delta = stat_delta_score(sim, seat, bk, VCPU, view.cpu_active)
-            - stat_delta_score(sim, seat, bk, VOPP, view.opp_active);
+        if stamina_lane {
+            stamina = (mon_current_stamina(sim, seat, bk, VCPU, view.cpu_active)
+                - mon_current_stamina(sim, seat, bk, VOPP, view.opp_active)) as f64;
+        }
+        if stat_delta_lane {
+            stat_delta = stat_delta_score(sim, seat, bk, VCPU, view.cpu_active)
+                - stat_delta_score(sim, seat, bk, VOPP, view.opp_active);
+        }
         let opp_skips = mon_skip_turn(sim, seat, bk, VOPP, view.opp_active);
         let cpu_skips = mon_skip_turn(sim, seat, bk, VCPU, view.cpu_active);
         skip = ((opp_skips as i64) - (cpu_skips as i64)) as f64;
@@ -166,7 +176,7 @@ pub fn features(sim: &mut Sim, seat: Seat, view: &BattleView) -> [f64; N_FEATURE
 /// runs only when its weight is nonzero, so the default path costs what it
 /// always did.
 pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -> [f64; N_FEATURES] {
-    let mut f = features(sim, seat, view);
+    let mut f = features_gated(sim, seat, view, w[F_STAMINA] != 0.0, w[F_STAT_DELTA] != 0.0);
     if view.cpu_active < view.p1.len() && view.opp_active < view.p0.len() {
         let bk = view.bk;
         if w[F_STATUS] != 0.0 {
