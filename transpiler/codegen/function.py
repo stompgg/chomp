@@ -19,13 +19,11 @@ from .context import RESERVED_JS_METHODS
 from ..parser.ast_nodes import (
     FunctionDefinition,
     VariableDeclaration,
-    Statement,
     ReturnStatement,
-    IfStatement,
-    Block,
     VariableDeclarationStatement,
     ExpressionStatement,
 )
+from ..parser.control_flow import all_paths_return
 
 
 class FunctionGenerator(BaseGenerator):
@@ -211,7 +209,7 @@ class FunctionGenerator(BaseGenerator):
 
         # Add implicit return for named return parameters
         if named_return_vars and func.body:
-            has_all_paths_return = self._all_paths_return(func.body.statements)
+            has_all_paths_return = all_paths_return(func.body.statements)
             if not has_all_paths_return:
                 if len(named_return_vars) == 1:
                     lines.append(f'{self.indent()}return {named_return_vars[0]};')
@@ -220,7 +218,7 @@ class FunctionGenerator(BaseGenerator):
 
         # Add implicit return for functions with unnamed return parameters (default values)
         elif func.body and func.body.statements and return_type != 'void' and not named_return_vars:
-            has_all_paths_return = self._all_paths_return(func.body.statements)
+            has_all_paths_return = all_paths_return(func.body.statements)
             if not has_all_paths_return:
                 # Generate default return values for unnamed return parameters
                 default_values = [
@@ -490,40 +488,6 @@ class FunctionGenerator(BaseGenerator):
         if len(params) == 1:
             return types[0]
         return f'[{", ".join(types)}]'
-
-    def _all_paths_return(self, statements: List[Statement]) -> bool:
-        """Check if all code paths through statements end with a return."""
-        if not statements:
-            return False
-
-        last_stmt = statements[-1]
-
-        if isinstance(last_stmt, ReturnStatement):
-            return True
-
-        if isinstance(last_stmt, IfStatement):
-            if last_stmt.false_body is None:
-                return False
-
-            if isinstance(last_stmt.true_body, Block):
-                true_returns = self._all_paths_return(last_stmt.true_body.statements)
-            elif isinstance(last_stmt.true_body, ReturnStatement):
-                true_returns = True
-            else:
-                true_returns = False
-
-            if isinstance(last_stmt.false_body, Block):
-                false_returns = self._all_paths_return(last_stmt.false_body.statements)
-            elif isinstance(last_stmt.false_body, ReturnStatement):
-                false_returns = True
-            elif isinstance(last_stmt.false_body, IfStatement):
-                false_returns = self._all_paths_return([last_stmt.false_body])
-            else:
-                false_returns = False
-
-            return true_returns and false_returns
-
-        return False
 
     def set_inherited_methods(self, methods: Set[str]) -> None:
         """Set the inherited methods for override detection."""
