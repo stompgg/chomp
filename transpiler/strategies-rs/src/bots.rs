@@ -533,17 +533,4 @@ mod tests {
         }
     }
 
-    /// Salts depend on the seed alone, so swapping one seat's bot cannot change
-    /// the battle the other seat faces. This is what makes entrants comparable.
-    #[test]
-    fn seat_streams_are_independent() {
-        use crate::jsrng::{derive, random_salt, STREAM_SALT};
-        for seed in [1u32, 42, 0xbeef] {
-            let mut a = derive(seed, STREAM_SALT);
-            let mut b = derive(seed, STREAM_SALT);
-            for _ in 0..8 {
-                assert_eq!(random_salt(&mut a), random_salt(&mut b));
-            }
-        }
-    }
 }

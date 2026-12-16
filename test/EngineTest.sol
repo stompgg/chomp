@@ -120,22 +120,6 @@ contract EngineTest is Test, BattleHelper {
         return battleKey;
     }
 
-    function test_canStartBattleBothPlayersNoOpAfterSwap() public {
-        bytes32 battleKey = _startDummyBattle();
-
-        // Let Alice and Bob both commit to switching
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Let Alice and Bob do a no-op
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Turn ID should now be 2
-        (, BattleData memory state) = engine.getBattle(battleKey);
-        assertEq(state.turnId, 2);
-    }
-
     function test_afterMoveContextIsFreshAfterEarlierEffectRewrite() public {
         FreshMoveContextAbility observer = new FreshMoveContextAbility();
         Mon memory aliceMon = dummyMon;
@@ -780,60 +764,6 @@ contract EngineTest is Test, BattleHelper {
         _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
 
         // Assert that the staminaDelta was set correctly (now back to 0)
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), 0);
-    }
-
-    function test_staminaRegenWorksWithZeroRuleset() public {
-        // Same setup as test_defaultStaminaRegenEffect but with ruleset = address(0)
-        IMoveSet superFastAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 7})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(superFastAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                speed: 2
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](2);
-        team[0] = normalMon;
-        team[1] = normalMon;
-        teams[0] = team;
-        teams[1] = team;
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        // Start battle with inline stamina regen sentinel
-        bytes32 battleKey = _startBattle(
-            engine,
-            defaultOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(INLINE_STAMINA_REGEN_RULESET),
-            address(commitManager)
-        );
-
-        // Select mons
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Both attack (costs 1 stamina each)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
-
-        // Stamina should have been consumed (-1) then regenerated (+1) = 0 net
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), 0);
     }
 

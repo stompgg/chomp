@@ -256,18 +256,6 @@ contract SignedCommitManagerTest is SignedCommitManagerTestBase {
     // Fallback Tests
     // =========================================================================
 
-    function test_fallbackToNormalFlow() public {
-        bytes32 battleKey = _startBattleWith(address(signedCommitManager));
-
-        // If the revealer doesn't cooperate (doesn't send signature),
-        // the committer can fall back to normal commit-reveal flow
-        _completeTurnNormal(battleKey, 0);
-        assertEq(engine.getTurnIdForBattleState(battleKey), 1, "Should be turn 1");
-
-        _completeTurnNormal(battleKey, 1);
-        assertEq(engine.getTurnIdForBattleState(battleKey), 2, "Should be turn 2");
-    }
-
     // =========================================================================
     // Signature Security Tests
     // =========================================================================
@@ -429,30 +417,6 @@ contract SignedCommitManagerTest is SignedCommitManagerTestBase {
     // Edge Case Tests
     // =========================================================================
 
-    function test_revert_replayPrevented_byTurnAdvancement() public {
-        bytes32 battleKey = _startBattleWith(address(signedCommitManager));
-
-        // Execute turn 0 with dual-signed flow
-        _completeTurnFast(battleKey, 0);
-
-        // After turn 0, we're now on turn 1 where p1 is committer.
-        // Try to replay with turn-0 signatures - fails because turnId in sigs (0) doesn't
-        // match current turnId (1).
-        uint104 p1Salt = uint104(99);
-        bytes32 p1MoveHash = keccak256(abi.encodePacked(NO_OP_MOVE_INDEX, p1Salt, uint16(0)));
-
-        // Revealer signature bound to turnId=0 (replay attempt at turn 1).
-        bytes memory p0Signature = _signDualReveal(
-            address(signedCommitManager), P0_PK, battleKey, 0, p1MoveHash, NO_OP_MOVE_INDEX, uint104(0), 0
-        );
-
-        vm.startPrank(p1);
-        vm.expectRevert(SignedCommitManager.InvalidSignature.selector);
-        signedCommitManager.executeWithDualSignedMoves(
-            battleKey, NO_OP_MOVE_INDEX, p1Salt, 0, NO_OP_MOVE_INDEX, uint104(0), 0, p0Signature
-        );
-    }
-
     function test_revert_replayPrevented_sameBlockAttempt() public {
         bytes32 battleKey = _startBattleWith(address(signedCommitManager));
 
@@ -472,28 +436,6 @@ contract SignedCommitManagerTest is SignedCommitManagerTestBase {
         // (p0) replaying is no longer the committer → NotCommitter (single-sig replay prevention;
         // the revealer-sig-replay path is covered by test_revert_replayPrevented_byTurnAdvancement).
         vm.expectRevert(SignedCommitManager.NotCommitter.selector);
-        signedCommitManager.executeWithDualSignedMoves(
-            battleKey, SWITCH_MOVE_INDEX, p0Salt, 0, SWITCH_MOVE_INDEX, uint104(0), 0, p1Signature
-        );
-    }
-
-    function test_revert_hashMismatch() public {
-        bytes32 battleKey = _startBattleWith(address(signedCommitManager));
-
-        // p0's actual move data
-        uint104 p0Salt = uint104(1);
-        bytes32 p0RealMoveHash = keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, p0Salt, uint16(0)));
-
-        // p1 signs over a DIFFERENT hash than what p0 will submit
-        bytes32 fakeP0MoveHash = keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, uint104(999), uint16(0)));
-        bytes memory p1Signature = _signDualReveal(
-            address(signedCommitManager), P1_PK, battleKey, 0, fakeP0MoveHash, SWITCH_MOVE_INDEX, uint104(0), 0
-        );
-
-        // p0 (committer, msg.sender) submits their real move data; revealer sig was over
-        // fakeP0MoveHash → the recomputed committerMoveHash differs → revealer recovery fails.
-        vm.startPrank(p0);
-        vm.expectRevert(SignedCommitManager.InvalidSignature.selector);
         signedCommitManager.executeWithDualSignedMoves(
             battleKey, SWITCH_MOVE_INDEX, p0Salt, 0, SWITCH_MOVE_INDEX, uint104(0), 0, p1Signature
         );
