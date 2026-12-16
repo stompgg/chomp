@@ -22,6 +22,7 @@ import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 import {BattleHelper} from "../abstract/BattleHelper.sol";
 
 import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
+import {AllIn} from "../../src/mons/sofabbi/AllIn.sol";
 import {CarrotHarvest} from "../../src/mons/sofabbi/CarrotHarvest.sol";
 import {Gachachacha} from "../../src/mons/sofabbi/Gachachacha.sol";
 import {GuestFeature} from "../../src/mons/sofabbi/GuestFeature.sol";
@@ -463,5 +464,54 @@ contract SofabbiTest is Test, BattleHelper {
         _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         bobDamage = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         assertApproxEqRel(bobDamage, -1024, 2e17, "low damage from rng");
+    }
+
+    // All In spends ALL current stamina for 30 power per stamina spent.
+    function test_allIn_spendsAllStaminaAndScalesPower() public {
+        AllIn allIn = new AllIn();
+        uint256[] memory aliceMoves = new uint256[](1);
+        aliceMoves[0] = uint256(uint160(address(allIn)));
+        uint256[] memory bobMoves = new uint256[](1);
+        bobMoves[0] = uint256(uint160(address(allIn)));
+
+        // Attack == Defense and no type interaction, so damage ~= base power (volatility +-10%).
+        Mon memory sofabbi = _createMon();
+        sofabbi.moves = aliceMoves;
+        sofabbi.stats.hp = 2000;
+        sofabbi.stats.stamina = 5;
+        sofabbi.stats.speed = 2;
+        sofabbi.stats.attack = 100;
+        sofabbi.stats.defense = 100;
+        Mon memory bobMon = _createMon();
+        bobMon.moves = bobMoves;
+        bobMon.stats.hp = 2000;
+        bobMon.stats.stamina = 1; // the 1-stamina end of the scale
+        bobMon.stats.speed = 1;
+        bobMon.stats.attack = 100;
+        bobMon.stats.defense = 100;
+
+        Mon[] memory aliceTeam = new Mon[](2);
+        aliceTeam[0] = sofabbi;
+        aliceTeam[1] = sofabbi;
+        Mon[] memory bobTeam = new Mon[](2);
+        bobTeam[0] = bobMon;
+        bobTeam[1] = bobMon;
+        defaultRegistry.setTeam(ALICE, aliceTeam);
+        defaultRegistry.setTeam(BOB, bobTeam);
+        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+
+        // Sofabbi at full stamina (5): 150 power, and every point is spent. (This harness runs no
+        // stamina-regen ruleset, so nothing comes back at round end.)
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        int32 fullHit = -engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
+        assertApproxEqRel(fullHit, 150, 0.11e18, "5 stamina -> ~150 damage");
+        assertEq(engine.getMonCurrentValue(battleKey, 0, 0, MonStateIndexName.Stamina), 0, "all stamina spent");
+
+        // Bob at 1 stamina: 30 power.
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        int32 oneHit = -engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
+        assertApproxEqRel(oneHit, 30, 0.11e18, "1 stamina -> ~30 damage");
+        assertEq(engine.getMonCurrentValue(battleKey, 1, 0, MonStateIndexName.Stamina), 0, "Bob spent his 1 stamina");
     }
 }
