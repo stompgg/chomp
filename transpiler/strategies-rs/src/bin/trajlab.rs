@@ -2,9 +2,14 @@
 //!
 //! Every draft is played by the candidate, by the baseline (Hell, `search-shipped`) and by the
 //! baseline again on different game salts (`floor`), each in both seats, with the pilots peeking.
+//! The candidate plays on its own salts too, so the three runs are independent (the win difference
+//! is noisier than humanlab's shared-salt pairing; use humanlab for strength).
 //! The floor is Hell against itself on the same teams: every number below is reported next to it,
-//! and the headline ones as candidate minus floor ("excess") with a 90% bootstrap interval over
-//! games (paired resampling of (opponent, draft) units).
+//! and the distances as candidate minus floor ("excess"). Significance: distances get a permutation
+//! null (candidate and floor games exchanged per (opponent, draft) unit: no duplicated games, same
+//! sample size); means get a 90% paired bootstrap over units. A persona is distinct when at least one
+//! family (boards, board breadth, combos, combo breadth, payoff swing, payoff hits) is significant AND
+//! clears a practical minimum (`MIN_*`); otherwise the verdict is VETO(similar-to-Hell).
 //!
 //! What the player should feel is "it was setting up for THIS" or "I haven't seen that combo", so
 //! the metrics weigh board states and multi-turn payoffs over repeated move sequences:
@@ -54,12 +59,22 @@ fn arg(args: &[String], flag: &str) -> Option<String> {
 
 const OBS: Seat = Seat { cpu: 1 };
 const FLOOR_SALT: u32 = 0x00f1_0012;
+/// The candidate also plays on its own game salts: all three runs are independent, so under "the
+/// candidate is just Hell" the candidate and floor labels are exchangeable (with shared salts a
+/// near-Hell candidate would replay Hell's games and look closer to Hell than Hell is to itself).
+const CAND_SALT: u32 = 0x0ca2_d1d0;
 const PAYOFF_TURNS: usize = 5;
 const BIG_HIT: f64 = 0.4;
 const SIG_RATIO: f64 = 5.0;
 const SIG_MIN: u64 = 20;
 const BOOT: usize = 60;
 const ARC: [usize; 5] = [3, 6, 9, 12, 15];
+/// Practical minimums for a novelty family to count (on top of significance).
+const MIN_BOARD: f64 = 0.03;
+const MIN_COMBO: f64 = 0.03;
+const MIN_BREADTH: f64 = 0.25;
+const MIN_SWING: f64 = 0.02;
+const MIN_PAYOFFS: f64 = 0.25;
 
 type Pair = (&'static str, &'static str);
 
@@ -336,14 +351,16 @@ struct Row {
     arc: [f64; 5],
 }
 
-/// Signature sets, fixed on the full sample (resampling would let duplicated games pass the bar):
-/// (candidate boards, floor boards, candidate combos, floor combos).
-struct Sigs(BTreeSet<String>, BTreeSet<String>, BTreeSet<Pair>, BTreeSet<Pair>);
-
-fn row(units: &[usize], g: &[Vec<Vec<Game>>; 3], sig: &Sigs) -> Row {
-    let pick = |p: usize| units.iter().flat_map(move |&u| g[p][u].iter());
+/// The metrics on `units`, with the candidate's and the floor's games exchanged in the units where
+/// `swap` holds (the permutation null: under "the candidate is just another Hell replicate" the
+/// labels are exchangeable). Signature sets are selected on the same data, so the null includes the
+/// selection.
+fn row(units: &[usize], swap: &[bool], g: &[Vec<Vec<Game>>; 3]) -> Row {
+    let who = |p: usize, u: usize| if p != 1 && swap[u] { 2 - p } else { p };
+    let pick = |p: usize| units.iter().flat_map(move |&u| g[who(p, u)][u].iter());
     let (c, b, f) = (pool(pick(0)), pool(pick(1)), pool(pick(2)));
-    let Sigs(sig_sc, sig_sf, sig_pc, sig_pf) = sig;
+    let (sig_sc, sig_sf) = (&signature(&c.states, &b.states), &signature(&f.states, &b.states));
+    let (sig_pc, sig_pf) = (&signature(&c.pairs, &b.pairs), &signature(&f.pairs, &b.pairs));
     let sets = |p: usize| -> (Vec<&BTreeSet<String>>, Vec<&BTreeSet<Pair>>) {
         (pick(p).map(|x| &x.state_set).collect(), pick(p).map(|x| &x.pair_set).collect())
     };
@@ -419,6 +436,8 @@ fn main() {
                     s.peek_seat = Some(seat as u8);
                     if pi == 2 {
                         s.seed ^= FLOOR_SALT;
+                    } else if pi == 0 {
+                        s.seed ^= CAND_SALT;
                     }
                     if let Some(ts) = &teams {
                         seat_fixed_team(&mut s, seat as u8, &ts[d]);
@@ -461,35 +480,48 @@ fn main() {
 
     let n_units = games[0].len();
     let all: Vec<usize> = (0..n_units).collect();
-    let full = |p: usize| pool(all.iter().flat_map(|&u| games[p][u].iter()));
-    let sigs = {
-        let (c, b, f) = (full(0), full(1), full(2));
-        Sigs(signature(&c.states, &b.states), signature(&f.states, &b.states), signature(&c.pairs, &b.pairs), signature(&f.pairs, &b.pairs))
-    };
-    let point = row(&all, &games, &sigs);
+    let no_swap = vec![false; n_units];
+    let point = row(&all, &no_swap, &games);
     let mut rng = derive(wseed, 0xb007);
+    // Means (win, swing, payoffs, arc): paired bootstrap over units, unbiased for a mean.
     let boots: Vec<Row> = (0..BOOT)
-        .map(|_| row(&(0..n_units).map(|_| (rng.next() * n_units as f64) as usize % n_units).collect::<Vec<_>>(), &games, &sigs))
+        .map(|_| row(&(0..n_units).map(|_| (rng.next() * n_units as f64) as usize % n_units).collect::<Vec<_>>(), &no_swap, &games))
         .collect();
+    // Distances (boards, combos and their breadth): permutation null, candidate and floor games
+    // exchanged per unit; no duplicated games, same sample size.
+    let perms: Vec<Row> =
+        (0..BOOT).map(|_| row(&all, &(0..n_units).map(|_| rng.next() < 0.5).collect::<Vec<_>>(), &games)).collect();
     let ci = |f: &dyn Fn(&Row) -> f64| -> (f64, f64) {
         let mut v: Vec<f64> = boots.iter().map(f).collect();
         v.sort_by(|a, b| a.total_cmp(b));
         (v[(0.05 * BOOT as f64) as usize], v[((0.95 * BOOT as f64) as usize).min(BOOT - 1)])
     };
+    // (null 95th percentile, one-sided p) of a distance.
+    let null = |v: f64, f: &dyn Fn(&Row) -> f64| -> (f64, f64) {
+        let mut n: Vec<f64> = perms.iter().map(f).collect();
+        n.sort_by(|a, b| a.total_cmp(b));
+        let p = (1 + n.iter().filter(|&&x| x >= v).count()) as f64 / (1 + n.len()) as f64;
+        (n[((0.95 * BOOT as f64) as usize).min(BOOT - 1)], p)
+    };
     let show = |name: &str, v: f64, f: &dyn Fn(&Row) -> f64| {
         let (lo, hi) = ci(f);
         println!("{name:<34} {v:>+8.3}   90% [{lo:+.3}, {hi:+.3}]");
     };
+    let show_d = |name: &str, v: f64, f: &dyn Fn(&Row) -> f64| {
+        let (q, p) = null(v, f);
+        println!("{name:<34} {v:>+8.3}   null 95% {q:+.3}, p={p:.3}");
+    };
     let pk = |p: usize| pool(all.iter().flat_map(|&u| games[p][u].iter()));
     let (c, b, f) = (pk(0), pk(1), pk(2));
-    println!("\n# excess over the floor (candidate vs Hell minus Hell-on-other-salts vs Hell)");
+    println!("\n# distances: excess over the floor (candidate vs Hell minus Hell-on-other-salts vs Hell), permutation null");
+    show_d("board novelty (states TV)", point.states_x, &|r| r.states_x);
+    show_d("board breadth (signature/game)", point.breadth_s_x, &|r| r.breadth_s_x);
+    show_d("combo novelty (pairs TV)", point.pairs_x, &|r| r.pairs_x);
+    show_d("combo breadth (signature/game)", point.breadth_p_x, &|r| r.breadth_p_x);
+    println!("# means: candidate minus Hell, 90% paired bootstrap");
     show("win diff vs Hell (points)", point.win, &|r| r.win);
-    show("board novelty (states TV)", point.states_x, &|r| r.states_x);
-    show("board breadth (signature/game)", point.breadth_s_x, &|r| r.breadth_s_x);
     show("set-up swing (HP frac/investment)", point.swing_x, &|r| r.swing_x);
     show("set-up payoffs (big hits/game)", point.payoff_x, &|r| r.payoff_x);
-    show("combo novelty (pairs TV)", point.pairs_x, &|r| r.pairs_x);
-    show("combo breadth (signature/game)", point.breadth_p_x, &|r| r.breadth_p_x);
     for (k, t) in ARC.iter().enumerate() {
         show(&format!("arc: HP advantage vs Hell at turn {t}"), point.arc[k], &|r| r.arc[k]);
     }
@@ -513,16 +545,31 @@ fn main() {
         per(c.rich, c.free), per(b.rich, b.free), per(f.rich, f.free), per(c.lead, c.games), per(b.lead, b.games), per(f.lead, f.games),
         per(c.turns, c.games), per(b.turns, b.games), per(f.turns, f.games), per(c.kit, c.games), per(b.kit, b.games), per(f.kit, f.games)
     );
-    let (bs_lo, _) = ci(&|r| r.states_x);
-    let (bb_lo, _) = ci(&|r| r.breadth_s_x);
-    let (sw_lo, _) = ci(&|r| r.swing_x);
-    let (po_lo, _) = ci(&|r| r.payoff_x);
-    let distinct = bs_lo > 0.0 || bb_lo > 0.0 || sw_lo > 0.0 || po_lo > 0.0;
+    // A family passes when it is significant (p < 0.05 / interval above 0) AND clears its practical
+    // minimum: tiny differences on near-identical paired games are real but not worth a persona.
+    let mut pass: Vec<&str> = Vec::new();
+    let dist = [
+        ("boards", point.states_x, MIN_BOARD, null(point.states_x, &|r| r.states_x).1),
+        ("board-breadth", point.breadth_s_x, MIN_BREADTH, null(point.breadth_s_x, &|r| r.breadth_s_x).1),
+        ("combos", point.pairs_x, MIN_COMBO, null(point.pairs_x, &|r| r.pairs_x).1),
+        ("combo-breadth", point.breadth_p_x, MIN_BREADTH, null(point.breadth_p_x, &|r| r.breadth_p_x).1),
+    ];
+    for (n, v, min, p) in dist {
+        if p < 0.05 && v >= min {
+            pass.push(n);
+        }
+    }
+    if ci(&|r| r.swing_x).0 > 0.0 && point.swing_x >= MIN_SWING {
+        pass.push("payoff-swing");
+    }
+    if ci(&|r| r.payoff_x).0 > 0.0 && point.payoff_x >= MIN_PAYOFFS {
+        pass.push("payoff-hits");
+    }
     println!(
-        "SUMMARY cand={cand} team={team_name} win={:+.2} board={:+.3} breadth={:+.2} swing={:+.3} payoffs={:+.2} combos={:+.3} arc={} verdict={}",
-        point.win, point.states_x, point.breadth_s_x, point.swing_x, point.payoff_x, point.pairs_x,
+        "SUMMARY cand={cand} team={team_name} win={:+.2} board={:+.3} breadth={:+.2} combos={:+.3} combo-breadth={:+.2} swing={:+.3} payoffs={:+.2} arc={} verdict={}",
+        point.win, point.states_x, point.breadth_s_x, point.pairs_x, point.breadth_p_x, point.swing_x, point.payoff_x,
         point.arc.iter().map(|a| format!("{a:+.2}")).collect::<Vec<_>>().join("/"),
-        if distinct { "distinct" } else { "VETO(similar-to-Hell)" }
+        if pass.is_empty() { "VETO(similar-to-Hell)".to_string() } else { format!("distinct[{}]", pass.join(",")) }
     );
     println!("\n# signature boards (per 100 free decisions: cand vs base)");
     for (s, x, y) in over(&c.states, &b.states, 12) {
