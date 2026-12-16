@@ -1,4 +1,4 @@
-# CPU personas: play styles, archetypes and plans over the Hell search
+# CPU personas: role orderings and plans over the Hell search
 
 Status: prototype complete in the Rust arena (`strategies-rs`), not yet ported to munch. The design log,
 the dropped candidates and the per-round tables are in git history (`notes/persona_styles_plan.md`,
@@ -36,20 +36,21 @@ move name, damage estimate against the mon that will be in front, priority, KO).
 
 | Persona | Kind | Rule | Band |
 |---|---|---|---|
-| Sweeper | style | its curated setup move (`Role::Setup`) first on a fresh stint, once | 20 / 120 |
-| Brawler | style | no rest while an attack is affordable; priority KO, then attacks by damage | 10 / 120 |
-| Hexer | archetype | status every opposing mon before damage, then cash it in: a status-conditional move (a mutual one only while it trades up), the free turn a sleeping / zapped target gives, or stalling through burn / frostbite / panic ticks | 40 / 120 |
-| Fortress | archetype | guard / heal when hurt, rest when out of stamina, chip with status | 40 / 120 |
-| Countdown | archetype | cast delayed payoffs (timers, stored hits, lingering fields) | 40 / 120 |
-| Field Lord | archetype | play to its own field (switch-ins under Chain Expansion, the field's user under Storm / Overclock, rests under Hard Reset), then set another | 40 / 120 |
+| Sweeper | ordering | its curated setup move (`Role::Setup`) first on a fresh stint, once | 20 / 120 |
+| Brawler | ordering | no rest while an attack is affordable; priority KO, then attacks by damage | 10 / 120 |
+| Hexer | ordering | status every opposing mon before damage, then cash it in: a status-conditional move (a mutual one only while it trades up), the free turn a sleeping / zapped target gives, or stalling through burn / frostbite / panic ticks | 40 / 120 |
+| Fortress | ordering | guard / heal when hurt, rest when out of stamina, chip with status | 40 / 120 |
+| Countdown | ordering | cast delayed payoffs (timers, stored hits, lingering fields) | 40 / 120 |
+| Field Lord | ordering | play to its own field (switch-ins under Chain Expansion, the field's user under Storm / Overclock, rests under Hard Reset), then set another | 40 / 120 |
 | Trickster | plan | read a repeated move, set Invoke Taboo, keep the move tempting | 200 / 120 |
 | Stormcaller | plan | set Overclock / Chain Expansion, cash the window (Mega Star Blast; forced switches and pivots) | 200 / 120 |
 | Clockwork | plan | anchor Chronoffense, protect the charge, release at 4+ turns where it lands | 200 / 120 |
 | Ramp | plan | every plan family plus set-up sweeps, with a selection budget shrinking from 200 to 0 over 10 turns, then the Brawler's ordering | 200 / 120 |
 
-Band = `delta / cat` in eval units. Archetypes (`archetypes.rs`) are role orderings: outside an
-archetype's own rule every row ties, so the band keeps Hell's pick (an archetype never borrows another's
-ordering).
+Band = `delta / cat` in eval units. The six orderings share one bot (`archetypes.rs`, `ArchBot`): each
+is a rule over the row read and its move roles; outside a persona's own rule every row ties, so the band
+keeps Hell's pick (an ordering never borrows another's). The plan personas use the same band for their
+steps, and the Ramp plays the Brawler's ordering (without its no-rest rule) once its opening ends.
 
 ## Plans (`plans.rs`)
 
@@ -58,7 +59,7 @@ can run it), `enable` (instances bound to pieces), `step` (this turn's preferred
 `pick` / `check` / `observe` (did the main piece fire, did it pay off), `horizon`, `cooldown`, `reach`
 (what a rollout must reach) and `flavour` (selection order).
 
-* **Roles, not mons.** Plans and archetypes bind ROLES (`ROLES`: status with chance, cash-in, mutual
+* **Roles, not mons.** Plans and orderings bind ROLES (`ROLES`: status with chance, cash-in, mutual
   cost, field setter / user, force-switch, self-pivot, trap, charge, set-up, debuff, guard, delayed,
   global), so any team member that fills a role enrolls; a new mon joins by adding rows.
 * **Selection** runs at plan boundaries only: each enabled instance (up to 3) is rolled out 4 turns on
@@ -77,7 +78,7 @@ can run it), `enable` (instances bound to pieces), `step` (this turn's preferred
 A persona ships with a team SET, not one team: `arena::persona_team_set` draws a random team of distinct
 mons and picks each mon's loadout (any 4 catalog moves) to maximise how many of the persona's plans it
 supports, fewest moves off the default loadout on ties. Each mechanic lives on one mon today, so every
-set is anchored on it (Xmon for Invoke Taboo, Nirvamma, Volthare or Inutia). Styles and archetypes need
+set is anchored on it (Xmon for Invoke Taboo, Nirvamma, Volthare or Inutia). The orderings need
 no set: they read roles found on most drafted teams. In production a persona ports with the same set
 builder, falling back to plain Hell on teams outside every set.
 
@@ -100,7 +101,7 @@ Distances get a permutation null (candidate and floor games exchanged per unit),
 bootstrap. A persona is **distinct** when a family is significant AND above its practical minimum
 (boards / combos 0.03, breadths 0.25 per game, swing 0.02, hits 0.25 per game). `--matrix a,b,c` tests
 pairs the same way; a pair failing both boards and combos is **redundant**. Games are cached per (pilot,
-team, opponent, drafts, seed, overrides), so Hell's runs are shared and a new candidate costs two runs.
+team, opponent, drafts, seed), so Hell's runs are shared and a new candidate costs two runs.
 
     trajlab --cand clockwork --team set:clockwork --games 150
     trajlab --matrix countdown,fieldlord,stormcaller --games 150

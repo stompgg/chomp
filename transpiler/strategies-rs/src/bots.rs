@@ -29,13 +29,10 @@ pub const SEARCH_D2: &str = "search-d2";
 /// The singles Hell CPU exactly as munch ships it — pinned depth AND beam shape, so a config
 /// sweep can't quietly turn it back into the full-width ideal that no player ever faces.
 pub const SEARCH_SHIPPED: &str = "search-shipped";
-/// Play-style CPUs (`persona.rs`): a tolerance band over the peeking shipped search.
+/// Persona CPUs: a tolerance band over the peeking shipped search (`persona.rs`). Role orderings
+/// (`archetypes.rs`):
 pub const SWEEPER: &str = "sweeper";
 pub const BRAWLER: &str = "brawler";
-/// Weak early, strong late: plan families with a shrinking opening budget (`plans.rs`,
-/// `Persona::Ramp`).
-pub const RAMP: &str = "ramp";
-/// Archetype prototypes (`archetypes.rs`): role-based orderings through the same band.
 pub const HEXER: &str = "hexer";
 pub const FORTRESS: &str = "fortress";
 pub const COUNTDOWN: &str = "countdown";
@@ -44,6 +41,8 @@ pub const FIELDLORD: &str = "fieldlord";
 pub const TRICKSTER: &str = "trickster";
 pub const STORMCALLER: &str = "stormcaller";
 pub const CLOCKWORK: &str = "clockwork";
+/// Weak early, strong late: every plan family with a shrinking opening budget, then the Brawler.
+pub const RAMP: &str = "ramp";
 pub const DOUBLES_SEARCH_D1: &str = "doubles-search-d1";
 pub const DOUBLES_SEARCH_D2: &str = "doubles-search-d2";
 pub const DOUBLES_EASY: &str = "doubles-easy";
@@ -316,7 +315,7 @@ fn position_sig(ctx: &mut DecisionCtx<'_>) -> u64 {
 }
 
 impl SearchBot {
-    /// Per-decision prelude shared with the style CPUs: loop-breaker history, revealed-move streak.
+    /// Per-decision prelude shared with the persona CPUs: loop-breaker history, revealed-move streak.
     /// Returns the revealed move (placeholder when blind), whether to peek at the root, and the
     /// decision's search options.
     pub(crate) fn prepare(&mut self, ctx: &mut DecisionCtx<'_>) -> (Mv, bool, crate::search::SearchOpts) {
@@ -432,19 +431,14 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             window_at: 0,
             history: Vec::new(),
         })),
-        SWEEPER | BRAWLER => {
-            use crate::persona::{Style, StyleBot, StyleCfg};
-            let style = if name == SWEEPER { Style::Sweeper } else { Style::Brawler };
-            Some(Box::new(StyleBot::new(parse(name).expect("registered"), StyleCfg::from_env(style))))
-        }
-        HEXER | FORTRESS | COUNTDOWN | FIELDLORD => {
+        SWEEPER | BRAWLER | HEXER | FORTRESS | COUNTDOWN | FIELDLORD => {
             use crate::archetypes::{ArchBot, ARCHES};
             let a = ARCHES.iter().find(|(_, n)| *n == name).expect("archetype").0;
             Some(Box::new(ArchBot::new(parse(name).expect("registered"), a)))
         }
         TRICKSTER | STORMCALLER | CLOCKWORK | RAMP => {
-            use crate::plans::{persona_by_name, PlanBot, PlanCfg};
-            Some(Box::new(PlanBot::new(parse(name).expect("registered"), PlanCfg::from_env(persona_by_name(name)))))
+            use crate::plans::{persona_by_name, PlanBot};
+            Some(Box::new(PlanBot::new(parse(name).expect("registered"), persona_by_name(name))))
         }
         SEARCH_D1 | SEARCH_D2 => Some(Box::new(SearchBot {
             weights: w,

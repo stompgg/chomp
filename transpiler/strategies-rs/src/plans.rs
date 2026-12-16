@@ -6,7 +6,7 @@
 //! aborts it (`pick` on the own decision, `check` at the next decision, `observe` right after both
 //! seats commit). Plans bind ROLES ([`ROLES`]: status source, cash-in, field setter/user, charge,
 //! trap per habit, set-up), not mons, so any team member that fills a role enrolls; a new mon joins
-//! by adding rows. Steps go through the same band as the play styles, so a step never costs more
+//! by adding rows. Steps go through the same band as the orderings, so a step never costs more
 //! than `delta` against Hell's best row (`cat` for forbids).
 //!
 //! Selection runs at plan boundaries only: each enabled instance is rolled out for a few turns
@@ -15,7 +15,8 @@
 //! best by (flavour, gain) starts. Selection never sees the reveal. Habits come from the
 //! opponent's past actions only ([`Habits`], fed by `Bot::observe`).
 //!
-//! With no plan running, the persona is the shipped search (the Ramp: its late style).
+//! With no plan running, the persona is the shipped search (the Ramp: past its opening, the
+//! Brawler's ordering).
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -31,7 +32,8 @@ use crate::bot::{Action, BotConfig, Bot, DecisionCtx};
 use crate::bots::{self, SearchBot};
 use crate::evaluator::{score_state, HELL_WEIGHTS};
 use crate::jsrng::{derive, random_salt, JsRng};
-use crate::persona::{band_decide, env_or, StyleBot, StyleCfg};
+use crate::archetypes::{Arch, ArchBot};
+use crate::persona::band_decide;
 use crate::roster::addr_of;
 use crate::search::{MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
 use crate::sim::{HypoMove, Sim};
@@ -401,11 +403,11 @@ fn status_chance(name: &str, class: Option<u8>) -> u32 {
 }
 
 /// A primer must land a paying status at least this often (summed over classes; 50 cost a point
-/// with lower payoff). `PLAN_PRIMER_CHANCE` overrides.
-static PRIMER_CHANCE: LazyLock<u32> = LazyLock::new(|| env_or("PLAN_PRIMER_CHANCE", 100));
+/// with lower payoff).
+const PRIMER_CHANCE: u32 = 100;
 
 fn is_primer(name: &str, class: Option<u8>) -> bool {
-    status_chance(name, class) >= *PRIMER_CHANCE
+    status_chance(name, class) >= PRIMER_CHANCE
 }
 
 // ── Plan records ─────────────────────────────────────────────────────────────────────────────
@@ -480,13 +482,11 @@ pub struct Run {
     pub cash: Option<i64>,
     /// The charge the cash-in released (Chronoffense: turns elapsed).
     pub charge: u64,
-    /// Pre-turn context of the last free decision: (own active, opposing active).
-    pub at: (usize, usize),
 }
 
 impl Run {
-    fn new(def: usize, inst: Inst, at: (usize, usize)) -> Run {
-        Run { def, inst, age: 0, blocked: 0, absent: 0, primed_seen: false, armed: None, cash: None, charge: 0, at }
+    fn new(def: usize, inst: Inst) -> Run {
+        Run { def, inst, age: 0, blocked: 0, absent: 0, primed_seen: false, armed: None, cash: None, charge: 0 }
     }
 }
 
@@ -516,8 +516,9 @@ pub struct PlanDef {
     pub check: fn(&Board, &Habits, &mut Run) -> Option<End>,
     /// Right after the own decision, on the pre-turn board: did the main piece fire?
     pub pick: fn(&Board, &mut Run, Mv) -> bool,
-    /// Right after both seats committed: (own move, opposing move, turn).
-    pub observe: fn(&mut Run, Mv, Option<Mv>, u64) -> Option<End>,
+    /// Right after both seats committed: the decision's (own active, opposing active, turn), own
+    /// move, opposing move.
+    pub observe: fn(&mut Run, (usize, usize, u64), Mv, Option<Mv>) -> Option<End>,
     pub reach: Reach,
     /// Selection preference among instances that clear the gate (higher first).
     pub flavour: fn(&Board, &Inst) -> u8,
@@ -744,8 +745,7 @@ fn taboo_check(b: &Board, h: &Habits, r: &mut Run) -> Option<End> {
     (!b.opp_alive[t] || b.opp != t || unset_gone).then_some(End::Abort)
 }
 
-fn taboo_observe(r: &mut Run, own: Mv, opp: Option<Mv>, turn: u64) -> Option<End> {
-    let (me, opp_active) = r.at;
+fn taboo_observe(r: &mut Run, (me, opp_active, turn): (usize, usize, u64), own: Mv, opp: Option<Mv>) -> Option<End> {
     let opp = opp?;
     if r.armed.is_none() {
         if me == r.inst.piece.0 && own.move_index == r.inst.piece.1 && opp.move_index != SWITCH_MOVE_INDEX {
@@ -867,8 +867,8 @@ fn field_check(b: &Board, _: &Habits, r: &mut Run) -> Option<End> {
 // Charge-up (Chronoffense): anchor, protect the charge, release in the window.
 
 /// Chronoffense releases once this many turns have passed (BP = 20·t², so 4 → 320).
-/// `PLAN_CHRONO_T` overrides.
-static CHRONO_RELEASE: LazyLock<u64> = LazyLock::new(|| env_or("PLAN_CHRONO_T", 4));
+/// Chronoffense releases once this many turns have passed (BP = 20·t², so 4 → 320).
+const CHRONO_RELEASE: u64 = 4;
 
 /// Charges below this many turns are an early release.
 const CHRONO_MIN_PAID: u64 = 3;
@@ -888,7 +888,7 @@ fn enable_chrono(b: &Board, _: &Habits) -> Vec<Inst> {
 
 fn chrono_step(b: &Board, r: &Run) -> Step {
     let (mon, lane) = r.inst.piece;
-    let release = *CHRONO_RELEASE;
+    let release = CHRONO_RELEASE;
     match b.chrono[mon] {
         None => prefer(use_piece(b, r.inst.piece)),
         Some(t) if b.me == mon => {
@@ -1112,7 +1112,7 @@ pub enum Persona {
     /// Wind up, then release (Chronoffense).
     Clockwork,
     /// Weak early, strong late: every plan family plus set-up sweeps, with a selection budget that
-    /// shrinks to zero over the first `RAMP_TURNS` turns, then the Brawler's ordering.
+    /// shrinks to zero over its first `RAMP_TURNS` turns, then the Brawler's ordering.
     Ramp,
 }
 
@@ -1126,11 +1126,6 @@ pub const PERSONAS: [(Persona, &str); 4] = [
 pub fn persona_by_name(name: &str) -> Persona {
     PERSONAS.iter().find(|(_, n)| *n == name).unwrap_or_else(|| panic!("unknown persona {name}")).0
 }
-
-/// The Ramp's opening selection budget (eval units a plan may give up against plain Hell), and the
-/// turns over which it shrinks to 0 (`RAMP_TURNS` overrides).
-pub const RAMP_EPS: f64 = 200.0;
-static RAMP_TURNS: LazyLock<u64> = LazyLock::new(|| env_or("RAMP_TURNS", 10));
 
 impl Persona {
     /// The persona's plans, in selection order.
@@ -1149,67 +1144,19 @@ impl Persona {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct PlanCfg {
-    pub persona: Persona,
-    /// Step band below the best row (eval units) and the catastrophe margin for forbids.
-    pub delta: f64,
-    pub cat: f64,
-    /// Selection: start a plan whose rollout gives up at most this much against plain Hell.
-    pub eps: f64,
-    /// `eps` shrinks linearly to 0 over this many turns (None = constant).
-    pub eps_decay_turns: Option<u64>,
-    /// Free decisions with no plan running play this style instead of plain Hell.
-    pub late: Option<StyleCfg>,
-    /// Rollout turns and salts per candidate.
-    pub roll_turns: u32,
-    pub roll_salts: u32,
-    /// The player model in rollouts (a registered bot, blind).
-    pub model: &'static str,
-    /// Search depth of the persona's own policy inside rollouts.
-    pub roll_depth: u32,
-}
-
-pub const PLAN_DELTA: f64 = 200.0;
-pub const PLAN_CAT: f64 = 120.0;
-pub const PLAN_EPS: f64 = 80.0;
-
-impl PlanCfg {
-    pub fn new(persona: Persona) -> Self {
-        let ramp = persona == Persona::Ramp;
-        PlanCfg {
-            persona,
-            delta: PLAN_DELTA,
-            cat: PLAN_CAT,
-            eps: if ramp { RAMP_EPS } else { PLAN_EPS },
-            eps_decay_turns: ramp.then(|| *RAMP_TURNS),
-            late: ramp.then(|| StyleCfg { rules: 4, ..StyleCfg::new(crate::persona::Style::Brawler) }),
-            roll_turns: 4,
-            // One salt: half the selection cost, strength within noise (measured on Clockwork and
-            // Stormcaller, 300 drafts vs search-shipped and heuristic).
-            roll_salts: 1,
-            model: bots::HEURISTIC,
-            roll_depth: 2,
-        }
-    }
-
-    /// The defaults, overridden by `PLAN_DELTA` / `PLAN_CAT` / `PLAN_EPS` / `PLAN_TURNS` /
-    /// `PLAN_SALTS` / `PLAN_ROLL_DEPTH` / `PLAN_MODEL` (measurement sweeps).
-    pub fn from_env(persona: Persona) -> Self {
-        let c = Self::new(persona);
-        PlanCfg {
-            delta: env_or("PLAN_DELTA", c.delta),
-            cat: env_or("PLAN_CAT", c.cat),
-            eps: env_or("PLAN_EPS", c.eps),
-            roll_turns: env_or("PLAN_TURNS", c.roll_turns),
-            roll_salts: env_or("PLAN_SALTS", c.roll_salts),
-            roll_depth: env_or("PLAN_ROLL_DEPTH", c.roll_depth),
-            model: std::env::var("PLAN_MODEL").map_or(c.model, |m| bots::parse(&m).expect("PLAN_MODEL")),
-            ..c
-        }
-    }
-}
-
+/// Step band below the best row (eval units) and the catastrophe margin for forbids.
+const PLAN_DELTA: f64 = 200.0;
+const PLAN_CAT: f64 = 120.0;
+/// Selection: start a plan whose rollout gives up at most this much against plain Hell. The Ramp
+/// starts with a wider budget that shrinks to 0 over its first `RAMP_TURNS` turns.
+const PLAN_EPS: f64 = 80.0;
+const RAMP_EPS: f64 = 200.0;
+const RAMP_TURNS: u64 = 10;
+/// Rollouts: turns played, the persona's own search depth inside them, and the blind player model.
+/// One fresh salt per rollout (two doubled the selection cost for the same strength).
+const ROLL_TURNS: u32 = 4;
+const ROLL_DEPTH: u32 = 2;
+const ROLL_MODEL: &str = bots::HEURISTIC;
 
 // ── The persona bot ──────────────────────────────────────────────────────────────────────────
 
@@ -1224,7 +1171,7 @@ const MAX_BLOCKED: u32 = 2;
 #[derive(Clone)]
 pub struct PlanBot {
     name: &'static str,
-    cfg: PlanCfg,
+    persona: Persona,
     inner: SearchBot,
     habits: Habits,
     run: Option<Run>,
@@ -1240,19 +1187,19 @@ pub struct PlanBot {
     sel_wait: u32,
     /// A rollout copy: no new plans are selected.
     rollout: bool,
-    /// The late style (`PlanCfg::late`). It keeps its own search state, so its stall-breaker
-    /// history is separate from `inner`'s.
-    late: Option<StyleBot>,
+    /// The Ramp's late phase: the Brawler's ordering (`Arch::BrawlerOrder`). It keeps its own
+    /// search state, so its stall-breaker history is separate from `inner`'s.
+    late: Option<ArchBot>,
     /// Rollout copies: whether the forced plan fired its main piece, and how it ended.
     fired: bool,
     outcome: Option<End>,
 }
 
 impl PlanBot {
-    pub fn new(name: &'static str, cfg: PlanCfg) -> Self {
+    pub fn new(name: &'static str, persona: Persona) -> Self {
         PlanBot {
             name,
-            cfg,
+            persona,
             inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, false, MUNCH_SINGLES),
             habits: Habits::default(),
             run: None,
@@ -1264,17 +1211,17 @@ impl PlanBot {
             at: (usize::MAX, usize::MAX, 0),
             sel_wait: 0,
             rollout: false,
-            late: cfg.late.map(|s| StyleBot::new(name, s)),
+            late: (persona == Persona::Ramp).then(|| ArchBot::new(name, Arch::BrawlerOrder)),
             fired: false,
             outcome: None,
         }
     }
 
-    /// Selection budget, shrinking over `eps_decay_turns` when set.
+    /// Selection budget (the Ramp's shrinks over its first `RAMP_TURNS` turns).
     fn eps_now(&self, turn: u64) -> f64 {
-        match self.cfg.eps_decay_turns {
-            Some(n) => self.cfg.eps * (1.0 - turn as f64 / n as f64).max(0.0),
-            None => self.cfg.eps,
+        match self.persona {
+            Persona::Ramp => RAMP_EPS * (1.0 - turn as f64 / RAMP_TURNS as f64).max(0.0),
+            _ => PLAN_EPS,
         }
     }
 
@@ -1375,13 +1322,13 @@ impl PlanBot {
             if best.is_some_and(|(bk, _, _)| (PLANS[d].flavour)(b, &inst) < bk.0) {
                 break;
             }
-            let run = Run::new(d, inst, (b.me, b.opp));
-            let (v, reached) = self.roll(sim, seat, Some(run), seed, true);
-            // A plan must reach its payoff (a trap: get set) in every rollout, not just cost little.
-            if reached < self.cfg.roll_salts.max(1) {
+            let run = Run::new(d, inst);
+            let (v, reached) = self.roll(sim, seat, Some(run), seed);
+            // A plan must reach its payoff (a trap: get set), not just cost little.
+            if !reached {
                 continue;
             }
-            let base = *base.get_or_insert_with(|| self.roll(sim, seat, None, seed, false).0);
+            let base = *base.get_or_insert_with(|| self.roll(sim, seat, None, seed).0);
             let v = v - base;
             if v < -self.eps_now(b.turn) {
                 continue;
@@ -1393,41 +1340,33 @@ impl PlanBot {
         }
         match best {
             Some((_, d, inst)) => {
-                self.run = Some(Run::new(d, inst, (b.me, b.opp)));
+                self.run = Some(Run::new(d, inst));
                 self.sel_wait = 0;
             }
             None => self.sel_wait = RESELECT_WAIT,
         }
     }
 
-    /// Mean rollout value (CPU perspective) over the configured salts: this bot with `run` forced
-    /// (None = plain Hell) against the blind player model, which commits first each turn.
-    /// Also returns in how many salts the plan reached its payoff (a trap: was set).
-    /// `stop_on_miss`: return as soon as one salt misses the payoff (the value is then meaningless).
-    fn roll(&self, sim: &mut Sim, seat: Seat, run: Option<Run>, seed: u32, stop_on_miss: bool) -> (f64, u32) {
-        let (mut acc, mut reached) = (0.0, 0);
-        for s in 0..self.cfg.roll_salts.max(1) {
-            let mut cpu = self.clone();
-            cpu.rollout = true;
-            cpu.run = run.clone();
-            cpu.fired = false;
-            cpu.outcome = None;
-            cpu.inner.depth = self.cfg.roll_depth;
-            cpu.cooldown = [u32::MAX / 2; N_PLANS]; // no new plans inside a rollout
-            acc += rollout_value(sim, seat, &mut cpu, self.cfg.model, self.cfg.roll_turns, seed.wrapping_add(s * 7919));
-            let paid = cpu.outcome == Some(End::Paid);
-            let ok = match run.as_ref().map(|r| PLANS[r.def].reach) {
-                Some(Reach::Cash) => paid || (cpu.fired && cpu.run.is_some()),
-                Some(Reach::Fired) => cpu.fired,
-                Some(Reach::Set) => paid || cpu.run.as_ref().is_some_and(|r| r.armed.is_some()),
-                None => false,
-            };
-            reached += ok as u32;
-            if stop_on_miss && !ok {
-                return (f64::NAN, reached);
-            }
-        }
-        (acc / self.cfg.roll_salts.max(1) as f64, reached)
+    /// Rollout value (CPU perspective): this bot with `run` forced (None = plain Hell) against the
+    /// blind player model, which commits first each turn; and whether the plan reached its payoff
+    /// (a trap: was set).
+    fn roll(&self, sim: &mut Sim, seat: Seat, run: Option<Run>, seed: u32) -> (f64, bool) {
+        let mut cpu = self.clone();
+        cpu.rollout = true;
+        cpu.run = run.clone();
+        cpu.fired = false;
+        cpu.outcome = None;
+        cpu.inner.depth = ROLL_DEPTH;
+        cpu.cooldown = [u32::MAX / 2; N_PLANS]; // no new plans inside a rollout
+        let v = rollout_value(sim, seat, &mut cpu, ROLL_MODEL, ROLL_TURNS, seed);
+        let paid = cpu.outcome == Some(End::Paid);
+        let reached = match run.map(|r| PLANS[r.def].reach) {
+            Some(Reach::Cash) => paid || (cpu.fired && cpu.run.is_some()),
+            Some(Reach::Fired) => cpu.fired,
+            Some(Reach::Set) => paid || cpu.run.as_ref().is_some_and(|r| r.armed.is_some()),
+            None => false,
+        };
+        (v, reached)
     }
 
     /// One free decision under `step`, through the band.
@@ -1436,11 +1375,7 @@ impl PlanBot {
             let rank = |m: Mv| (step.prefer.iter().position(|a| a.matches(m)).map_or(u8::MAX, |p| p as u8), Reverse(0));
             Some(rv.rows.iter().map(|&m| (step.forbid.iter().any(|a| a.matches(m)), rank(m))).unzip())
         };
-        band_decide(&mut self.inner, ctx, self.cfg.delta, self.cfg.cat, &mut rule)
-    }
-
-    fn hell(&mut self, ctx: &mut DecisionCtx<'_>) -> Mv {
-        self.inner.decide(ctx).single()
+        band_decide(&mut self.inner, ctx, PLAN_DELTA, PLAN_CAT, &mut rule)
     }
 
     fn decide_free(&mut self, ctx: &mut DecisionCtx<'_>, b: &Board) -> Mv {
@@ -1455,7 +1390,6 @@ impl PlanBot {
         }
         let step = self.run.as_mut().map(|r| {
             r.age += 1;
-            r.at = (b.me, b.opp);
             (PLANS[r.def].step)(b, r)
         });
         let running = step.is_some();
@@ -1463,10 +1397,10 @@ impl PlanBot {
         let mv = if !step.prefer.is_empty() || !step.forbid.is_empty() {
             self.styled(ctx, &step)
         } else {
-            let late = !self.rollout && !running && b.turn >= self.cfg.eps_decay_turns.unwrap_or(0);
+            let late = !self.rollout && !running && b.turn >= RAMP_TURNS;
             match self.late.as_mut().filter(|_| late) {
-                Some(style) => style.decide(ctx).single(),
-                None => self.hell(ctx),
+                Some(brawler) => brawler.decide(ctx).single(),
+                None => self.inner.decide(ctx).single(),
             }
         };
         let mut blocked = false;
@@ -1494,7 +1428,7 @@ impl Bot for PlanBot {
     }
 
     fn reset(&mut self) {
-        *self = PlanBot::new(self.name, self.cfg);
+        *self = PlanBot::new(self.name, self.persona);
     }
 
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
@@ -1502,16 +1436,11 @@ impl Bot for PlanBot {
         if self.usable.as_ref().is_some_and(|u| u.is_empty()) {
             // No plan on this team: plain Hell, no board.
             self.at = (view.cpu_active, view.opp_active, turn_id(ctx.sim, view.bk));
-            return Action::Single(self.hell(ctx));
+            return self.inner.decide(ctx);
         }
         let mut b = self.board(ctx.sim, ctx.seat, view, ctx.peek);
         if self.usable.is_none() {
-            let mut usable = self.cfg.persona.support(&b.kit.lanes);
-            // Ablation: `PLAN_ONLY=name[,name]` keeps just those plans.
-            if let Ok(only) = std::env::var("PLAN_ONLY") {
-                usable.retain(|&d| only.split(',').any(|n| n == PLANS[d].name));
-            }
-            self.usable = Some(usable);
+            self.usable = Some(self.persona.support(&b.kit.lanes));
         }
         let free = view.switch_flag == 2 && b.turn > 0;
         // Probe before `check`: a plan that ends there can be replaced by one started this decision.
@@ -1529,12 +1458,10 @@ impl Bot for PlanBot {
             self.end(e);
         }
         self.at = (b.me, b.opp, b.turn);
-        let mv = if free && self.usable.as_ref().is_some_and(|u| !u.is_empty()) {
-            self.decide_free(ctx, &b)
-        } else {
-            self.hell(ctx) // forced replacement / lead pick: plain Hell
-        };
-        Action::Single(mv)
+        if !free || self.usable.as_ref().is_some_and(|u| u.is_empty()) {
+            return self.inner.decide(ctx); // forced replacement / lead pick / no plan: plain Hell
+        }
+        Action::Single(self.decide_free(ctx, &b))
     }
 
     fn observe(&mut self, own: Option<Mv>, opp: Option<Mv>, flag: u8) {
@@ -1551,7 +1478,7 @@ impl Bot for PlanBot {
         let Some(r) = self.run.as_mut() else { return };
         let d = r.def;
         let was_armed = r.armed.is_some();
-        let e = (PLANS[d].observe)(r, own, opp, turn);
+        let e = (PLANS[d].observe)(r, self.at, own, opp);
         self.fired |= !was_armed && r.armed.is_some() && PLANS[d].reach == Reach::Fired;
         if let Some(e) = e {
             self.end(e);

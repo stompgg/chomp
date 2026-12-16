@@ -1,46 +1,70 @@
-//! Archetype CPUs (prototypes): preference orderings over the PEEKING shipped Hell search, read from
-//! move ROLES (`plans::ROLES`) and a few board facts, through the tolerance band (`persona::band_pick`).
-//! Nothing here names a mon: an archetype works on any team whose moves carry its roles, and plays
-//! Hell (up to the band) wherever its rule does not apply.
+//! Ordering personas: preference orderings over the PEEKING shipped Hell search, read from move
+//! ROLES (`plans::ROLES`) and a few board facts, through the tolerance band (`persona.rs`). Nothing
+//! here names a mon: a persona works on any team whose moves carry its roles, and plays Hell (up to
+//! the band) wherever its rule does not apply.
 //!
-//! Hypotheses (see `notes/PERSONAS.md`, "Archetype round"; Saboteur, Ace, Snowball and Martyr were
-//! measured and dropped):
+//! * Sweeper: its curated setup move (`Role::Setup`) first on a fresh stint, once.
+//! * Brawler: no rest while an attack is affordable; a priority KO first, then attacks by damage.
 //! * Hexer: statuses every opposing mon it meets before committing to damage, then cashes the
 //!   status in (status-conditional moves; the free turn a sleeping / zapped target gives).
 //! * Fortress: guards and heals when hurt, rests to bank stamina, chips with status.
 //! * Countdown: casts delayed payoffs (timers, stored hits, lingering fields), then plays on.
 //! * FieldLord: keeps battlefield effects up and plays to its own: switch-ins under Chain
 //!   Expansion, the field's user under Storm / Overclock, rests under Hard Reset.
+//!
+//! Outside its rule every row ties, so the band keeps Hell's pick: a persona never borrows another's
+//! ordering (ranking attacks by damage is the Brawler's).
 
 use std::cmp::Reverse;
 
 use crate::bot::{Action, Bot, DecisionCtx};
 use crate::bots::SearchBot;
-use crate::evaluator::HELL_WEIGHTS;
-use crate::persona::{band_decide, env_or, row_bases, Pref, RowBase};
-use crate::plans::{read_field, roles_of, FieldState, Fld, Role};
+use crate::evaluator::{stat_sat_score, HELL_WEIGHTS};
+use crate::persona::{band_decide, row_bases, Pref, RowBase};
+use crate::plans::{lane_has, read_field, roles_of, FieldState, Fld, Lanes, Role};
+use crate::roster::move_name_of;
 use crate::search::{RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
 use crate::sim::Sim;
 use crate::view::{
-    front_of, is_statused, mon_current_hp, mon_current_stamina, mon_status_class, skips_turn, turn_id, STATUS_BURN,
-    STATUS_FROSTBITE, STATUS_PANIC, VCPU, VOPP,
+    front_of, is_statused, mon_current_hp, mon_current_stamina, mon_status_class, move_slot, skips_turn, turn_id,
+    STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, VCPU, VOPP,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arch {
+    Sweeper,
+    Brawler,
+    /// The Brawler's ordering without its no-rest rule (the Ramp's late phase, `plans.rs`).
+    BrawlerOrder,
     Hexer,
     Fortress,
     Countdown,
     FieldLord,
 }
 
-pub const ARCHES: [(Arch, &str); 4] =
-    [(Arch::Hexer, "hexer"), (Arch::Fortress, "fortress"), (Arch::Countdown, "countdown"), (Arch::FieldLord, "fieldlord")];
+pub const ARCHES: [(Arch, &str); 6] = [
+    (Arch::Sweeper, "sweeper"),
+    (Arch::Brawler, "brawler"),
+    (Arch::Hexer, "hexer"),
+    (Arch::Fortress, "fortress"),
+    (Arch::Countdown, "countdown"),
+    (Arch::FieldLord, "fieldlord"),
+];
 
-/// Band below the best allowed value and the catastrophe margin (eval units); `STYLE_DELTA` /
-/// `STYLE_CAT` override for sweeps.
-pub const ARCH_DELTA: f64 = 40.0;
-pub const ARCH_CAT: f64 = 120.0;
+impl Arch {
+    /// (delta, cat): the band below the best allowed value inside which preference decides, and the
+    /// catastrophe margin that brings forbidden rows back (eval units).
+    fn band(self) -> (f64, f64) {
+        match self {
+            Arch::Sweeper => (20.0, 120.0),
+            Arch::Brawler | Arch::BrawlerOrder => (10.0, 120.0),
+            _ => (40.0, 120.0),
+        }
+    }
+}
+
+/// Own stat_sat above this counts as "boosted".
+const BOOSTED: f64 = 0.05;
 
 /// What a root row is, for the orderings: its base read plus the move's roles.
 #[derive(Clone, Copy, Debug, Default)]
@@ -100,6 +124,9 @@ impl Row {
 struct Facts {
     hp: f64,
     stamina: i64,
+    /// The own active is boosted; the lane holding its curated setup move.
+    boosted: bool,
+    setup_lane: Option<u8>,
     /// Battlefield effects up beyond the battle's defaults.
     fields: usize,
     /// Status class of the mon in front, whether it skips its next action (asleep, zapped), and
@@ -121,10 +148,8 @@ impl Facts {
 pub struct ArchBot {
     name: &'static str,
     arch: Arch,
-    delta: f64,
-    cat: f64,
     inner: SearchBot,
-    /// Own active of the current stint and the lanes it used.
+    /// Own active of the current stint (any change of active starts one) and the lanes it used.
     stint_mon: usize,
     used: u8,
     base_fields: Option<usize>,
@@ -135,8 +160,6 @@ impl ArchBot {
         ArchBot {
             name,
             arch,
-            delta: env_or("STYLE_DELTA", ARCH_DELTA),
-            cat: env_or("STYLE_CAT", ARCH_CAT),
             inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, false, MUNCH_SINGLES),
             stint_mon: usize::MAX,
             used: 0,
@@ -172,12 +195,28 @@ fn fieldlord_cash(r: &Row, f: &Facts) -> bool {
         || (f.field.hard_reset[1] && r.rest() && (f.hp < 0.8 || f.stamina <= 2))
 }
 
-/// (forbid, preference) for one row. Rank 0 is most preferred; ties go to guidance value, so
-/// outside an archetype's own rule every row ties and the band keeps Hell's pick (an archetype must
-/// not borrow another's ordering, e.g. ranking attacks by damage is the Brawler's).
+/// The persona's tools are on the active (otherwise it plays the shipped pick).
+fn tooled(arch: Arch, rows: &[Row], f: &Facts) -> bool {
+    match arch {
+        Arch::Sweeper => f.setup_lane.is_some() || f.boosted,
+        Arch::Brawler | Arch::BrawlerOrder => rows.iter().any(|r| r.base.attack.is_some()),
+        _ => true,
+    }
+}
+
+/// (forbid, preference) for one row. Rank 0 is most preferred; ties go to guidance value.
 fn order(arch: Arch, r: &Row, f: &Facts, used: u8) -> (bool, Pref) {
     let rank = |k: u8| (false, (k, Reverse(0)));
     match arch {
+        Arch::Sweeper if r.base.attack.is_none() && r.base.lane == f.setup_lane && r.fresh(used) && !f.boosted => rank(0),
+        // Brawler (only asked when an attack is on offer): no rest while it can attack.
+        Arch::Brawler | Arch::BrawlerOrder => match r.base {
+            RowBase { attack: Some(dmg), priority: true, ko: true, .. } => (false, (0, Reverse(dmg))),
+            RowBase { attack: Some(dmg), .. } => (false, (1, Reverse(dmg))),
+            RowBase { rest: true, .. } => (arch == Arch::Brawler, (3, Reverse(0))),
+            RowBase { switch_to: Some(_), .. } => rank(3),
+            _ => rank(2),
+        },
         Arch::Hexer if !f.front_statused() && r.status_chance > 0 => (false, (0, Reverse(r.status_chance as i64))),
         Arch::Hexer if f.front_statused() => rank(if hexer_cash(r, f, used) { 0 } else { 1 }),
         Arch::Fortress if r.guard && r.fresh(used) && f.hp < 0.7 => rank(0),
@@ -204,23 +243,23 @@ impl Bot for ArchBot {
 
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let view = ctx.singles_view();
-        let bk = view.bk;
-        let turn = turn_id(ctx.sim, bk);
-        let seat = ctx.seat;
+        let (bk, seat, me) = (view.bk, ctx.seat, view.cpu_active);
         let field = read_field(ctx.sim, seat, bk);
         let base_fields = *self.base_fields.get_or_insert(field.count);
-        if view.switch_flag != 2 || turn == 0 {
-            return self.inner.decide(ctx); // forced replacement / lead pick: plain Hell
-        }
-        if view.cpu_active != self.stint_mon {
-            self.stint_mon = view.cpu_active;
+        if me != self.stint_mon {
+            self.stint_mon = me;
             self.used = 0;
         }
+        if view.switch_flag != 2 || turn_id(ctx.sim, bk) == 0 {
+            return self.inner.decide(ctx); // forced replacement / lead pick: plain Hell
+        }
         let front = front_of(view, ctx.peek);
-        let me = view.cpu_active;
+        let lanes: Lanes = std::array::from_fn(|i| move_slot(ctx.sim, seat, bk, VCPU, me, i).and_then(move_name_of));
         let facts = Facts {
             hp: frac(view.p1[me].hp, view.p1[me].max_hp),
             stamina: mon_current_stamina(ctx.sim, seat, bk, VCPU, me),
+            boosted: stat_sat_score(ctx.sim, seat, bk, VCPU, me) > BOOSTED,
+            setup_lane: lane_has(&lanes, &|r| r == Role::Setup),
             fields: field.count.saturating_sub(base_fields),
             front_status: mon_status_class(ctx.sim, seat, bk, VOPP, front),
             front_skips: skips_turn(ctx.sim, seat, bk, VOPP, front),
@@ -230,9 +269,11 @@ impl Bot for ArchBot {
         };
         let (arch, used) = (self.arch, self.used);
         let mut rule = |sim: &mut Sim, rv: &RootValues| {
-            Some(row_bases(sim, seat, view, front, &rv.rows).into_iter().map(|b| order(arch, &Row::of(b), &facts, used)).unzip())
+            let rows: Vec<Row> = row_bases(sim, seat, view, front, &rv.rows).into_iter().map(Row::of).collect();
+            tooled(arch, &rows, &facts).then(|| rows.iter().map(|r| order(arch, r, &facts, used)).unzip())
         };
-        let mv = band_decide(&mut self.inner, ctx, self.delta, self.cat, &mut rule);
+        let (delta, cat) = arch.band();
+        let mv = band_decide(&mut self.inner, ctx, delta, cat, &mut rule);
         if mv.move_index < 4 {
             self.used |= 1 << mv.move_index;
         }

@@ -34,7 +34,7 @@
 //!   trajlab --cand heuristic --games 300            # Hard, for calibration
 //!   trajlab --matrix countdown,fieldlord,stormcaller --games 150   # pairwise redundancy
 //!
-//! Games are cached per (pilot, team, opponent, drafts, seed, behaviour overrides) under
+//! Games are cached per (pilot, team, opponent, drafts, seed) under
 //! `--cache` (default `transpiler/rs-output/trajlab-cache`): Hell's baseline and floor runs are
 //! played once per team set and reused by every candidate, and `--matrix` reuses every candidate's.
 //! A new candidate costs two runs: its own and Hell's on its salts.
@@ -437,16 +437,6 @@ fn main() {
     });
     let team_name = team_arg.as_deref().unwrap_or("drafted");
     println!("# trajlab cand={cand} base={base} drafts={drafts} per opponent, team {team_name}, pilots peek, seat-swapped; floor = base on other game salts");
-    // The candidate label carries every behaviour override in the environment, so a sweep never
-    // reads another setting's cached games.
-    let overrides: String = {
-        let mut v: Vec<String> = std::env::vars()
-            .filter(|(k, _)| ["STYLE_", "PLAN_", "RAMP_"].iter().any(|p| k.starts_with(p)))
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect();
-        v.sort();
-        if v.is_empty() { String::new() } else { format!("+{}", v.join("+")) }
-    };
     let cache_dir = PathBuf::from(arg(&args, "--cache").unwrap_or_else(|| root.join("transpiler/rs-output/trajlab-cache").to_string_lossy().into()));
     let _ = std::fs::create_dir_all(&cache_dir);
     let mut tmpl_cache: HashMap<String, Vec<GameSpec>> = HashMap::new();
@@ -508,8 +498,7 @@ fn main() {
         let (mut hb, mut hf) = (Vec::new(), Vec::new());
         for o in opps.split(',') {
             for (i, &n) in names.iter().enumerate() {
-                let label = format!("{n}{overrides}");
-                per[i].extend(units_for(n, &label, cand_salt(&label), o));
+                per[i].extend(units_for(n, n, cand_salt(n), o));
             }
             hb.extend(units_for(base, &base_label, 0, o));
             hf.extend(units_for(base, &floor_label, FLOOR_SALT, o));
@@ -518,16 +507,15 @@ fn main() {
         return;
     }
 
-    let cand_label = format!("{cand}{overrides}");
-    let salt = cand_salt(&cand_label);
+    let salt = cand_salt(cand);
     // games[pilot][unit] = the unit's games (both seats); a unit is one (opponent, draft).
     let mut games: [Vec<Vec<Game>>; 3] = Default::default();
     // Paired strength: per-draft score difference against Hell on the candidate's own salts.
     let mut wins: Vec<f64> = Vec::new();
     println!("{:>15} {:>8} {:>8} {:>16}", "opponent", "cand", "Hell", "cand-Hell");
     for o in opps.split(',') {
-        let cu = units_for(cand, &cand_label, salt, o);
-        let pu = units_for(base, &format!("{base}@{cand_label}"), salt, o);
+        let cu = units_for(cand, cand, salt, o);
+        let pu = units_for(base, &format!("{base}@{cand}"), salt, o);
         let mean = |u: &[Game]| u.iter().map(|g| g.score).sum::<f64>() / u.len().max(1) as f64;
         let diff: Vec<f64> = cu.iter().zip(&pu).map(|(c, p)| mean(c) - mean(p)).collect();
         let all = |u: &[Vec<Game>]| u.iter().map(|x| mean(x)).sum::<f64>() / u.len().max(1) as f64;
