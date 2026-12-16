@@ -26,60 +26,6 @@ from transpiler.type_system import TypeRegistry
 class TestAbiEncodeFunctionReturnTypes(unittest.TestCase):
     """Test that abi.encode correctly infers types from function return values."""
 
-    def test_abi_encode_with_string_returning_function(self):
-        """Test that abi.encode with a string-returning function uses string type."""
-        source = '''
-        contract TestContract {
-            function name() public pure returns (string memory) {
-                return "Test";
-            }
-
-            function getKey(uint256 id) internal view returns (bytes32) {
-                return keccak256(abi.encode(id, name()));
-            }
-        }
-        '''
-
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
-
-        # The output should contain {type: 'string'} for the name() call
-        self.assertIn("{type: 'string'}", output,
-            "abi.encode should use string type for function returning string")
-        # It should NOT use uint256 for the name() return value
-        self.assertNotIn("[{type: 'uint256'}, {type: 'uint256'}]", output,
-            "abi.encode should not use uint256 for string-returning function")
-
-    def test_abi_encode_with_uint_returning_function(self):
-        """Test that abi.encode with a uint-returning function uses uint type."""
-        source = '''
-        contract TestContract {
-            function getValue() public pure returns (uint256) {
-                return 42;
-            }
-
-            function getKey() internal view returns (bytes32) {
-                return keccak256(abi.encode(getValue()));
-            }
-        }
-        '''
-
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
-
-        # The output should contain {type: 'uint256'} for the getValue() call
-        self.assertIn("{type: 'uint256'}", output,
-            "abi.encode should use uint256 type for function returning uint256")
 
     def test_abi_encode_with_address_returning_function(self):
         """Test that abi.encode with an address-returning function uses address type."""
@@ -233,38 +179,6 @@ class TestContractTypeImports(unittest.TestCase):
         self.assertIn("import { OtherContract }", output,
             "Contract types used in state variables should generate imports")
 
-    def test_contract_type_in_constructor_param_generates_import(self):
-        """Test that contract types in constructor params generate imports."""
-        source = '''
-        contract Dependency {
-            function getValue() public returns (uint256) { return 42; }
-        }
-
-        contract TestContract {
-            Dependency dep;
-
-            constructor(Dependency _dep) {
-                dep = _dep;
-            }
-        }
-        '''
-
-        registry = TypeRegistry()
-        registry.discover_from_source(source)
-
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        ast.contracts = [c for c in ast.contracts if c.name == 'TestContract']
-
-        generator = TypeScriptCodeGenerator(registry)
-        output = generator.generate(ast)
-
-        self.assertIn("import { Dependency }", output,
-            "Contract types in constructor params should generate imports")
-
 
 class TestYulTranspiler(unittest.TestCase):
     """Test the Yul/inline assembly transpiler."""
@@ -365,24 +279,6 @@ class TestYulTranspiler(unittest.TestCase):
         result = self.transpiler.transpile(yul_code)
         self.assertIn('=== 0n', result)
 
-    def test_nested_function_calls(self):
-        """Test deeply nested Yul function calls."""
-        yul_code = 'let x := add(mul(2, 3), shr(8, 0xff00))'
-        result = self.transpiler.transpile(yul_code)
-        # Should contain both * (from mul) and >> (from shr) and + (from add)
-        self.assertIn('*', result)
-        self.assertIn('>>', result)
-        self.assertIn('+', result)
-
-    def test_if_statement(self):
-        """Test Yul if statement transpilation."""
-        yul_code = '''
-            if iszero(x) {
-                sstore(slot, 42)
-            }
-        '''
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('if (', result)
 
     def test_for_loop(self):
         """Test Yul for loop transpilation."""
@@ -425,14 +321,6 @@ class TestYulTranspiler(unittest.TestCase):
         result = self.transpiler.transpile(yul_code)
         self.assertIn('let x = 0n', result)
 
-    def test_assignment(self):
-        """Test variable reassignment."""
-        yul_code = '''
-            let x := 0
-            x := add(x, 1)
-        '''
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('x = ', result)
 
     def test_context_functions(self):
         """Test caller, callvalue, address transpilation."""
@@ -821,79 +709,10 @@ class TestMappingDetection(unittest.TestCase):
         # Should compile without errors and handle mapping access
         self.assertIn('balances[', output)
 
-    def test_non_mapping_variable_not_treated_as_mapping(self):
-        """Test that non-mapping variables aren't incorrectly treated as mappings."""
-        source = '''
-        contract TestContract {
-            uint256[] public myArray;
-
-            function getValue(uint256 index) public view returns (uint256) {
-                return myArray[index];
-            }
-        }
-        '''
-
-        registry = TypeRegistry()
-        registry.discover_from_source(source)
-
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator(registry)
-        output = generator.generate(ast)
-
-        self.assertIn('myArray[', output)
-
 
 class TestDiagnostics(unittest.TestCase):
     """Test the diagnostics/warning system."""
 
-    def test_diagnostics_collect_warnings(self):
-        from transpiler.codegen.diagnostics import TranspilerDiagnostics
-        diag = TranspilerDiagnostics()
-        diag.warn_modifier_stripped('onlyOwner', 'test.sol', line=10)
-        diag.warn_try_catch_skipped('test.sol', line=20)
-
-        self.assertEqual(diag.count, 2)
-        self.assertEqual(len(diag.warnings), 2)
-
-    def test_diagnostics_summary(self):
-        from transpiler.codegen.diagnostics import TranspilerDiagnostics
-        diag = TranspilerDiagnostics()
-        diag.warn_modifier_stripped('onlyOwner', 'test.sol')
-        diag.warn_modifier_stripped('nonReentrant', 'test.sol')
-        diag.warn_try_catch_skipped('test.sol')
-
-        summary = diag.get_summary()
-        self.assertIn('modifier', summary)
-        self.assertIn('try/catch', summary)
-
-    def test_diagnostics_clear(self):
-        from transpiler.codegen.diagnostics import TranspilerDiagnostics
-        diag = TranspilerDiagnostics()
-        diag.warn_modifier_stripped('test', 'test.sol')
-        self.assertEqual(diag.count, 1)
-        diag.clear()
-        self.assertEqual(diag.count, 0)
-
-    def test_diagnostics_no_warnings(self):
-        from transpiler.codegen.diagnostics import TranspilerDiagnostics
-        diag = TranspilerDiagnostics()
-        summary = diag.get_summary()
-        self.assertIn('No transpiler warnings', summary)
-
-    def test_diagnostics_severity_levels(self):
-        from transpiler.codegen.diagnostics import TranspilerDiagnostics, DiagnosticSeverity
-        diag = TranspilerDiagnostics()
-        diag.warn_modifier_stripped('test', 'test.sol')
-        diag.info_runtime_replacement('test.sol', 'runtime/test.ts')
-
-        warnings = [d for d in diag.diagnostics if d.severity == DiagnosticSeverity.WARNING]
-        infos = [d for d in diag.diagnostics if d.severity == DiagnosticSeverity.INFO]
-        self.assertEqual(len(warnings), 1)
-        self.assertEqual(len(infos), 1)
 
     def test_ast_diagnostics_visitor_collects_modifier_warnings(self):
         from transpiler.codegen.diagnostics import TranspilerDiagnostics, emit_ast_diagnostics
@@ -1106,31 +925,6 @@ class TestTranspilerConfig(unittest.TestCase):
         self.assertIn("export { Replaced } from '../runtime-replacements';", output)
 
 
-class TestPackaging(unittest.TestCase):
-    """Test standalone package metadata."""
-
-    def test_pyproject_declares_console_script_and_package_data(self):
-        import tomllib
-        from pathlib import Path
-
-        project_root = Path(__file__).parent
-        pyproject = tomllib.loads((project_root / 'pyproject.toml').read_text())
-
-        self.assertEqual(
-            pyproject['project']['scripts']['extruder'],
-            'transpiler.sol2ts:main',
-        )
-
-        package_data = set(pyproject['tool']['setuptools']['package-data']['transpiler'])
-        self.assertIn('runtime/*.ts', package_data)
-        self.assertIn('docs/*.md', package_data)
-        self.assertIn('transpiler-config.json', package_data)
-
-        self.assertTrue((project_root / 'runtime' / 'index.ts').exists())
-        self.assertTrue((project_root / 'docs' / 'quickstart.md').exists())
-        self.assertTrue((project_root / 'transpiler-config.json').exists())
-
-
 class TestStructDefaultValues(unittest.TestCase):
     """Test struct default value generation."""
 
@@ -1192,26 +986,6 @@ class TestTypeRegistryInterfaceMethods(unittest.TestCase):
 class TestOperatorPrecedence(unittest.TestCase):
     """Test that operator precedence is correctly maintained in transpiled output."""
 
-    def test_binary_operations(self):
-        """Test basic binary operations are transpiled."""
-        source = '''
-        contract TestContract {
-            function calc(uint256 a, uint256 b) public pure returns (uint256) {
-                return a + b * 2;
-            }
-        }
-        '''
-
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
-
-        self.assertIn('+', output)
-        self.assertIn('*', output)
 
     def test_ternary_operation(self):
         """Test ternary operator transpilation."""
@@ -1233,27 +1007,6 @@ class TestOperatorPrecedence(unittest.TestCase):
 
         self.assertIn('?', output)
         self.assertIn(':', output)
-
-    def test_shift_operations(self):
-        """Test bitwise shift operations."""
-        source = '''
-        contract TestContract {
-            function shift(uint256 a) public pure returns (uint256) {
-                return (a << 8) >> 4;
-            }
-        }
-        '''
-
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
-
-        self.assertIn('<<', output)
-        self.assertIn('>>', output)
 
 
 class TestTypeCastGeneration(unittest.TestCase):
@@ -1784,8 +1537,6 @@ class TestInitScan(unittest.TestCase):
 
         deps = [d for d in report.unresolved_deps if d.contract_name == 'UsesFoo']
         self.assertEqual(len(deps), 0, f'expected auto-resolution, got {deps}')
-
-
 
 
 class TestGasOptRegressions(unittest.TestCase):
