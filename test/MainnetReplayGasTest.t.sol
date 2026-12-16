@@ -777,6 +777,7 @@ contract MainnetReplayGasTest is
         console.log("  REUSED storageKey (steady state)       execGas :", reusedGas);
         console.log("  VIRGIN storageKey at MegaETH prices            :", virginMegaEthGas);
         console.log("  REUSED storageKey at MegaETH prices            :", reusedMegaEthGas);
+        vm.snapshotValue("MainnetReplay_Virgin_execGas", virginGas);
         vm.snapshotValue("MainnetReplay_Virgin_megaEthGas", virginMegaEthGas);
         vm.snapshotValue("MainnetReplay_Reused_megaEthGas", reusedMegaEthGas);
         console.log("  virgin - reused (recycling saving)             :", virginGas - reusedGas);
