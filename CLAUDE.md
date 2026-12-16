@@ -22,6 +22,7 @@ forge install        # Install dependencies (forge-std)
 forge build          # Compile contracts
 FOUNDRY_PROFILE=fast forge test           # Run all tests
 FOUNDRY_PROFILE=fast forge test -vvv      # Run tests with verbose output
+processing/check.sh                       # Validate move contracts vs CSV + effect bitmaps (no prompts)
 ```
 
 Both profiles compile with solar (bundled with Foundry); solc is no longer used and the Engine
@@ -129,8 +130,9 @@ chomp/
 │   ├── editData.py                  # Local visual editor: mon stats, move rows, CPU teams (writes + resyncs)
 │   ├── dataEditor.html              # Browser UI served by editData.py
 │   ├── csvTable.py                  # Quote-preserving CSV read/write for drool/*.csv
-│   ├── validateMoves.py             # Validate move contracts match CSV data
+│   ├── validateMoves.py             # Validate move contracts match CSV data (`--check`: no prompt, exit 1 on mismatch)
 │   ├── validateEffectBitmaps.py     # Validate IEffect contracts set ALWAYS_APPLIES_BIT correctly
+│   ├── check.sh                     # Local validation gate: both validators above, non-interactive
 │   ├── deploy.py                    # Full deployment pipeline orchestrator
 │   ├── addressPacking.py            # Inline ability/move address packing for the deploy pipeline
 │   ├── buildTypeChart.py            # Generate src/types/TypeCalcLib.sol (+ drool/types.png) from types.csv
@@ -447,7 +449,7 @@ Each mon lives in `src/mons/<monname>/` (lowercase). A typical directory contain
 
 Each mon has exactly one test file at `test/mons/<MonName>Test.sol` (PascalCase + "Test", e.g., `AuroxTest.sol`). Tests extend `BattleHelper`.
 
-The CSV files in `drool/` are the source of truth for mon stats, move parameters, and ability assignments. The Solidity contracts must match these values — run `python processing/validateMoves.py` to verify.
+The CSV files in `drool/` are the source of truth for mon stats, move parameters, and ability assignments. The Solidity contracts must match these values — run `processing/check.sh` to verify (it runs `validateMoves.py --check` and `validateEffectBitmaps.py`, never prompts, and exits nonzero on any mismatch; plain `python processing/validateMoves.py` offers to patch the contracts from the CSV).
 
 ### Testing Patterns
 
