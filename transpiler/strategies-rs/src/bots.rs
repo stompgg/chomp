@@ -32,6 +32,9 @@ pub const SEARCH_SHIPPED: &str = "search-shipped";
 /// Play-style CPUs (`persona.rs`): a tolerance band over the peeking shipped search.
 pub const SWEEPER: &str = "sweeper";
 pub const BRAWLER: &str = "brawler";
+/// Plan personas (`plans.rs`): multi-turn plans through the same band.
+pub const ALCHEMIST: &str = "alchemist";
+pub const TRICKSTER: &str = "trickster";
 /// Epsilon-random noise on the blind shipped search — the "easy tier" baseline.
 pub const SEARCH_EPS15: &str = "search-eps15";
 pub const SEARCH_EPS30: &str = "search-eps30";
@@ -48,7 +51,7 @@ pub const DOUBLES_SPARSE_SHIPPED: &str = "doubles-sparse-shipped";
 /// Every registered bot, in ladder order (weakest first).
 pub const NAMES: &[&str] =
     &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED,
-      SEARCH_EPS30, SEARCH_EPS15, BRAWLER, SWEEPER];
+      SEARCH_EPS30, SEARCH_EPS15, BRAWLER, SWEEPER, ALCHEMIST, TRICKSTER];
 
 /// Registered doubles bots, weakest first.
 pub const DOUBLES_NAMES: &[&str] = &[
@@ -267,6 +270,7 @@ impl Bot for NoPeekBot {
 }
 
 /// Simultaneous-move maximin search over the evaluator.
+#[derive(Clone)]
 pub struct SearchBot {
     pub(crate) weights: Weights,
     depth: u32,
@@ -389,6 +393,7 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
     let pinned = matches!(
         name,
         SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 | SWEEPER | BRAWLER
+            | ALCHEMIST | TRICKSTER
             | SEARCH_EPS15 | SEARCH_EPS30
     );
     if cfg.search_depth >= 1 && name != RANDOM && !pinned && !DOUBLES_NAMES.contains(&name) {
@@ -426,6 +431,11 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             use crate::persona::{Style, StyleBot, StyleCfg};
             let style = if name == SWEEPER { Style::Sweeper } else { Style::Brawler };
             Some(Box::new(StyleBot::new(parse(name).expect("registered"), StyleCfg::from_env(style))))
+        }
+        ALCHEMIST | TRICKSTER => {
+            use crate::plans::{Persona, PlanBot, PlanCfg};
+            let p = if name == ALCHEMIST { Persona::Alchemist } else { Persona::Trickster };
+            Some(Box::new(PlanBot::new(parse(name).expect("registered"), PlanCfg::from_env(p))))
         }
         SEARCH_EPS15 => Some(Box::new(crate::persona::EpsBot::new(SEARCH_EPS15, 0.15))),
         SEARCH_EPS30 => Some(Box::new(crate::persona::EpsBot::new(SEARCH_EPS30, 0.30))),

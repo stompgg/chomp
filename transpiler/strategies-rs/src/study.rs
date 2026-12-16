@@ -4,7 +4,7 @@
 //! pilot both seats against the same opponent. Per-draft score differences give a paired
 //! interval on the candidate's gain, so team-matchup luck and seat bias cancel.
 
-use crate::arena::build_specs_full;
+use crate::arena::{build_specs_full, seat_fixed_team, FixedTeam};
 use crate::bots;
 use crate::evaluator::{Weights, DEFAULT_WEIGHTS, HELL_WEIGHTS, N_FEATURES};
 use crate::game::{run_games, GameSpec};
@@ -199,6 +199,23 @@ pub fn paired_ab(
     threads: usize,
     field: Field,
 ) -> Paired {
+    paired_ab_team(roster, cand, base, opp, drafts, wseed, seed_base, threads, field, None)
+}
+
+/// [`paired_ab`] with the configs under test piloting a fixed team against the drafted opponents.
+#[allow(clippy::too_many_arguments)]
+pub fn paired_ab_team(
+    roster: &Roster,
+    cand: &HellCfg,
+    base: &HellCfg,
+    opp: &Pilot,
+    drafts: usize,
+    wseed: u32,
+    seed_base: u32,
+    threads: usize,
+    field: Field,
+    team: Option<&FixedTeam>,
+) -> Paired {
     let book = roster::address_book();
     let pairs = [(bots::SEARCH, bots::SEARCH)];
     let (templates, _) = build_specs_full(roster, drafts, wseed, seed_base, &pairs, false, field);
@@ -207,6 +224,9 @@ pub fn paired_ab(
         for cfg in [cand, base] {
             for seat in [1u8, 0u8] {
                 let mut s = t.clone();
+                if let Some(team) = team {
+                    seat_fixed_team(&mut s, seat, team);
+                }
                 seat_pilot(&mut s, seat, &Pilot::Hell(*cfg));
                 seat_pilot(&mut s, 1 - seat, opp);
                 // The opponent never peeks; the config under test peeks iff configured to.

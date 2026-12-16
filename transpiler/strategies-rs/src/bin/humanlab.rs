@@ -10,18 +10,24 @@
 //! while an attack is affordable, priority finishers), style-layer counters and ms per decision.
 //!
 //!   humanlab --cand sweeper --base search-shipped --opps search-shipped,greedy --games 500 --peek
+//!   humanlab --cand alchemist --base search-shipped --team alchemist --games 500 --peek --no-audit
+//!
+//! `--team NAME|SPEC` seats a fixed team (`arena::fixed_team`) for the pilots under test; every
+//! opponent keeps its drafted team across the seat swap. With `--base`, the baseline's play
+//! profile prints next to the candidate's, and plan telemetry prints for plan personas.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use chomp_engine::Engine;
 use chomp_rt::{B256, U256};
-use chomp_strategies::arena::build_specs_full;
+use chomp_strategies::arena::{build_specs_full, fixed_team, seat_fixed_team};
 use chomp_strategies::audit::signature;
 use chomp_strategies::bots;
-use chomp_strategies::game::{play_game_hooked, run_batch, GameSpec};
+use chomp_strategies::game::{play_game_hooked, run_batch_indexed, GameSpec};
 use chomp_strategies::evaluator::stat_sat_score;
 use chomp_strategies::persona::{setup_slot, take_decide_time, take_stats, StyleStats};
+use chomp_strategies::plans::{take_plan_stats, PlanStats, CAUSES, PLANS};
 use chomp_strategies::shared::{build_damage_calc_context, estimate_damage_meta};
 use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::sim::{Field, HypoMove, Sim};
@@ -43,6 +49,11 @@ const STATUS: usize = 1; // non-damaging, not the mon's curated setup move
 const SETUP: usize = 2;
 const SWITCH: usize = 3;
 const REST: usize = 4;
+/// Plan pieces whose use rates the play profile reports.
+const PLAN_MOVES: [&str; 9] = [
+    "Chill Out", "Wither Away", "Deep Freeze", "Grave Affliction", "Pistol Squat", "Invoke Taboo", "Somniphobia",
+    "Hard Reset", "Rock Pull",
+];
 const CLASSES: [&str; 5] = ["attack", "status", "setup", "switch", "rest"];
 
 #[derive(Default, Clone)]
@@ -62,7 +73,9 @@ struct Beh {
     /// (mon id, lane) -> (uses, wasted) for non-damaging moves.
     waste_by_move: HashMap<(u32, u8), (u64, u64)>,
     tells: Tells,
+    plan_tells: PlanTells,
     style: StyleStats,
+    plan: PlanStats,
     /// Search-bot decisions on the candidate's thread and their wall time (vs a non-search
     /// opponent this is the candidate's own cost).
     decide_n: u64,
@@ -95,6 +108,8 @@ impl Beh {
             e.1 += v.1;
         }
         self.tells.add(&o.tells);
+        self.plan_tells.add(&o.plan_tells);
+        self.plan.add(&o.plan);
         let (a, b) = (&mut self.style, &o.style);
         a.decisions += b.decisions;
         a.tooled += b.tooled;
@@ -149,6 +164,45 @@ impl Tells {
     }
 }
 
+/// Plan tells, candidate seat: free-turn move uses by name, cash-ins and trap hits.
+#[derive(Default, Clone)]
+struct PlanTells {
+    names: HashMap<&'static str, u64>,
+    /// Deep Freeze on a frostbitten target / Grave Affliction on a statused target; ... whose
+    /// status appeared while a different own mon was in front.
+    cash: u64,
+    cash_cross: u64,
+    /// Invoke Taboo landed on a mon that did not switch; ... that mon then reused the move.
+    taboo_set: u64,
+    taboo_hit: u64,
+    /// Somniphobia / Hard Reset used; ... the opponent rested within 4 turns.
+    rest_set: u64,
+    rest_hit: u64,
+    /// Rock Pull used; ... into a switch.
+    pull: u64,
+    pull_hit: u64,
+}
+
+impl PlanTells {
+    fn add(&mut self, o: &PlanTells) {
+        for (k, v) in &o.names {
+            *self.names.entry(k).or_default() += v;
+        }
+        self.cash += o.cash;
+        self.cash_cross += o.cash_cross;
+        self.taboo_set += o.taboo_set;
+        self.taboo_hit += o.taboo_hit;
+        self.rest_set += o.rest_set;
+        self.rest_hit += o.rest_hit;
+        self.pull += o.pull;
+        self.pull_hit += o.pull_hit;
+    }
+}
+
+fn status_of(sim: &mut Sim, bk: B256, phys: usize, mon: usize) -> u8 {
+    u64::try_from(Engine::getMonStatusClass(&mut sim.world, bk, U256::from(phys as u64), U256::from(mon as u64))).unwrap_or(0) as u8
+}
+
 fn entropy(c: &[u64]) -> f64 {
     let n: u64 = c.iter().sum();
     if n == 0 {
@@ -185,15 +239,93 @@ fn wasted(sim: &mut Sim, side: usize, mv: HypoMove, opp: Option<HypoMove>, vp: u
 
 fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Address>, audit: bool) -> (Option<u8>, Beh) {
     let _ = take_stats();
+    let _ = take_plan_stats();
     let _ = take_decide_time();
     let mut beh = Beh { games: 1, ..Default::default() };
     let mut seq: Vec<(u8, u8)> = Vec::new();
     let (mut stint, mut stint_first): (Option<usize>, bool) = (None, false);
     let ids = if cand_seat == 0 { spec.p0_ids.clone() } else { spec.p1_ids.clone() };
-    let out = play_game_hooked(spec, book, false, |sim, _t, moves, salts| {
+    // Plan-tell state: status source per opposing mon, the pending taboo / rest trap.
+    let opp_phys = 1 - cand_seat;
+    let mut src: Vec<Option<usize>> = vec![None; 8];
+    let mut prev_status = [0u8; 8];
+    let mut prev_active: Option<usize> = None;
+    let mut taboo: Option<(usize, u8)> = None;
+    let mut rest_until: Option<u32> = None;
+    let out = play_game_hooked(spec, book, false, |sim, t, moves, salts| {
         let bk: B256 = sim.battle_key;
         let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
         beh.turns += 1;
+        {
+            let (a0, a1) = active_mon_indices(sim, OBS, bk);
+            let (me, opp) = if cand_seat == 0 { (a0, a1) } else { (a1, a0) };
+            let n_opp = if cand_seat == 0 { spec.p1_team.len() } else { spec.p0_team.len() };
+            for m in 0..n_opp.min(8) {
+                let st = status_of(sim, bk, opp_phys, m);
+                if st != prev_status[m] {
+                    src[m] = if st == 0 { None } else { prev_active };
+                    prev_status[m] = st;
+                }
+            }
+            prev_active = Some(me);
+            let pt = &mut beh.plan_tells;
+            let om = moves[opp_phys];
+            if let Some((m, lane)) = taboo {
+                match om {
+                    Some(o) if opp == m && o.move_index == lane => {
+                        pt.taboo_hit += 1;
+                        taboo = None;
+                    }
+                    _ if opp != m => taboo = None,
+                    _ => {}
+                }
+            }
+            if let Some(until) = rest_until {
+                if om.is_some_and(|o| o.move_index == NO_OP_INDEX) && t <= until {
+                    pt.rest_hit += 1;
+                    rest_until = None;
+                } else if t > until {
+                    rest_until = None;
+                }
+            }
+            if let (Some(mv), true) = (moves[cand_seat], flag == 2) {
+                let vp = if cand_seat == 0 { 0u8 } else { 1u8 };
+                let name = match mv.move_index {
+                    SWITCH_MOVE_INDEX => Some("switch"),
+                    NO_OP_INDEX => Some("rest"),
+                    i => move_slot(sim, OBS, bk, vp, me, i as usize).and_then(roster::move_name_of),
+                };
+                if let Some(n) = name {
+                    *pt.names.entry(n).or_default() += 1;
+                    let ost = prev_status[opp.min(7)];
+                    match n {
+                        "Deep Freeze" if ost == 2 => {
+                            pt.cash += 1;
+                            pt.cash_cross += (src[opp.min(7)] != Some(me)) as u64;
+                        }
+                        "Grave Affliction" if ost != 0 && ost != 6 => {
+                            pt.cash += 1;
+                            pt.cash_cross += (src[opp.min(7)] != Some(me)) as u64;
+                        }
+                        "Invoke Taboo" => {
+                            if let Some(o) = om.filter(|o| o.move_index < 4) {
+                                pt.taboo_set += 1;
+                                taboo = Some((opp, o.move_index));
+                            }
+                        }
+                        "Somniphobia" | "Hard Reset" => {
+                            pt.rest_set += 1;
+                            rest_until = Some(t + 4);
+                        }
+                        "Rock Pull" => {
+                            pt.pull += 1;
+                            pt.pull_hit += om.is_some_and(|o| o.move_index == SWITCH_MOVE_INDEX) as u64;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         let Some(mv) = moves[cand_seat] else { return };
         if flag != 2 || chomp_strategies::view::turn_id(sim, bk) == 0 {
             return; // forced replacement or lead pick: not a play-style choice
@@ -309,6 +441,7 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
     });
     beh.seqs.push(seq);
     beh.style = take_stats();
+    beh.plan = take_plan_stats();
     (beh.decide_n, beh.decide_t) = take_decide_time();
     (out.winner_seat, beh)
 }
@@ -328,6 +461,7 @@ fn main() {
     let dump = arg(&args, "--dump");
     let mut dump_lines: Vec<String> = Vec::new();
     let cand = bots::parse(&arg(&args, "--cand").expect("--cand")).expect("unknown --cand");
+    let team_arg = arg(&args, "--team");
     let base = arg(&args, "--base").map(|b| bots::parse(&b).expect("unknown --base"));
     let opps = arg(&args, "--opps").unwrap_or_else(|| "search-shipped,search-d1,greedy".into());
     let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
@@ -335,11 +469,20 @@ fn main() {
     });
     let roster = load_roster(&root);
     let book = roster::address_book();
+    let team = team_arg.map(|t| fixed_team(&roster, &t));
 
     let mut total = Beh::default();
+    let mut total_base = Beh::default();
     let t_all = std::time::Instant::now();
-    println!("# cand={cand} base={base:?} drafts={drafts} {}, seat-swapped twins", if peek { "pilots peek" } else if opp_peek { "opponent peeks" } else { "blind" });
-    println!("{:>15} {:>15} {:>16} {:>7} {:>7}", "opponent", "cand", "diff vs base", "draws", "secs");
+    println!(
+        "# cand={cand} base={base:?} drafts={drafts} {}, seat-swapped twins, team {}",
+        if peek { "pilots peek" } else if opp_peek { "opponent peeks" } else { "blind" },
+        team.as_ref().map_or("drafted".to_string(), |t| t.name.clone())
+    );
+    println!(
+        "{:>15} {:>15} {:>15} {:>16} {:>11} {:>15} {:>7}",
+        "opponent", "cand", "base", "diff vs base", "draws c/b", "ms/dec c/b", "secs"
+    );
     for o in opps.split(',') {
         let opp = bots::parse(o).expect("unknown opponent");
         let t = std::time::Instant::now();
@@ -359,6 +502,9 @@ fn main() {
                     } else {
                         None
                     };
+                    if let Some(team) = &team {
+                        seat_fixed_team(&mut s, seat as u8, team);
+                    }
                     if seat == 1 {
                         s.p1_strategy = p;
                         s.p0_strategy = opp;
@@ -371,10 +517,10 @@ fn main() {
                 }
             }
         }
-        // The opponent sits wherever the pilot under test does not (self-play: the test seat is p1).
-        let res = run_batch(&jobs, threads, |s| play(s, if s.p1_strategy == opp && s.p0_strategy != opp { 0 } else { 1 }, &book, audit));
+        let res = run_batch_indexed(&jobs, threads, |i, s| play(s, seats[i], &book, audit));
         let per = pilots.len() * 2;
-        let (mut diffs, mut cs, mut draws) = (Vec::new(), Vec::new(), 0u32);
+        let (mut diffs, mut cs, mut bs, mut draws, mut bdraws) = (Vec::new(), Vec::new(), Vec::new(), 0u32, 0u32);
+        let (mut row_c, mut row_b) = (Beh::default(), Beh::default());
         for d in 0..drafts {
             let mut sc = [0.0f64; 2];
             for (pi, sc_p) in sc.iter_mut().enumerate().take(pilots.len()) {
@@ -388,12 +534,18 @@ fn main() {
                                 None => {
                                     if pi == 0 {
                                         draws += 1;
+                                    } else {
+                                        bdraws += 1;
                                     }
                                     0.5
                                 }
                             };
                             if pi == 0 {
                                 total.add(beh);
+                                row_c.add(beh);
+                            } else {
+                                total_base.add(beh);
+                                row_b.add(beh);
                             }
                         }
                         Err(_) => *sc_p += 0.5,
@@ -401,6 +553,9 @@ fn main() {
                 }
             }
             cs.push(sc[0] / 2.0);
+            if base.is_some() {
+                bs.push(sc[1] / 2.0);
+            }
             dump_lines.push(format!("{o}\t{d}\t{}", sc[0] / 2.0));
             if base.is_some() {
                 diffs.push((sc[0] - sc[1]) / 2.0);
@@ -413,6 +568,14 @@ fn main() {
             (m, 1.96 * (var / n).sqrt())
         };
         let (cm, cc) = ci(&cs);
+        let bstr = if bs.is_empty() {
+            "-".to_string()
+        } else {
+            let (bm, bc) = ci(&bs);
+            format!("{:.1}% ±{:.1}", bm * 100.0, bc * 100.0)
+        };
+        // A searching opponent's decisions share the thread counter: compare rows vs non-search opponents.
+        let ms = |b: &Beh| b.decide_t.as_secs_f64() * 1000.0 / b.decide_n.max(1) as f64;
         let dstr = if diffs.is_empty() {
             "-".to_string()
         } else {
@@ -420,12 +583,16 @@ fn main() {
             format!("{:+.1} ±{:.1}pt", dm * 100.0, dc * 100.0)
         };
         println!(
-            "{:>15} {:>7.1}% ±{:>4.1} {:>16} {:>7} {:>7.0}",
+            "{:>15} {:>7.1}% ±{:>4.1} {:>15} {:>16} {:>5}/{:<5} {:>7.2}/{:<7.2} {:>7.0}",
             o,
             cm * 100.0,
             cc * 100.0,
+            bstr,
             dstr,
             draws,
+            bdraws,
+            ms(&row_c),
+            ms(&row_b),
             t.elapsed().as_secs_f64()
         );
     }
@@ -516,5 +683,65 @@ fn main() {
             b.decide_t.as_secs_f64() * 1000.0 / b.decide_n as f64,
             b.decide_n
         );
+    }
+    let ps = &b.plan;
+    if ps.decisions > 0 {
+        println!(
+            "plans: {:.1}% of {} free decisions in a plan; deviates from Hell {:.1}%; {} selections, {:.2} ms each ({:.3} ms amortized per free decision)",
+            pct(ps.in_plan, ps.decisions), ps.decisions, pct(ps.deviations, ps.decisions), ps.selections,
+            ps.select_time.as_secs_f64() * 1000.0 / ps.selections.max(1) as f64,
+            ps.select_time.as_secs_f64() * 1000.0 / ps.decisions as f64
+        );
+        for (i, d) in PLANS.iter().enumerate() {
+            if ps.started[i] == 0 {
+                continue;
+            }
+            let aborted: u64 = ps.aborted[i].iter().sum();
+            let causes: Vec<String> = CAUSES
+                .iter()
+                .enumerate()
+                .filter(|(c, _)| ps.aborted[i][*c] > 0)
+                .map(|(c, (_, n))| format!("{n} {}", ps.aborted[i][c]))
+                .collect();
+            println!(
+                "  {:<7} started {:>5} | completed {:>5.1}% | paid {:>5.1}% (cross-mon {:.1}% of paid) | aborted {:>5.1}% [{}] | mean length {:.2} | gave up {:.1}/start",
+                d.name, ps.started[i], pct(ps.completed[i], ps.started[i]), pct(ps.paid[i], ps.started[i]),
+                pct(ps.cross[i], ps.paid[i]), pct(aborted, ps.started[i]), causes.join(", "),
+                ps.length[i] as f64 / (ps.paid[i] + aborted).max(1) as f64, ps.gave_up[i] / ps.started[i] as f64
+            );
+        }
+        let paid: u64 = ps.paid.iter().sum();
+        let started: u64 = ps.started.iter().sum();
+        let cross: u64 = ps.cross.iter().sum();
+        println!("  total   started {started} | paid {:.1}% | cross-mon {:.1}% of paid", pct(paid, started), pct(cross, paid));
+    }
+    // Play profiles: candidate vs baseline on the same games (same team when --team).
+    let profile = |label: &str, b: &Beh| {
+        let ft = b.free_turns.max(1) as f64;
+        let per100 = |x: u64| 100.0 * x as f64 / ft;
+        let pt = &b.plan_tells;
+        let mut names: Vec<_> = pt.names.iter().collect();
+        names.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        let top: Vec<String> = names.iter().take(12).map(|(n, c)| format!("{n} {:.1}", per100(**c))).collect();
+        println!("{label:>6}: {} free turns; per 100 free turns: {}", b.free_turns, top.join(", "));
+        let plan_moves: Vec<String> = PLAN_MOVES
+            .iter()
+            .filter_map(|n| pt.names.get(n).map(|c| format!("{n} {:.2}", per100(*c))))
+            .collect();
+        println!("{label:>6}: plan moves per 100 free turns: {}", plan_moves.join(", "));
+        println!(
+            "{label:>6}: tells per 100 free turns: cash-ins {:.2} (cross-mon {:.0}%), taboo set {:.2} hit {:.0}%, rest-trap set {:.2} hit {:.0}%, rock pull {:.2} hit {:.0}%; stint {:.2}; switch {:.1}%",
+            per100(pt.cash), pct(pt.cash_cross, pt.cash),
+            per100(pt.taboo_set), pct(pt.taboo_hit, pt.taboo_set),
+            per100(pt.rest_set), pct(pt.rest_hit, pt.rest_set),
+            per100(pt.pull), pct(pt.pull_hit, pt.pull),
+            b.free_turns as f64 / b.tells.stints.max(1) as f64,
+            pct(b.class[SWITCH], b.free_turns)
+        );
+    };
+    println!("\n# play profile");
+    profile("cand", &total);
+    if base.is_some() {
+        profile("base", &total_base);
     }
 }

@@ -182,30 +182,37 @@ fn classify(sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>, rows
 }
 
 /// Outcome of one band pick.
-struct Pick {
-    row: usize,
-    hell_forbidden: bool,
-    overridden: bool,
+pub(crate) struct Pick {
+    pub row: usize,
+    pub hell_forbidden: bool,
+    pub overridden: bool,
 }
 
-/// The tolerance band (module docs). `pref[i]` sorts ascending = more preferred.
-fn band_pick(sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], pref: &[(u8, Reverse<i64>)], cfg: &StyleCfg) -> Pick {
+/// The tolerance band (module docs). `pref[i]` sorts ascending = more preferred. `hard[i]` (empty =
+/// none) marks forbidden rows the catastrophe margin never brings back.
+pub(crate) fn band_pick(
+    sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], hard: &[bool], pref: &[(u8, Reverse<i64>)], delta: f64,
+    cat: f64,
+) -> Pick {
     let n = rv.rows.len();
     let g_best = rv.guide_best();
-    let gate = cfg.delta.max(cfg.cat);
+    let gate = delta.max(cat);
     let worth = |rv: &RootValues, i: usize| rv.guide[i] >= g_best - gate;
     let b = rv.hell_value();
-    let mut allowed: Vec<bool> = forbid.iter().map(|f| !f).collect();
-    let hell_forbidden = forbid[rv.hell];
+    let is_hard = |i: usize| hard.get(i).copied().unwrap_or(false);
+    let mut allowed: Vec<bool> = (0..n).map(|i| !forbid[i] && !is_hard(i)).collect();
+    let hell_forbidden = !allowed[rv.hell];
     let mut overridden = false;
     let (mut ref_i, mut ref_v) = (rv.hell, b);
     if hell_forbidden {
         let mut order: Vec<usize> = (0..n).filter(|&i| allowed[i] && worth(rv, i)).collect();
         order.sort_by(|&a, &c| rv.guide[c].total_cmp(&rv.guide[a]));
         let mut best: Option<(usize, f64)> = None;
+        let mut first: Option<usize> = None;
         for i in order.into_iter().take(ALLOWED_PROBES) {
-            let v = rv.deepen(sim, i, b - cfg.cat);
-            if v > b - cfg.cat && best.is_none_or(|(_, bv)| v > bv) {
+            first.get_or_insert(i);
+            let v = rv.deepen(sim, i, b - cat);
+            if v > b - cat && best.is_none_or(|(_, bv)| v > bv) {
                 best = Some((i, v));
             }
         }
@@ -213,7 +220,13 @@ fn band_pick(sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], pref: &[(u8, R
             Some((i, v)) => (ref_i, ref_v) = (i, v),
             None => {
                 overridden = true;
-                allowed = vec![true; n];
+                allowed = (0..n).map(|i| !is_hard(i)).collect();
+                if is_hard(rv.hell) {
+                    // The shipped pick stays out: the best soft row becomes the reference.
+                    let top = first.or_else(|| (0..n).filter(|&i| allowed[i]).max_by(|&a, &c| rv.guide[a].total_cmp(&rv.guide[c])));
+                    let Some(i) = top else { return Pick { row: rv.hell, hell_forbidden, overridden } };
+                    (ref_i, ref_v) = (i, rv.deepen(sim, i, f64::NEG_INFINITY));
+                }
             }
         }
     }
@@ -231,9 +244,9 @@ fn band_pick(sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], pref: &[(u8, R
             break;
         }
         let before = rv.extra;
-        let v = rv.deepen(sim, i, ref_v - cfg.delta);
+        let v = rv.deepen(sim, i, ref_v - delta);
         probes += rv.extra - before;
-        if v > ref_v - cfg.delta {
+        if v > ref_v - delta {
             return Pick { row: i, hell_forbidden, overridden };
         }
     }
@@ -315,7 +328,7 @@ impl Bot for StyleBot {
                     (Style::Brawler, Kind::Switch) => (true, (3, Reverse(0))),
                 })
                 .unzip();
-            let p = band_pick(sim, rv, &forbid, &pref, &cfg);
+            let p = band_pick(sim, rv, &forbid, &[], &pref, cfg.delta, cfg.cat);
             bump(|s| {
                 s.deviations += (p.row != rv.hell) as u64;
                 s.hell_forbidden += p.hell_forbidden as u64;
