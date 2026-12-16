@@ -306,6 +306,9 @@ pub enum Role {
     ForceSwitch,
     SelfPivot,
     Trap(Habit),
+    /// A curated self-setup move (the Sweeper's tool), recognised by name so a pinned loadout can
+    /// put it in any lane.
+    Setup,
     /// Charge-up pieces: build, release, and moves that spend the charge early.
     Charge(Chg),
     Release(Chg),
@@ -348,6 +351,15 @@ pub static ROLES: &[(&str, Role)] = &[
     ("Unbounded Strike", Role::Release(Chg::Baselight)),
     ("Brightback", Role::Spend(Chg::Baselight)),
     ("Eternal Grudge", Role::Charge(Chg::Rise)),
+    // The heuristic's curated setup moves (`heuristic::better_cpu_config`), by name.
+    ("Initialize", Role::Setup),
+    ("Triple Think", Role::Setup),
+    ("Loop", Role::Setup),
+    ("Deadlift", Role::Setup),
+    ("Heat Beacon", Role::Setup),
+    ("Iron Wall", Role::Setup),
+    ("Nine Nine Nine", Role::Setup),
+    ("Hard Reset", Role::Setup),
 ];
 
 pub fn roles_of(name: &str) -> impl Iterator<Item = Role> + '_ {

@@ -17,6 +17,9 @@
 //!
 //! `--team drafted:PERSONA` keeps drafts whose p1 team fills one of the persona's plans and seats
 //! that team for the pilots under test (the opponent keeps the draft's p0 team).
+//! `--team set:PERSONA` seats a different role-filling team per draft (`arena::role_team`: random
+//! distinct mons, loadouts of any 4 catalog moves chosen to fill the persona's plans).
+//! `--coverage` also lists the plans each authored CPU team (`script/cpu-teams.json`) supports.
 //! `--team NAME|SPEC` seats a fixed team (`arena::fixed_team`) for the pilots under test; every
 //! opponent keeps its drafted team across the seat swap. With `--base`, the baseline's play
 //! profile prints next to the candidate's, and plan telemetry prints for plan personas.
@@ -27,12 +30,13 @@ use std::path::PathBuf;
 use chomp_engine::Engine;
 use chomp_rt::{B256, U256};
 use chomp_engine::Structs::Mon;
-use chomp_strategies::arena::{build_specs_full, fixed_team, seat_fixed_team, FixedTeam};
+use chomp_strategies::arena::{build_specs_full, fixed_team, role_team, seat_fixed_team, FixedTeam};
+use chomp_strategies::jsrng::derive;
 use chomp_strategies::audit::signature;
 use chomp_strategies::bots;
 use chomp_strategies::game::{play_game_hooked, run_batch_indexed, GameSpec};
 use chomp_strategies::evaluator::stat_sat_score;
-use chomp_strategies::persona::{setup_slot, take_decide_time, take_first_dev, take_stats, StyleStats};
+use chomp_strategies::persona::{setup_lane, take_decide_time, take_first_dev, take_stats, StyleStats};
 use chomp_strategies::plans::{
     chrono_elapsed, crit_window, mon_effect, read_field, take_plan_stats, Lanes, PlanStats, CAUSES, PERSONAS, PLANS,
 };
@@ -519,6 +523,7 @@ fn play(
             _ => 5,
         };
         beh.per_mon.entry(id).or_default()[lane] += 1;
+        let setup = setup_lane(&(0..4).map(|i| move_slot(sim, OBS, bk, vp, active, i)).collect::<Vec<_>>());
         let class = if mv.move_index == SWITCH_MOVE_INDEX {
             SWITCH
         } else if mv.move_index >= 4 {
@@ -529,7 +534,7 @@ fn play(
                 .unwrap_or(false);
             if dmg {
                 ATTACK
-            } else if setup_slot(id) == Some(mv.move_index as usize) {
+            } else if setup == Some(mv.move_index as usize) {
                 SETUP
             } else {
                 STATUS
@@ -543,7 +548,6 @@ fn play(
             beh.tells.stints += 1;
         }
         let t = &mut beh.tells;
-        let setup = setup_slot(id);
         if stint_first && setup.is_some() {
             t.setup_stints += 1;
             t.setup_first += (class == SETUP) as u64;
@@ -646,7 +650,8 @@ fn coverage(templates: &[GameSpec]) {
     for t in templates {
         for (ids, mons) in [(&t.p0_ids, &t.p0_team), (&t.p1_ids, &t.p1_team)] {
             n += 1;
-            let setups = ids.iter().filter(|&&id| setup_slot(id).is_some()).count();
+            let _ = ids;
+            let setups = mons.iter().filter(|m| setup_lane(&m.moves.iter().map(|w| Some(*w)).collect::<Vec<_>>()).is_some()).count();
             s1 += (setups >= 1) as u32;
             s2 += (setups >= 2) as u32;
             s3 += (setups >= 3) as u32;
@@ -819,13 +824,39 @@ fn main() {
                 .collect();
             println!("{name:>12}: {:5.1}% of teams ({})", 100.0 * n as f64 / teams.len() as f64, per.join(", "));
         }
+        // The authored CPU teams (`script/cpu-teams.json`), default loadouts.
+        for spec in ["Mulong,Nirvamma,Ekineki,Inutia", "Ghouliath,Sofabbi,Volthare,Aurox", "Malalien,Pengym,Xmon,Glob"] {
+            let t = team_lanes(&fixed_team(&roster, spec).mons);
+            let on: Vec<String> = PERSONAS
+                .iter()
+                .map(|(p, name)| {
+                    let s: Vec<&str> = p.support(&t, false).iter().map(|&d| PLANS[d].name).collect();
+                    format!("{name} [{}]", s.join(" "))
+                })
+                .collect();
+            println!("# cpu team {spec}: {}", on.join(", "));
+        }
         return;
     }
     // drafted:PERSONA = per-draft teams that support the persona; otherwise one fixed team.
     let drafted_for = team_arg.as_deref().and_then(|t| t.strip_prefix("drafted:")).map(|n| {
         PERSONAS.iter().find(|(_, pn)| *pn == n).unwrap_or_else(|| panic!("unknown persona {n}")).0
     });
-    let team = if drafted_for.is_some() { None } else { team_arg.as_ref().map(|t| fixed_team(&roster, t)) };
+    // set:PERSONA = a different role-filling team per draft (`arena::role_team`), same across seats and pilots.
+    let set_for = team_arg.as_deref().and_then(|t| t.strip_prefix("set:")).map(|n| {
+        PERSONAS.iter().find(|(_, pn)| *pn == n).unwrap_or_else(|| panic!("unknown persona {n}")).0
+    });
+    let set_teams: Option<Vec<FixedTeam>> = set_for.map(|p| {
+        let score = |t: &[Lanes]| p.support(t, false).len();
+        (0..drafts)
+            .map(|d| {
+                (0..10_000u32)
+                    .find_map(|k| role_team(&roster, &mut derive(wseed ^ 0x5e75, (d as u32) * 10_000 + k), &score))
+                    .expect("set: no role-filling team")
+            })
+            .collect()
+    });
+    let team = if drafted_for.is_some() || set_for.is_some() { None } else { team_arg.as_ref().map(|t| fixed_team(&roster, t)) };
 
     let mut coverage_done = false;
     let mut total = Beh::default();
@@ -836,6 +867,25 @@ fn main() {
         if peek { "pilots peek" } else if opp_peek { "opponent peeks" } else { "blind" },
         team.as_ref().map_or_else(|| team_arg.clone().unwrap_or("drafted".into()), |t| t.name.clone())
     );
+    if let Some(st) = &set_teams {
+        let mut distinct: Vec<Vec<U256>> = st.iter().map(|t| t.mons.iter().flat_map(|m| m.moves.clone()).collect()).collect();
+        distinct.sort();
+        distinct.dedup();
+        let mut freq: Vec<(String, usize)> = roster
+            .mons
+            .iter()
+            .map(|m| (m.name.clone(), st.iter().filter(|t| t.ids.contains(&m.id)).count()))
+            .collect();
+        freq.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+        let fifth = st
+            .iter()
+            .filter(|t| t.ids.iter().zip(&t.mons).any(|(id, m)| {
+                roster.mon_by_id(*id).is_some_and(|r| r.catalog.iter().skip(4).any(|c| m.moves.contains(&c.word)))
+            }))
+            .count();
+        let f: Vec<String> = freq.iter().map(|(n, c)| format!("{n} {:.0}%", 100.0 * *c as f64 / st.len() as f64)).collect();
+        println!("# set: {} teams, {} distinct; with a 5th move {:.0}%; mons: {}", st.len(), distinct.len(), 100.0 * fifth as f64 / st.len() as f64, f.join(", "));
+    }
     println!(
         "{:>15} {:>15} {:>15} {:>16} {:>11} {:>15} {:>7}",
         "opponent", "cand", "base", "diff vs base", "draws c/b", "ms/dec c/b", "secs"
@@ -854,7 +904,7 @@ fn main() {
                 (keep, x)
             }
         };
-        if team.is_none() && drafted_for.is_none() && !coverage_done {
+        if team.is_none() && drafted_for.is_none() && set_teams.is_none() && !coverage_done {
             coverage_done = true;
             coverage(&templates);
         }
@@ -862,7 +912,7 @@ fn main() {
         let mut jobs: Vec<GameSpec> = Vec::new();
         let mut seats: Vec<usize> = Vec::new();
         let pilots: Vec<&'static str> = std::iter::once(cand).chain(base).collect();
-        for tpl in &templates {
+        for (d, tpl) in templates.iter().enumerate() {
             for &p in &pilots {
                 for seat in [1usize, 0] {
                     let mut s = tpl.clone();
@@ -875,6 +925,8 @@ fn main() {
                     };
                     if let Some(team) = &team {
                         seat_fixed_team(&mut s, seat as u8, team);
+                    } else if let Some(st) = &set_teams {
+                        seat_fixed_team(&mut s, seat as u8, &st[d]);
                     } else if drafted_for.is_some() {
                         let t = FixedTeam { name: "drafted".into(), ids: tpl.p1_ids.clone(), mons: tpl.p1_team.clone() };
                         seat_fixed_team(&mut s, seat as u8, &t);
