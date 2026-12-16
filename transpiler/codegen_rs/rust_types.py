@@ -108,6 +108,8 @@ class RustTypeConverter:
         if t.kind == 'mapping':
             k = self.rust_type(t.key or UNKNOWN)
             v = self.rust_type(t.value or UNKNOWN)
+            if self._symbols.is_dense_mapping(t):
+                return f'rt::DenseMapping<{k}, {v}>'
             return f'rt::Mapping<{k}, {v}>'
         if t.kind == 'tuple':
             inner = ', '.join(self.rust_type(m) for m in t.members)
@@ -180,6 +182,8 @@ class RustTypeConverter:
                 return f'core::array::from_fn(|_| {elem_default})'
             return 'Vec::new()'
         if t.kind == 'mapping':
+            if self._symbols.is_dense_mapping(t):
+                return 'rt::DenseMapping::new()'
             return 'rt::Mapping::new()'
         if t.kind == 'tuple':
             inner = ', '.join(self.default_value(m) for m in t.members)
