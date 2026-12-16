@@ -7,29 +7,17 @@ import "../src/Constants.sol";
 import "../src/Enums.sol";
 import "../src/Structs.sol";
 
-import {Engine} from "../src/Engine.sol";
 import {IEngine} from "../src/IEngine.sol";
-import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 
-import {defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {DoublesHelper} from "./abstract/DoublesHelper.sol";
+import {sideWord, targetBits} from "./abstract/SlotWire.sol";
 import {SpreadAttack} from "./mocks/SpreadAttack.sol";
-import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
 
 /// @notice Engine.dispatchCustomAttackMulti — the spread variant that honors `targetBits` as a full
 ///         slot mask. Single-target dispatch is untouched by that addition; these pin the new path's
 ///         target resolution, skip rules, per-target rolls and game-over bail.
-contract MultiTargetDispatchTest is Test {
-    address constant ALICE = address(0x1);
-    address constant BOB = address(0x2);
-
-    // Absolute slots
-    uint256 constant A0 = 0;
-    uint256 constant A1 = 1;
-    uint256 constant B0 = 2;
-    uint256 constant B1 = 3;
-
+contract MultiTargetDispatchTest is DoublesHelper {
     // Atk 10 into Def 10 at BP 10 with volatility 0 => 10 damage, absent a crit.
     int32 constant BASE_HIT = 10;
 
@@ -38,33 +26,20 @@ contract MultiTargetDispatchTest is Test {
     // hardcoded so the test carries no search loop.
     uint104 constant NO_CRIT_SALT = 1;
 
-    Engine engine;
-    TestTeamRegistry registry;
-    TestTypeCalculator typeCalc;
     IMoveSet spread; // BP 10, acc 100, vol 0, crit 0 — multi
     IMoveSet single; // identical, single-target
     IMoveSet spreadVolatile; // BP 10, acc 100, vol 10 — multi
     IMoveSet spreadCoinflip; // BP 10, acc 50, vol 0 — multi
     IMoveSet spreadLethal; // BP 500, acc 100, vol 0 — multi
-    bytes32 battleKey;
 
     function setUp() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        registry = new TestTeamRegistry();
-        typeCalc = new TestTypeCalculator();
+        _setUpDoubles();
 
         spread = _mk(10, 100, 0, true);
         single = _mk(10, 100, 0, false);
         spreadVolatile = _mk(10, 100, DEFAULT_VOL, true);
         spreadCoinflip = _mk(10, 50, 0, true);
         spreadLethal = _mk(500, 100, 0, true);
-
-        address[] memory toAdd = new address[](1);
-        toAdd[0] = address(this);
-        vm.prank(ALICE);
-        engine.updateMatchmakers(toAdd, new address[](0));
-        vm.prank(BOB);
-        engine.updateMatchmakers(toAdd, new address[](0));
     }
 
     function _mk(uint32 basePower, uint32 accuracy, uint256 volatility, bool useMulti) internal returns (IMoveSet) {
@@ -86,53 +61,19 @@ contract MultiTargetDispatchTest is Test {
         );
     }
 
-    function _mkMon(uint32 hp, uint32 speed, uint32 attack, IMoveSet move0) internal pure returns (Mon memory mon) {
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(move0)));
-        mon = Mon({
-            stats: MonStats({
-                hp: hp,
-                stamina: 5,
-                speed: speed,
-                attack: attack,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 10,
-                type1: Type.Air,
-                type2: Type.None
-            }),
-            ability: 0,
-            moves: moves
-        });
+    /// @dev Varies attack; one move.
+    function _mkMon(uint32 hp, uint32 speed, uint32 attack, IMoveSet move0) internal pure returns (Mon memory) {
+        MonStats memory stats = _stats(hp, speed);
+        stats.attack = attack;
+        return _mon(stats, _moves(move0), 0);
     }
 
-    function _startDoubles(Mon[] memory aTeam, Mon[] memory bTeam) internal {
-        registry.setTeam(ALICE, aTeam);
-        registry.setTeam(BOB, bTeam);
-        Battle memory battle = defaultBattle(ALICE, BOB, registry, address(this), IMatchmaker(address(this)));
-        (battleKey,) = engine.computeBattleKey(ALICE, BOB);
-        engine.startBattleWithMode(battle, BATTLE_MODE_DOUBLES);
-        vm.warp(vm.getBlockTimestamp() + 1);
-    }
-
-    function _side(uint8 m0, uint16 e0, uint8 m1, uint16 e1) internal pure returns (uint256) {
-        return sideWord(m0, e0, m1, e1, NO_CRIT_SALT);
+    function _sideSalt() internal pure override returns (uint104) {
+        return NO_CRIT_SALT;
     }
 
     function _rest() internal pure returns (uint256) {
         return sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, NO_CRIT_SALT);
-    }
-
-    function _turn0Leads() internal {
-        engine.executeWithSlotMoves(
-            battleKey,
-            sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, NO_CRIT_SALT),
-            sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, NO_CRIT_SALT)
-        );
-    }
-
-    function _hp(uint256 side, uint256 mon) internal view returns (int32) {
-        return engine.getMonStateForBattle(battleKey, side, mon, MonStateIndexName.Hp);
     }
 
     /// Four 1000 HP mons, A0 carrying `aLead`, everyone else inert.

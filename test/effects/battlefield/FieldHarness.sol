@@ -8,44 +8,28 @@ import "../../../src/Enums.sol";
 import "../../../src/Structs.sol";
 
 import {DefaultRuleset} from "../../../src/DefaultRuleset.sol";
-import {Engine} from "../../../src/Engine.sol";
 import {IRuleset} from "../../../src/IRuleset.sol";
 import {IEffect} from "../../../src/effects/IEffect.sol";
 import {IMatchmaker} from "../../../src/matchmaker/IMatchmaker.sol";
 import {IMoveSet} from "../../../src/moves/IMoveSet.sol";
 
+import {DoublesHelper} from "../../abstract/DoublesHelper.sol";
 import {defaultBattle, sideWord, targetBits} from "../../abstract/SlotWire.sol";
 import {CustomAttack} from "../../mocks/CustomAttack.sol";
-import {TestTeamRegistry} from "../../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../../mocks/TestTypeCalculator.sol";
 
 /// @dev Shared plumbing for the battlefield-field tests: this contract is both the matchmaker and
 ///      the move manager, so every turn's salts (and therefore the field rng) are chosen directly.
 ///      Mock mons only — these are engine-level tests.
-abstract contract FieldHarness is Test {
-    address constant ALICE = address(0x1);
-    address constant BOB = address(0x2);
+abstract contract FieldHarness is DoublesHelper {
     address constant CARL = address(0x3);
     address constant DAVE = address(0x4);
 
-    // Absolute slots
-    uint256 constant A0 = 0;
-    uint256 constant A1 = 1;
-    uint256 constant B0 = 2;
-    uint256 constant B1 = 3;
-
-    Engine engine;
-    TestTeamRegistry registry;
-    TestTypeCalculator typeCalc;
     IMoveSet weakAttack; // BP 10, 1 stamina
     IMoveSet killAttack; // BP 1000, 1 stamina
     IMoveSet costlyAttack; // BP 10, 2 stamina — separates the two inline-regen halves
-    bytes32 battleKey;
 
     function _setUpHarness() internal {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        registry = new TestTeamRegistry();
-        typeCalc = new TestTypeCalculator();
+        _setUpDoubles();
         weakAttack = new CustomAttack(
             typeCalc,
             CustomAttack.Args({
@@ -66,13 +50,8 @@ abstract contract FieldHarness is Test {
             })
         );
 
-        address[] memory toAdd = new address[](1);
-        toAdd[0] = address(this);
-        address[4] memory seats = [ALICE, BOB, CARL, DAVE];
-        for (uint256 i; i < 4; ++i) {
-            vm.prank(seats[i]);
-            engine.updateMatchmakers(toAdd, new address[](0));
-        }
+        _approveThisMatchmaker(CARL);
+        _approveThisMatchmaker(DAVE);
     }
 
     /// @dev A ruleset carrying `field` plus the inline-regen marker the field ships with.
@@ -83,24 +62,11 @@ abstract contract FieldHarness is Test {
         return new DefaultRuleset(engine, effects);
     }
 
-    function _mkMon(uint32 hp, uint32 stamina, uint32 speed, IMoveSet move0) internal pure returns (Mon memory mon) {
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(move0)));
-        mon = Mon({
-            stats: MonStats({
-                hp: hp,
-                stamina: stamina,
-                speed: speed,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 10,
-                type1: Type.Air,
-                type2: Type.None
-            }),
-            ability: 0,
-            moves: moves
-        });
+    /// @dev Varies stamina; one move.
+    function _mkMon(uint32 hp, uint32 stamina, uint32 speed, IMoveSet move0) internal pure returns (Mon memory) {
+        MonStats memory stats = _stats(hp, speed);
+        stats.stamina = stamina;
+        return _mon(stats, _moves(move0), 0);
     }
 
     function _mkTeam(uint256 size, uint32 hp, uint32 stamina, uint32 speed, IMoveSet move0)
@@ -124,14 +90,6 @@ abstract contract FieldHarness is Test {
         registry.setTeam(BOB, bTeam);
         (battleKey,) = engine.computeBattleKey(ALICE, BOB);
         engine.startBattle(_battle(ALICE, BOB, ruleset));
-        vm.warp(vm.getBlockTimestamp() + 1);
-    }
-
-    function _startDoubles(Mon[] memory aTeam, Mon[] memory bTeam, IRuleset ruleset) internal {
-        registry.setTeam(ALICE, aTeam);
-        registry.setTeam(BOB, bTeam);
-        (battleKey,) = engine.computeBattleKey(ALICE, BOB);
-        engine.startBattleWithMode(_battle(ALICE, BOB, ruleset), BATTLE_MODE_DOUBLES);
         vm.warp(vm.getBlockTimestamp() + 1);
     }
 
@@ -186,10 +144,6 @@ abstract contract FieldHarness is Test {
 
     function _statusClass(uint256 side, uint256 monIndex) internal view returns (uint256) {
         return engine.getMonStatusClass(battleKey, side, monIndex);
-    }
-
-    function _stamina(uint256 side, uint256 monIndex) internal view returns (int32) {
-        return engine.getMonStateForBattle(battleKey, side, monIndex, MonStateIndexName.Stamina);
     }
 
     function _active(uint256 absSlot) internal view returns (uint256) {

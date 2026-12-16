@@ -11,6 +11,7 @@ import {SignedMatchmaker} from "../src/matchmaker/SignedMatchmaker.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 
 import {BatchHelper} from "./abstract/BatchHelper.sol";
+import {DoublesHelper} from "./abstract/DoublesHelper.sol";
 import {defaultBattle, sideWord, signOffer, signSeatFill, targetBits} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {RandomForceOutMove} from "./mocks/RandomForceOutMove.sol";
@@ -18,7 +19,7 @@ import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
 
 /// @notice Multi (4-seat) flows: party matchmaking, seat-quarter partition, D18 rotation.
-contract MultiFlowsTest is BatchHelper {
+contract MultiFlowsTest is BatchHelper, DoublesHelper {
     uint256 constant P0_PK = 0xA11CE;
     uint256 constant P1_PK = 0xB0B;
     uint256 constant P2_PK = 0xCA7;
@@ -28,13 +29,9 @@ contract MultiFlowsTest is BatchHelper {
     address p2;
     address p3;
 
-    Engine engine;
     SignedMatchmaker signedMatchmaker;
-    TestTeamRegistry registry;
-    TestTypeCalculator typeCalc;
     IMoveSet weakAttack; // BP 10 into Type.Air = neutral
     IMoveSet killAttack; // BP 100
-    bytes32 battleKey;
 
     function setUp() public {
         p0 = vm.addr(P0_PK);
@@ -77,28 +74,8 @@ contract MultiFlowsTest is BatchHelper {
         seats[3] = p3;
     }
 
-    function _mkMon(uint32 hp, uint32 speed, IMoveSet move0) internal pure returns (Mon memory mon) {
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(move0)));
-        mon = Mon({
-            stats: MonStats({
-                hp: hp,
-                stamina: 5,
-                speed: speed,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 10,
-                type1: Type.Air,
-                type2: Type.None
-            }),
-            ability: 0,
-            moves: moves
-        });
-    }
-
     /// @dev 4 mons per seat (Multi launch shape), all identical.
-    function _mkTeam(uint32 hp, uint32 speed, IMoveSet move0) internal pure returns (Mon[] memory team) {
+    function _mkTeam(uint32 hp, uint32 speed, IMoveSet move0) internal view returns (Mon[] memory team) {
         team = new Mon[](4);
         for (uint256 i; i < 4; ++i) {
             team[i] = _mkMon(hp, speed, move0);
