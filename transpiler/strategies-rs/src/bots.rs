@@ -33,6 +33,12 @@ pub const SEARCH_SHIPPED: &str = "search-shipped";
 pub const SEARCH_SHIPPED_V2: &str = "search-shipped-v2";
 /// `search-shipped-v2` plus damage-estimate ranking at capped interior nodes (experiment).
 pub const SEARCH_SHIPPED_V3: &str = "search-shipped-v3";
+/// Diagnosis variants of `search-shipped-v2` (Embursa study): leaf settlement of queued effects
+/// (Q5 lands inside the eval), and the stamina-gated RACE / THREAT lanes switched off.
+pub const SEARCH_X_SETTLE: &str = "x-v2-settle5";
+pub const SEARCH_X_NORACE: &str = "x-v2-norace";
+pub const SEARCH_X_SETTLE_FULL: &str = "x-v2-settle5-full";
+pub const SEARCH_X_FULL: &str = "x-v2-full";
 pub const DOUBLES_SEARCH_D1: &str = "doubles-search-d1";
 pub const DOUBLES_SEARCH_D2: &str = "doubles-search-d2";
 pub const DOUBLES_EASY: &str = "doubles-easy";
@@ -45,7 +51,7 @@ pub const DOUBLES_SPARSE_SHIPPED: &str = "doubles-sparse-shipped";
 
 /// Every registered bot, in ladder order (weakest first).
 pub const NAMES: &[&str] =
-    &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED, SEARCH_SHIPPED_V2, SEARCH_SHIPPED_V3];
+    &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED, SEARCH_SHIPPED_V2, SEARCH_SHIPPED_V3, SEARCH_X_SETTLE, SEARCH_X_NORACE, SEARCH_X_SETTLE_FULL, SEARCH_X_FULL];
 
 /// Registered doubles bots, weakest first.
 pub const DOUBLES_NAMES: &[&str] = &[
@@ -372,7 +378,7 @@ impl Bot for SearchBot {
 /// the arena's weight/depth sweeps depend on it.
 pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
     let pinned =
-        matches!(name, SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | SEARCH_SHIPPED_V2 | SEARCH_SHIPPED_V3 | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2);
+        matches!(name, SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | SEARCH_SHIPPED_V2 | SEARCH_SHIPPED_V3 | SEARCH_X_SETTLE | SEARCH_X_NORACE | SEARCH_X_SETTLE_FULL | SEARCH_X_FULL | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2);
     if cfg.search_depth >= 1 && name != RANDOM && !pinned && !DOUBLES_NAMES.contains(&name) {
         return Some(Box::new(SearchBot {
             weights: cfg.weights,
@@ -406,6 +412,53 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
         })),
         SEARCH_SHIPPED_V2 => Some(Box::new(SearchBot {
             weights: crate::evaluator::HELL_WEIGHTS,
+            depth: crate::search::MUNCH_SINGLES_DEPTH,
+            peek: true,
+            mixed: cfg.search_mixed,
+            opts: crate::search::MUNCH_SINGLES_V2,
+            window: [None; 6],
+            window_at: 0,
+            history: Vec::new(),
+        })),
+        SEARCH_X_SETTLE => Some(Box::new(SearchBot {
+            weights: crate::evaluator::HELL_WEIGHTS,
+            depth: crate::search::MUNCH_SINGLES_DEPTH,
+            peek: true,
+            mixed: cfg.search_mixed,
+            opts: crate::search::SearchOpts { settle_rounds: 5, ..crate::search::MUNCH_SINGLES_V2 },
+            window: [None; 6],
+            window_at: 0,
+            history: Vec::new(),
+        })),
+        SEARCH_X_SETTLE_FULL => Some(Box::new(SearchBot {
+            weights: crate::evaluator::HELL_WEIGHTS,
+            depth: crate::search::MUNCH_SINGLES_DEPTH,
+            peek: true,
+            mixed: cfg.search_mixed,
+            // Full-width deepening: every root row gets the settled deep value, not just the beam.
+            opts: crate::search::SearchOpts { settle_rounds: 5, beam_k: 0, ..crate::search::MUNCH_SINGLES_V2 },
+            window: [None; 6],
+            window_at: 0,
+            history: Vec::new(),
+        })),
+        SEARCH_X_FULL => Some(Box::new(SearchBot {
+            weights: crate::evaluator::HELL_WEIGHTS,
+            depth: crate::search::MUNCH_SINGLES_DEPTH,
+            peek: true,
+            mixed: cfg.search_mixed,
+            // Control for x-v2-settle5-full: full-width deepening without settlement.
+            opts: crate::search::SearchOpts { beam_k: 0, ..crate::search::MUNCH_SINGLES_V2 },
+            window: [None; 6],
+            window_at: 0,
+            history: Vec::new(),
+        })),
+        SEARCH_X_NORACE => Some(Box::new(SearchBot {
+            weights: {
+                let mut w = crate::evaluator::HELL_WEIGHTS;
+                w[crate::evaluator::F_RACE] = 0.0;
+                w[crate::evaluator::F_THREAT] = 0.0;
+                w
+            },
             depth: crate::search::MUNCH_SINGLES_DEPTH,
             peek: true,
             mixed: cfg.search_mixed,

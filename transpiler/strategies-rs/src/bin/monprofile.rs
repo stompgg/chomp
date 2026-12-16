@@ -82,6 +82,8 @@ fn main() {
     let threads: usize = arg(&args, "--threads").map(|v| v.parse().unwrap()).unwrap_or(2);
     let mon_name = arg(&args, "--mon").expect("--mon");
     let level_effect = arg(&args, "--level-effect");
+    // Mask applied to the effect's stored word (e.g. 255 for BurnStatus, whose low byte is the degree).
+    let level_mask: u64 = arg(&args, "--level-mask").map(|v| v.parse().unwrap()).unwrap_or(u64::MAX);
     let level_cap: u64 = arg(&args, "--level-cap").map(|v| v.parse().unwrap()).unwrap_or(u64::MAX);
     let pilot_arg = arg(&args, "--pilot").unwrap_or_else(|| "search-shipped-v2".into());
     let pilot: BotName = bots::NAMES.iter().copied().find(|n| *n == pilot_arg).expect("--pilot");
@@ -154,7 +156,7 @@ fn main() {
             let max_hp = mon_max_hp(sim, OBS, bk, vp, pos).max(1);
             let stam = mon_current_stamina(sim, OBS, bk, vp, pos);
             let faster = mon_current_speed(sim, OBS, bk, vp, pos) > mon_current_speed(sim, OBS, bk, ovp, them);
-            let level = level_effect.as_deref().and_then(|n| effect_level(sim, bk, side as u64, pos as u64, n));
+            let level = level_effect.as_deref().and_then(|n| effect_level(sim, bk, side as u64, pos as u64, n)).map(|v| v & level_mask);
             let opp_hp0 = mon_current_hp(sim, OBS, bk, ovp, them).max(0);
             let opp_ko0 = ko_bitmap(sim, OBS, bk, ovp);
             let my_ko0 = ko_bitmap(sim, OBS, bk, vp);

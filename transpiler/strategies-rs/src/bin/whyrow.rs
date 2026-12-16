@@ -6,6 +6,11 @@
 //! (phase 0 = beam guidance, 1 = deepened).
 //!
 //!   CHOMP_ROOT=../.. ./target/release/whyrow --mon Aurox --move "Gilded Recovery" --events 3
+//!
+//! `--when ACTION` (a move name, `rest` or `switch`) instead traces the decisions where `--mon`
+//! chose ACTION while `--move` was legal, and `--leaf` then compares `--move` against that pick.
+//!
+//!   CHOMP_ROOT=../.. ./target/release/whyrow --mon Embursa --move Q5 --when rest --events 3 --leaf
 
 use chomp_rt::{B256, U256};
 use chomp_strategies::arena::build_specs_with;
@@ -41,6 +46,7 @@ fn main() {
     let book = roster::address_book();
     let target = roster.mons.iter().find(|m| m.name == mon_name).expect("mon");
     let lane = target.catalog.iter().take(4).position(|c| c.name == move_name).expect("move not in loadout") as u8;
+    let when = arg(&args, "--when");
     let v2 = args.iter().any(|a| a == "--v2");
     let pilot = if v2 { SEARCH_SHIPPED_V2 } else { SEARCH_SHIPPED };
     let (specs, _) = build_specs_with(&roster, games, 0xbeefcafe, 10_000, &[(pilot, pilot)]);
@@ -64,10 +70,7 @@ fn main() {
             for side in 0..2usize {
                 let Some(mv) = moves[side] else { continue };
                 let (active, ids, vp) = if side == 0 { (a0, &spec.p0_ids, VOPP) } else { (a1, &spec.p1_ids, VCPU) };
-                if ids.get(active) != Some(&target.id) || mv.move_index != lane {
-                    continue;
-                }
-                if mon_current_stamina(sim, OBS, bk, vp, active) >= target.stats.stamina as i64 {
+                if ids.get(active) != Some(&target.id) {
                     continue;
                 }
                 let other = moves[1 - side];
@@ -79,16 +82,33 @@ fn main() {
                     }
                     a
                 };
-                let [x0, x1] = mk(mv);
-                let fa = sim.apply_hypothetical(x0, x1);
-                let sa = signature(sim, fa, Some((vp, active)));
-                sim.dispose_fork(fa);
-                let [y0, y1] = mk(Mv { move_index: 126, extra_data: 0 });
-                let fb = sim.apply_hypothetical(y0, y1);
-                let sb = signature(sim, fb, Some((vp, active)));
-                sim.dispose_fork(fb);
-                if sa != sb {
-                    continue;
+                if let Some(w) = &when {
+                    let label = match mv.move_index {
+                        0..=3 => roster.move_name(target.id, mv.move_index),
+                        125 => "switch".to_string(),
+                        _ => "rest".to_string(),
+                    };
+                    if &label != w || !sim.validate_move(bk, U256::from(side as u64), lane, 0) {
+                        continue;
+                    }
+                } else {
+                    if mv.move_index != lane {
+                        continue;
+                    }
+                    if mon_current_stamina(sim, OBS, bk, vp, active) >= target.stats.stamina as i64 {
+                        continue;
+                    }
+                    let [x0, x1] = mk(mv);
+                    let fa = sim.apply_hypothetical(x0, x1);
+                    let sa = signature(sim, fa, Some((vp, active)));
+                    sim.dispose_fork(fa);
+                    let [y0, y1] = mk(Mv { move_index: 126, extra_data: 0 });
+                    let fb = sim.apply_hypothetical(y0, y1);
+                    let sb = signature(sim, fb, Some((vp, active)));
+                    sim.dispose_fork(fb);
+                    if sa != sb {
+                        continue;
+                    }
                 }
                 found += 1;
                 if args.iter().any(|a| a == "--saltcheck") {
@@ -239,7 +259,12 @@ fn main() {
                     let lanes = ["HP","KO","MATCHUP","STAMINA","STAT_DELTA","SKIP","STATUS","STARVED","BENCH_STAM","SPEED","THREAT","ACTIVE_HP","RACE","HP_END","KO_RATIO","STAM_CONCAVE","STAT_SAT","STAM_SAT"];
                     for o in replies {
                         let mut f = [[0.0f64; N_FEATURES]; 2];
-                        for (k, mine) in [mv, Mv { move_index: 126, extra_data: 0 }].into_iter().enumerate() {
+                        let pair = if when.is_some() {
+                            [Mv { move_index: lane, extra_data: 0 }, mv]
+                        } else {
+                            [mv, Mv { move_index: 126, extra_data: 0 }]
+                        };
+                        for (k, mine) in pair.into_iter().enumerate() {
                             let me = Some(H { move_index: mine.move_index, salt: 7, extra_data: mine.extra_data });
                             let them = Some(H { move_index: o.move_index, salt: 9, extra_data: o.extra_data });
                             let child = apply_hypothetical(sim, seat, them, me);
@@ -247,7 +272,7 @@ fn main() {
                             let my_act = if side == 0 { av.0 } else { av.1 };
                             println!(
                                 "        [{}] mover stamina {} skip {} flag {}",
-                                if k == 0 { "chosen" } else { "rest  " },
+                                if k == 0 { "first " } else { "second" },
                                 mon_current_stamina(sim, OBS, child, vp, my_act),
                                 chomp_strategies::view::mon_skip_turn(sim, OBS, child, vp, my_act),
                                 chomp_engine::Engine::getBattleContext(&mut sim.world, child).playerSwitchForTurnFlag
@@ -260,7 +285,7 @@ fn main() {
                             .filter(|&i| (f[0][i] - f[1][i]).abs() > 1e-9 && HELL_WEIGHTS[i] != 0.0)
                             .map(|i| format!("{} {:+.2}", lanes[i], HELL_WEIGHTS[i] * (f[0][i] - f[1][i])))
                             .collect();
-                        println!("      vs opp lane {:>3}: chosen-minus-rest  {}", o.move_index, if diffs.is_empty() { "(identical)".to_string() } else { diffs.join(", ") });
+                        println!("      vs opp lane {:>3}: first-minus-second (first = --move in --when mode, else the pick; second = the pick, else rest)  {}", o.move_index, if diffs.is_empty() { "(identical)".to_string() } else { diffs.join(", ") });
                     }
                 }
             }
