@@ -7,6 +7,7 @@ import {DeployData} from "../DeployData.sol";
 import {Type} from "../../src/Enums.sol";
 import {MonStats} from "../../src/Structs.sol";
 import {GachaTeamRegistry} from "../../src/game-layer/GachaTeamRegistry.sol";
+import {AllIn} from "../../src/mons/sofabbi/AllIn.sol";
 import {CarrotHarvest} from "../../src/mons/sofabbi/CarrotHarvest.sol";
 import {Gachachacha} from "../../src/mons/sofabbi/Gachachacha.sol";
 import {GuestFeature} from "../../src/mons/sofabbi/GuestFeature.sol";
@@ -15,12 +16,12 @@ import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
 abstract contract SofabbiDeploy is Script {
     function deploySofabbi(GachaTeamRegistry registry) internal returns (DeployData[] memory) {
-        DeployData[] memory deployedContracts = new DeployData[](4);
+        DeployData[] memory deployedContracts = new DeployData[](5);
 
         // Cache commonly used addresses
         address typecalculator = vm.envAddress("TYPE_CALCULATOR");
 
-        address[4] memory addrs;
+        address[5] memory addrs;
 
         {
             addrs[0] = address(new Gachachacha(ITypeCalculator(typecalculator)));
@@ -35,8 +36,12 @@ abstract contract SofabbiDeploy is Script {
             deployedContracts[2] = DeployData({name: "Snack Break", contractAddress: addrs[2]});
         }
         {
-            addrs[3] = address(new CarrotHarvest());
-            deployedContracts[3] = DeployData({name: "Carrot Harvest", contractAddress: addrs[3]});
+            addrs[3] = address(new AllIn());
+            deployedContracts[3] = DeployData({name: "All In", contractAddress: addrs[3]});
+        }
+        {
+            addrs[4] = address(new CarrotHarvest());
+            deployedContracts[4] = DeployData({name: "Carrot Harvest", contractAddress: addrs[4]});
         }
 
         _registerSofabbi(registry, addrs);
@@ -44,7 +49,7 @@ abstract contract SofabbiDeploy is Script {
         return deployedContracts;
     }
 
-    function _registerSofabbi(GachaTeamRegistry registry, address[4] memory addrs) internal {
+    function _registerSofabbi(GachaTeamRegistry registry, address[5] memory addrs) internal {
         MonStats memory stats = MonStats({
             hp: 333,
             stamina: 5,
@@ -56,13 +61,14 @@ abstract contract SofabbiDeploy is Script {
             type1: Type.Nature,
             type2: Type.None
         });
-        uint256[] memory moves = new uint256[](4);
+        uint256[] memory moves = new uint256[](5);
         moves[0] = 0x0030300000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[0]));
         moves[1] = 0x0030300000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[1]));
         moves[2] = 0x7807400000000000000000000000000000000000000000000000000000000000;
         moves[3] = 0x0030100000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[2]));
+        moves[4] = 0x0030100000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[3]));
         uint256[] memory abilities = new uint256[](1);
-        abilities[0] = (uint256(1) << 248) | uint256(uint160(addrs[3]));
+        abilities[0] = (uint256(1) << 248) | uint256(uint160(addrs[4]));
         bytes32[] memory keys = new bytes32[](0);
         bytes32[] memory values = new bytes32[](0);
         registry.createMon(5, stats, moves, abilities, keys, values);

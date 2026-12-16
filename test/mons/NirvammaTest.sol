@@ -27,6 +27,7 @@ import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
 import {Adaptor} from "../../src/mons/nirvamma/Adaptor.sol";
 import {Chronoffense} from "../../src/mons/nirvamma/Chronoffense.sol";
+import {Equilibrium} from "../../src/mons/nirvamma/Equilibrium.sol";
 import {HardReset} from "../../src/mons/nirvamma/HardReset.sol";
 import {ModalBolt} from "../../src/mons/nirvamma/ModalBolt.sol";
 
@@ -683,5 +684,71 @@ contract NirvammaTest is Test, BattleHelper {
         _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         int32 hpAfter = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertEq(hpBefore - hpAfter, dmgFullA / 2, "Latch persists across swap-out");
+    }
+
+    // ===== Equilibrium =====
+
+    function _setupEquilibrium() internal returns (bytes32 battleKey) {
+        Equilibrium equilibrium = new Equilibrium();
+        StandardAttack ping = _ping(40);
+
+        uint256[] memory nirvammaMoves = new uint256[](2);
+        nirvammaMoves[0] = uint256(uint160(address(equilibrium)));
+        nirvammaMoves[1] = uint256(uint160(address(ping)));
+        uint256[] memory bobMoves = new uint256[](2);
+        bobMoves[0] = uint256(uint160(address(ping)));
+        bobMoves[1] = uint256(uint160(address(ping)));
+
+        Mon memory nirvamma = _createMon();
+        nirvamma.moves = nirvammaMoves;
+        nirvamma.stats.hp = 200;
+        nirvamma.stats.stamina = 5;
+        nirvamma.stats.speed = 2;
+        Mon memory bobMon = _createMon();
+        bobMon.moves = bobMoves;
+        bobMon.stats.hp = 400;
+        bobMon.stats.stamina = 5;
+        bobMon.stats.speed = 1;
+
+        Mon[] memory aliceTeam = new Mon[](2);
+        aliceTeam[0] = nirvamma;
+        aliceTeam[1] = nirvamma;
+        Mon[] memory bobTeam = new Mon[](2);
+        bobTeam[0] = bobMon;
+        bobTeam[1] = bobMon;
+        defaultRegistry.setTeam(ALICE, aliceTeam);
+        defaultRegistry.setTeam(BOB, bobTeam);
+        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+    }
+
+    function _hpPermille(bytes32 battleKey, uint256 player, uint256 maxHp) internal view returns (int256) {
+        int256 delta = engine.getMonStateForBattle(battleKey, player, 0, MonStateIndexName.Hp);
+        return (int256(maxHp) + delta) * 1000 / int256(maxHp);
+    }
+
+    // Equilibrium sets both mons to the average of their HP percentages (each scaled to its own max).
+    function test_equilibrium_averagesHpPercentages() public {
+        bytes32 battleKey = _setupEquilibrium();
+
+        // Bob pings Nirvamma; Nirvamma rests.
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        int256 aliceBefore = _hpPermille(battleKey, 0, 200);
+        assertLt(aliceBefore, 1000, "Nirvamma should be damaged");
+        assertEq(_hpPermille(battleKey, 1, 400), 1000, "Bob should be at full HP");
+
+        // Nirvamma casts Equilibrium; Bob rests.
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        int256 expected = (aliceBefore + 1000) / 2;
+        assertApproxEqAbs(_hpPermille(battleKey, 0, 200), expected, 5, "Nirvamma should be at the average");
+        assertApproxEqAbs(_hpPermille(battleKey, 1, 400), expected, 5, "Bob should be at the average");
+    }
+
+    // With both mons at full HP the average changes nothing.
+    function test_equilibrium_noOpWhenBothFull() public {
+        bytes32 battleKey = _setupEquilibrium();
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0);
+        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0);
     }
 }
