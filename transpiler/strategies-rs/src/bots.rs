@@ -36,6 +36,15 @@ pub const BRAWLER: &str = "brawler";
 /// `Persona::Ramp`); `ramp-band` is the first, band-only version (`persona.rs`, `Style::Ramp`).
 pub const RAMP: &str = "ramp";
 pub const RAMP_BAND: &str = "ramp-band";
+/// Archetype prototypes (`archetypes.rs`): role-based orderings through the same band.
+pub const HEXER: &str = "hexer";
+pub const SABOTEUR: &str = "saboteur";
+pub const FORTRESS: &str = "fortress";
+pub const COUNTDOWN: &str = "countdown";
+pub const FIELDLORD: &str = "fieldlord";
+pub const ACE: &str = "ace";
+pub const SNOWBALL: &str = "snowball";
+pub const MARTYR: &str = "martyr";
 /// Plan personas (`plans.rs`): multi-turn plans through the same band.
 pub const ALCHEMIST: &str = "alchemist";
 pub const TRICKSTER: &str = "trickster";
@@ -57,7 +66,8 @@ pub const DOUBLES_SPARSE_SHIPPED: &str = "doubles-sparse-shipped";
 /// Every registered bot, in ladder order (weakest first).
 pub const NAMES: &[&str] =
     &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED,
-      SEARCH_EPS30, SEARCH_EPS15, BRAWLER, SWEEPER, RAMP_BAND, ALCHEMIST, TRICKSTER, STORMCALLER, CLOCKWORK, RAMP];
+      SEARCH_EPS30, SEARCH_EPS15, BRAWLER, SWEEPER, RAMP_BAND, ALCHEMIST, TRICKSTER, STORMCALLER, CLOCKWORK, RAMP,
+      HEXER, SABOTEUR, FORTRESS, COUNTDOWN, FIELDLORD, ACE, SNOWBALL, MARTYR];
 
 /// Registered doubles bots, weakest first.
 pub const DOUBLES_NAMES: &[&str] = &[
@@ -400,6 +410,7 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
         name,
         SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 | SWEEPER | BRAWLER | RAMP_BAND
             | ALCHEMIST | TRICKSTER | STORMCALLER | CLOCKWORK | RAMP
+            | HEXER | SABOTEUR | FORTRESS | COUNTDOWN | FIELDLORD | ACE | SNOWBALL | MARTYR
             | SEARCH_EPS15 | SEARCH_EPS30
     );
     if cfg.search_depth >= 1 && name != RANDOM && !pinned && !DOUBLES_NAMES.contains(&name) {
@@ -441,6 +452,11 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
                 _ => Style::Ramp,
             };
             Some(Box::new(StyleBot::new(parse(name).expect("registered"), StyleCfg::from_env(style))))
+        }
+        HEXER | SABOTEUR | FORTRESS | COUNTDOWN | FIELDLORD | ACE | SNOWBALL | MARTYR => {
+            use crate::archetypes::{ArchBot, ARCHES};
+            let a = ARCHES.iter().find(|(_, n)| *n == name).expect("archetype").0;
+            Some(Box::new(ArchBot::new(parse(name).expect("registered"), a)))
         }
         ALCHEMIST | TRICKSTER | STORMCALLER | CLOCKWORK | RAMP => {
             use crate::plans::{PlanBot, PlanCfg, PERSONAS};

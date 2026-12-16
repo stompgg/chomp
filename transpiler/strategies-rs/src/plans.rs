@@ -311,6 +311,16 @@ pub enum Role {
     /// A curated self-setup move (the Sweeper's tool), recognised by name so a pinned loadout can
     /// put it in any lane.
     Setup,
+    /// Lowers the opposing mon's stats.
+    Debuff,
+    /// Heals or protects the own side.
+    Guard,
+    /// Pays off on a later turn (a timer, a stored hit, a lingering field).
+    Delayed,
+    /// Installs a battlefield-wide effect.
+    Global,
+    /// Spends the user's own HP or life for damage or a debuff.
+    Sacrifice,
     /// Charge-up pieces: build, release, and moves that spend the charge early.
     Charge(Chg),
     Release(Chg),
@@ -320,7 +330,7 @@ pub enum Role {
 const STATUS_BURN: u8 = 1;
 const STATUS_PANIC: u8 = 4;
 
-/// Move name → roles. Somniphobia is deliberately absent: Hell already plays it as a rest trap.
+/// Move name → roles. Somniphobia has no trap role: Hell already plays it as a rest trap.
 pub static ROLES: &[(&str, Role)] = &[
     ("Chill Out", Role::Status(STATUS_FROSTBITE, 100)),
     ("Wither Away", Role::Status(STATUS_PANIC, 100)),
@@ -353,6 +363,36 @@ pub static ROLES: &[(&str, Role)] = &[
     ("Unbounded Strike", Role::Release(Chg::Baselight)),
     ("Brightback", Role::Spend(Chg::Baselight)),
     ("Eternal Grudge", Role::Charge(Chg::Rise)),
+    // Status chances on damaging moves (EFFECT_ACCURACY / ZAP_ACCURACY in moves.csv).
+    ("Negative Thoughts", Role::Status(STATUS_PANIC, 10)),
+    ("Infinite Love", Role::Status(STATUS_SLEEP, 10)),
+    ("Electrocute", Role::Status(STATUS_ZAP, 10)),
+    ("Mega Star Blast", Role::Status(STATUS_ZAP, 30)),
+    ("Scary Numbers", Role::Status(STATUS_PANIC, 20)),
+    ("Thunderclap", Role::Status(STATUS_ZAP, 20)),
+    ("Cloud Strike", Role::Status(STATUS_FROSTBITE, 10)),
+    ("Quickstorm", Role::Status(STATUS_ZAP, 100)),
+    ("Big Bellow", Role::Debuff),
+    ("Honey Bribe", Role::Debuff),
+    ("Eternal Grudge", Role::Debuff),
+    ("Iron Wall", Role::Guard),
+    ("Gilded Recovery", Role::Guard),
+    ("Snack Break", Role::Guard),
+    ("Holy Molt", Role::Guard),
+    ("Sanctify", Role::Guard),
+    ("Q5", Role::Delayed),
+    ("Grand Respite", Role::Delayed),
+    ("Somniphobia", Role::Delayed),
+    ("Old Vengeance", Role::Delayed),
+    ("Hard Reset", Role::Delayed),
+    ("Chain Expansion", Role::Global),
+    ("Summon Storm", Role::Global),
+    ("Dual Shock", Role::Global),
+    ("Hard Reset", Role::Global),
+    ("Somniphobia", Role::Global),
+    ("Eternal Grudge", Role::Sacrifice),
+    ("Bull Rush", Role::Sacrifice),
+    ("Foul Language", Role::Sacrifice),
     // The heuristic's curated setup moves (`heuristic::better_cpu_config`), by name.
     ("Initialize", Role::Setup),
     ("Triple Think", Role::Setup),
