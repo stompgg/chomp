@@ -10,7 +10,7 @@ import {Baselight} from "../../mons/iblivion/Baselight.sol";
 import {CandidateMove} from "../CandidateMove.sol";
 
 /// Yang Physical, 70 BP, 2 stamina. On hit, Iblivion gets Loop's boost for its current Baselight
-/// level (+20/35/50% to all five stats, Temp). Its own boost is replaced on each hit, not stacked.
+/// level (+30/45/60% to all five stats, Temp). Its own boost is replaced on each hit, not stacked.
 contract RadiantRush is CandidateMove {
     uint32 public constant BASE_POWER = 70;
 
@@ -21,9 +21,9 @@ contract RadiantRush is CandidateMove {
     }
 
     function _boostPercent(uint256 level) internal pure returns (uint8) {
-        if (level >= 3) return 50;
-        if (level == 2) return 35;
-        if (level == 1) return 20;
+        if (level >= 3) return 60;
+        if (level == 2) return 45;
+        if (level == 1) return 30;
         return 0;
     }
 

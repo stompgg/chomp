@@ -11,7 +11,7 @@ import {CandidateMove} from "../CandidateMove.sol";
 import {Loop} from "../../mons/iblivion/Loop.sol";
 
 /// Yang Physical, 50 BP, 2 stamina. On hit: Loop's boost for the current Baselight level
-/// (+20/35/50% all stats, Temp, refreshed), but only if Loop has NOT been used this switch-in.
+/// (+30/45/60% all stats, Temp, refreshed), but only if Loop has NOT been used this switch-in.
 contract RadiantRushLite is CandidateMove {
     uint32 public constant BASE_POWER = 50;
     Baselight immutable BASELIGHT;
@@ -25,9 +25,9 @@ contract RadiantRushLite is CandidateMove {
     }
 
     function _pct(uint256 level) internal pure returns (uint8) {
-        if (level >= 3) return 50;
-        if (level == 2) return 35;
-        if (level == 1) return 20;
+        if (level >= 3) return 60;
+        if (level == 2) return 45;
+        if (level == 1) return 30;
         return 0;
     }
 
