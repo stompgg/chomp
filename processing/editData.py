@@ -145,10 +145,10 @@ def regenerate_deploy_scripts(base: Path) -> list[str]:
 
 
 def validate_moves_report(base: Path) -> list[str]:
-    """Run validateMoves read-only ('n' declines its contract-patching prompt) and summarise."""
+    """Run validateMoves read-only (`--check` never patches contracts) and summarise."""
     result = subprocess.run(
-        [sys.executable, "processing/validateMoves.py"],
-        cwd=base, input="n\n", capture_output=True, text=True,
+        [sys.executable, "processing/validateMoves.py", "--check"],
+        cwd=base, capture_output=True, text=True,
     )
     output = result.stdout + result.stderr
     if "All move validations passed" in output:

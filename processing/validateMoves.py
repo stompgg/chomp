@@ -572,9 +572,9 @@ class MoveValidator:
                     )
         return errors
 
-    def run_validation(self) -> tuple[bool, bool]:
+    def run_validation(self, check: bool = False) -> tuple[bool, bool]:
         """
-        Run validation for all moves.
+        Run validation for all moves. With check=True, never prompt and never patch contracts.
 
         Returns:
             Tuple of (validation_passed, changes_made):
@@ -640,6 +640,9 @@ class MoveValidator:
         moves_with_errors = sum(1 for result in self.validation_results if result['errors'])
         if moves_with_errors > 0:
             print("\n" + "="*80)
+            if check:
+                print(f"--check: {moves_with_errors} move(s) mismatch their contracts; not patching.")
+                return (False, False)
             response = input("Would you like to update the .sol files with values from the CSV? (y/n): ").strip().lower()
             if response == 'y':
                 self.update_all_contracts()
@@ -930,11 +933,12 @@ class MoveValidator:
         print("="*80)
 
 
-def run(csv_path: str = "drool/moves.csv", src_path: str = "src/") -> bool:
+def run(csv_path: str = "drool/moves.csv", src_path: str = "src/", check: bool = False) -> bool:
     """
     Run move validation. Returns True if validation passes, False otherwise.
 
     If validation fails and user accepts changes, re-runs validation until it passes or user declines.
+    With check=True it never prompts: mismatches are printed and the run fails.
     """
     # Validate paths exist
     if not os.path.exists(csv_path):
@@ -948,7 +952,7 @@ def run(csv_path: str = "drool/moves.csv", src_path: str = "src/") -> bool:
     # Run validation in a loop - re-run if user accepts changes
     while True:
         validator = MoveValidator(csv_path, src_path)
-        validation_passed, changes_made = validator.run_validation()
+        validation_passed, changes_made = validator.run_validation(check=check)
 
         if validation_passed:
             print("\n✅ All move validations passed!")
@@ -964,19 +968,17 @@ def run(csv_path: str = "drool/moves.csv", src_path: str = "src/") -> bool:
 
 def main():
     """CLI entry point."""
+    import argparse
     import sys
 
-    # Default paths
-    csv_path = "drool/moves.csv"
-    src_path = "src/"
+    parser = argparse.ArgumentParser(description="Validate move contracts against drool/moves.csv.")
+    parser.add_argument("csv_path", nargs="?", default="drool/moves.csv")
+    parser.add_argument("src_path", nargs="?", default="src/")
+    parser.add_argument("--check", action="store_true",
+                        help="never prompt to patch contracts; exit 1 on any mismatch, 0 otherwise")
+    args = parser.parse_args()
 
-    # Allow command line arguments
-    if len(sys.argv) > 1:
-        csv_path = sys.argv[1]
-    if len(sys.argv) > 2:
-        src_path = sys.argv[2]
-
-    if not run(csv_path, src_path):
+    if not run(args.csv_path, args.src_path, check=args.check):
         sys.exit(1)
 
 

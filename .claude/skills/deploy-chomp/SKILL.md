@@ -6,7 +6,8 @@ description: Build and deploy pipeline for chomp — processing scripts, the Sol
 ### Processing Scripts (Python 3.11+)
 
 ```bash
-python processing/validateMoves.py          # Validate contracts vs CSV
+processing/check.sh                         # Run both validators below non-interactively (exit 1 on any failure)
+python processing/validateMoves.py          # Validate contracts vs CSV (prompts to patch; --check never prompts)
 python processing/validateEffectBitmaps.py  # Validate ALWAYS_APPLIES_BIT usage on IEffect contracts
 python processing/generateSolidity.py       # Generate script/mons/Setup<Mon>.s.sol (one per mon)
 python processing/generateSetupCPU.py       # Generate SetupCPU.s.sol from cpu-teams.json
