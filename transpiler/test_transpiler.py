@@ -703,6 +703,28 @@ class TestRustKeccakOfEncode(unittest.TestCase):
         self.assertIn('rt::keccak256(&rt::abi_encode_packed(', out)
 
 
+class TestRustValuePositionIncDec(unittest.TestCase):
+    """Value-position `++`/`--` on a plain local yields the old (postfix) or new (prefix) value."""
+
+    SRC = """
+    pragma solidity ^0.8.0;
+    contract Toy {
+        function f() external pure returns (uint256, uint256) {
+            uint256[4] memory a; uint256 n; uint256 m = 1;
+            a[n++] = 7;
+            uint256 b = ++m;
+            return (n, a[0] + b);
+        }
+    }
+    """
+
+    def test_postfix_yields_old_and_prefix_yields_new(self):
+        out = _rust(self.SRC)
+        self.assertIn('a[rt::usize({ let __old = n; n = n.sol_add(', out)
+        self.assertIn('let mut b: U256 = { m = m.sol_add(', out)
+        self.assertNotIn('inc/dec in value position', out)
+
+
 class TestYulTokenizerAndParser(unittest.TestCase):
     """The Yul tokenizer and parser on their own."""
 
