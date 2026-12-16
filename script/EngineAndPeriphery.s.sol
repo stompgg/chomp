@@ -22,6 +22,7 @@ import {FluxField} from "../src/effects/battlefield/FluxField.sol";
 import {Overclock} from "../src/effects/battlefield/Overclock.sol";
 import {Storm} from "../src/effects/battlefield/Storm.sol";
 import {UnstableField} from "../src/effects/battlefield/UnstableField.sol";
+import {WitheringField} from "../src/effects/battlefield/WitheringField.sol";
 import {BlessedStatus} from "../src/effects/status/BlessedStatus.sol";
 import {BurnStatus} from "../src/effects/status/BurnStatus.sol";
 import {FrostbiteStatus} from "../src/effects/status/FrostbiteStatus.sol";
@@ -120,7 +121,7 @@ contract EngineAndPeriphery is Script {
 
     /// @dev Optional battlefield fields, each paired with the ruleset a client selects it by. The
     ///      marker entry in each ruleset is what keeps the Engine's inline stamina regen: full for
-    ///      Elemental / Unstable, resting-only for Flux (which owns round-end stamina itself).
+    ///      Elemental / Unstable / Withering, resting-only for Flux (which owns round-end stamina).
     function deployBattlefieldFields(
         Engine engine,
         SleepStatus sleepStatus,
@@ -139,6 +140,9 @@ contract EngineAndPeriphery is Script {
         FluxField fluxField = new FluxField();
         deployedContracts.push(DeployData({name: "FLUX FIELD", contractAddress: address(fluxField)}));
 
+        WitheringField witheringField = new WitheringField();
+        deployedContracts.push(DeployData({name: "WITHERING FIELD", contractAddress: address(witheringField)}));
+
         deployedContracts.push(
             DeployData({
                 name: "ELEMENTAL FIELD RULESET",
@@ -155,6 +159,12 @@ contract EngineAndPeriphery is Script {
             DeployData({
                 name: "FLUX FIELD RULESET",
                 contractAddress: address(_fieldRuleset(engine, fluxField, INLINE_REST_REGEN_MARKER))
+            })
+        );
+        deployedContracts.push(
+            DeployData({
+                name: "WITHERING FIELD RULESET",
+                contractAddress: address(_fieldRuleset(engine, witheringField, INLINE_STAMINA_REGEN_RULESET))
             })
         );
     }
