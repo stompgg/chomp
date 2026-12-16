@@ -70,10 +70,10 @@ impl StyleCfg {
     }
 }
 
-pub const SWEEPER_DELTA: f64 = 15.0;
-pub const SWEEPER_CAT: f64 = 40.0;
-pub const BRAWLER_DELTA: f64 = 15.0;
-pub const BRAWLER_CAT: f64 = 40.0;
+pub const SWEEPER_DELTA: f64 = 50.0;
+pub const SWEEPER_CAT: f64 = 120.0;
+pub const BRAWLER_DELTA: f64 = 10.0;
+pub const BRAWLER_CAT: f64 = 120.0;
 /// Own stat_sat above this counts as "boosted".
 const BOOSTED: f64 = 0.05;
 /// Allowed rows deepened to find the best allowed value when the shipped pick is forbidden.

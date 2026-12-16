@@ -195,8 +195,8 @@ fn play(spec: &GameSpec, cand_seat: usize, book: &HashMap<String, chomp_rt::Addr
         let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
         beh.turns += 1;
         let Some(mv) = moves[cand_seat] else { return };
-        if flag != 2 {
-            return; // forced replacement: no real choice
+        if flag != 2 || chomp_strategies::view::turn_id(sim, bk) == 0 {
+            return; // forced replacement or lead pick: not a play-style choice
         }
         let (a0, a1) = active_mon_indices(sim, OBS, bk);
         let (active, vp) = if cand_seat == 0 { (a0, 0u8) } else { (a1, 1u8) };
