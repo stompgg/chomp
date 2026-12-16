@@ -13,7 +13,7 @@ use chomp_engine::Enums::MoveClass;
 use crate::shared::{build_damage_calc_context, estimate_damage_meta, offensive_matchup_score, popcount8};
 use crate::sim::Sim;
 use crate::view::{
-    decode_meta, mon_current_speed, mon_current_stamina, mon_skip_turn, mon_types, move_slot,
+    decode_meta, mon_current_stamina, mon_skip_turn, mon_types, move_slot,
     stat_delta_score, BattleView, MonSnap, Seat, VCPU, VOPP,
 };
 
@@ -33,7 +33,7 @@ pub const F_STATUS: usize = 6;
 pub const F_STARVED: usize = 7;
 /// Stamina held by live BENCHED mons, cpu minus opp — benched mons never regenerate.
 pub const F_BENCH_STAM: usize = 8;
-/// Active speed order: +1 the CPU active outspeeds, -1 it is outsped.
+/// Active turn order at equal priority (the Engine's): +1 the CPU acts first, -1 second, 0 tie.
 pub const F_SPEED: usize = 9;
 /// One-turn KO threat between the actives, cpu minus opp (affordable best hit >= current HP).
 pub const F_THREAT: usize = 10;
@@ -203,9 +203,11 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
             f[F_STAM_SAT] = (c - o) as f64;
         }
         if w[F_SPEED] != 0.0 {
-            let c = mon_current_speed(sim, seat, bk, VCPU, view.cpu_active);
-            let o = mon_current_speed(sim, seat, bk, VOPP, view.opp_active);
-            f[F_SPEED] = (c > o) as i64 as f64 - (o > c) as i64 as f64;
+            f[F_SPEED] = match crate::turn_order::first_at_equal_priority(sim, seat, bk) {
+                crate::turn_order::First::Cpu => 1.0,
+                crate::turn_order::First::Opp => -1.0,
+                crate::turn_order::First::Tie => 0.0,
+            };
         }
         if w[F_ACTIVE_HP] != 0.0 {
             f[F_ACTIVE_HP] = hp_percent(&view.p1[view.cpu_active]) - hp_percent(&view.p0[view.opp_active]);

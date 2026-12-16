@@ -255,10 +255,6 @@ pub fn slot_move_type(sim: &mut Sim, bk: B256, slot: U256) -> Type {
     MoveSlotLib::moveType(&mut sim.world, slot, sim.engine_addr, bk)
 }
 
-pub fn slot_priority(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, slot: U256) -> u32 {
-    MoveSlotLib::priority(&mut sim.world, slot, sim.engine_addr, bk, seat.phys(vp))
-}
-
 /// External move's `accuracy(battleKey)` — duck-typed probe, None when absent.
 pub fn slot_external_accuracy(sim: &mut Sim, bk: B256, slot: U256) -> Option<u32> {
     let target = MoveSlotLib::toIMoveSet(slot);

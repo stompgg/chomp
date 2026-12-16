@@ -3,7 +3,6 @@
 //! punishment, defensive switching, anti-wall pivot, and the eval-veto
 //! wrapper.
 
-use chomp_engine::Constants;
 use chomp_engine::Enums::MoveClass;
 use chomp_engine::Structs::{DamageCalcContext, MoveMeta};
 use chomp_rt::{B256, U256};
@@ -23,14 +22,12 @@ use crate::shared::{
     SWITCH_THRESHOLD,
 };
 use crate::sim::Sim;
+use crate::turn_order::{self, First};
 use crate::view::{
-    calculate_valid_moves, damage_calc_context, mon_current_hp, mon_current_speed,
-    mon_current_stamina, mon_max_hp, mon_skip_turn, move_slot, slot_move_class, slot_priority,
+    calculate_valid_moves, damage_calc_context, mon_current_hp,
+    mon_current_stamina, mon_max_hp, mon_skip_turn, move_slot, slot_move_class,
     turn_id, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP,
 };
-
-/// SWITCH priority in the Engine's priority comparison.
-const SWITCH_PRIORITY: i64 = Constants::SWITCH_PRIORITY.as_limbs()[0] as i64;
 
 /// Per-mon setup-move config (`BETTER_CPU_MON_CONFIG`): values stored as
 /// moveIndex+1, 0 = unset. Only CONFIG_SETUP_MOVE is populated — the
@@ -71,40 +68,9 @@ fn build_metas(sim: &mut Sim, seat: Seat, bk: B256, active_mon_index: usize) -> 
         .collect()
 }
 
-/// `weGoFirst` — mirrors Engine.computePriorityPlayerIndex: higher priority
-/// first; priority tie → faster mon; speed tie or slower → false.
-fn we_go_first(
-    sim: &mut Sim,
-    seat: Seat,
-    bk: B256,
-    metas: &[MoveMeta],
-    our_mon_index: usize,
-    opponent_mon_index: usize,
-    our_move_index: u8,
-    opponent_move_index: u8,
-) -> bool {
-    let our_priority: i64 = if our_move_index >= SWITCH_MOVE_INDEX {
-        SWITCH_PRIORITY
-    } else {
-        metas[our_move_index as usize].priority as i64
-    };
-
-    let opp_priority: i64 = if opponent_move_index >= SWITCH_MOVE_INDEX {
-        SWITCH_PRIORITY
-    } else {
-        let raw = move_slot(sim, seat, bk, VOPP, opponent_mon_index, opponent_move_index as usize)
-            .expect("opponent move slot");
-        slot_priority(sim, seat, bk, VOPP, raw) as i64
-    };
-
-    if our_priority > opp_priority {
-        return true;
-    }
-    if our_priority < opp_priority {
-        return false;
-    }
-    mon_current_speed(sim, seat, bk, VCPU, our_mon_index)
-        > mon_current_speed(sim, seat, bk, VOPP, opponent_mon_index)
+/// `weGoFirst`: the Engine's own turn order says we act first (a speed tie counts as no).
+fn we_go_first(sim: &mut Sim, seat: Seat, bk: B256, ours: Mv, theirs: Mv) -> bool {
+    turn_order::singles_first(sim, seat, bk, ours, theirs) == First::Cpu
 }
 
 /// `canOpponentKOUs`: does the revealed move KO our active mon?
@@ -130,11 +96,10 @@ fn check_ko_bypass(
     seat: Seat,
     bk: B256,
     metas: &[MoveMeta],
-    active_mon_index: usize,
     opponent_mon_index: usize,
     moves: &[Mv],
     damages: &[i64],
-    player_move_index: u8,
+    player_move: Mv,
 ) -> bool {
     let best_idx = find_best_damage_move(metas, moves, damages);
     if best_idx < 0 {
@@ -151,10 +116,7 @@ fn check_ko_bypass(
     if best_dmg * 10 < opp_current_hp * 9 {
         return false;
     }
-    we_go_first(
-        sim, seat, bk, metas, active_mon_index, opponent_mon_index,
-        moves[best_idx as usize].move_index, player_move_index,
-    )
+    we_go_first(sim, seat, bk, moves[best_idx as usize], player_move)
 }
 
 /// `findBestSwitchCandidate`: least damage-% switch-in vs the reveal.
@@ -511,10 +473,7 @@ fn decide_inner(
         let opponent_can_ko_us =
             can_opponent_ko_us(sim, seat, bk, active_mon_index, player_move_index, damage_to_us);
         if !opponent_can_ko_us
-            || we_go_first(
-                sim, seat, bk, &metas, active_mon_index, opponent_mon_index,
-                moves[ko_move_idx as usize].move_index, player_move_index,
-            )
+            || we_go_first(sim, seat, bk, moves[ko_move_idx as usize], pm)
         {
             arb_ret!(moves[ko_move_idx as usize]);
         }
@@ -566,10 +525,7 @@ fn decide_inner(
     // ── P5: Opponent Using a Move — Evaluate Defensive Switch ──
     if !switches.is_empty() {
         let ko_bypass_fires = !moves.is_empty()
-            && check_ko_bypass(
-                sim, seat, bk, &metas, active_mon_index, opponent_mon_index, moves, &damages,
-                player_move_index,
-            );
+            && check_ko_bypass(sim, seat, bk, &metas, opponent_mon_index, moves, &damages, pm);
         let (should_switch, switch_idx) = evaluate_defensive_switch(
             sim, seat, fc, bk, active_mon_index, opponent_mon_index, player_move_index,
             player_extra_data, switches, severe_damage_pct, ko_bypass_fires, opp_move_slot,

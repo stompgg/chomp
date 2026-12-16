@@ -21,8 +21,8 @@ use crate::jsrng::JsRng;
 use crate::native::{fork_measure_incoming_damage, ForkCache};
 use crate::sim::Sim;
 use crate::view::{
-    calculate_valid_moves, mon_current_hp, mon_current_speed, mon_current_stamina, mon_max_hp,
-    BattleView, Mv, Seat, SWITCH_MOVE_INDEX, VCPU, VOPP,
+    calculate_valid_moves, mon_current_hp, mon_current_stamina, mon_max_hp,
+    BattleView, Mv, Seat, SWITCH_MOVE_INDEX, VCPU,
 };
 
 /// Read-only position facts a `when` predicate can gate on.
@@ -32,7 +32,7 @@ pub struct OverrideCtx {
     pub hp_frac: f64,
     /// CPU active mon current stamina.
     pub stamina: i64,
-    /// CPU active mon outspeeds the opponent's active mon.
+    /// The CPU active acts first at equal priority (the Engine's order; a tie counts as no).
     pub outspeeds: bool,
     /// The opponent's revealed move this turn would KO the CPU active mon.
     pub incoming_lethal: bool,
@@ -136,7 +136,6 @@ fn build_ctx(
     let bk = view.bk;
     let cur_hp = mon_current_hp(sim, seat, bk, VCPU, active_idx);
     let max_hp = mon_max_hp(sim, seat, bk, VCPU, active_idx);
-    let opp_idx = view.opp_active;
 
     // Incoming lethal: only meaningful when the opponent actually attacks;
     // a fork that fails on an odd state just reads as non-lethal. (A panic
@@ -155,8 +154,7 @@ fn build_ctx(
     OverrideCtx {
         hp_frac: if max_hp > 0 { cur_hp as f64 / max_hp as f64 } else { 0.0 },
         stamina: mon_current_stamina(sim, seat, bk, VCPU, active_idx),
-        outspeeds: mon_current_speed(sim, seat, bk, VCPU, active_idx)
-            > mon_current_speed(sim, seat, bk, VOPP, opp_idx),
+        outspeeds: crate::turn_order::first_at_equal_priority(sim, seat, bk) == crate::turn_order::First::Cpu,
         incoming_lethal,
         opp_move_index: pm.move_index,
         turn,
