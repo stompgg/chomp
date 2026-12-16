@@ -51,10 +51,9 @@ contract Equilibrium is IMoveSet {
             target = 1; // never KOs either mon
         }
         int256 diff = target - current;
-        if (diff > 0) {
+        // A direct HP write, not damage, so damage reactions (Bless, Adaptor, rebounds) don't fire.
+        if (diff != 0) {
             engine.updateMonState(playerIndex, monIndex, MonStateIndexName.Hp, int32(diff));
-        } else if (diff < 0) {
-            engine.dealDamage(playerIndex, monIndex, int32(-diff));
         }
     }
 

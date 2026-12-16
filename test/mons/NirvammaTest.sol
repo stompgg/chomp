@@ -12,6 +12,8 @@ import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
 import {IEngine} from "../../src/IEngine.sol";
 import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
+import {AfterDamageReboundEffect} from "../mocks/AfterDamageReboundEffect.sol";
+import {EffectAbility} from "../mocks/EffectAbility.sol";
 import {BurnStatus} from "../../src/effects/status/BurnStatus.sol";
 import {FrostbiteStatus} from "../../src/effects/status/FrostbiteStatus.sol";
 import {ZapStatus} from "../../src/effects/status/ZapStatus.sol";
@@ -689,6 +691,10 @@ contract NirvammaTest is Test, BattleHelper {
     // ===== Equilibrium =====
 
     function _setupEquilibrium() internal returns (bytes32 battleKey) {
+        return _setupEquilibrium(0);
+    }
+
+    function _setupEquilibrium(uint256 bobAbility) internal returns (bytes32 battleKey) {
         Equilibrium equilibrium = new Equilibrium();
         StandardAttack ping = _ping(40);
 
@@ -709,6 +715,7 @@ contract NirvammaTest is Test, BattleHelper {
         bobMon.stats.hp = 400;
         bobMon.stats.stamina = 5;
         bobMon.stats.speed = 1;
+        bobMon.ability = bobAbility;
 
         Mon[] memory aliceTeam = new Mon[](2);
         aliceTeam[0] = nirvamma;
@@ -750,5 +757,16 @@ contract NirvammaTest is Test, BattleHelper {
         _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0);
+    }
+
+    // Equilibrium's HP loss is a direct write, so an AfterDamage heal-back never undoes it.
+    function test_equilibrium_lossIsNotDamage() public {
+        AfterDamageReboundEffect rebound = new AfterDamageReboundEffect();
+        bytes32 battleKey = _setupEquilibrium(uint256(uint160(address(new EffectAbility(IEffect(address(rebound)))))));
+
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        int256 aliceBefore = _hpPermille(battleKey, 0, 200);
+        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        assertApproxEqAbs(_hpPermille(battleKey, 1, 400), (aliceBefore + 1000) / 2, 5, "Bob stays at the average");
     }
 }
