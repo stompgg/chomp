@@ -32,6 +32,10 @@ pub const SEARCH_SHIPPED: &str = "search-shipped";
 /// Play-style CPUs (`persona.rs`): a tolerance band over the peeking shipped search.
 pub const SWEEPER: &str = "sweeper";
 pub const BRAWLER: &str = "brawler";
+/// Weak early, strong late: plan families with a shrinking opening budget (`plans.rs`,
+/// `Persona::Ramp`); `ramp-band` is the first, band-only version (`persona.rs`, `Style::Ramp`).
+pub const RAMP: &str = "ramp";
+pub const RAMP_BAND: &str = "ramp-band";
 /// Plan personas (`plans.rs`): multi-turn plans through the same band.
 pub const ALCHEMIST: &str = "alchemist";
 pub const TRICKSTER: &str = "trickster";
@@ -53,7 +57,7 @@ pub const DOUBLES_SPARSE_SHIPPED: &str = "doubles-sparse-shipped";
 /// Every registered bot, in ladder order (weakest first).
 pub const NAMES: &[&str] =
     &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED,
-      SEARCH_EPS30, SEARCH_EPS15, BRAWLER, SWEEPER, ALCHEMIST, TRICKSTER, STORMCALLER, CLOCKWORK];
+      SEARCH_EPS30, SEARCH_EPS15, BRAWLER, SWEEPER, RAMP_BAND, ALCHEMIST, TRICKSTER, STORMCALLER, CLOCKWORK, RAMP];
 
 /// Registered doubles bots, weakest first.
 pub const DOUBLES_NAMES: &[&str] = &[
@@ -394,8 +398,8 @@ impl Bot for SearchBot {
 pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
     let pinned = matches!(
         name,
-        SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 | SWEEPER | BRAWLER
-            | ALCHEMIST | TRICKSTER | STORMCALLER | CLOCKWORK
+        SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 | SWEEPER | BRAWLER | RAMP_BAND
+            | ALCHEMIST | TRICKSTER | STORMCALLER | CLOCKWORK | RAMP
             | SEARCH_EPS15 | SEARCH_EPS30
     );
     if cfg.search_depth >= 1 && name != RANDOM && !pinned && !DOUBLES_NAMES.contains(&name) {
@@ -429,12 +433,16 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             window_at: 0,
             history: Vec::new(),
         })),
-        SWEEPER | BRAWLER => {
+        SWEEPER | BRAWLER | RAMP_BAND => {
             use crate::persona::{Style, StyleBot, StyleCfg};
-            let style = if name == SWEEPER { Style::Sweeper } else { Style::Brawler };
+            let style = match name {
+                SWEEPER => Style::Sweeper,
+                BRAWLER => Style::Brawler,
+                _ => Style::Ramp,
+            };
             Some(Box::new(StyleBot::new(parse(name).expect("registered"), StyleCfg::from_env(style))))
         }
-        ALCHEMIST | TRICKSTER | STORMCALLER | CLOCKWORK => {
+        ALCHEMIST | TRICKSTER | STORMCALLER | CLOCKWORK | RAMP => {
             use crate::plans::{PlanBot, PlanCfg, PERSONAS};
             let p = PERSONAS.iter().find(|(_, n)| *n == name).expect("persona").0;
             Some(Box::new(PlanBot::new(parse(name).expect("registered"), PlanCfg::from_env(p))))

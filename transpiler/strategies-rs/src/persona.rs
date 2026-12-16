@@ -37,6 +37,10 @@ pub enum Style {
     Sweeper,
     /// Never rests while it can attack, swings its biggest move and finishes with priority.
     Brawler,
+    /// Weak early, strong late: invests in the board first (set-up, status, fields, charges) through
+    /// a band that narrows from `delta` to 0 over the first `RAMP_TURNS` turns, then plays the
+    /// Brawler's damage/priority ordering (measured at or above Hell's strength).
+    Ramp,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +63,7 @@ impl StyleCfg {
         match style {
             Style::Sweeper => StyleCfg { style, delta: SWEEPER_DELTA, cat: SWEEPER_CAT, rules: SWEEPER_RULES },
             Style::Brawler => StyleCfg { style, delta: BRAWLER_DELTA, cat: BRAWLER_CAT, rules: BRAWLER_RULES },
+            Style::Ramp => StyleCfg { style, delta: RAMP_DELTA, cat: RAMP_CAT, rules: RAMP_RULES },
         }
     }
 
@@ -87,6 +92,17 @@ pub const BRAWLER_DELTA: f64 = 10.0;
 pub const BRAWLER_CAT: f64 = 120.0;
 /// No rest while an attack is affordable, damage/priority ordering.
 pub const BRAWLER_RULES: u8 = 5;
+/// Ramp: the opening band (it narrows to 0 by `ramp_turns()`), and the late band of its ordering.
+pub const RAMP_DELTA: f64 = 80.0;
+pub const RAMP_CAT: f64 = 120.0;
+pub const RAMP_LATE_DELTA: f64 = 10.0;
+/// Rules: 1 invest early, 4 damage/priority ordering late.
+pub const RAMP_RULES: u8 = 5;
+
+/// Turns over which the Ramp's opening band narrows to 0 (`RAMP_TURNS` overrides).
+pub fn ramp_turns() -> u64 {
+    std::env::var("RAMP_TURNS").ok().and_then(|v| v.parse().ok()).unwrap_or(10)
+}
 /// Own stat_sat above this counts as "boosted".
 const BOOSTED: f64 = 0.05;
 /// Allowed rows deepened to find the best allowed value when the shipped pick is forbidden.
@@ -284,6 +300,7 @@ pub(crate) fn band_pick(
     Pick { row: ref_i, hell_forbidden, overridden }
 }
 
+#[derive(Clone)]
 pub struct StyleBot {
     name: &'static str,
     cfg: StyleCfg,
@@ -330,13 +347,29 @@ impl Bot for StyleBot {
         let (seat, cfg, setup_used) = (ctx.seat, self.cfg, self.setup_used);
         let reveal = ctx.peek;
         let setup = setup_lane(&active_words(ctx.sim, seat, view));
-        let boosted = cfg.style == Style::Sweeper && stat_sat_score(ctx.sim, seat, view.bk, VCPU, view.cpu_active) > BOOSTED;
+        let boosted = matches!(cfg.style, Style::Sweeper | Style::Ramp)
+            && stat_sat_score(ctx.sim, seat, view.bk, VCPU, view.cpu_active) > BOOSTED;
+        // Ramp: the opening band narrows with the turn; past it, the late ordering.
+        let turn = turn_id(ctx.sim, view.bk);
+        let early = cfg.style == Style::Ramp && cfg.rules & 1 != 0 && turn < ramp_turns();
+        let delta = match cfg.style {
+            Style::Ramp if early => cfg.delta * (1.0 - turn as f64 / ramp_turns() as f64),
+            Style::Ramp => RAMP_LATE_DELTA,
+            _ => cfg.delta,
+        };
         let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
             let kinds = classify(sim, seat, view, reveal, &rv.rows, setup);
             let has_attack = kinds.iter().any(|k| matches!(k, Kind::Attack { .. }));
+            let invest = |k: &Kind| match k {
+                Kind::Setup => !setup_used && !boosted,
+                Kind::Status => true,
+                _ => false,
+            };
+            let investing = early && kinds.iter().any(invest);
             let tooled = match cfg.style {
                 Style::Sweeper => setup.is_some() || boosted,
                 Style::Brawler => has_attack,
+                Style::Ramp => investing || has_attack,
             };
             bump(|s| {
                 s.decisions += 1;
@@ -360,13 +393,25 @@ impl Bot for StyleBot {
                         (Style::Brawler, Kind::Setup | Kind::Status) => (false, (2, Reverse(0))),
                         (Style::Brawler, Kind::Rest) => (has_attack && r(1), (3, Reverse(0))),
                         (Style::Brawler, Kind::Switch) => (r(2), (3, Reverse(0))),
+                        // Opening: any investment first, then attacks by damage.
+                        (Style::Ramp, k) if investing => match k {
+                            k if invest(&k) => (false, (0, Reverse(0))),
+                            Kind::Attack { dmg, .. } => (false, (1, Reverse(dmg))),
+                            _ => (false, (2, Reverse(0))),
+                        },
+                        // Late: the Brawler's ordering, without its forbids.
+                        (Style::Ramp, Kind::Attack { dmg, priority: true, ko: true }) => (false, (0, Reverse(dmg))),
+                        (Style::Ramp, Kind::Attack { dmg, .. }) => (false, (1, Reverse(dmg))),
+                        (Style::Ramp, Kind::Setup | Kind::Status) => (false, (2, Reverse(0))),
+                        (Style::Ramp, _) => (false, (3, Reverse(0))),
                     };
                     // Without the ordering rule every non-setup row ties, so the band keeps Hell's pick.
-                    let p = if r(4) || p.0 == 0 && cfg.style == Style::Sweeper { p } else { (1, Reverse(0)) };
+                    let keep = r(4) || p.0 == 0 && cfg.style == Style::Sweeper || cfg.style == Style::Ramp && investing;
+                    let p = if keep { p } else { (1, Reverse(0)) };
                     (f, p)
                 })
                 .unzip();
-            let p = band_pick(sim, rv, &forbid, &[], &pref, cfg.delta, cfg.cat);
+            let p = band_pick(sim, rv, &forbid, &[], &pref, delta, cfg.cat);
             note_free_decision(p.row != rv.hell);
             bump(|s| {
                 s.deviations += (p.row != rv.hell) as u64;
@@ -376,7 +421,7 @@ impl Bot for StyleBot {
             });
             p.row
         };
-        let band = cfg.delta.max(cfg.cat);
+        let band = delta.max(cfg.cat);
         let mv = decide_styled(ctx.sim, seat, view, pm, &self.inner.weights, MUNCH_SINGLES_DEPTH, peek, ctx.rng, &opts, band, &mut policy);
         self.inner.record(mv);
         if setup == Some(mv.move_index as usize) {

@@ -76,6 +76,8 @@ pub struct Board {
     /// Own active: stamina, and whether it skips this turn (Zap / sleep).
     pub me_stamina: i64,
     pub me_skip: bool,
+    /// Own active carries net positive stat boosts.
+    pub me_boosted: bool,
     pub field: FieldState,
     /// Per own mon: turns since its Chronoffense anchor (None = not anchored).
     pub chrono: Vec<Option<u64>>,
@@ -423,6 +425,7 @@ pub enum Family {
     Trap,
     Field,
     Charge,
+    Setup,
 }
 
 /// What a rollout must reach for an instance to start.
@@ -1298,6 +1301,68 @@ fn nines_observe(r: &mut Run, own: Mv, _: Option<Mv>, turn: u64) -> Option<End> 
     None
 }
 
+// Set-up sweep: boost on the active, keep it in, cash the boost with hits that land.
+
+/// A set-up move that only boosts (a `Setup` role and nothing else: Hard Reset and Nine Nine Nine
+/// carry their own roles).
+fn boost_setup(name: &str) -> bool {
+    roles_of(name).any(|r| r == Role::Setup) && roles_of(name).all(|r| r == Role::Setup)
+}
+
+const SWEEP_HP: f64 = 0.5;
+
+fn support_sweep(t: &[Lanes]) -> bool {
+    t.iter().any(|l| l.iter().flatten().any(|n| boost_setup(n)))
+}
+
+fn enable_sweep(b: &Board, _: &Habits) -> Vec<Inst> {
+    let lane = b.lanes[b.me].iter().position(|n| n.is_some_and(boost_setup));
+    match lane {
+        Some(l) if !b.me_boosted && !b.me_skip && b.opp_alive[b.opp] && b.hp_frac(b.me) >= SWEEP_HP => {
+            vec![Inst { target: b.opp, primer: None, piece: (b.me, l as u8), lane: 0 }]
+        }
+        _ => vec![],
+    }
+}
+
+fn sweep_step(b: &Board, r: &Run) -> Step {
+    if r.armed.is_none() {
+        return Step { prefer: vec![Act::Lane(r.inst.piece.1)], ..Default::default() };
+    }
+    // Boosted: stay in and swing the biggest hit that lands.
+    Step { prefer: big_hits(b), forbid: vec![Act::AnySwitch], blind: false }
+}
+
+fn sweep_pick(b: &Board, r: &mut Run, mv: Mv) -> bool {
+    let (mon, lane) = r.inst.piece;
+    if b.me != mon {
+        return false;
+    }
+    if r.armed.is_none() {
+        if mv.move_index == lane {
+            r.armed = Some(b.turn);
+        }
+        return false;
+    }
+    b.me_boosted && mv.move_index < 4 && b.connects(mon, mv.move_index) && mark_hit(b, r)
+}
+
+fn sweep_check(b: &Board, _: &Habits, r: &mut Run) -> Option<End> {
+    if r.cash.is_some() {
+        return hit_landed(b, r);
+    }
+    let mon = r.inst.piece.0;
+    if !b.own_alive[mon] {
+        return Some(End::Abort(Cause::PieceKo));
+    }
+    match r.armed {
+        Some(_) if b.me != mon => Some(End::Abort(Cause::TargetLeft)),
+        Some(_) if !b.me_boosted => Some(End::Abort(Cause::Cleansed)),
+        None if b.me != mon => Some(End::Abort(Cause::TargetLeft)),
+        _ => None,
+    }
+}
+
 /// Every plan in the library; personas pick theirs by index.
 pub static PLANS: &[PlanDef] = &[
     PlanDef {
@@ -1480,9 +1545,24 @@ pub static PLANS: &[PlanDef] = &[
         reach: Reach::Set,
         flavour: no_flavour,
     },
+    PlanDef {
+        name: "sweep",
+        family: Family::Setup,
+        horizon: 5,
+        cooldown: 2,
+        support: support_sweep,
+        reserved: no_reserved,
+        enable: enable_sweep,
+        step: sweep_step,
+        check: sweep_check,
+        pick: sweep_pick,
+        observe: none_observe,
+        reach: Reach::Cash,
+        flavour: no_flavour,
+    },
 ];
 
-pub const N_PLANS: usize = 12;
+pub const N_PLANS: usize = 13;
 
 // ── Personas ─────────────────────────────────────────────────────────────────────────────────
 
@@ -1496,14 +1576,22 @@ pub enum Persona {
     Stormcaller,
     /// Wind up, then release (Chronoffense, Rise From The Grave; Nine Nine Nine and Baselight parked).
     Clockwork,
+    /// Weak early, strong late: every plan family plus set-up sweeps, with a wide cost budget that
+    /// shrinks to zero over the first `persona::ramp_turns()` turns, then the Brawler's ordering.
+    Ramp,
 }
 
-pub const PERSONAS: [(Persona, &str); 4] = [
+pub const PERSONAS: [(Persona, &str); 5] = [
     (Persona::Alchemist, "alchemist"),
     (Persona::Trickster, "trickster"),
     (Persona::Stormcaller, "stormcaller"),
     (Persona::Clockwork, "clockwork"),
+    (Persona::Ramp, "ramp"),
 ];
+
+/// The Ramp's opening selection budget (eval units a plan may give up against plain Hell); it
+/// shrinks linearly to 0 by `persona::ramp_turns()`.
+pub const RAMP_EPS: f64 = 200.0;
 
 impl Persona {
     pub fn plans(self) -> &'static [usize] {
@@ -1512,6 +1600,7 @@ impl Persona {
             Persona::Trickster => &[2],
             Persona::Stormcaller => &[6, 7],
             Persona::Clockwork => &[8],
+            Persona::Ramp => &[12, 0, 1, 2, 6, 7, 8],
         }
     }
 
@@ -1567,13 +1656,13 @@ impl PlanCfg {
             persona,
             delta: PLAN_DELTA,
             cat: PLAN_CAT,
-            eps: PLAN_EPS,
+            eps: if persona == Persona::Ramp { RAMP_EPS } else { PLAN_EPS },
             roll_turns: 4,
             roll_salts: 2,
             model: bots::HEURISTIC,
             roll_depth: 2,
             // The Alchemist runs cross-mon cash-ins only: the same-mon Pengym line is already Hell's.
-            min_flavour: (persona == Persona::Alchemist) as u8,
+            min_flavour: matches!(persona, Persona::Alchemist | Persona::Ramp) as u8,
             unpark: false,
             reserve_parked: false,
         }
@@ -1716,6 +1805,8 @@ pub struct PlanBot {
     depth: u32,
     /// A rollout copy: no selection, no telemetry.
     rollout: bool,
+    /// Ramp: the late-game style (the Brawler's ordering) for free decisions with no plan running.
+    late: Option<crate::persona::StyleBot>,
     /// Rollout copies: whether the forced plan fired its main piece, and how it ended.
     fired: bool,
     outcome: Option<End>,
@@ -1743,8 +1834,21 @@ impl PlanBot {
             sel_wait: 0,
             depth: MUNCH_SINGLES_DEPTH,
             rollout: false,
+            late: (cfg.persona == Persona::Ramp).then(|| {
+                use crate::persona::{Style, StyleBot, StyleCfg};
+                StyleBot::new(name, StyleCfg { rules: 4, ..StyleCfg::new(Style::Brawler) })
+            }),
             fired: false,
             outcome: None,
+        }
+    }
+
+    /// Selection budget: the Ramp's shrinks linearly to 0 over its opening.
+    fn eps_now(&self, turn: u64) -> f64 {
+        if self.cfg.persona == Persona::Ramp {
+            self.cfg.eps * (1.0 - turn as f64 / crate::persona::ramp_turns() as f64).max(0.0)
+        } else {
+            self.cfg.eps
         }
     }
 
@@ -1819,6 +1923,7 @@ impl PlanBot {
             own_max: view.p1.iter().map(|m| m.max_hp).collect(),
             me_stamina: if me < n { mon_current_stamina(sim, seat, bk, VCPU, me) } else { 0 },
             me_skip,
+            me_boosted: me < n && crate::evaluator::stat_sat_score(sim, seat, bk, VCPU, me) > 0.05,
             field: read_field(sim, seat, bk),
             chrono,
             baselight,
@@ -1867,7 +1972,9 @@ impl PlanBot {
         for &d in &self.usable {
             if self.cooldown[d] == 0 {
                 let min = self.cfg.min_flavour;
-                cands.extend((PLANS[d].enable)(b, &self.habits).into_iter().filter(|i| (PLANS[d].flavour)(b, i) >= min).map(|i| (d, i)));
+                // The flavour floor (cross-mon only) applies to prime plans.
+                let ok = |i: &Inst| PLANS[d].family != Family::Prime || (PLANS[d].flavour)(b, i) >= min;
+                cands.extend((PLANS[d].enable)(b, &self.habits).into_iter().filter(ok).map(|i| (d, i)));
             }
         }
         if cands.is_empty() {
@@ -1892,7 +1999,7 @@ impl PlanBot {
                 continue;
             }
             let v = v - base;
-            if v < -self.cfg.eps {
+            if v < -self.eps_now(b.turn) {
                 continue;
             }
             let key = ((PLANS[d].flavour)(b, &inst), v);
@@ -2030,8 +2137,12 @@ impl PlanBot {
         let running = step.is_some();
         let step = step.unwrap_or_default();
         let reserved = self.reserved_forbid(b, &step);
+        let late = !self.rollout && !running && b.turn >= crate::persona::ramp_turns();
         let (mv, dev) = if step.prefer.is_empty() && step.forbid.is_empty() && reserved.is_empty() {
-            (self.hell(ctx), false)
+            match self.late.as_mut().filter(|_| late) {
+                Some(style) => (style.decide(ctx).single(), true),
+                None => (self.hell(ctx), false),
+            }
         } else {
             self.styled(ctx, step.clone(), reserved)
         };
