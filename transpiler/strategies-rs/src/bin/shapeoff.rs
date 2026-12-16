@@ -38,7 +38,6 @@ const SHIPPED: SearchOpts = SearchOpts {
     int_actions: 4,
     int_actions_deep: 0,
     rank_capped: false,
-    salt: 0,
     salt_samples: 0,
     interior_peek: false,
     opp_mean_w: 0.0,

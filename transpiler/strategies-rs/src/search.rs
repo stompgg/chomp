@@ -58,16 +58,12 @@ pub struct SearchOpts {
     /// Rank a capped candidate list by base power instead of loadout order. Off = the
     /// shipped truncate, which keeps move slot 0 whatever it does.
     pub rank_capped: bool,
-    /// Salt every simulated turn is played with. The engine draws a turn's randomness from the two
-    /// salts alone (`keccak(p0Salt, p1Salt)`, no turn index), so this one value fixes every random
-    /// roll in the search tree: 0 made Gachachacha roll 33 power for one seat and 155 for the other
-    /// on every ply, and shifted every damage roll by 4%. [`TYPICAL_SALT`] lands each roll on its
-    /// most likely outcome instead (see [`is_typical_rng`]).
-    pub salt: u128,
-    /// Distinct salts the deepened phase averages each row over. 0/1 = today's single
-    /// fixed-salt fork. Only worth >1 under a battlefield field, whose round-end roll is
-    /// derived from the turn rng — with one salt the search plans on a stamina/status/drag
-    /// outcome it does not actually control.
+    /// Distinct salts the deepened phase averages each row over. 0/1 = one fixed world: every
+    /// simulated turn plays the same roll (the engine derives it from the salts alone), so a
+    /// random move rolls the same outcome everywhere and a crit or proc happens always or never.
+    /// With 2+, each sample is an independent world for the row's whole subtree (every ply rolls
+    /// afresh), every row shares the same worlds, and terminal scores are clamped to the eval's
+    /// scale before the mean.
     pub salt_samples: u32,
     /// Interior opponent model when the CPU peeks every turn (production Hell): the opponent
     /// commits first and the CPU best-responds, so an interior node is valued min-over-opponent
@@ -98,8 +94,7 @@ pub struct SearchOpts {
 /// Depth, shape and loop breaker munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
 /// default `SearchOpts` is full-width with no beam — an idealized search no player ever faces —
 /// so any claim about the live CPU has to be measured against this, not against that.
-/// `dominance_veto`, `root_targets` and the typical search salt are ahead of munch here until
-/// they are ported there.
+/// `dominance_veto` and `root_targets` are ahead of munch here until they are ported there.
 pub const MUNCH_SINGLES_DEPTH: u32 = 3;
 pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     vetoes: 0,
@@ -111,7 +106,6 @@ pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     int_actions: 4,
     int_actions_deep: 2,
     rank_capped: true,
-    salt: TYPICAL_SALT,
     salt_samples: 0,
     interior_peek: false,
     opp_mean_w: 0.0,
@@ -129,6 +123,10 @@ pub const MAX_DEPTH: u32 = 3;
 const MAX_ACTIONS: usize = 8; // 4 moves + 3 switches + rest — singles never truncates
 const WIN: f64 = 1e9;
 const LOSS: f64 = -1e9;
+/// The salt simulated turns are played with. The engine draws a turn's randomness from the two
+/// salts alone (`keccak(p0Salt, p1Salt)`, no turn index), so one salt is one fixed world of rolls
+/// for the whole tree; `salt_samples` averages the deepened rows over several.
+const SALT: u128 = 0;
 
 /// Candidate enumeration draws payload targets from a NODE-LOCAL fixed-seed rng, so the tree
 /// is independent of visit order — that's what makes the row prune truly argmax-invariant
@@ -192,6 +190,25 @@ fn sample_salt(i: u32) -> u128 {
     (i as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
+/// Salt offset for a ply at `depth` inside a sampled world (see `Node::vary_ply`).
+fn ply_salt(depth: u32) -> u128 {
+    (depth as u128 + 1).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+}
+
+/// Terminal scores on the eval's scale (the Hell eval stays within about ±800), keeping the
+/// mate-distance order. A mean of raw `WIN`/`LOSS` values is lexicographic, not an expectation:
+/// one sampled win at 1e9 would outweigh every other sample.
+fn clamp_terminal(v: f64) -> f64 {
+    const TERMINAL: f64 = 1000.0;
+    if v >= WIN / 2.0 {
+        TERMINAL + (v - WIN)
+    } else if v <= LOSS / 2.0 {
+        -TERMINAL + (v - LOSS)
+    } else {
+        v
+    }
+}
+
 /// Fork one ply from `key`: `my` is the CPU (VCPU) submission, `opp` the
 /// opponent (VOPP); either is None on a forced-switch turn.
 fn step(sim: &mut Sim, seat: Seat, key: B256, my: Option<Mv>, opp: Option<Mv>, salt: u128) -> B256 {
@@ -201,43 +218,6 @@ fn step(sim: &mut Sim, seat: Seat, key: B256, my: Option<Mv>, opp: Option<Mv>, s
 /// `step` with a sample index mixed into the salt, so a caller can sample the field's round-end roll.
 fn step_salt(sim: &mut Sim, seat: Seat, key: B256, my: Option<Mv>, opp: Option<Mv>, sample: u128, salt: u128) -> B256 {
     step(sim, seat, key, my, opp, salt ^ sample)
-}
-
-/// A salt whose turn roll is typical: see [`is_typical_rng`]. Found by `bin/saltfind`; the test
-/// `typical_salt_is_typical` fails if a change to the roll derivations breaks it.
-pub const TYPICAL_SALT: u128 = 333_149;
-
-/// The turn roll the engine derives when both seats submit `salt`.
-pub fn turn_rng(salt: u128) -> chomp_rt::U256 {
-    use chomp_rt::{self as rt, U256};
-    rt::b256_to_u256(rt::keccak256_abi(&[rt::Token::Uint(U256::from(salt), 104), rt::Token::Uint(U256::from(salt), 104)]))
-}
-
-/// Does `rng` land every high-impact random check on its most likely outcome, for both attacker
-/// indices? With h = keccak(rng, attacker) as the engine derives it:
-/// - accuracy:    uint64(h) % 100 < 85 (every sub-100 accuracy in use, 85 and 90, hits)
-/// - volatility:  uint64(h >> 64) % 11 == 0 (DEFAULT_VOL 10: damage scaling exactly 100)
-/// - crit:        6 <= (h >> 128) % 100 <= 90 (no crit at DEFAULT_CRIT_RATE 5; crit at 90)
-/// - effect:      the effect roll fires a 50% chance but not a 30% one
-/// - Gachachacha: h % 210 in [90, 110] (mid-range power, far from the KO bands)
-/// Rolls keyed on a mon (Sleep / Panic wake-ups, Tinderclaws) stay arbitrary.
-pub fn is_typical_rng(rng: chomp_rt::U256) -> bool {
-    use chomp_engine::moves::AttackCalculator;
-    use chomp_rt::U256;
-    (0..2u64).all(|idx| {
-        let i = U256::from(idx);
-        let h: U256 = AttackCalculator::mixRngForAttacker(rng, i);
-        let crit = (h >> 128usize) % U256::from(100u64);
-        let gacha = h % U256::from(210u64);
-        h.wrapping_to::<u64>() % 100 < 85
-            && (h >> 64usize).wrapping_to::<u64>() % 11 == 0
-            && crit >= U256::from(6u64)
-            && crit <= U256::from(90u64)
-            && AttackCalculator::shouldApplyEffect(rng, i, 50, 1, 50)
-            && !AttackCalculator::shouldApplyEffect(rng, i, 50, 1, 30)
-            && gacha >= U256::from(90u64)
-            && gacha <= U256::from(110u64)
-    })
 }
 
 /// The two sides' action lists at `key` given the (virtual) switch flag:
@@ -306,6 +286,8 @@ struct Node<'a> {
     int_cap_deep: usize,
     rank: bool,
     salt: u128,
+    /// Mix the remaining depth into the salt, so a sampled world rolls each ply independently.
+    vary_ply: bool,
     interior_peek: bool,
     opp_mean_w: f64,
 }
@@ -318,7 +300,8 @@ impl<'a> Node<'a> {
             int_cap,
             int_cap_deep,
             rank: opts.rank_capped,
-            salt: opts.salt,
+            salt: SALT,
+            vary_ply: false,
             interior_peek: opts.interior_peek,
             opp_mean_w: opts.opp_mean_w,
         }
@@ -362,9 +345,14 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
         return if winner == VCPU { WIN + depth as f64 } else { LOSS - depth as f64 };
     }
     if depth == 0 {
+        if n.settle_rounds == 0 {
+            // Unsettled leaf: score the view captured above instead of capturing it again.
+            return score_state(sim, seat, &view, n.w);
+        }
         return leaf_score(sim, seat, key, n.w, n.settle_rounds, n.salt);
     }
 
+    let salt = if n.vary_ply { n.salt ^ ply_salt(depth) } else { n.salt };
     let cap = if depth >= 2 || n.int_cap_deep == 0 { n.int_cap } else { n.int_cap_deep };
     let (my, opp) = action_lists(sim, seat, key, view.switch_flag, cap, n.rank);
     if n.opp_mean_w != 0.0 {
@@ -374,7 +362,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
             for o in &opp {
                 let mut col_best = f64::NEG_INFINITY;
                 for a in &my {
-                    let child = step(sim, seat, key, *a, *o, n.salt);
+                    let child = step(sim, seat, key, *a, *o, salt);
                     col_best = col_best.max(value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY, k));
                     sim.dispose_fork(child);
                 }
@@ -387,7 +375,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
         for a in &my {
             let (mut worst, mut sum) = (f64::INFINITY, 0.0f64);
             for o in &opp {
-                let child = step(sim, seat, key, *a, *o, n.salt);
+                let child = step(sim, seat, key, *a, *o, salt);
                 let v = value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY, k);
                 sim.dispose_fork(child);
                 sum += v;
@@ -405,7 +393,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
             let mut col_best = f64::NEG_INFINITY;
             for a in &my {
                 let lo = col_best.max(alpha);
-                let child = step(sim, seat, key, *a, *o, n.salt);
+                let child = step(sim, seat, key, *a, *o, salt);
                 let v = value(sim, seat, child, n, depth - 1, lo, hi, k);
                 sim.dispose_fork(child);
                 if v > col_best {
@@ -434,7 +422,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
         let mut refute = 0usize;
         for (j, o) in opp.iter().enumerate() {
             let lo = best.max(alpha);
-            let child = step(sim, seat, key, *a, *o, n.salt);
+            let child = step(sim, seat, key, *a, *o, salt);
             let v = value(sim, seat, child, n, depth - 1, lo, worst.min(beta), k);
             sim.dispose_fork(child);
             if v < worst {
@@ -674,7 +662,7 @@ fn decide_inner(
     // The dominance veto runs BEFORE the stall veto: it needs rest in the list as its reference, and
     // the stall veto may remove rest.
     let (my, rest_like) = if opts.dominance_veto && view.switch_flag == 2 {
-        dominance_veto(sim, seat, view, my, &opp, opts.salt)
+        dominance_veto(sim, seat, view, my, &opp, SALT)
     } else {
         (my, Vec::new())
     };
@@ -698,27 +686,39 @@ fn decide_inner(
     // `guide_actions`, no settlement), then re-value only the top `beam_k`
     // rows at full depth with lean interiors + settlement. The guidance argmax is always
     // in the beam, and the final pick is the argmax among deepened rows only.
+    if my.len() == 1 {
+        // One legal row: the search can only return it.
+        sim.set_fork_counter(saved_fc);
+        return my[0].unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
+    }
+
     if opts.beam_k > 0 && depth >= 2 && !mixed {
         // A row at or below the K-th best completed row can never enter the beam (the stable
         // sort keeps the earlier of equal rows), so its guidance value only needs to be a bound.
         let beam_k = opts.beam_k.max(1);
         let mut top_vals: Vec<f64> = Vec::with_capacity(beam_k + 1);
         let mut guided: Vec<(usize, f64)> = Vec::with_capacity(my.len());
+        // The reply that refuted a row is tried first against the next (as interior nodes do), so
+        // the argmax-invariant row prune fires sooner. Values are unchanged.
+        let mut opp = opp;
         for (i, a) in my.iter().enumerate() {
             let bound = if top_vals.len() >= beam_k { top_vals[beam_k - 1] } else { f64::NEG_INFINITY };
             let mut worst = f64::INFINITY;
-            for o in &opp {
-                let child = step(sim, seat, key, *a, *o, opts.salt);
+            let mut refute = 0usize;
+            for (j, o) in opp.iter().enumerate() {
+                let child = step(sim, seat, key, *a, *o, SALT);
                 let settle = if opts.settle_guidance { opts.settle_rounds } else { 0 };
                 let v = value(sim, seat, child, &Node::new(w, settle, opts.guide_actions, 0, opts), depth - 2, bound, worst, &mut k);
                 sim.dispose_fork(child);
                 if v < worst {
                     worst = v;
+                    refute = j;
                 }
                 if worst <= bound {
                     break;
                 }
             }
+            opp[..=refute].rotate_right(1);
             if worst > bound {
                 top_vals.push(worst);
                 top_vals.sort_by(|a, b| b.total_cmp(a));
@@ -734,29 +734,36 @@ fn decide_inner(
         let samples = opts.salt_samples.max(1);
         for &(i, _) in &guided {
             let mut worst = f64::INFINITY;
-            for o in &opp {
+            let mut refute = 0usize;
+            for (j, o) in opp.iter().enumerate() {
                 // Mean over sampled salts: under a field the row's value is a distribution,
                 // and picking one salt is picking the roll rather than pricing it.
                 // A mean of bounds is not a bound, so only a single sample searches windowed.
                 let (lo, hi) = if samples == 1 { (best_val, worst) } else { (f64::NEG_INFINITY, f64::INFINITY) };
                 let mut acc = 0.0f64;
                 for s in 0..samples {
-                    let child = step_salt(sim, seat, key, my[i], *o, sample_salt(s), opts.salt);
-                    acc += value(
-                        sim, seat, child,
-                        &Node::new(w, opts.settle_rounds, opts.int_actions, opts.int_actions_deep, opts),
-                        depth - 1, lo, hi, &mut k,
-                    );
+                    // Each sample is its own world for the whole subtree, rolling each ply
+                    // independently; every row shares the same worlds (common random numbers).
+                    let node = Node {
+                        salt: sample_salt(s),
+                        vary_ply: samples > 1,
+                        ..Node::new(w, opts.settle_rounds, opts.int_actions, opts.int_actions_deep, opts)
+                    };
+                    let child = step_salt(sim, seat, key, my[i], *o, sample_salt(s), SALT);
+                    let v = value(sim, seat, child, &node, depth - 1, lo, hi, &mut k);
+                    acc += if samples > 1 { clamp_terminal(v) } else { v };
                     sim.dispose_fork(child);
                 }
                 let v = acc / samples as f64;
                 if v < worst {
                     worst = v;
+                    refute = j;
                 }
                 if worst <= best_val {
                     break; // argmax-invariant row prune
                 }
             }
+            opp[..=refute].rotate_right(1);
             if worst > best_val {
                 best_val = worst;
                 if let Some(m) = my[i] {
@@ -773,7 +780,7 @@ fn decide_inner(
         let mut grid = vec![vec![0.0f64; opp.len()]; my.len()];
         for (i, a) in my.iter().enumerate() {
             for (j, o) in opp.iter().enumerate() {
-                let child = step(sim, seat, key, *a, *o, opts.salt);
+                let child = step(sim, seat, key, *a, *o, SALT);
                 grid[i][j] = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, f64::NEG_INFINITY, f64::INFINITY, &mut k);
                 sim.dispose_fork(child);
             }
@@ -798,7 +805,7 @@ fn decide_inner(
     for a in &my {
         let mut worst = f64::INFINITY;
         for o in &opp {
-            let child = step(sim, seat, key, *a, *o, opts.salt);
+            let child = step(sim, seat, key, *a, *o, SALT);
             let v = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, best_val, worst, &mut k);
             sim.dispose_fork(child);
             if v < worst {
@@ -828,13 +835,6 @@ mod tests {
     use crate::study::HellCfg;
     use crate::view::active_mon_indices;
     use std::path::PathBuf;
-
-    /// The shipped search salt must still produce a typical turn roll. If a change to a roll
-    /// derivation breaks this, rerun `bin/saltfind` and update `TYPICAL_SALT`.
-    #[test]
-    fn typical_salt_is_typical() {
-        assert!(is_typical_rng(turn_rng(TYPICAL_SALT)), "TYPICAL_SALT no longer typical: rerun bin/saltfind");
-    }
 
     /// Leaf settlement must not step a battle the engine has already decided. Seed 11229 (an
     /// Embursa draft) reaches, at its turn-14 decision, a settled leaf whose KO counts lag the

@@ -66,7 +66,7 @@ pub fn turn_id(sim: &mut Sim, bk: B256) -> u64 {
 /// playerSwitchForTurnFlag through the seat: 0/1 flip on the transposed
 /// seat (2 = both move passes through), like the proxied getBattleContext.
 pub fn switch_flag(sim: &mut Sim, seat: Seat, bk: B256) -> u8 {
-    let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
+    let flag = sim.world.Engine.battleData.read(&bk, |d| d.playerSwitchForTurnFlag);
     if seat.flipped() && flag < 2 {
         1 - flag
     } else {
@@ -87,9 +87,9 @@ pub fn winner_index(sim: &mut Sim, bk: B256, seat: Seat) -> u8 {
 
 /// Virtual [opp active, cpu active] — active indices off getBattleContext, seat-swapped.
 pub fn active_mon_indices(sim: &mut Sim, seat: Seat, bk: B256) -> (usize, usize) {
-    let ctx = Engine::getBattleContext(&mut sim.world, bk);
-    let p0 = ctx.p0ActiveMonIndex as usize;
-    let p1 = ctx.p1ActiveMonIndex as usize;
+    let packed = sim.world.Engine.battleData.read(&bk, |d| d.activeMonIndex);
+    let p0 = (packed & 255) as usize;
+    let p1 = (packed >> 8) as usize;
     if seat.flipped() {
         (p1, p0)
     } else {
@@ -104,21 +104,38 @@ pub fn team_size(sim: &Sim, seat: Seat, vp: u8) -> usize {
 }
 
 pub fn ko_bitmap(sim: &mut Sim, seat: Seat, bk: B256, vp: u8) -> u32 {
-    u64::try_from(Engine::getKOBitmap(&mut sim.world, bk, seat.phys(vp))).unwrap() as u32
+    let sk = sim.storage_key(bk);
+    u64::try_from(Engine::_getKOBitmap(sim.world.Engine.battleConfig.get_mut(&sk), seat.phys(vp))).unwrap() as u32
 }
 
 pub fn mon_stats(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> MonStats {
-    Engine::getMonStatsForBattle(&mut sim.world, bk, seat.phys(vp), U256::from(mon as u64))
+    let sk = sim.storage_key(bk);
+    Engine::_getTeamMon(sim.world.Engine.battleConfig.get_mut(&sk), seat.phys(vp), U256::from(mon as u64)).stats.clone()
 }
 
 pub fn mon_value(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, idx: MonStateIndexName) -> i64 {
-    Engine::getMonValueForBattle(&mut sim.world, bk, seat.phys(vp), U256::from(mon as u64), idx) as i64
+    // getMonValueForBattle, minus its per-call storage-key resolution.
+    let sk = sim.storage_key(bk);
+    let s = &Engine::_getTeamMon(sim.world.Engine.battleConfig.get_mut(&sk), seat.phys(vp), U256::from(mon as u64)).stats;
+    (match idx {
+        MonStateIndexName::Hp => s.hp,
+        MonStateIndexName::Stamina => s.stamina,
+        MonStateIndexName::Speed => s.speed,
+        MonStateIndexName::Attack => s.attack,
+        MonStateIndexName::Defense => s.defense,
+        MonStateIndexName::SpecialAttack => s.specialAttack,
+        MonStateIndexName::SpecialDefense => s.specialDefense,
+        MonStateIndexName::Type1 => s.type1 as u8 as u32,
+        MonStateIndexName::Type2 => s.type2 as u8 as u32,
+        _ => 0,
+    }) as i64
 }
 
 /// Delta reads come back sentinel-normalized from the getter (0 for a
 /// cleared/switched-out mon), exactly like the TS local engine.
 pub fn mon_state(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, idx: MonStateIndexName) -> i64 {
-    Engine::getMonStateForBattle(&mut sim.world, bk, seat.phys(vp), U256::from(mon as u64), idx) as i64
+    let sk = sim.storage_key(bk);
+    Engine::_readMonStateDelta(sim.world.Engine.battleConfig.get_mut(&sk), seat.phys(vp), U256::from(mon as u64), idx) as i64
 }
 
 pub fn mon_max_hp(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> i64 {
@@ -153,13 +170,8 @@ pub fn mon_skip_turn(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) ->
 /// Raw move slot, or None for an empty lane (mirrors the TS adapter:
 /// arena mons always carry 4 real moves, so a zero word means "no slot").
 pub fn move_slot(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, mi: usize) -> Option<U256> {
-    let raw = Engine::getMoveForMonForBattle(
-        &mut sim.world,
-        bk,
-        seat.phys(vp),
-        U256::from(mon as u64),
-        U256::from(mi as u64),
-    );
+    let sk = sim.storage_key(bk);
+    let raw = Engine::_getTeamMon(sim.world.Engine.battleConfig.get_mut(&sk), seat.phys(vp), U256::from(mon as u64)).moves[mi];
     if raw == U256::ZERO {
         None
     } else {
