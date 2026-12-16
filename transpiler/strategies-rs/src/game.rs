@@ -318,6 +318,28 @@ pub fn play_game_hooked(
     play_game_with(spec, book, trace, &mut Callback(hook))
 }
 
+/// [`play_game_hooked`] plus a `pre` callback each turn after the winner check, before either seat
+/// decides: `(sim, turn)`. It may write live state the pilots should see this turn (e.g. a what-if
+/// move word whose power depends on the current state).
+pub fn play_game_prehooked(
+    spec: &GameSpec,
+    book: &HashMap<String, Address>,
+    trace: bool,
+    pre: impl FnMut(&mut Sim, u32),
+    hook: impl FnMut(&mut Sim, u32, [Option<Mv>; 2], [u128; 2]),
+) -> GameOutcome {
+    struct Callbacks<P, F>(P, F);
+    impl<P: FnMut(&mut Sim, u32), F: FnMut(&mut Sim, u32, [Option<Mv>; 2], [u128; 2])> TurnHooks for Callbacks<P, F> {
+        fn before_decide(&mut self, sim: &mut Sim, t: u32, _flag: u8, _rngs: [JsRng; 2]) {
+            (self.0)(sim, t)
+        }
+        fn before_execute(&mut self, sim: &mut Sim, t: u32, moves: [Option<Mv>; 2], salts: [u128; 2]) {
+            (self.1)(sim, t, moves, salts)
+        }
+    }
+    play_game_with(spec, book, trace, &mut Callbacks(pre, hook))
+}
+
 /// Play the battle at the sim's live key to the end from its current state with two fresh
 /// bots, on a scratch fork: returns the winning PHYSICAL seat (None on the turn cap). The
 /// live state, battle key and fork counter are restored.

@@ -128,16 +128,30 @@ run time from `$CHOMP_ROOT`, so a stat or move edit takes effect on the next run
 
 ```bash
 cd transpiler/rs-output
-CHOMP_ROOT=../.. ./target/release/analyze --games 6000 [--mode doubles] [--p0 greedy --p1 greedy]
-CHOMP_ROOT=../.. ./target/release/analyze --mon Mulong --games 800
-CHOMP_ROOT=../.. ./target/release/teams   --games-per-team 150
+CHOMP_ROOT=../.. ./target/release/analyze    --games 6000 [--mode doubles] [--p0 greedy --p1 greedy]
+CHOMP_ROOT=../.. ./target/release/monprofile --mon Iblivion [--level-effect Baselight --level-cap 3]
+CHOMP_ROOT=../.. ./target/release/monprofile --mon Mulong --mode doubles --games 800
+CHOMP_ROOT=../.. ./target/release/movevalue  --mon Embursa --move Q5 --events 300
+CHOMP_ROOT=../.. ./target/release/mock       --kit --mon Gorillax --inline "Bolt=Lightning/Physical/{50|70}/2/0"
+CHOMP_ROOT=../.. ./target/release/teams      --games-per-team 150
 ```
 
 - **`analyze`** — per-mon win%, active turns, KOs dealt/taken, and the mon-vs-mon KO matrix.
   `--p0`/`--p1` pin the pilots; results shift a lot with bot strength, so state which you used.
-- **`analyze --mon`** — one mon's doubles diagnostic: move usage, survival, and KOs per 100 active
-  turns for its *teammates* and *opponents* against a no-target control. That last one separates
-  "this mon kills things" from "this mon makes its partner's kills happen".
+- **`monprofile`** — one mon's singles diagnosis, on drafts that always carry it (`--pilot`
+  self-play, default `search-shipped`): win rate by opposing mon and the trade while facing it,
+  what KOs it, and its action mix by HP band, stamina, speed and (`--level-effect`) an effect's
+  stacked level. `--mode doubles` is the doubles diagnostic instead: move usage, survival, and KOs
+  per 100 active turns for its *teammates* and *opponents* against a no-target control. That last
+  one separates "this mon kills things" from "this mon makes its partner's kills happen".
+- **`movevalue`** — is a rarely picked move weak, or does the pilot misjudge it? Where the move was
+  legal and the pilot chose something else, both choices are played out with paired rollouts and
+  the difference is broken down by HP, stamina, turn, what it was passed over for, and the
+  opponent. Positive deltas are pilot blind spots; negative everywhere is a weak move.
+- **`mock`** — move what-ifs on matched drafts: `--mon --lane --power …` overlays an inline move's
+  fields, `--t2` runs the loop-driven mock moves, `--kit` swaps catalog candidates (`--cands`) or
+  parametric inline moves (`--inline`, `{a|b}` grids) into each lane of one mon's kit with a paired
+  delta, and `--list` prints every catalog lane's packed fields.
 - **`teams`** — the exhaustive team search and main effect described above.
 
 ### Watching a long run

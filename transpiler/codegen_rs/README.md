@@ -29,7 +29,7 @@ transpiler/
   runtime-rs/            hand-written chomp-rt crate (source of truth; synced to rs-output/runtime)
   strategies-rs/         native CPU strategies + game loop + the standalone arena
                          (bins: `arena` win-rate table, `trace` behavioural analysis + counterfactual,
-                          `analyze` per-mon win%/KO matrix (`--mon`: one mon's doubles diagnostic),
+                          `analyze` per-mon win%/KO matrix, `monprofile` / `movevalue` one mon's diagnosis,
                           `teams` exhaustive team search + main effect; see BENCH.md)
   rs-output/             GENERATED cargo workspace (gitignored, like ts-output)
 ```

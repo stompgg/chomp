@@ -222,7 +222,7 @@ fn opp_action_power(sim: &mut Sim, bk: B256, obs: Seat, rule: PowerRule, opp_mov
 }
 
 /// Write a move word into live battle state for a physical side's mon lane.
-fn write_word(sim: &mut Sim, bk: B256, phys: u64, mon_slot: usize, lane: usize, word: U256) {
+pub fn write_word(sim: &mut Sim, bk: B256, phys: u64, mon_slot: usize, lane: usize, word: U256) {
     let cfg = sim.world.Engine.battleConfig.get_mut(&bk);
     let team = if phys == 0 { &mut cfg.p0Team } else { &mut cfg.p1Team };
     team[mon_slot].moves[lane] = word;

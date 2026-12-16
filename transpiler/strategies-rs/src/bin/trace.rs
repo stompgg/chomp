@@ -11,13 +11,18 @@
 //!
 //! `--p1 BOT --p0 BOT` replaces the STRAT_PAIRS rotation with that one matchup (on the same
 //! drafts) and narrates the Nth game p1 loses — e.g. a search bot against a baseline.
+//!
+//! `--stalls` adds the games that hit the turn cap: the two actives at the end and how many final
+//! turns BOTH sides rested, aggregated by matchup (e.g. `--p1 search-shipped --p0 search-shipped
+//! --stalls` for the shipped pilot's standoffs).
 
 use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use chomp_strategies::arena::{build_specs_with, STRAT_PAIRS};
 use chomp_strategies::bots;
-use chomp_strategies::game::{narrate_game, run_games};
-use chomp_strategies::roster::{self, load_roster};
-use chomp_strategies::view::{NO_OP_INDEX, SWITCH_MOVE_INDEX};
+use chomp_strategies::game::{narrate_game, play_game_hooked, run_batch, run_games, GameOutcome, GameSpec};
+use chomp_strategies::roster::{self, load_roster, Roster};
+use chomp_strategies::view::{active_mon_indices, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX};
+use std::collections::BTreeMap;
 
 /// One side's move mix over a game.
 #[derive(Default, Clone)]
@@ -66,6 +71,48 @@ fn classify(mv: Option<chomp_strategies::view::Mv>, mix: &mut Mix) {
         } else {
             mix.attacks += 1;
         }
+    }
+}
+
+/// The capped (turn-limit) games among `outcomes`, replayed to read each one's final actives and
+/// trailing run of turns where both sides rested, aggregated by matchup.
+fn stalls(specs: &[GameSpec], outcomes: &[Result<GameOutcome, String>], roster: &Roster, threads: usize) {
+    let book = roster::address_book();
+    let finished = outcomes.iter().filter(|o| o.is_ok()).count();
+    let capped: Vec<GameSpec> = specs
+        .iter()
+        .zip(outcomes)
+        .filter(|(_, o)| matches!(o, Ok(g) if g.winner_seat.is_none()))
+        .map(|(s, _)| s.clone())
+        .collect();
+    let ends = run_batch(&capped, threads, |spec| {
+        let (mut tail, mut last) = (0u64, (0usize, 0usize));
+        play_game_hooked(spec, &book, false, |sim, _t, moves, _salts| {
+            last = active_mon_indices(sim, Seat { cpu: 1 }, sim.battle_key);
+            let both_rest = moves.iter().all(|m| m.is_some_and(|m| m.move_index == NO_OP_INDEX));
+            tail = if both_rest { tail + 1 } else { 0 };
+        });
+        (last, tail)
+    });
+    // matchup (sorted names) -> (count, total mutual-rest tail turns)
+    let mut by: BTreeMap<String, (u32, u64)> = BTreeMap::new();
+    for (spec, end) in capped.iter().zip(&ends) {
+        let Ok((last, tail)) = end else { continue };
+        let (a, b) = (roster.mon_name(spec.p0_ids[last.0]), roster.mon_name(spec.p1_ids[last.1]));
+        let e = by.entry(if a <= b { format!("{a} vs {b}") } else { format!("{b} vs {a}") }).or_default();
+        e.0 += 1;
+        e.1 += tail;
+    }
+    println!(
+        "\nSTALLS — {} of {finished} games hit the turn cap ({:.2}%)",
+        capped.len(),
+        100.0 * capped.len() as f64 / finished.max(1) as f64
+    );
+    let mut v: Vec<(String, (u32, u64))> = by.into_iter().collect();
+    v.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    println!("final_actives\tgames\tavg_mutual_rest_tail_turns");
+    for (k, (n, tail)) in v {
+        println!("{}\t{}\t{:.0}", k, n, tail as f64 / n as f64);
     }
 }
 
@@ -149,5 +196,8 @@ fn main() {
             |id| roster.mon_name(id),
             |id, lane| roster.move_name(id, lane),
         );
+    }
+    if args.iter().any(|a| a == "--stalls") {
+        stalls(&specs, &outcomes, &roster, threads);
     }
 }
