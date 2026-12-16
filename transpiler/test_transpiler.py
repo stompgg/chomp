@@ -2,8 +2,8 @@
 """
 Unit tests for the sol2ts transpiler.
 
-Run with: python3 -m pytest transpiler/test_transpiler.py
-   or: cd .. && python3 transpiler/test_transpiler.py
+Run from the repo root with: python3 -m pytest transpiler/test_transpiler.py
+                         or: python3 -m transpiler.test_transpiler
 """
 
 import sys
@@ -18,15 +18,38 @@ import tempfile
 import unittest
 from pathlib import Path
 from transpiler.codegen.yul import YulTranspiler
+from transpiler.codegen_rs.generator import RustCodeGenerator
+from transpiler.codegen_rs.symbols import RustSymbols
 from transpiler.lexer import Lexer
 from transpiler.parser import Parser
 from transpiler.codegen import TypeScriptCodeGenerator
 from transpiler.type_system import TypeRegistry
 
 
+def _parse(source: str):
+    """Parse Solidity source into a SourceUnit AST."""
+    return Parser(Lexer(source).tokenize()).parse()
+
+
+def _ts(source: str, registry=None, keep=None, **generator_kwargs) -> str:
+    """Transpile `source` to TypeScript; `keep` restricts generation to the named contract."""
+    ast = _parse(source)
+    if keep is not None:
+        ast.contracts = [c for c in ast.contracts if c.name == keep]
+    return TypeScriptCodeGenerator(registry, **generator_kwargs).generate(ast)
+
+
+def _rust(source: str, contract: str = 'Toy') -> str:
+    """Transpile the single-contract `source` to Rust."""
+    ast = _parse(source)
+    symbols = RustSymbols.build({contract: ast})
+    symbols.configure_world([contract], {}, [], included_containers={contract})
+    symbols.compute_needs_world()
+    return RustCodeGenerator(symbols, contract).generate(ast)
+
+
 class TestAbiEncodeFunctionReturnTypes(unittest.TestCase):
     """Test that abi.encode correctly infers types from function return values."""
-
 
     def test_abi_encode_with_address_returning_function(self):
         """Test that abi.encode with an address-returning function uses address type."""
@@ -42,13 +65,7 @@ class TestAbiEncodeFunctionReturnTypes(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
+        output = _ts(source)
 
         # The output should contain {type: 'address'} for the getOwner() call
         self.assertIn("{type: 'address'}", output,
@@ -68,13 +85,7 @@ class TestAbiEncodeFunctionReturnTypes(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
+        output = _ts(source)
 
         # The output should have uint256 for the first two args and string for name()
         self.assertIn("{type: 'uint256'}", output)
@@ -97,13 +108,7 @@ class TestAbiEncodeBasicTypes(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
+        output = _ts(source)
 
         self.assertIn("{type: 'string'}", output,
             "abi.encode should use string type for string literals")
@@ -118,13 +123,7 @@ class TestAbiEncodeBasicTypes(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
+        output = _ts(source)
 
         self.assertIn("{type: 'uint256'}", output,
             "abi.encode should use uint256 type for number literals")
@@ -138,7 +137,7 @@ class TestAbiEncodeBasicTypes(unittest.TestCase):
             }
         }
         '''
-        output = TypeScriptCodeGenerator().generate(Parser(Lexer(source).tokenize()).parse())
+        output = _ts(source)
         self.assertIn("__keccakAbiWord('uint256,uint256,string', [rng, slot, \"TAG\"])", output)
 
 
@@ -165,16 +164,7 @@ class TestContractTypeImports(unittest.TestCase):
         registry = TypeRegistry()
         registry.discover_from_source(source)
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        # Filter to just the TestContract for generation
-        ast.contracts = [c for c in ast.contracts if c.name == 'TestContract']
-
-        generator = TypeScriptCodeGenerator(registry)
-        output = generator.generate(ast)
+        output = _ts(source, registry, keep='TestContract')
 
         # The output should import OtherContract
         self.assertIn("import { OtherContract }", output,
@@ -185,7 +175,6 @@ class TestYulTranspiler(unittest.TestCase):
     """Test the Yul/inline assembly transpiler."""
 
     def setUp(self):
-        from transpiler.codegen.yul import YulTranspiler
         self.transpiler = YulTranspiler()
 
     def test_simple_sload_sstore(self):
@@ -345,7 +334,6 @@ class TestYulTranspiler(unittest.TestCase):
         result = self.transpiler.transpile(yul_code)
         self.assertIn('let x = 0n', result)
 
-
     def test_context_functions(self):
         """Test caller, callvalue, address transpilation."""
         yul_code = 'let sender := caller()'
@@ -450,24 +438,14 @@ class TestRustMappingReads(unittest.TestCase):
     }
     """
 
-    def _rust(self):
-        from transpiler.codegen_rs.generator import RustCodeGenerator
-        from transpiler.codegen_rs.symbols import RustSymbols
-
-        ast = Parser(Lexer(self.SRC).tokenize()).parse()
-        symbols = RustSymbols.build({'Toy': ast})
-        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'})
-        symbols.compute_needs_world()
-        return RustCodeGenerator(symbols, 'Toy').generate(ast)
-
     def test_field_read_borrows_the_entry(self):
-        self.assertIn('world.Toy.cfgs.read(&(k), |__v| __v.startTimestamp.clone())', self._rust())
+        self.assertIn('world.Toy.cfgs.read(&(k), |__v| __v.startTimestamp.clone())', _rust(self.SRC))
 
     def test_nested_mapping_read_borrows_the_inner_mapping(self):
-        self.assertIn('world.Toy.kv.read(&(k), |__v| __v.get(&(i)))', self._rust())
+        self.assertIn('world.Toy.kv.read(&(k), |__v| __v.get(&(i)))', _rust(self.SRC))
 
     def test_whole_value_read_still_clones(self):
-        self.assertIn('return world.Toy.cfgs.get(&(k));', self._rust())
+        self.assertIn('return world.Toy.cfgs.get(&(k));', _rust(self.SRC))
 
 
 class TestRustDeferredStorageSelector(unittest.TestCase):
@@ -488,18 +466,8 @@ class TestRustDeferredStorageSelector(unittest.TestCase):
     }
     """
 
-    def _rust(self):
-        from transpiler.codegen_rs.generator import RustCodeGenerator
-        from transpiler.codegen_rs.symbols import RustSymbols
-
-        ast = Parser(Lexer(self.SRC).tokenize()).parse()
-        symbols = RustSymbols.build({'Toy': ast})
-        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'})
-        symbols.compute_needs_world()
-        return RustCodeGenerator(symbols, 'Toy').generate(ast)
-
     def test_one_slot_per_assignment_declared_with_the_local(self):
-        out = self._rust()
+        out = _rust(self.SRC)
         self.assertIn("let e_sel0; let e_sel1; let mut e_sel: &dyn for<'w> Fn(&'w mut World) -> &'w mut Eff;", out)
         self.assertIn('e_sel0 = crate::world::sel(move |world: &mut World| &mut (*world.Toy.a.get_mut(&(__k', out)
         self.assertIn('e_sel = &e_sel1;', out)
@@ -521,14 +489,7 @@ class TestRustStructClone(unittest.TestCase):
     """
 
     def test_clone_from_is_field_wise_and_copy_structs_derive(self):
-        from transpiler.codegen_rs.generator import RustCodeGenerator
-        from transpiler.codegen_rs.symbols import RustSymbols
-
-        ast = Parser(Lexer(self.SRC).tokenize()).parse()
-        symbols = RustSymbols.build({'Toy': ast})
-        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'})
-        symbols.compute_needs_world()
-        out = RustCodeGenerator(symbols, 'Toy').generate(ast)
+        out = _rust(self.SRC)
         self.assertIn('#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Small', out)
         self.assertIn('#[derive(Debug)]\npub struct Big', out)
         self.assertIn('impl Clone for Big {', out)
@@ -547,14 +508,7 @@ class TestRustKeccakOfEncode(unittest.TestCase):
     """
 
     def test_encode_is_fused_and_packed_is_not(self):
-        from transpiler.codegen_rs.generator import RustCodeGenerator
-        from transpiler.codegen_rs.symbols import RustSymbols
-
-        ast = Parser(Lexer(self.SRC).tokenize()).parse()
-        symbols = RustSymbols.build({'Toy': ast})
-        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'})
-        symbols.compute_needs_world()
-        out = RustCodeGenerator(symbols, 'Toy').generate(ast)
+        out = _rust(self.SRC)
         self.assertIn('rt::keccak256_abi(&[rt::Token::Uint(a, 256), rt::Token::Uint(U256::from(b), 8)])', out)
         self.assertIn('rt::keccak256(&rt::abi_encode_packed(', out)
 
@@ -687,15 +641,7 @@ class TestInterfaceTypeGeneration(unittest.TestCase):
         registry = TypeRegistry()
         registry.discover_from_source(source)
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        ast.contracts = [c for c in ast.contracts if c.name == 'Wallet']
-
-        generator = TypeScriptCodeGenerator(registry)
-        output = generator.generate(ast)
+        output = _ts(source, registry, keep='Wallet')
 
         # Interface type should NOT be 'any'
         self.assertNotIn(': any', output,
@@ -722,13 +668,7 @@ class TestMappingDetection(unittest.TestCase):
         registry = TypeRegistry()
         registry.discover_from_source(source)
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator(registry)
-        output = generator.generate(ast)
+        output = _ts(source, registry)
 
         # Should compile without errors and handle mapping access
         self.assertIn('balances[', output)
@@ -736,7 +676,6 @@ class TestMappingDetection(unittest.TestCase):
 
 class TestDiagnostics(unittest.TestCase):
     """Test the diagnostics/warning system."""
-
 
     def test_ast_diagnostics_visitor_collects_modifier_warnings(self):
         from transpiler.codegen.diagnostics import TranspilerDiagnostics, emit_ast_diagnostics
@@ -750,10 +689,7 @@ class TestDiagnostics(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
+        ast = _parse(source)
 
         diag = TranspilerDiagnostics()
         emit_ast_diagnostics(ast, diag, 'TestContract.sol')
@@ -779,10 +715,7 @@ class TestAstVisitor(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
+        ast = _parse(source)
 
         class RecordingVisitor(ASTVisitor):
             def __init__(self):
@@ -875,8 +808,6 @@ class TestTranspilerConfig(unittest.TestCase):
         )
 
     def test_dependency_resolver_uses_shared_config_loader(self):
-        import tempfile
-        from pathlib import Path
         from transpiler.dependency_resolver import DependencyResolver
 
         with tempfile.TemporaryDirectory() as td:
@@ -895,8 +826,6 @@ class TestTranspilerConfig(unittest.TestCase):
         self.assertEqual(resolver.interface_aliases['IBar'], 'Bar')
 
     def test_transpiler_uses_override_config_for_skip_files(self):
-        import tempfile
-        from pathlib import Path
         from transpiler.sol2ts import SolidityToTypeScriptTranspiler
 
         with tempfile.TemporaryDirectory() as td:
@@ -919,8 +848,6 @@ class TestTranspilerConfig(unittest.TestCase):
         self.assertFalse(any(path.endswith('B.ts') for path in results))
 
     def test_runtime_replacement_wins_over_skip_file_and_avoids_parse(self):
-        import tempfile
-        from pathlib import Path
         from transpiler.sol2ts import SolidityToTypeScriptTranspiler
 
         with tempfile.TemporaryDirectory() as td:
@@ -978,13 +905,7 @@ class TestStructDefaultValues(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
+        output = _ts(source)
 
         self.assertIn('export interface MyStruct', output)
         self.assertIn('createDefaultMyStruct', output)
@@ -1026,7 +947,6 @@ class TestTypeRegistryInterfaceMethods(unittest.TestCase):
 class TestOperatorPrecedence(unittest.TestCase):
     """Test that operator precedence is correctly maintained in transpiled output."""
 
-
     def test_ternary_operation(self):
         """Test ternary operator transpilation."""
         source = '''
@@ -1037,13 +957,7 @@ class TestOperatorPrecedence(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
+        output = _ts(source)
 
         self.assertIn('?', output)
         self.assertIn(':', output)
@@ -1062,25 +976,16 @@ class TestTypeCastGeneration(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
+        output = _ts(source)
 
         # Solidity reinterprets the 256-bit word: a negative int256 becomes a value >= 2^255.
         # The operand is already a bigint, so the wrap is the only code emitted.
         self.assertIn('return BigInt.asUintN(256, x);', output)
         self.assertNotIn('BigInt(x)', output)
 
-    def _generate(self, source):
-        return TypeScriptCodeGenerator().generate(Parser(Lexer(source).tokenize()).parse())
-
     def test_unsized_uint_of_signed_wraps(self):
         """`uint` is uint256, so uint(int256) wraps exactly like uint256(int256)."""
-        output = self._generate('''
+        output = _ts('''
         contract TestContract {
             function cast(int256 x) public pure returns (uint) {
                 return uint(x);
@@ -1091,7 +996,7 @@ class TestTypeCastGeneration(unittest.TestCase):
 
     def test_int256_of_unsigned_wraps(self):
         """int256(uint256) reinterprets the word: values >= 2^255 come out negative."""
-        output = self._generate('''
+        output = _ts('''
         contract TestContract {
             function cast(uint256 x) public pure returns (int256) {
                 return int256(x);
@@ -1102,7 +1007,7 @@ class TestTypeCastGeneration(unittest.TestCase):
 
     def test_same_signedness_256_cast_elides(self):
         """Widening within one signedness is value-preserving: no wrap is emitted."""
-        output = self._generate('''
+        output = _ts('''
         contract TestContract {
             function u(uint128 x) public pure returns (uint256) {
                 return uint256(x);
@@ -1117,7 +1022,7 @@ class TestTypeCastGeneration(unittest.TestCase):
 
     def test_bytes32_bitwise_inside_uint_cast(self):
         """bytesN values are hex strings in TS, so a bitwise op over them must run on bigints."""
-        output = self._generate('''
+        output = _ts('''
         contract TestContract {
             function diff(bytes32 a, bytes32 b) public pure returns (uint256) {
                 return uint256(a ^ b);
@@ -1137,7 +1042,7 @@ class TestTypeCastGeneration(unittest.TestCase):
 
     def test_bytes32_bitwise_over_locals(self):
         """Local declarations carry the bytesN type too, not only parameters."""
-        output = self._generate('''
+        output = _ts('''
         contract TestContract {
             mapping(uint256 => bytes32) words;
             function changed(uint256 i, bytes32 next) public view returns (uint256) {
@@ -1151,7 +1056,7 @@ class TestTypeCastGeneration(unittest.TestCase):
 
     def test_uint_bitwise_inside_uint_cast_is_untouched(self):
         """Integer operands are already bigints and must not be re-wrapped."""
-        output = self._generate('''
+        output = _ts('''
         contract TestContract {
             function diff(uint256 a, uint256 b) public pure returns (uint256) {
                 return uint256(a ^ b);
@@ -1171,13 +1076,7 @@ class TestTypeCastGeneration(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
+        output = _ts(source)
 
         # Should produce something for the address cast
         self.assertIn('getAddr', output)
@@ -1187,11 +1086,8 @@ class TestLowLevelCallDetection(unittest.TestCase):
     """ETH transfers on an address are no-ops in the simulation; a same-named method on a
     contract or interface is an ordinary call and must be emitted."""
 
-    def _generate(self, source):
-        return TypeScriptCodeGenerator().generate(Parser(Lexer(source).tokenize()).parse())
-
     def test_interface_method_named_transfer_is_called(self):
-        output = self._generate('''
+        output = _ts('''
         interface IToken {
             function transfer(address to, uint256 amount) external returns (bool);
         }
@@ -1206,7 +1102,7 @@ class TestLowLevelCallDetection(unittest.TestCase):
         self.assertIn('.transfer(to, 5n)', output)
 
     def test_eth_transfer_on_address_is_stubbed(self):
-        output = self._generate('''
+        output = _ts('''
         contract TestContract {
             function pay(address to) public {
                 payable(to).transfer(1);
@@ -1234,13 +1130,7 @@ class TestDeleteGeneration(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
+        output = _ts(source)
 
         self.assertIn('this.values[Number(index)] = 0n;', output)
         self.assertNotIn('delete this.values', output)
@@ -1256,13 +1146,7 @@ class TestDeleteGeneration(unittest.TestCase):
         }
         '''
 
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        generator = TypeScriptCodeGenerator()
-        output = generator.generate(ast)
+        output = _ts(source)
 
         self.assertIn('this.enabled = false;', output)
         self.assertNotIn('delete this.enabled', output)
@@ -1272,8 +1156,6 @@ class TestTranspileDirectoryCaching(unittest.TestCase):
     """Test that directory transpilation reuses parsed ASTs after discovery."""
 
     def test_directory_transpile_parses_each_file_once(self):
-        import tempfile
-        from pathlib import Path
         from unittest.mock import patch
         from transpiler.sol2ts import SolidityToTypeScriptTranspiler, Parser as Sol2TsParser
 
@@ -1315,8 +1197,6 @@ class TestInitScan(unittest.TestCase):
 
     def _classify(self, source: str, rel_path: str = 'Test.sol'):
         """Write a temp file with `source`, classify it, return the verdict."""
-        import tempfile
-        from pathlib import Path
         from transpiler.init import _classify_file
         with tempfile.NamedTemporaryFile(
             mode='w', suffix='.sol', delete=False
@@ -1341,34 +1221,10 @@ class TestInitScan(unittest.TestCase):
         self.assertEqual(v.verdict, 'OK')
 
     def test_path_under_test_dir_is_skip(self):
-        from transpiler.init import _classify_file
-        from pathlib import Path
-        import tempfile
-        with tempfile.NamedTemporaryFile(
-            mode='w', suffix='.sol', delete=False
-        ) as f:
-            f.write('contract X {}')
-            path = Path(f.name)
-        try:
-            v, _ = _classify_file(path, 'test/Foo.sol')
-            self.assertEqual(v.verdict, 'SKIP')
-        finally:
-            path.unlink()
+        self.assertEqual(self._classify('contract X {}', 'test/Foo.sol').verdict, 'SKIP')
 
     def test_foundry_t_sol_is_skip(self):
-        from transpiler.init import _classify_file
-        from pathlib import Path
-        import tempfile
-        with tempfile.NamedTemporaryFile(
-            mode='w', suffix='.sol', delete=False
-        ) as f:
-            f.write('contract X {}')
-            path = Path(f.name)
-        try:
-            v, _ = _classify_file(path, 'Foo.t.sol')
-            self.assertEqual(v.verdict, 'SKIP')
-        finally:
-            path.unlink()
+        self.assertEqual(self._classify('contract X {}', 'Foo.t.sol').verdict, 'SKIP')
 
     def test_array_allocation_is_not_flagged(self):
         """`new bytes(n)` and `new uint[](n)` are memory allocation, not
@@ -1476,7 +1332,6 @@ class TestInitScan(unittest.TestCase):
 
     def test_interface_inference_single_impl(self):
         """Single implementer → IFACE_AUTO classification."""
-        from transpiler.type_system import TypeRegistry
         from transpiler.init import _infer_interfaces, IFACE_AUTO
         src = '''
         interface IFoo { function bar() external; }
@@ -1490,7 +1345,6 @@ class TestInitScan(unittest.TestCase):
         self.assertEqual(m.implementers, ['FooImpl'])
 
     def test_interface_inference_multi_impl_prompts(self):
-        from transpiler.type_system import TypeRegistry
         from transpiler.init import _infer_interfaces, IFACE_PROMPT
         src = '''
         interface IFoo { function bar() external; }
@@ -1505,7 +1359,6 @@ class TestInitScan(unittest.TestCase):
         self.assertEqual(sorted(m.implementers), ['A', 'B'])
 
     def test_interface_inference_many_impls_is_tag(self):
-        from transpiler.type_system import TypeRegistry
         from transpiler.init import (
             _infer_interfaces, IFACE_TAG, TAG_INTERFACE_THRESHOLD,
         )
@@ -1524,10 +1377,7 @@ class TestInitScan(unittest.TestCase):
         """Constructor param whose interface has two implementers and no
         override should surface in unresolved_deps with both implementers as
         candidates."""
-        import tempfile
-        from pathlib import Path
         from transpiler.init import scan
-        from transpiler.type_system import TypeRegistry
 
         src = '''
         interface IFoo { function bar() external; }
@@ -1582,10 +1432,7 @@ class TestInitScan(unittest.TestCase):
     def test_build_plan_skips_matching_existing_alias(self):
         """If existing config already has the alias set to the same value
         the scan suggests, the plan should not re-add it."""
-        import tempfile
-        from pathlib import Path
         from transpiler.init import scan, build_plan
-        from transpiler.type_system import TypeRegistry
 
         src = '''
         interface IFoo { function bar() external; }
@@ -1605,10 +1452,7 @@ class TestInitScan(unittest.TestCase):
     def test_build_plan_preserves_existing_alias_on_conflict_under_yes(self):
         """Under --yes, a conflicting existing alias wins silently — the
         plan should not schedule an overwrite."""
-        import tempfile
-        from pathlib import Path
         from transpiler.init import scan, build_plan
-        from transpiler.type_system import TypeRegistry
 
         src = '''
         interface IFoo { function bar() external; }
@@ -1629,10 +1473,7 @@ class TestInitScan(unittest.TestCase):
     def test_dependency_resolver_dry_run_skips_resolved(self):
         """Single-implementer interfaces are resolved via the `I`-prefix-strip
         fallback path and should NOT appear in unresolved_deps."""
-        import tempfile
-        from pathlib import Path
         from transpiler.init import scan
-        from transpiler.type_system import TypeRegistry
 
         src = '''
         interface IFoo { function bar() external; }
@@ -1656,14 +1497,6 @@ class TestInitScan(unittest.TestCase):
 class TestGasOptRegressions(unittest.TestCase):
     """Regressions for transpiler fixes shipped with the June 2026 engine gas-optimization pass."""
 
-    def _generate(self, source: str) -> str:
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-        generator = TypeScriptCodeGenerator()
-        return generator.generate(ast)
-
     def test_assembly_assign_token_rejoined(self):
         """':=' must survive assembly re-serialization as one token.
 
@@ -1683,10 +1516,7 @@ class TestGasOptRegressions(unittest.TestCase):
             }
         }
         """
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
+        ast = _parse(source)
         asm = ast.contracts[0].functions[0].body.statements[0]
         self.assertIn(':=', asm.block.code)
         self.assertNotIn(': =', asm.block.code)
@@ -1706,7 +1536,7 @@ class TestGasOptRegressions(unittest.TestCase):
         """
         # Mirror sol2ts's real wiring: the constant's literal value is recorded during the
         # registry discovery pass and resolved by the generator from there.
-        ast = Parser(Lexer(source).tokenize()).parse()
+        ast = _parse(source)
         registry = TypeRegistry()
         registry.discover_from_ast(ast, 'Test.sol')
         output = TypeScriptCodeGenerator(registry).generate(ast)
@@ -1727,7 +1557,7 @@ class TestGasOptRegressions(unittest.TestCase):
             mapping(uint256 => Row) internal rows;
         }
         """
-        ast = Parser(Lexer(source).tokenize()).parse()
+        ast = _parse(source)
         registry = TypeRegistry()
         registry.discover_from_ast(ast, 'Test.sol')
         output = TypeScriptCodeGenerator(registry).generate(ast)
@@ -1748,7 +1578,7 @@ class TestGasOptRegressions(unittest.TestCase):
             }
         }
         """
-        output = self._generate(source)
+        output = _ts(source)
         self.assertIn('if (b === undefined)', output)
         self.assertIn('b = ', output)
 
@@ -1769,12 +1599,7 @@ class TestCalldataSlices(unittest.TestCase):
             }}
         }}
         '''
-        lexer = Lexer(source)
-        tokens = lexer.tokenize()
-        parser = Parser(tokens)
-        ast = parser.parse()
-        generator = TypeScriptCodeGenerator()
-        return generator.generate(ast)
+        return _ts(source)
 
     def test_slice_parses_without_error(self):
         """The exact construct that crashed discovery must now parse and transpile."""
@@ -1821,11 +1646,8 @@ class TestNumberTyping(unittest.TestCase):
         source = self.STRUCTS + 'contract C {\n' + body + '\n}'
         registry = TypeRegistry()
         registry.discover_from_source(source)
-        ast = Parser(Lexer(source).tokenize()).parse()
-        gen = TypeScriptCodeGenerator(registry, number_typing_level=level,
-                                      bigint_methods=set(bigint_methods),
-                                      copy_methods=set(copy_methods))
-        return gen.generate(ast)
+        return _ts(source, registry, number_typing_level=level,
+                   bigint_methods=set(bigint_methods), copy_methods=set(copy_methods))
 
     def test_bounded_loop_counter_is_number(self):
         out = self._gen('''
