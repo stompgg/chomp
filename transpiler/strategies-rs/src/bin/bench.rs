@@ -10,11 +10,11 @@
 //!
 //! Data (drool/*.csv, src/mons/*.json) is read relative to CHOMP_ROOT.
 
+use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use chomp_strategies::arena::{bench_doubles, bench_singles, BenchRow};
 use chomp_strategies::bot::InfoMode;
 use chomp_strategies::bots;
 use chomp_strategies::roster::load_roster;
-use std::path::PathBuf;
 
 /// The published singles ladder, weakest first.
 const SINGLES_LADDER: &[&str] = &[
@@ -29,18 +29,6 @@ const SINGLES_LADDER: &[&str] = &[
 /// The published doubles ladder, weakest first.
 const DOUBLES_LADDER: &[&str] =
     &[bots::DOUBLES_EASY, bots::DOUBLES_MEDIUM, bots::DOUBLES_HARD, bots::DOUBLES_SEARCH_D1];
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
 
 fn print_rows(bot: &str, rows: &[BenchRow], elapsed: f64) {
     println!("\n{:>18}  {:>7}  {:>8}  {:>13}  {:>12}", "opponent", "drafts", "win%", "95% CI", "w-l-draw");
@@ -93,9 +81,7 @@ fn main() {
         .map(|v| InfoMode::parse(&v).expect("--info: blind | rotate | cand"))
         .unwrap_or(InfoMode::Blind);
 
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
 
     let started = std::time::Instant::now();

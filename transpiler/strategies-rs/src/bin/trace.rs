@@ -7,22 +7,11 @@
 //!     win vs loss) for every STRAT_PAIRS matchup — tests the over-switching hypothesis directly.
 //!  2. A turn-by-turn narration of the Nth game where hard (p1) LOSES to greedy (p0).
 
+use chomp_strategies::cli::{arg_u, chomp_root};
 use chomp_strategies::arena::{build_specs, STRAT_PAIRS};
 use chomp_strategies::game::{narrate_game, run_games};
 use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::view::{NO_OP_INDEX, SWITCH_MOVE_INDEX};
-use std::path::PathBuf;
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
 
 /// One side's move mix over a game.
 #[derive(Default, Clone)]
@@ -82,9 +71,7 @@ fn main() {
     let narrate_n = arg_u(&args, "--narrate", 0) as usize; // narrate the Nth hard-loses-to-greedy game
     let threads = arg_u(&args, "--threads", 8) as u64 as usize;
 
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
 
     let roster = load_roster(&chomp_root);
     let book = roster::address_book();

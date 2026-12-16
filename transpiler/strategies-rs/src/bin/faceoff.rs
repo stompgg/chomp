@@ -1,20 +1,10 @@
 //! Face-off analysis — measure.md's behavioral half (who leaves first per matchup).
 //!   cargo run --release -p chomp-strategies --bin faceoff -- --games 10000
 
+use chomp_strategies::cli::{arg_u, chomp_root};
 use chomp_strategies::faceoff::run_faceoff_analysis;
 use chomp_strategies::roster::load_roster;
-use std::path::PathBuf;
 
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
 fn short(s: &str) -> String {
     s.chars().take(6).collect()
 }
@@ -27,9 +17,7 @@ fn main() {
     let default_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let threads = arg_u(&args, "--threads", default_threads as u64) as usize;
 
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
     eprintln!("faceoff: {} mons · {} games · {} threads · seed {:#x}", roster.mons.len(), games, threads, seed);
 

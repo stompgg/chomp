@@ -1,18 +1,16 @@
 //! Static damage-to-KO matrix (measure.md's static half of the wall/check matrix).
 //!   cargo run --release -p chomp-strategies --bin matrix
 
+use chomp_strategies::cli::chomp_root;
 use chomp_strategies::matrix::compute_static_matrix;
 use chomp_strategies::roster::load_roster;
-use std::path::PathBuf;
 
 fn short(s: &str) -> String {
     s.chars().take(6).collect()
 }
 
 fn main() {
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
     let m = compute_static_matrix(&roster);
     let n = m.n();

@@ -2,10 +2,10 @@
 //! packed base power / stamina / class. Used to pick informed, T1-mock-testable kit tweaks.
 //!   cargo run --release -p chomp-strategies --bin moves
 
+use chomp_strategies::cli::chomp_root;
 use chomp_engine::moves::MoveSlotLib;
 use chomp_rt::U256;
 use chomp_strategies::roster::load_roster;
-use std::path::PathBuf;
 
 fn field(word: U256, mask: u64, shift: u32) -> u64 {
     u64::try_from((word >> shift) & U256::from(mask)).unwrap_or(0)
@@ -21,9 +21,7 @@ fn class_name(c: u64) -> &'static str {
 }
 
 fn main() {
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
 
     for m in &roster.mons {

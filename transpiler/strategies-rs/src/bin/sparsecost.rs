@@ -3,7 +3,7 @@
 //!
 //!   cargo run --release -p chomp-strategies --bin sparsecost -- --games 30
 
-use std::path::PathBuf;
+use chomp_strategies::cli::{arg_u, chomp_root};
 use std::time::Instant;
 
 use chomp_strategies::arena::{build_team_mon, draw_team, Wrand};
@@ -15,20 +15,10 @@ use chomp_strategies::jsrng::derive;
 use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::sim::{pack_side, Sim};
 
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    args.iter()
-        .position(|a| a == flag)
-        .and_then(|i| args.get(i + 1))
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(def)
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let games = arg_u(&args, "--games", 30) as usize;
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
     let book = roster::address_book();
     let eval = DoublesEvalW::default();

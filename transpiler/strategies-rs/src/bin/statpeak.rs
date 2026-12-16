@@ -2,21 +2,10 @@
 //! stack per source, and MAX_BOOSTED_STAT lets one reach int32::max.
 //!   cargo run --release -p chomp-strategies --bin statpeak -- --games 20000
 
+use chomp_strategies::cli::{arg_u, chomp_root};
 use chomp_strategies::arena::{build_specs, build_specs_full, STRAT_PAIRS};
 use chomp_strategies::game::{run_games_instrumented, BotName};
 use chomp_strategies::roster::{self, load_roster};
-use std::path::PathBuf;
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -25,9 +14,7 @@ fn main() {
     let seed_base = arg_u(&args, "--seed-base", 10_000) as u32;
     let rotate = args.iter().any(|a| a == "--rotate");
 
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
     let book = roster::address_book();
     let pairs: Vec<(BotName, BotName)> = STRAT_PAIRS

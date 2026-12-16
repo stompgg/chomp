@@ -4,22 +4,11 @@
 //!
 //! Tokens: bot=NAME wboost=X wbench=X nash=N mean=X gate=0|1 wstatus=X wskip=X.
 
+use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use chomp_strategies::arena::{doubles_paired_ab, doubles_probe, DoublesSideCfg};
 use chomp_strategies::bots;
 use chomp_strategies::doubles::DoublesEvalW;
 use chomp_strategies::roster::load_roster;
-use std::path::PathBuf;
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
 
 fn parse(spec: &str) -> DoublesSideCfg {
     let mut c = DoublesSideCfg { bot: bots::DOUBLES_SPARSE_SHIPPED, eval: DoublesEvalW::default(), ..Default::default() };
@@ -52,9 +41,7 @@ fn main() {
     let cand = parse(&arg(&args, "--cand").unwrap_or_default());
     let base = parse(&arg(&args, "--base").unwrap_or_default());
     let opps = arg(&args, "--opps").unwrap_or_else(|| "doubles-search-d1,doubles-hard".to_string());
-    let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let root = chomp_root();
     let roster = load_roster(&root);
     eprintln!("cand {} {:?}\nbase {} {:?}", cand.bot, cand.eval, base.bot, base.eval);
     println!("{:>18} {:>6} {:>15} {:>15} {:>16} {:>9} {:>16} {:>6}", "opponent", "drafts", "cand", "base", "diff (paired)", "draws c/b", "diff draw=loss", "secs");

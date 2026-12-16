@@ -4,13 +4,13 @@
 //!   cargo run --release -p chomp-strategies --bin tracesearch -- \
 //!       --games 300 --search-depth 2 --p0 greedy --narrate 0
 
+use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use chomp_strategies::arena::{build_team_mon, draw_team, Wrand};
 use chomp_strategies::evaluator::{Weights, DEFAULT_WEIGHTS, N_FEATURES};
 use chomp_strategies::bots;
 use chomp_strategies::game::{narrate_game, run_games_traced, GameSpec};
 use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::view::{NO_OP_INDEX, SWITCH_MOVE_INDEX};
-use std::path::PathBuf;
 
 /// `--weights "w0,..,w5"` (defaults to `DEFAULT_WEIGHTS`).
 fn weights_arg(args: &[String]) -> Weights {
@@ -43,17 +43,6 @@ fn classify(mv: i16, m: &mut Mix) {
     }
 }
 
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let games = arg_u(&args, "--games", 300) as usize;
@@ -68,9 +57,7 @@ fn main() {
     let weights = weights_arg(&args);
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
 
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
     let book = roster::address_book();
     let mon = |id: u32| roster.mons.iter().find(|m| m.id == id).expect("mon id in roster");

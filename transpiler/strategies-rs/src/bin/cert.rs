@@ -4,19 +4,17 @@
 //! bounding instrument (a follow-up port).
 //!   cargo run --release -p chomp-strategies --bin cert
 
+use chomp_strategies::cli::chomp_root;
 use chomp_strategies::arena::{build_specs, build_team_mon};
 use chomp_strategies::evaluator::DEFAULT_WEIGHTS;
 use chomp_strategies::bots;
 use chomp_strategies::game::{play_game, run_games, GameSpec};
 use chomp_strategies::matrix::compute_static_matrix;
 use chomp_strategies::roster::{self, load_roster};
-use std::path::PathBuf;
 
 fn main() {
     let default_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
     let book = roster::address_book();
     let mut fails = 0;

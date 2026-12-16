@@ -4,19 +4,14 @@
 //!
 //! Defaults to the curated fixture corpus in `strategies-rs/fixtures/`.
 
+use chomp_strategies::cli::{arg, chomp_root};
 use chomp_strategies::replay::{parse_logs, replay_doubles, replay_singles};
 use chomp_strategies::roster::{self, load_roster};
 use std::path::PathBuf;
 
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let log_path = arg(&args, "--log").map(PathBuf::from).unwrap_or_else(|| {
         chomp_root.join("transpiler/strategies-rs/fixtures/mainnet-2026-07.txt")
     });
