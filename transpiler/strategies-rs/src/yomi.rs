@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::arena::build_specs_with;
 use crate::bots;
-use crate::game::{run_games_yomi, BotName};
+use crate::game::run_games_yomi;
 use crate::roster::{self, Roster};
 
 #[derive(Default, Clone)]

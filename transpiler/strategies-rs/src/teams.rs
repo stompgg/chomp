@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use crate::arena::{build_team_mon, draw_team, Wrand};
 use crate::evaluator::DEFAULT_WEIGHTS;
 use crate::bots;
-use crate::game::{run_games, GameSpec, BotName};
+use crate::game::{run_games, GameSpec};
 use crate::sim::Field;
 use crate::roster::{self, Roster};
 

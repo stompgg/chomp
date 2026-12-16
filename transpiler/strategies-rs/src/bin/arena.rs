@@ -13,7 +13,6 @@ use chomp_strategies::evaluator::{Weights, DEFAULT_WEIGHTS, N_FEATURES};
 use chomp_strategies::bot::InfoMode;
 use chomp_strategies::sim::Field;
 use chomp_strategies::bots;
-use chomp_strategies::game::BotName;
 use chomp_strategies::roster::load_roster;
 use std::path::PathBuf;
 

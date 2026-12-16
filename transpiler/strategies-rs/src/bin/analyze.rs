@@ -10,7 +10,6 @@ use chomp_strategies::analysis::{
     MonAnalysis,
 };
 use chomp_strategies::bots;
-use chomp_strategies::game::BotName;
 use chomp_strategies::roster::load_roster;
 use std::path::PathBuf;
 

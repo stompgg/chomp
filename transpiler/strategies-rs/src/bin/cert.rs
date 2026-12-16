@@ -8,7 +8,7 @@ use chomp_strategies::analysis::run_mon_analysis;
 use chomp_strategies::arena::build_team_mon;
 use chomp_strategies::evaluator::DEFAULT_WEIGHTS;
 use chomp_strategies::bots;
-use chomp_strategies::game::{play_game, GameSpec, BotName};
+use chomp_strategies::game::{play_game, GameSpec};
 use chomp_strategies::matrix::compute_static_matrix;
 use chomp_strategies::roster::{self, load_roster};
 use std::path::PathBuf;
