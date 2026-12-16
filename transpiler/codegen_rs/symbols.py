@@ -32,7 +32,7 @@ from ..parser.ast_nodes import (
     UnaryOperation,
     VariableDeclaration,
 )
-from ..parser.visitor import iter_child_nodes
+from ..parser.visitor import iter_child_nodes, walk_nodes
 from .soltypes import SolType, parse_elementary, UNKNOWN
 
 
@@ -414,8 +414,6 @@ class RustSymbols:
         """True when the leaf's constructor CHAIN (own body, base-ctor args,
         base bodies) reads env (msg/block/tx/this) or calls a world-needing
         function — `construct` then takes `world: &mut World`."""
-        import dataclasses
-
         found = [False]
 
         def visit(node):
@@ -481,22 +479,11 @@ class RustSymbols:
                                         found[0] = True
                                         break
 
-        def walk(node):
-            if node is None or found[0]:
-                return
-            if isinstance(node, (list, tuple)):
-                for item in node:
-                    walk(item)
-                return
-            if isinstance(node, dict):
-                for item in node.values():
-                    walk(item)
-                return
-            if not dataclasses.is_dataclass(node):
-                return
-            visit(node)
-            for f in dataclasses.fields(node):
-                walk(getattr(node, f.name))
+        def walk(root):
+            for node in walk_nodes(root):
+                if found[0]:
+                    return
+                visit(node)
 
         def scan_chain(cname):
             cdef = self.contract_defs.get(cname)
@@ -543,25 +530,6 @@ class RustSymbols:
         from ..parser.ast_nodes import (
             Block as _Block, Expression as _Expr, Statement as _Stmt,
         )
-        import dataclasses
-
-        def walk(node, visit):
-            if node is None:
-                return
-            if isinstance(node, (list, tuple)):
-                for item in node:
-                    walk(item, visit)
-                return
-            if isinstance(node, dict):
-                # named_arguments / call_options are Dict[str, Expression]
-                for item in node.values():
-                    walk(item, visit)
-                return
-            if not dataclasses.is_dataclass(node):
-                return
-            visit(node)
-            for f in dataclasses.fields(node):
-                walk(getattr(node, f.name), visit)
 
         # Build per-function seed + call edges. EVERY overload body is
         # scanned (they share one FuncSig; the union decides).
@@ -646,7 +614,8 @@ class RustSymbols:
                                 if (cname, fn.member) in self.functions:
                                     _callees.add((cname, fn.member))
 
-            walk(func.body, visit)
+            for node in walk_nodes(func.body):
+                visit(node)
             # No blanket seed for stateful contracts: precision keeps pure
             # bit-helpers worldless — fewer borrow conflicts at call sites
             # and no world threading through hot math.

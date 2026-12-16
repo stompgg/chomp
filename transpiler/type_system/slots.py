@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from ..parser.ast_nodes import StructDefinition, TypeName, VariableDeclaration
+from ..parser.visitor import iter_child_nodes, walk_nodes
 
 WORD_BYTES = 32
 WORD_BITS = 256
@@ -198,35 +199,13 @@ def struct_slots(
 
 def _declared_type_of(ident: str, func) -> Optional[TypeName]:
     """The declared TypeName of `ident` within `func`, or None."""
-    import dataclasses
-
     for p in list(func.parameters or []) + list(func.return_parameters or []):
         if p.name == ident:
             return p.type_name
-
-    found: List[TypeName] = []
-
-    def walk(node):
-        if node is None or found:
-            return
-        if isinstance(node, (list, tuple)):
-            for item in node:
-                walk(item)
-            return
-        if isinstance(node, dict):
-            for item in node.values():
-                walk(item)
-            return
-        if not dataclasses.is_dataclass(node):
-            return
-        if type(node).__name__ == 'VariableDeclaration' and node.name == ident:
-            found.append(node.type_name)
-            return
-        for f in dataclasses.fields(node):
-            walk(getattr(node, f.name))
-
-    walk(func.body)
-    return found[0] if found else None
+    for node in walk_nodes(func.body):
+        if isinstance(node, VariableDeclaration) and node.name == ident:
+            return node.type_name
+    return None
 
 
 def discover_slot_layouts(
@@ -242,25 +221,12 @@ def discover_slot_layouts(
     when its layout is exactly computable, so callers get a precise packing or
     nothing — never an approximation.
     """
-    import dataclasses
     import re
 
     slot_idents = re.compile(r'(\w+)\s*\.\s*slot\b')
     touched: Set[str] = set()
 
     def walk(node, fn_scope):
-        if node is None:
-            return
-        if isinstance(node, (list, tuple)):
-            for item in node:
-                walk(item, fn_scope)
-            return
-        if isinstance(node, dict):
-            for item in node.values():
-                walk(item, fn_scope)
-            return
-        if not dataclasses.is_dataclass(node):
-            return
         cls = type(node).__name__
         if cls == 'FunctionDefinition':
             fn_scope = node
@@ -270,8 +236,8 @@ def discover_slot_layouts(
                 tn = _declared_type_of(ident, fn_scope)
                 if tn is not None and tn.name in struct_names:
                     touched.add(tn.name)
-        for f in dataclasses.fields(node):
-            walk(getattr(node, f.name), fn_scope)
+        for child in iter_child_nodes(node):
+            walk(child, fn_scope)
 
     for ast in asts:
         walk(ast, None)
