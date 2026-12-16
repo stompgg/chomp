@@ -21,7 +21,7 @@ Value representation choices (Phase 0/1):
   enums) so the generated code compiles and fails loudly if reached.
 """
 
-from typing import List, Optional, TYPE_CHECKING
+from typing import List, NamedTuple, Optional, TYPE_CHECKING
 
 from ..parser.ast_nodes import (
     ArrayLiteral,
@@ -53,6 +53,18 @@ if TYPE_CHECKING:
 
 _CHECKED_WIDE = {'+': 'sol_add', '-': 'sol_sub', '*': 'sol_mul'}
 _WRAPPING = {'+': 'wrapping_add', '-': 'wrapping_sub', '*': 'wrapping_mul'}
+
+
+class Place(NamedTuple):
+    """An emitted storage place (see `RustExpressionGenerator.emit_place_ex`)."""
+    code: str
+    sol_type: SolType
+    # Evaluating the place borrows `world` (a state-variable root, a mapping
+    # entry, or a storage local substituted with one). Assignments to a world
+    # place hoist their right-hand side so the two borrows never overlap.
+    world: bool
+    # Hoisted key temp when the place is itself a mapping entry, else None.
+    key: Optional[str] = None
 
 
 class RustExpressionGenerator:
@@ -540,26 +552,32 @@ class RustExpressionGenerator:
         evaluates its key exactly once.
         Returns (code, SolType).
         """
+        place = self.emit_place_ex(expr, hoists)
+        return place.code, place.sol_type
+
+    def emit_place_ex(self, expr: Expression, hoists: Optional[List[str]] = None) -> 'Place':
+        """[`emit_place`] with the structural facts callers need (see `Place`)."""
         if isinstance(expr, Identifier):
-            return self.emit_typed(expr)  # identifiers already emit as places
+            code, t = self.emit_typed(expr)  # identifiers already emit as places
+            return Place(code, t, self._is_world_ident(expr.name))
         if isinstance(expr, MemberAccess):
-            base_code, _ = self.emit_place(expr.expression, hoists)
+            base = self.emit_place_ex(expr.expression, hoists)
             t = self._infer.infer(expr)
-            return f'{base_code}.{rust_ident(expr.member)}', t
+            return Place(f'{base.code}.{rust_ident(expr.member)}', t, base.world)
         if isinstance(expr, IndexAccess):
             base_t = self._infer.infer(expr.base)
             t = self._infer.infer(expr)
             if base_t.kind == 'mapping':
-                base_code, _ = self.emit_place(expr.base, hoists)
+                base_code = self.emit_place_ex(expr.base, hoists).code
                 key = self.emit(expr.index, base_t.key or UNKNOWN)
-                if hoists is not None:
-                    tmp = self._ctx.fresh_temp('k')
-                    hoists.append(f'let {tmp} = {key};')
-                    key = tmp
-                return f'(*{base_code}.get_mut(&({key})))', t
-            base_code, _ = self.emit_place(expr.base, hoists)
+                if hoists is None:
+                    return Place(f'(*{base_code}.get_mut(&({key})))', t, True)
+                tmp = self._ctx.fresh_temp('k')
+                hoists.append(f'let {tmp} = {key};')
+                return Place(f'(*{base_code}.get_mut(&({tmp})))', t, True, tmp)
+            base = self.emit_place_ex(expr.base, hoists)
             idx = self._usize_index(expr.index)
-            return f'{base_code}[{idx}]', t
+            return Place(f'{base.code}[{idx}]', t, base.world)
         if isinstance(expr, TernaryOperation):
             # Conditional storage place: (if c { placeA } else { placeB })
             cond = self.emit(expr.condition, BOOL)
@@ -567,14 +585,39 @@ class RustExpressionGenerator:
                 tmp = self._ctx.fresh_temp('c')
                 hoists.append(f'let {tmp} = {cond};')
                 cond = tmp
-            a, at = self.emit_place(expr.true_expression, hoists)
-            b, _ = self.emit_place(expr.false_expression, hoists)
+            a = self.emit_place_ex(expr.true_expression, hoists)
+            b = self.emit_place_ex(expr.false_expression, hoists)
             # Emit as a reference-select then deref so both arms are places.
-            return f'(*(if {cond} {{ &mut {a} }} else {{ &mut {b} }}))', at
+            return Place(f'(*(if {cond} {{ &mut {a.code} }} else {{ &mut {b.code} }}))',
+                         a.sol_type, a.world or b.world)
         if isinstance(expr, TupleExpression) and len(expr.components) == 1:
-            return self.emit_place(expr.components[0], hoists)
+            return self.emit_place_ex(expr.components[0], hoists)
         # Fallback: value emission (diagnosed by callers if misused)
-        return self.emit_typed(expr)
+        code, t = self.emit_typed(expr)
+        return Place(code, t, False)
+
+    def _is_world_ident(self, name: str) -> bool:
+        """Whether identifier `name` emits as a world place (mirrors the
+        resolution order of `_emit_identifier`)."""
+        if name in self._ctx.alias_map:
+            return False
+        if name in self._ctx.storage_locals:
+            return self._ctx.storage_locals[name].get('world', False)
+        return name == 'this' or self._is_state_var_root(name)
+
+    def _is_state_var_root(self, name: str) -> bool:
+        """Whether identifier `name` emits as a state variable of the current
+        contract, `world.<Contract>.<name>` (the resolution order of
+        `_emit_identifier`)."""
+        if (name in self._ctx.alias_map or name in self._ctx.storage_locals
+                or name in self._ctx.storage_ref_locals or name in self._ctx.ref_params
+                or name in self._ctx.current_local_vars):
+            return False
+        if self._symbols.lookup_constant(name, self._ctx.current_class_name or None) is not None:
+            return False
+        if name == 'this':
+            return False
+        return name in self._ctx.current_state_vars and not self._ctx.in_constructor
 
     def _usize_index(self, expr: Expression) -> str:
         t = self._infer.infer(expr)

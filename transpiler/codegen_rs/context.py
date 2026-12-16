@@ -37,7 +37,8 @@ class RustCodeGenerationContext:
     # Storage locals bound to a DIRECT mapping index (`X storage y = m[k];`):
     # name -> {'place': substitution place text (re-derived per use, no held
     # borrows), 'key': key temp/expr text (for passing to key-lowered params),
-    # 'root': (contract, state_var, key SolType) or None}.
+    # 'root': (contract, state_var, key SolType) or None, 'world': whether the
+    # place borrows `world` (see `emit_place_ex`)}.
     storage_locals: Dict[str, dict] = field(default_factory=dict)
     # Storage locals bound to helper calls / reference params of storage type:
     # plain `&mut T` bindings; uses read through `(*name)` like ref params.
