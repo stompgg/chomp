@@ -1,0 +1,26 @@
+//! Command-line helpers shared by the `src/bin` tools.
+
+use std::path::PathBuf;
+
+/// The value following `flag` in `args`, if the flag is present.
+pub fn arg(args: &[String], flag: &str) -> Option<String> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// `flag`'s value as an unsigned integer (decimal, or hex with a `0x` prefix); `def` when the
+/// flag is absent or its value does not parse.
+pub fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
+    match arg(args, flag) {
+        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
+        Some(v) => v.parse().unwrap_or(def),
+        None => def,
+    }
+}
+
+/// The repo root the game data (drool/*.csv, src/mons/*.json) is read from: `CHOMP_ROOT`, else
+/// the root inferred from this crate's location.
+pub fn chomp_root() -> PathBuf {
+    std::env::var("CHOMP_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".."))
+}

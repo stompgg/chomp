@@ -5,21 +5,10 @@
 //!
 //! `h2h` as an opponent plays the candidate directly against the baseline, both blind.
 
+use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use chomp_strategies::roster::load_roster;
 use chomp_strategies::sim::Field;
 use chomp_strategies::study::{h2h_blind, paired_ab, HellCfg, Pilot};
-use std::path::PathBuf;
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -31,9 +20,7 @@ fn main() {
     let cand = HellCfg::parse(&arg(&args, "--cand").unwrap_or_default());
     let base = HellCfg::parse(&arg(&args, "--base").unwrap_or_default());
     let opps = arg(&args, "--opps").unwrap_or_else(|| "greedy,heuristic,nopeek,hell-blind".to_string());
-    let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let root = chomp_root();
     let roster = load_roster(&root);
     eprintln!("cand {cand:?}\nbase {base:?}");
     println!(

@@ -7,8 +7,8 @@
 //!   diag regret --opps nopeek --games 60 --rollouts 24 --sample 3
 //!       rollout oracle at sampled Hell decisions: where a better root action existed
 
+use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use chomp_engine::Enums::MoveClass;
@@ -26,17 +26,6 @@ use chomp_strategies::view::{
 };
 use chomp_strategies::jsrng::JsRng;
 use chomp_strategies::sim::Field;
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
 
 const LANES: [&str; N_FEATURES] = [
     "hp", "ko", "matchup", "stamina", "statdelta", "skip", "status", "starved", "benchstam", "speed", "threat",
@@ -593,9 +582,7 @@ fn main() {
     let opp_names: Vec<String> = arg(&args, "--opps").unwrap_or_else(|| "greedy,nopeek,hell-blind".into())
         .split(',').map(String::from).collect();
     let opps: Vec<Pilot> = opp_names.iter().map(|o| Pilot::parse(o)).collect();
-    let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let root = chomp_root();
     let roster = load_roster(&root);
     let specs = build(&roster, &hell, &opps, games, seed, seed_base);
     match mode.as_str() {

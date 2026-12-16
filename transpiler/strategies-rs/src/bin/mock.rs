@@ -1,20 +1,9 @@
 //! Mock T1 overlay A/B — counterfactual win-rate change from a parameter tweak on matched drafts.
 //!   cargo run --release -p chomp-strategies --bin mock -- --mon Xmon --lane 1 --power 80 --games 10000
 
+use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use chomp_strategies::mock::{lane_is_inline, run_mock_ab, MoveOverride};
 use chomp_strategies::roster::load_roster;
-use std::path::PathBuf;
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -33,9 +22,7 @@ fn main() {
         priority: arg(&args, "--priority").map(|v| v.parse().unwrap()),
     };
 
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
     let target = roster.mons.iter().find(|m| m.name == mon).expect("mon name in roster").id;
     let move_name = roster.move_name(target, lane as u8);

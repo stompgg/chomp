@@ -5,6 +5,7 @@
 //! Data (drool/*.csv, src/mons/*.json) is read relative to CHOMP_ROOT (default: the repo root
 //! inferred from the crate location).
 
+use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use chomp_strategies::arena::{
     doubles_ab_winrate, doubles_search_winrate, eval_weights_winrate, run_arena, run_doubles_arena, DoublesSideCfg,
 };
@@ -14,7 +15,6 @@ use chomp_strategies::bot::InfoMode;
 use chomp_strategies::sim::Field;
 use chomp_strategies::bots;
 use chomp_strategies::roster::load_roster;
-use std::path::PathBuf;
 
 /// Parse a comma-separated candidate weight vector (exactly `N_FEATURES` floats).
 fn parse_weights(s: &str) -> Weights {
@@ -26,17 +26,6 @@ fn parse_weights(s: &str) -> Weights {
     let mut w = [0.0f64; N_FEATURES];
     w.copy_from_slice(&vals);
     w
-}
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
 }
 
 fn main() {
@@ -57,9 +46,7 @@ fn main() {
         .map(|v| InfoMode::parse(&v).expect("--info: blind | rotate | cand"))
         .unwrap_or(InfoMode::Blind);
 
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
 
     let roster = load_roster(&chomp_root);
     eprintln!("arena[{mode}/{}]: {} mons · {} games · {} threads · seed {:#x}", info.label(), roster.mons.len(), games, threads, seed);

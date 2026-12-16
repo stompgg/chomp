@@ -9,9 +9,9 @@
 //!
 //!   CHOMP_ROOT=../.. ./target/release/pilotaudit --games 2000 --pilot search-shipped
 
+use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use std::collections::BTreeMap;
 use std::ops::AddAssign;
-use std::path::PathBuf;
 
 use chomp_engine::Engine;
 use chomp_rt::{B256, U256};
@@ -26,17 +26,6 @@ use chomp_strategies::view::{
     active_mon_indices, ko_bitmap, mon_current_stamina, mon_skip_turn, move_slot, slot_is_damaging, Seat,
     NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP,
 };
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
 
 const OBS: Seat = Seat { cpu: 1 };
 const SLEEP_CLASS: u64 = 3;
@@ -98,9 +87,7 @@ fn main() {
     let pilot_arg = arg(&args, "--pilot").unwrap_or_else(|| bots::SEARCH_SHIPPED.to_string());
     let pilot: BotName = bots::NAMES.iter().copied().find(|n| *n == pilot_arg).expect("--pilot");
 
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
     let book = roster::address_book();
     let (mut specs, _) = build_specs_with(&roster, games, wseed, seed_base, &[(pilot, pilot)]);

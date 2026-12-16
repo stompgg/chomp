@@ -31,6 +31,7 @@ pub mod analysis;
 pub mod audit;
 pub mod arena;
 pub mod breadth;
+pub mod cli;
 pub mod doubles;
 pub mod evaluator;
 pub mod faceoff;

@@ -7,22 +7,11 @@
 //!   cargo run --release -p chomp-strategies --bin shapeoff -- --games 2000
 //!   cargo run --release -p chomp-strategies --bin shapeoff -- --only guide3 --games 6000
 
+use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use chomp_strategies::arena::shape_ab_winrate;
 use chomp_strategies::roster::load_roster;
 use chomp_strategies::search::{SearchOpts, MUNCH_SINGLES};
 use chomp_strategies::sim::Field;
-use std::path::PathBuf;
-
-fn arg(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
-    match arg(args, flag) {
-        Some(v) if v.starts_with("0x") => u64::from_str_radix(&v[2..], 16).unwrap_or(def),
-        Some(v) => v.parse().unwrap_or(def),
-        None => def,
-    }
-}
 
 /// The shape the beam sweep was originally run against. It is NOT what munch ships today
 /// (settlement is off there and the deepest ply caps at 2) — see `MUNCH_SINGLES`. Kept as the
@@ -89,9 +78,7 @@ fn main() {
         ("self-control i4 g- s2", SHIPPED),
     ];
 
-    let chomp_root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-    });
+    let chomp_root = chomp_root();
     let roster = load_roster(&chomp_root);
     eprintln!(
         "shapeoff: d{depth} peek maximin · {games} games/row · {threads} threads · field {field:?}"

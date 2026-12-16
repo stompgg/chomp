@@ -5,8 +5,8 @@
 //!   cargo run --release -p chomp-strategies --bin ordercost -- --mode singles --games 40 \
 //!     --variants shipped,d3 --dump decisions.txt
 
+use chomp_strategies::cli::{arg, chomp_root};
 use std::fmt::Write as _;
-use std::path::PathBuf;
 use std::time::Instant;
 
 use chomp_strategies::arena::{build_specs_with, build_team_mon, draw_team, Wrand};
@@ -21,10 +21,6 @@ use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::search::{self, SearchOpts, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
 use chomp_strategies::sim::{pack_side, Sim};
 use chomp_strategies::view::{capture_view, Mv, Seat};
-
-fn arg<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(|s| s.as_str())
-}
 
 #[derive(Default)]
 struct Tally {
@@ -155,18 +151,13 @@ fn doubles(games: usize, variants: &[&str], dump: &mut String) {
     }
 }
 
-fn chomp_root() -> PathBuf {
-    std::env::var("CHOMP_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".."))
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let games = arg(&args, "--games").and_then(|s| s.parse().ok()).unwrap_or(30usize);
-    let mode = arg(&args, "--mode").unwrap_or("singles");
+    let mode = arg(&args, "--mode").unwrap_or_else(|| "singles".to_string());
     let default_variants = if mode == "doubles" { "d1,sparse-shipped,sparse-lean" } else { "shipped" };
-    let variants: Vec<&str> = arg(&args, "--variants").unwrap_or(default_variants).split(',').collect();
+    let variants = arg(&args, "--variants").unwrap_or_else(|| default_variants.to_string());
+    let variants: Vec<&str> = variants.split(',').collect();
     let mut dump = String::new();
     if mode == "doubles" {
         doubles(games, &variants, &mut dump);
