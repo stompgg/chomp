@@ -359,10 +359,18 @@ thread_local! {
 
 #[inline]
 fn keccak_memo_slot(bytes: &[u8]) -> usize {
+    // Whole 8-byte words convert in place; only the zero-padded tail copies (a variable-length
+    // copy per chunk compiles to a `memcpy` call per word).
     let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ bytes.len() as u64;
-    for chunk in bytes.chunks(8) {
+    let mut words = bytes.chunks_exact(8);
+    for chunk in &mut words {
+        let word: [u8; 8] = chunk.try_into().unwrap();
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    let tail = words.remainder();
+    if !tail.is_empty() {
         let mut word = [0u8; 8];
-        word[..chunk.len()].copy_from_slice(chunk);
+        word[..tail.len()].copy_from_slice(tail);
         h = (h.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
     (h >> 52) as usize & (KECCAK_MEMO_SLOTS - 1)
