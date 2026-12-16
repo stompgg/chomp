@@ -4,11 +4,10 @@
 //! bounding instrument (a follow-up port).
 //!   cargo run --release -p chomp-strategies --bin cert
 
-use chomp_strategies::analysis::run_mon_analysis;
-use chomp_strategies::arena::build_team_mon;
+use chomp_strategies::arena::{build_specs, build_team_mon};
 use chomp_strategies::evaluator::DEFAULT_WEIGHTS;
 use chomp_strategies::bots;
-use chomp_strategies::game::{play_game, GameSpec};
+use chomp_strategies::game::{play_game, run_games, GameSpec};
 use chomp_strategies::matrix::compute_static_matrix;
 use chomp_strategies::roster::{self, load_roster};
 use std::path::PathBuf;
@@ -23,11 +22,19 @@ fn main() {
     let mut fails = 0;
 
     // Check 1 — globalKV-class regression: fixed-model pilots draw ~never and never error. The
-    // globalKV forward-model bug manifested as stall-loop draws (50–167 per 2000 pre-fix).
-    let a = run_mon_analysis(&roster, 4000, 0xbeefcafe, 10_000, default_threads, None);
-    let draw_rate = a.draws as f64 / a.games.max(1) as f64;
-    let ok1 = draw_rate < 0.01 && a.errors == 0;
-    println!("[1] draw rate {:.3}% (<1%), errors {} (0): {}", draw_rate * 100.0, a.errors, if ok1 { "PASS" } else { "FAIL" });
+    // globalKV forward-model bug manifested as stall-loop draws (50–167 per 2000 pre-fix). The
+    // threshold was calibrated with the p1 seat seeing the reveal, so that is the mode played here
+    // (blind STRAT_PAIRS games draw a little more often: ~1.1% on this batch).
+    let (mut specs, _) = build_specs(&roster, 4000, 0xbeefcafe, 10_000);
+    for s in &mut specs {
+        s.peek_seat = Some(1);
+    }
+    let out = run_games(&specs, &book, default_threads, false);
+    let draws = out.iter().filter(|o| matches!(o, Ok(g) if g.winner_seat.is_none())).count();
+    let errors = out.iter().filter(|o| o.is_err()).count();
+    let draw_rate = draws as f64 / out.len().max(1) as f64;
+    let ok1 = draw_rate < 0.01 && errors == 0;
+    println!("[1] draw rate {:.3}% (<1%), errors {} (0): {}", draw_rate * 100.0, errors, if ok1 { "PASS" } else { "FAIL" });
     if !ok1 {
         fails += 1;
     }

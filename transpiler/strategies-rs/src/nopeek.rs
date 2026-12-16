@@ -51,29 +51,50 @@ pub fn action_grid(
     (my, opp_options, grid)
 }
 
-fn decide_agg(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights, worst_case: bool) -> Mv {
+/// Each candidate's aggregate score over the opponent's replies (mean, or min when `worst_case`)
+/// and the pick: the best aggregate, ties broken uniformly on `rng`.
+fn scored_agg(
+    sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights, worst_case: bool,
+) -> (Mv, Vec<(Mv, f64)>) {
     let mut fc = ForkCache::new(*w);
     let (my, _opp, grid) = action_grid(sim, seat, view, rng, &mut fc);
     fc.dispose_all(sim);
     if my.is_empty() {
-        return Mv { move_index: NO_OP_INDEX, extra_data: 0 };
+        return (Mv { move_index: NO_OP_INDEX, extra_data: 0 }, Vec::new());
     }
+    let scored: Vec<(Mv, f64)> = my
+        .iter()
+        .zip(&grid)
+        .map(|(a, row)| {
+            let agg = if worst_case {
+                row.iter().copied().fold(f64::INFINITY, f64::min)
+            } else {
+                row.iter().sum::<f64>() / row.len().max(1) as f64
+            };
+            (*a, agg)
+        })
+        .collect();
     let mut best: Vec<Mv> = Vec::new();
     let mut best_score = f64::NEG_INFINITY;
-    for (i, a) in my.iter().enumerate() {
-        let agg = if worst_case {
-            grid[i].iter().copied().fold(f64::INFINITY, f64::min)
-        } else {
-            grid[i].iter().sum::<f64>() / grid[i].len().max(1) as f64
-        };
+    for &(a, agg) in &scored {
         if agg > best_score {
             best_score = agg;
-            best = vec![*a];
+            best = vec![a];
         } else if agg == best_score {
-            best.push(*a);
+            best.push(a);
         }
     }
-    pick_uniform(best.len(), rng).map(|i| best[i]).unwrap_or(best[0])
+    let pick = pick_uniform(best.len(), rng).map(|i| best[i]).unwrap_or(best[0]);
+    (pick, scored)
+}
+
+fn decide_agg(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights, worst_case: bool) -> Mv {
+    scored_agg(sim, seat, view, rng, w, worst_case).0
+}
+
+/// [`decide_expect`] that also returns every candidate's expected score.
+pub fn decide_expect_scored(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights) -> (Mv, Vec<(Mv, f64)>) {
+    scored_agg(sim, seat, view, rng, w, false)
 }
 
 /// No-peek greedy, expectation variant: maximize the mean score over the opponent's replies.
