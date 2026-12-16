@@ -185,6 +185,12 @@ class TranspilerConfig:
         rel = normalize_config_path(rel_path)
         return any(rel == d or rel.startswith(d + '/') for d in self.skip_dirs)
 
+    def should_emit(self, rel_path: str) -> bool:
+        """A source file is emitted unless skipped; a runtime replacement overrides a skip."""
+        if self.runtime_replacement_for(rel_path) is not None:
+            return True
+        return not (self.should_skip_file(rel_path) or self.should_skip_dir(rel_path))
+
     def runtime_replacement_for(self, rel_path: str) -> Optional[dict]:
         rel = normalize_config_path(rel_path)
         for source_pattern, replacement in self.runtime_replacements.items():

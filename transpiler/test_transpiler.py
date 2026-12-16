@@ -424,13 +424,24 @@ class TestWholeSlotAccess(unittest.TestCase):
         self.assertIn('_storageRead', out)
 
     def test_generated_engines_have_no_unmodelled_assembly(self):
+        from transpiler.config import TranspilerConfig
+
         with tempfile.TemporaryDirectory() as d:
             for target, out in (('rust', 'rs'), ('ts', 'ts')):
                 cmd = [sys.executable, '-m', 'transpiler', 'src/', '-o', f'{d}/{out}']
-                cmd += ['--target', 'rust'] if target == 'rust' else ['-d', 'src']
-                subprocess.run(cmd, cwd=self.ROOT, check=True, capture_output=True)
+                cmd += ['--target', 'rust'] if target == 'rust' else ['-d', 'src', '--emit-metadata']
+                proc = subprocess.run(cmd, cwd=self.ROOT, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertNotRegex(proc.stdout + proc.stderr, r'(?m)^Error', target)
             rust = Path(d, 'rs/engine/src/Engine.rs').read_text()
             ts = Path(d, 'ts/Engine.ts').read_text()
+            # Every source the config does not skip must come out as a .ts file.
+            src, ts_root = self.ROOT / 'src', Path(d, 'ts')
+            cfg = TranspilerConfig.load()
+            expected = {str(p.relative_to(src).with_suffix('.ts')) for p in src.glob('**/*.sol')
+                        if cfg.should_emit(str(p.relative_to(src)))}
+            emitted = {str(p.relative_to(ts_root)) for p in ts_root.glob('**/*.ts')}
+        self.assertEqual(expected - emitted, set())
         self.assertNotIn('unrecognized inline assembly', rust)
         self.assertNotIn('BigInt((battle as any))', ts)
 
@@ -1299,6 +1310,22 @@ class TestTranspileDirectoryCaching(unittest.TestCase):
 
         self.assertEqual(parse_count[0], 2)
         self.assertEqual(len(results), 2)
+
+    def test_a_failing_file_fails_the_run(self):
+        # Emission errors are reported per file, the rest is still written, and the
+        # run exits nonzero.
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td, 'src')
+            tree.mkdir()
+            (tree / 'A.sol').write_text('contract A { function a() public {} }')
+            (tree / 'B.sol').write_text('contract B { function b( public {} }')
+            proc = subprocess.run(
+                [sys.executable, '-m', 'transpiler', str(tree), '-o', str(Path(td, 'out'))],
+                cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn('Error transpiling', proc.stdout)
+            self.assertIn('B.sol', proc.stderr)
+            self.assertTrue(Path(td, 'out', 'A.ts').exists())
 
 
 # =============================================================================
