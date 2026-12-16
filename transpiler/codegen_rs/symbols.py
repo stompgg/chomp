@@ -52,10 +52,6 @@ class FuncSig:
     # (a world-taking callee cannot also borrow world through an argument).
     param_lowered: List = field(default_factory=list)
 
-    @property
-    def is_view(self) -> bool:
-        return self.mutability in ('view', 'pure')
-
     def return_type(self) -> SolType:
         if not self.return_types:
             return SolType('tuple', members=())
@@ -770,12 +766,6 @@ class RustSymbols:
             if sig is not None:
                 return sig
         return None
-
-    def rust_module(self, type_name: str) -> Optional[str]:
-        segs = self.module_of.get(type_name)
-        if segs is None:
-            return None
-        return '::'.join(segs)
 
 
 def _sanitize_module(name: str) -> str:

@@ -239,10 +239,6 @@ class RustFunctionGenerator:
         return fill_sel_slots('\n'.join(lines), self._ctx.sel_slots)
 
 
-def _unused(*_a):
-    pass
-
-
 def _all_paths_return(statements: List[Statement]) -> bool:
     """Mirror of the TS backend's control-flow check (function.py)."""
     if not statements:

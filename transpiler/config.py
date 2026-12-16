@@ -103,12 +103,7 @@ class TranspilerConfig:
             for path in data.get('skipDirs', [])
         }
 
-        # Consolidated config uses dependencyOverrides; legacy
-        # dependency-overrides.json used a top-level overrides key.
-        cfg.dependency_overrides = data.get(
-            'dependencyOverrides',
-            data.get('overrides', {}),
-        )
+        cfg.dependency_overrides = data.get('dependencyOverrides', {})
         cfg.interface_aliases = data.get('interfaceAliases', {})
         nt = data.get('numberTyping', {})
         cfg.number_typing_level = int(nt.get('level', 0))

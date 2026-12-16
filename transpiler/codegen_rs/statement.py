@@ -748,10 +748,6 @@ class RustStatementGenerator:
         return f'{self.ind()}panic!("Revert");'
 
     # ------------------------------------------------------------------
-    # Inline assembly: known-block registry (see _KNOWN_YUL_NOTE)
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
     # Whole-slot access (`sload(x.slot)` / `sstore(x.slot, v)`)
     # ------------------------------------------------------------------
 
@@ -956,14 +952,6 @@ class RustStatementGenerator:
         code, _ = self._expr.emit_place(stmt.expression)
         default = self._types.default_value(t)
         return f'{self.ind()}{code} = {default};'
-
-
-_KNOWN_YUL_NOTE = (
-    'Known-block Yul registry: the engine has exactly 3 assembly shapes '
-    '(MonState sentinel slot-clear, memory-array length shrink, the batch '
-    'event-payload packer). Each is recognized structurally and replaced '
-    'with a semantic Rust equivalent; anything else stays a loud stub.'
-)
 
 
 def _panic_message(quoted: str) -> str:
