@@ -57,7 +57,7 @@ pub fn addr_of(name: &str) -> Address {
     Address::from(bytes)
 }
 
-fn type_from_name(name: &str) -> Type {
+pub fn type_from_name(name: &str) -> Type {
     match name {
         "Yin" => Type::Yin, "Yang" => Type::Yang, "Earth" => Type::Earth, "Liquid" => Type::Liquid,
         "Fire" => Type::Fire, "Metal" => Type::Metal, "Ice" => Type::Ice, "Nature" => Type::Nature,
@@ -67,7 +67,7 @@ fn type_from_name(name: &str) -> Type {
     }
 }
 
-fn class_from_name(name: &str) -> u64 {
+pub fn class_from_name(name: &str) -> u64 {
     match name { "Physical" => 0, "Special" => 1, "Self" => 2, "Other" => 3, o => panic!("class {o:?}") }
 }
 
@@ -105,6 +105,29 @@ fn pack_inline_move(p: &InlineParams, effect: Option<&str>) -> U256 {
         | (U256::from(p.stamina_cost) << 236)
         | (U256::from(p.effect_accuracy) << 228)
         | effect_addr
+}
+
+/// An inline move word from explicit fields (the same packing as a CSV-sourced inline move), for
+/// parametric what-if kits. `priority` is the 0-3 offset field; `effect` is an effect contract name.
+pub fn inline_word(
+    move_type: &str,
+    move_class: &str,
+    base_power: u64,
+    stamina_cost: u64,
+    priority: u64,
+    effect: Option<&str>,
+    effect_accuracy: u64,
+) -> U256 {
+    assert!(base_power <= 255 && stamina_cost <= 15 && priority <= 3 && effect_accuracy <= 100, "inline field out of range");
+    let p = InlineParams {
+        base_power,
+        stamina_cost,
+        move_type: move_type.to_string(),
+        move_class: move_class.to_string(),
+        priority,
+        effect_accuracy,
+    };
+    pack_inline_move(&p, effect)
 }
 
 /// Value of a `NAME=VAL;…` entry in the moves.csv Constants column.

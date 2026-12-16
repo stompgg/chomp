@@ -10,14 +10,26 @@
 //!
 //! Candidates are resolved by move name from the mon's catalog (moves.csv rows past lane 3),
 //! so their InputType/TargetSpec come from the CSV like any other move.
+//!
+//! Parametric what-ifs (no contract, no CSV row): `--inline` takes `;`-separated specs
+//! `Label=Type/Class/Power/Stamina/Priority[/Effect@Accuracy]`, where any field may list
+//! alternatives as `{a|b|c}` (the cartesian product is swept). These are plain inline moves, so the
+//! engine runs them natively and the pilot sees them exactly. `--slots 0,3` limits the lanes tried.
+//!
+//!   kitlab --mon Iblivion --inline "Bolt=Lightning/Physical/{50|60|70}/2/0" --slots 1,3
+//!
+//! Extra columns: `retention` = the lowest variant/base usage ratio among the lanes NOT replaced
+//! (does the candidate crowd out a move it sits beside?); `hole_pts` = mean paired delta over
+//! drafts with one of the base kit's 4 worst opponents minus the same over its 4 best (does it fill
+//! a hole or pad a strength?); `movers` = the opposing mons whose drafts moved most.
 
 use chomp_engine::Structs::Mon;
-use chomp_rt::{Address, B256};
+use chomp_rt::{Address, B256, U256};
 use chomp_strategies::arena::{build_team_mon, Wrand};
 use chomp_strategies::bots;
 use chomp_strategies::evaluator::DEFAULT_WEIGHTS;
 use chomp_strategies::game::{play_game_hooked, BotName, GameSpec};
-use chomp_strategies::roster::{self, load_roster, Roster};
+use chomp_strategies::roster::{self, inline_word, load_roster, Roster};
 use chomp_strategies::sim::Field;
 use chomp_strategies::view::{active_mon_indices, Seat};
 use std::collections::HashMap;
@@ -213,6 +225,67 @@ fn paired(a: &Tally, base: &Tally) -> (f64, f64, usize) {
     (m, (var / n).sqrt(), diffs.len())
 }
 
+/// Expand `{a|b}` alternatives in a spec into every combination.
+fn expand(spec: &str) -> Vec<String> {
+    match (spec.find('{'), spec.find('}')) {
+        (Some(i), Some(j)) if j > i => spec[i + 1..j]
+            .split('|')
+            .flat_map(|alt| expand(&format!("{}{}{}", &spec[..i], alt.trim(), &spec[j + 1..])))
+            .collect(),
+        _ => vec![spec.to_string()],
+    }
+}
+
+/// `Label=Type/Class/Power/Stamina/Priority[/Effect@Acc]` -> (label with its fields, word).
+fn parse_inline(spec: &str) -> (String, U256) {
+    let (label, body) = spec.split_once('=').unwrap_or_else(|| panic!("--inline {spec:?}: want Label=Type/Class/..."));
+    let f: Vec<&str> = body.split('/').map(str::trim).collect();
+    assert!(f.len() == 5 || f.len() == 6, "--inline {spec:?}: want Type/Class/Power/Stamina/Priority[/Effect@Acc]");
+    let num = |s: &str| s.parse::<u64>().unwrap_or_else(|_| panic!("--inline {spec:?}: bad number {s:?}"));
+    let (effect, acc) = match f.get(5) {
+        Some(e) => {
+            let (name, acc) = e.split_once('@').unwrap_or((e, "100"));
+            (Some(name.to_string()), num(acc))
+        }
+        None => (None, 0),
+    };
+    let word = inline_word(f[0], f[1], num(f[2]), num(f[3]), num(f[4]), effect.as_deref(), acc);
+    (format!("{}[{}]", label.trim(), body.replace('/', " ")), word)
+}
+
+/// Lowest variant/base usage ratio over the lanes other than `slot`.
+fn retention(t: &Tally, base: &Tally, slot: usize) -> f64 {
+    let u = |x: &Tally, k: usize| x.lane[k] as f64 / x.decisions().max(1) as f64;
+    (0..4).filter(|&k| k != slot && base.lane[k] > 0).map(|k| u(t, k) / u(base, k)).fold(f64::INFINITY, f64::min)
+}
+
+/// (hole_pts, movers): per-opponent paired deltas over drafts whose opposing team holds that mon.
+fn matchups(roster: &Roster, ds: &[Draft], t: &Tally, base: &Tally) -> (f64, String) {
+    let mut rows: Vec<(String, f64, f64)> = Vec::new(); // (name, base score, delta)
+    for m in &roster.mons {
+        let (mut bs, mut d, mut n) = (0.0, 0.0, 0usize);
+        for (i, dr) in ds.iter().enumerate() {
+            let opp = if dr.mon_seat == 0 { &dr.p1_ids } else { &dr.p0_ids };
+            let (x, y) = (t.score[i], base.score[i]);
+            if opp.contains(&m.id) && !x.is_nan() && !y.is_nan() {
+                bs += y;
+                d += x - y;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            rows.push((m.name.clone(), bs / n as f64, d / n as f64));
+        }
+    }
+    rows.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+    let k = 4.min(rows.len() / 2);
+    let mean = |r: &[(String, f64, f64)]| r.iter().map(|x| x.2).sum::<f64>() / r.len().max(1) as f64;
+    let hole = 100.0 * (mean(&rows[..k]) - mean(&rows[rows.len() - k..]));
+    rows.sort_by(|a, b| b.2.abs().partial_cmp(&a.2.abs()).unwrap());
+    let movers = rows.iter().take(4).map(|r| format!("{} {:+.1}", r.0, 100.0 * r.2)).collect::<Vec<_>>().join(", ");
+    (hole, movers)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let games = arg_u(&args, "--games", 2000) as usize;
@@ -262,20 +335,35 @@ fn main() {
         100.0 * base.switch as f64 / base.decisions().max(1) as f64,
         100.0 * base.rest as f64 / base.decisions().max(1) as f64,
     );
-    println!("mon\tcandidate\tdropped\tscore%\tdelta_pts\tse_pts\tcand_usage%\tdropped_base_usage%\terrors\tvariant_lane_usage");
-    for cname in &cands {
-        let cm = mon
-            .catalog
-            .iter()
-            .find(|c| &c.name == cname)
-            .unwrap_or_else(|| panic!("{cname} not in {}'s catalog (add its moves.csv row)", mon.name));
-        for slot in 0..4 {
+    println!("mon\tcandidate\tdropped\tscore%\tdelta_pts\tse_pts\tcand_usage%\tdropped_base_usage%\terrors\tvariant_lane_usage\tretention\thole_pts\tmovers");
+    let mut variants: Vec<(String, U256)> = cands
+        .iter()
+        .map(|cname| {
+            let cm = mon
+                .catalog
+                .iter()
+                .find(|c| &c.name == cname)
+                .unwrap_or_else(|| panic!("{cname} not in {}'s catalog (add its moves.csv row)", mon.name));
+            (cname.clone(), cm.word)
+        })
+        .collect();
+    if let Some(specs) = arg(&args, "--inline") {
+        for spec in specs.split(';').map(str::trim).filter(|x| !x.is_empty()) {
+            variants.extend(expand(spec).iter().map(|x| parse_inline(x)));
+        }
+    }
+    let slots: Vec<usize> = arg(&args, "--slots")
+        .map(|s| s.split(',').map(|x| x.trim().parse().expect("--slots")).collect())
+        .unwrap_or_else(|| (0..4).collect());
+    for (cname, word) in &variants {
+        for &slot in &slots {
             let mut kit = base_kit.clone();
-            kit.moves[slot] = cm.word;
+            kit.moves[slot] = *word;
             let t = play_variant(&roster, &ds, &kit, pilot, &book, threads);
             let (d, se, _n) = paired(&t, &base);
+            let (hole, movers) = matchups(&roster, &ds, &t, &base);
             println!(
-                "{}\t{}\t{}\t{:.1}\t{:+.2}\t{:.2}\t{:.1}\t{:.1}\t{}\t{}",
+                "{}\t{}\t{}\t{:.1}\t{:+.2}\t{:.2}\t{:.1}\t{:.1}\t{}\t{}\t{:.2}\t{:+.1}\t{}",
                 mon.name,
                 cname,
                 base_names[slot],
@@ -294,7 +382,10 @@ fn main() {
                         usage(&t, k)
                     ))
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                retention(&t, &base, slot),
+                hole,
+                movers
             );
         }
     }
