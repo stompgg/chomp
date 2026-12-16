@@ -14,7 +14,6 @@ import {IEffect} from "../src/effects/IEffect.sol";
 import {Overclock} from "../src/effects/battlefield/Overclock.sol";
 import {SleepStatus} from "../src/effects/status/SleepStatus.sol";
 import {ZapStatus} from "../src/effects/status/ZapStatus.sol";
-import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
 import {Gachachacha} from "../src/mons/sofabbi/Gachachacha.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 import {StandardAttack} from "../src/moves/StandardAttack.sol";
@@ -23,11 +22,10 @@ import {ITypeCalculator} from "../src/types/ITypeCalculator.sol";
 
 import {MoveSlotLib} from "../src/moves/MoveSlotLib.sol";
 
-import {defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {DoublesHelper} from "./abstract/DoublesHelper.sol";
+import {sideWord, targetBits} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {StatBoostsMove} from "./mocks/StatBoostsMove.sol";
-import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
 
 /// @dev Casts Overclock for the attacker's side (Overclock is applied by moves in prod kits).
 contract OverclockCastMove is IMoveSet {
@@ -133,19 +131,7 @@ contract RevertingMetaAttack is IMoveSet {
 
 /// @notice Doubles regressions for slot-aware damage dispatch, per-slot combat rng, and
 ///         status application onto slot-1 mons.
-contract DoublesDispatchStatusTest is Test {
-    address constant ALICE = address(0x1);
-    address constant BOB = address(0x2);
-
-    // Absolute slots
-    uint256 constant A0 = 0;
-    uint256 constant A1 = 1;
-    uint256 constant B0 = 2;
-    uint256 constant B1 = 3;
-
-    Engine engine;
-    TestTeamRegistry registry;
-    TestTypeCalculator typeCalc;
+contract DoublesDispatchStatusTest is DoublesHelper {
     IMoveSet weakAttack; // BP 10, acc 100
     IMoveSet killAttack; // BP 100, acc 100
     IMoveSet attack70; // BP 10, acc 70
@@ -156,12 +142,9 @@ contract DoublesDispatchStatusTest is Test {
     Overclock overclock;
     OverclockCastMove overclockCast;
     StatBoostsMove boostMove;
-    bytes32 battleKey;
 
     function setUp() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        registry = new TestTeamRegistry();
-        typeCalc = new TestTypeCalculator();
+        _setUpDoubles();
         weakAttack = new CustomAttack(
             typeCalc,
             CustomAttack.Args({
@@ -187,13 +170,6 @@ contract DoublesDispatchStatusTest is Test {
         overclock = new Overclock();
         overclockCast = new OverclockCastMove(overclock);
         boostMove = new StatBoostsMove();
-
-        address[] memory toAdd = new address[](1);
-        toAdd[0] = address(this);
-        vm.prank(ALICE);
-        engine.updateMatchmakers(toAdd, new address[](0));
-        vm.prank(BOB);
-        engine.updateMatchmakers(toAdd, new address[](0));
     }
 
     function _mkDart(IEffect effect, string memory dartName) internal returns (StandardAttack) {
@@ -216,54 +192,11 @@ contract DoublesDispatchStatusTest is Test {
         );
     }
 
-    function _mkMon(uint32 hp, uint32 speed, uint32 attack, IMoveSet move0) internal view returns (Mon memory mon) {
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(move0)));
-        moves[1] = uint256(uint160(address(boostMove)));
-        mon = Mon({
-            stats: MonStats({
-                hp: hp,
-                stamina: 5,
-                speed: speed,
-                attack: attack,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 10,
-                type1: Type.Air,
-                type2: Type.None
-            }),
-            ability: 0,
-            moves: moves
-        });
-    }
-
-    function _startDoubles(Mon[] memory aTeam, Mon[] memory bTeam) internal {
-        registry.setTeam(ALICE, aTeam);
-        registry.setTeam(BOB, bTeam);
-        Battle memory battle = defaultBattle(ALICE, BOB, registry, address(this), IMatchmaker(address(this)));
-        (battleKey,) = engine.computeBattleKey(ALICE, BOB);
-        engine.startBattleWithMode(battle, BATTLE_MODE_DOUBLES);
-        vm.warp(vm.getBlockTimestamp() + 1);
-    }
-
-    function _side(uint8 m0, uint16 e0, uint8 m1, uint16 e1) internal pure returns (uint256) {
-        return sideWord(m0, e0, m1, e1, uint104(0xABCDEF));
-    }
-
-    function _turn0Leads() internal {
-        engine.executeWithSlotMoves(
-            battleKey,
-            _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1),
-            _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1)
-        );
-    }
-
-    function _hp(uint256 side, uint256 mon) internal view returns (int32) {
-        return engine.getMonStateForBattle(battleKey, side, mon, MonStateIndexName.Hp);
-    }
-
-    function _stamina(uint256 side, uint256 mon) internal view returns (int32) {
-        return engine.getMonStateForBattle(battleKey, side, mon, MonStateIndexName.Stamina);
+    /// @dev Varies attack; second move is the stat-boost move.
+    function _mkMon(uint32 hp, uint32 speed, uint32 attack, IMoveSet move0) internal view returns (Mon memory) {
+        MonStats memory stats = _stats(hp, speed);
+        stats.attack = attack;
+        return _mon(stats, _moves(move0, boostMove), 0);
     }
 
     // ---------------------------------------------------------------------
