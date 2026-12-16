@@ -51,15 +51,8 @@ Do not run `transpiler/sol2ts.py` directly; it uses package-relative imports.
 
 ## Quickstart
 
-Bootstrap the config and scaffolded runtime-replacement stubs with one
-command:
-
-```bash
-cd ~/tools/extruder
-extruder init /path/to/your/foundry/project/src --yes
-```
-
-Then transpile:
+Write a `transpiler-config.json` (see
+[`docs/configuration.md`](docs/configuration.md)), then transpile:
 
 ```bash
 extruder /path/to/your/foundry/project/src \
@@ -94,8 +87,6 @@ counterpart.
 
 ```
 extruder [input] [options]
-extruder init <src-dir> [--yes] [--stub-output-dir DIR] [--config-path PATH]
-extruder --emit-replacement-stub CONTRACT SOL_FILE [-o OUTPUT]
 ```
 
 `python3 -m transpiler ...` supports the same commands from a source checkout.
@@ -108,15 +99,11 @@ extruder --emit-replacement-stub CONTRACT SOL_FILE [-o OUTPUT]
 | `--stdout` | Print a single file to stdout instead of writing (debugging). |
 | `--emit-metadata` | Also emit `factories.ts`. |
 | `--overrides` | Path to `transpiler-config.json`. Defaults to the one bundled with the package. |
-| `--emit-replacement-stub CONTRACT SOL_FILE` | Emit a TypeScript scaffold for a runtime replacement. Body = `throw new Error('Not implemented')`. See [`docs/runtime-replacements.md`](docs/runtime-replacements.md). |
-| `init <src-dir>` | Scan a tree and scaffold a starter `transpiler-config.json` + runtime-replacement stubs. See [`docs/init.md`](docs/init.md). |
 
 ## Docs
 
 - [Quickstart](docs/quickstart.md) — Foundry project → working harness in
   five steps.
-- [`init` guide](docs/init.md) — walkthrough of the bootstrap command,
-  classification rules, and re-run behavior.
 - [Configuration reference](docs/configuration.md) — every
   `transpiler-config.json` field.
 - [Runtime API](docs/runtime.md) — `Contract`, `ContractContainer`,
@@ -136,7 +123,7 @@ python3 -m transpiler.test_transpiler
 
 Python unit tests cover the lexer, parser, codegen (Yul, type casts,
 diagnostics, ABI encoding, interface generation, mappings), the dependency
-resolver, and the `init` scan.
+resolver, and the Rust backend.
 
 ## License
 

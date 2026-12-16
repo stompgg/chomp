@@ -8,17 +8,16 @@ consumers actually call into.
 
 ## When to reach for one
 
-- The source uses Yul patterns that need a memory model or precompiles
-  (ecrecover, computed storage slots, low-level dispatch). See the red-flag
-  list in [`init.md`](init.md#red-flags-that-force-replace).
+- The source uses patterns the runtime cannot model: `ecrecover` or other
+  precompile calls, low-level `.call()` / `.delegatecall()` used as dispatch,
+  Yul `keccak256` over memory (computed storage slots), Yul `create` /
+  `create2`, or `new Foo(...)` contract deployment.
 - The source fails to parse.
 - The transpiled output would compile but behave silently wrongly.
 - You want to swap in a test-specific behavior without modifying the
   Solidity source (e.g., a mock oracle).
 
-[`extruder init`](init.md) will flag files that need replacements and scaffold
-stubs for them. This doc explains what the scaffold contains and how to
-finish the job.
+This doc explains how to write one and register it.
 
 ## Anatomy of a replacement
 
@@ -55,37 +54,12 @@ Two things to notice:
 
 ## Authoring workflow
 
-### 1. Scaffold
+### 1. Write the class
 
-```bash
-cd /path/to/extruder
-python3 -m transpiler \
-  --emit-replacement-stub MyLib /path/to/your/foundry/project/src/lib/MyLib.sol \
-  -o /path/to/your/foundry/project/runtime-replacements/MyLib.ts
-```
-
-This produces a TypeScript class with:
-
-- The correct `abstract` / concrete distinction based on the Solidity source.
-- Every method mapped to TS types: `uint256` → `bigint`, `address` →
-  `string`, etc.
-- Method bodies that `throw new Error('Not implemented: <visibility> <name>')`.
-- State variables initialized to type-appropriate defaults.
-- `static readonly` constants with literal values preserved where the parser
-  could extract them.
-- Custom errors and events listed as comments for reference.
-- Contract-local structs emitted as sibling `export interface` blocks.
-- Solidity overloads disambiguated with `_overload1`, `_overload2` suffixes
-  plus a TODO comment (TypeScript doesn't have parameter-based method
-  overloading; pick meaningful names during your fill-in pass).
-
-The tool also prints a `runtimeReplacements` JSON entry to stdout, ready to
-paste into `transpiler-config.json`.
-
-### 2. Fill in the bodies
-
-Replace each `throw new Error('Not implemented…')` with real logic. Three
-common patterns:
+Mirror the Solidity contract's shape: one class with the same name, extending
+`Contract`, `abstract` if the Solidity contract is, with each method that
+callers use mapped to TS types (`uint*` / `int*` → `bigint`, `address` /
+`bytes*` → `string`). Three common patterns for the bodies:
 
 - **Pure functions** — just write the TypeScript. Use viem for hash /
   encoding primitives; use `@noble/curves` for signature crypto.
@@ -95,22 +69,29 @@ common patterns:
 - **Mock / stub behavior** — throw with a useful message, return constants,
   or record calls for tests to inspect.
 
-### 3. Register
+### 2. Register
 
-Paste the `runtimeReplacements` entry into `transpiler-config.json` (or let
-`extruder init` do it for you automatically). Re-transpile. The generated TS
-now routes through your replacement.
+Add an entry to `transpiler-config.json`'s `runtimeReplacements` and
+re-transpile. The generated TS now routes through your replacement.
+
+```json
+{
+  "source": "lib/MyLib.sol",
+  "reason": "Yul keccak over memory",
+  "runtimeModule": "../runtime-replacements",
+  "exports": ["MyLib"]
+}
+```
+
+Add an `interface` block (class, methods, optional mixin) when transpiled
+subclasses need to know the replacement's methods; see
+[`configuration.md`](configuration.md).
 
 ## Caveats
 
-- The scaffold **will not overwrite** an existing file without explicit
-  action — but re-running `--emit-replacement-stub` on the same output path
-  does overwrite. Treat the stub as a one-shot scaffold, not a
-  regenerate-on-every-change artifact.
 - **Method signatures come from the Solidity source.** If you change them
   in the replacement, generated code written against the original signatures
-  won't typecheck. Either keep the shapes stable or re-scaffold when the
-  source changes.
+  won't typecheck. Keep the shapes in step with the source.
 - **Runtime replacements skip the YulTranspiler entirely.** You're
   responsible for everything the Solidity source did — including side
   effects, state updates, and event emissions.
