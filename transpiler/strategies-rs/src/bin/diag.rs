@@ -6,6 +6,10 @@
 //!       logistic fit of game outcome on the evaluator lanes (all positions, both perspectives)
 //!   diag regret --opps nopeek --games 60 --rollouts 24 --sample 3
 //!       rollout oracle at sampled Hell decisions: where a better root action existed
+//!   diag list --opps nopeek --games 300
+//!       index, opponent, result and length of every game Hell did not win
+//!   diag narrate --opps nopeek --index I [--from T --to T]
+//!       turn-by-turn HP / stamina / bench of one game from `list`
 
 use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use std::collections::HashMap;
@@ -596,33 +600,6 @@ fn main() {
             regret(&roster, specs, threads, arg_u(&args, "--rollouts", 16) as u32, arg_u(&args, "--sample", 3) as u32, &opp_names, rb)
         }
         "list" => list(&specs, threads, &opp_names),
-        "probe" => {
-            use chomp_engine::Enums::MonStateIndexName as I;
-            use chomp_strategies::view::{mon_state, mon_value};
-            let book = roster::address_book();
-            let mut shown = 0;
-            for (gi, (spec, _, _)) in specs.iter().enumerate().take(300) {
-                play_game_hooked(spec, &book, false, |sim, t, mv, _| {
-                    if shown > 12 || mv[0].is_none() || mv[1].is_none() { return; }
-                    for cpu in [0u8, 1] {
-                        let seat = Seat { cpu };
-                        let bk = sim.battle_key;
-                        let (_, a) = active_mon_indices(sim, seat, bk);
-                        let st = mon_state(sim, seat, bk, VCPU, a, I::Stamina);
-                        let sv = mon_value(sim, seat, bk, VCPU, a, I::Stamina);
-                        let at = mon_state(sim, seat, bk, VCPU, a, I::Attack);
-                        let sp = mon_state(sim, seat, bk, VCPU, a, I::Speed);
-                        if st > 3 || sv > 10 {
-                            let ids = if cpu == 0 { &spec.p0_ids } else { &spec.p1_ids };
-                            let m = mv[cpu as usize].unwrap();
-                            let mn = if m.move_index < 4 { roster.move_name(ids[a], m.move_index) } else { format!("{}", m.move_index) };
-                            println!("g{gi} t{t} side{cpu} {} stamina value {sv} delta {st} atk delta {at} spd delta {sp} move {mn}", roster.mon_name(ids[a]));
-                            shown += 1;
-                        }
-                    }
-                });
-            }
-        }
         "narrate" => {
             let i = arg_u(&args, "--index", 0) as usize;
             let (s, h, _) = &specs[i];
