@@ -917,6 +917,74 @@ impl<K: DenseKey, V: Clone + Default> DenseMapping<K, V> {
     }
 }
 
+/// Address -> small `Copy` value table for the dispatch registry: every external call looks its
+/// target up here. Open addressing on the address's low two bytes with linear probing, so a lookup
+/// is one index and one 20-byte compare in the common case (registered addresses are hashes, so
+/// their low bits spread). Missing addresses read as `V::default()`, like a mapping.
+pub struct AddressTable<V: Copy + Default> {
+    slots: Vec<Option<(Address, V)>>,
+    len: usize,
+}
+
+impl<V: Copy + Default> Default for AddressTable<V> {
+    fn default() -> Self {
+        AddressTable { slots: vec![None; 16], len: 0 }
+    }
+}
+
+impl<V: Copy + Default> AddressTable<V> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    fn home(&self, a: &Address) -> usize {
+        let b = a.as_slice();
+        (u16::from_le_bytes([b[19], b[18]]) as usize) & (self.slots.len() - 1)
+    }
+
+    #[inline]
+    pub fn get(&self, a: &Address) -> V {
+        let mask = self.slots.len() - 1;
+        let mut i = self.home(a);
+        loop {
+            match &self.slots[i] {
+                Some((k, v)) if k == a => return *v,
+                Some(_) => i = (i + 1) & mask,
+                None => return V::default(),
+            }
+        }
+    }
+
+    pub fn set(&mut self, a: Address, v: V) {
+        // Keep the load at most a quarter so probes stay short (and a free slot always exists).
+        if (self.len + 1) * 4 > self.slots.len() {
+            let grown = vec![None; self.slots.len() * 2];
+            let old = std::mem::replace(&mut self.slots, grown);
+            self.len = 0;
+            for (k, v) in old.into_iter().flatten() {
+                self.set(k, v);
+            }
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = self.home(&a);
+        loop {
+            match &mut self.slots[i] {
+                Some((k, slot_v)) if *k == a => {
+                    *slot_v = v;
+                    return;
+                }
+                Some(_) => i = (i + 1) & mask,
+                empty @ None => {
+                    *empty = Some((a, v));
+                    self.len += 1;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests — golden vectors pinned against solc/viem behavior
 // ---------------------------------------------------------------------------
@@ -1174,6 +1242,30 @@ mod tests {
             assert_eq!(c.get(k), m.get(k));
         }
         assert_eq!(d.get(&U256::from(7u8)), m.get(&U256::from(7u8)));
+    }
+
+    #[test]
+    fn address_table_matches_a_map() {
+        // Colliding low bytes, overwrites and growth past the initial capacity.
+        let mut t: AddressTable<u32> = AddressTable::new();
+        let mut m: std::collections::HashMap<Address, u32> = Default::default();
+        for i in 0..300u32 {
+            let mut b = [0u8; 20];
+            b[0] = (i % 7) as u8;
+            b[18] = (i % 3) as u8; // low two bytes collide in threes
+            b[19] = (i / 3) as u8;
+            let a = Address::from(b);
+            t.set(a, i);
+            m.insert(a, i);
+            if i % 5 == 0 {
+                t.set(a, i + 1000);
+                m.insert(a, i + 1000);
+            }
+        }
+        for (a, v) in &m {
+            assert_eq!(t.get(a), *v);
+        }
+        assert_eq!(t.get(&Address::repeat_byte(0xee)), 0);
     }
 
     #[test]

@@ -345,7 +345,7 @@ class SolidityToRustTranspiler:
         lines.append('pub struct World {')
         lines.append('    pub env: Env,')
         lines.append('    pub ext: Box<dyn ExternalCalls>,')
-        lines.append('    pub contract_ids: rt::Mapping<Address, ContractId>,')
+        lines.append('    pub contract_ids: rt::AddressTable<ContractId>,')
         for c in stateful:
             mod_path = '::'.join(symbols.module_of.get(c, (c,)))
             lines.append(f'    pub {rust_ident(c)}: crate::{mod_path}::{rust_ident(c)}State,')
@@ -356,7 +356,7 @@ class SolidityToRustTranspiler:
         lines.append('        Self {')
         lines.append('            env: Env::default(),')
         lines.append('            ext,')
-        lines.append('            contract_ids: rt::Mapping::new(),')
+        lines.append('            contract_ids: rt::AddressTable::new(),')
         for c in stateful:
             mod_path = '::'.join(symbols.module_of.get(c, (c,)))
             lines.append(f'            {rust_ident(c)}: crate::{mod_path}::{rust_ident(c)}State::default(),')
