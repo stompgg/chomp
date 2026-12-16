@@ -1214,7 +1214,8 @@ class TestTranspileDirectoryCaching(unittest.TestCase):
 
     def test_directory_transpile_parses_each_file_once(self):
         from unittest.mock import patch
-        from transpiler.sol2ts import SolidityToTypeScriptTranspiler, Parser as Sol2TsParser
+        from transpiler.sol2ts import SolidityToTypeScriptTranspiler
+        from transpiler.parser import Parser as Sol2TsParser
 
         with tempfile.TemporaryDirectory() as td:
             tree = Path(td)
@@ -1254,6 +1255,29 @@ class TestTranspileDirectoryCaching(unittest.TestCase):
             self.assertIn('Error transpiling', proc.stdout)
             self.assertIn('B.sol', proc.stderr)
             self.assertTrue(Path(td, 'out', 'A.ts').exists())
+
+
+class TestSourceLoader(unittest.TestCase):
+    """transpiler.frontend.SourceLoader, the front end shared by both targets."""
+
+    def test_load_tree_sorts_filters_caches_and_reports_failures(self):
+        from transpiler.frontend import SourceLoader
+
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td)
+            (tree / 'sub').mkdir()
+            (tree / 'sub' / 'B.sol').write_text('contract B {}')
+            (tree / 'A.sol').write_text('contract A {}')
+            (tree / 'Bad.sol').write_text('contract Bad { function f( }')
+            (tree / 'Skip.sol').write_text('contract Skip {}')
+            loader = SourceLoader()
+            parsed, failures = loader.load_tree(tree, keep=lambda rel: rel != 'Skip.sol')
+            self.assertEqual([p.rel for p in parsed], ['A', 'sub/B'])
+            self.assertEqual(parsed[0].source, 'contract A {}')
+            self.assertEqual([p.name for p, _ in failures], ['Bad.sol'])
+            self.assertIs(loader.parse_file(tree / 'A.sol'), parsed[0].ast)
+            with self.assertRaises(Exception):
+                loader.parse_file(tree / 'Bad.sol')
 
 
 class TestGasOptRegressions(unittest.TestCase):
