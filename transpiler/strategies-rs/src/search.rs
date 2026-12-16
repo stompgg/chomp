@@ -92,16 +92,12 @@ pub struct SearchOpts {
 /// Depth, shape and loop breaker munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
 /// default `SearchOpts` is full-width with no beam — an idealized search no player ever faces —
 /// so any claim about the live CPU has to be measured against this, not against that.
-/// `dominance_veto`, `root_targets` and leaf settlement are ahead of munch here until they are
-/// ported there. Settlement plays 4 rest-vs-rest rounds at every leaf, guidance included, so a
-/// payoff past the horizon is priced: Q5 lands five rounds after the cast, past a depth-3 search,
-/// and reports 0 power, so without it the CPU valued Q5 as its stamina cost and almost never
-/// cast it. Four rounds is the fewest that land a Q5 cast at the root from a guidance leaf.
+/// `dominance_veto` and `root_targets` are ahead of munch here until they are ported there.
 pub const MUNCH_SINGLES_DEPTH: u32 = 3;
 pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
     vetoes: 0,
-    settle_rounds: 4,
-    settle_guidance: true,
+    settle_rounds: 0,
+    settle_guidance: false,
     opp_streak: 0,
     beam_k: 2,
     guide_actions: 0,
