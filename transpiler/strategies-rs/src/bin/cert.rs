@@ -69,6 +69,11 @@ fn main() {
                 checked += 1;
                 if o.winner_seat == Some(1) {
                     won += 1;
+                } else {
+                    println!(
+                        "    lost: {} (OHKOs) vs {} (needs {}), winner {:?}",
+                        roster.mons[i].name, roster.mons[j].name, m.turns_to_ko[j][i], o.winner_seat
+                    );
                 }
             }
         }
