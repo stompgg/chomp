@@ -2095,6 +2095,14 @@ class TestNumberTyping(unittest.TestCase):
         self.assertIn('let state: number', out)
         self.assertIn('return __i2b(__BI[state]);', out)
 
+    def test_storage_struct_ref_evaluates_key_once(self):
+        out = self._gen('''
+            mapping(bytes32 => S) m;
+            function k(bytes32 x) internal view returns (bytes32) { return x; }
+            function f(bytes32 x) public { S storage s = m[k(x)]; s.wide = 1; }''', level=0)
+        self.assertIn('let s: Structs.S = (this.m[this.k(x)] ??= Structs.createDefaultS());', out)
+        self.assertEqual(out.count('this.k(x)'), 1)
+
 
 if __name__ == '__main__':
     # Run tests with verbosity
