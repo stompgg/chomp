@@ -112,7 +112,7 @@ chomp/
 │   ├── mons/               # Per-mon integration tests
 │   ├── moves/              # Move system tests
 │   ├── EngineTest.sol      # Core engine tests
-│   ├── EngineGasTest.sol   # Gas benchmarks
+│   ├── *GasTest*.sol, *GasBenchmark.t.sol  # Gas benchmarks (JSON snapshots in snapshots/)
 │   └── *.sol               # Other test files
 ├── script/                 # Foundry deployment scripts
 │   ├── EngineAndPeriphery.s.sol  # Deploy engine + periphery contracts
@@ -448,7 +448,9 @@ The CSV files in `drool/` are the source of truth for mon stats, move parameters
   - `ALICE` = `address(0x1)`, `BOB` = `address(0x2)`
 - Per-mon tests in `test/mons/` test specific move interactions
 - Mock contracts in `test/mocks/` for isolated testing
-- Gas benchmarks in `EngineGasTest.sol` and `InlineEngineGasTest.sol` with JSON snapshots
+- Gas benchmarks in `ProdPvPGasBenchmark.t.sol` (the production PvP flow), `FullyOptimizedInlineGasTest.sol`,
+  `DoublesGasBenchmark.t.sol`, `MainnetReplayGasTest.t.sol` and `StartBattleGasTest.t.sol`, with JSON
+  snapshots in `snapshots/`
 
 ### Development Approach
 
