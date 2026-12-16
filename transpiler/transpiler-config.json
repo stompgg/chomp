@@ -99,15 +99,11 @@
     "IMatchmaker": "DefaultMatchmaker",
     "IRandomnessOracle": "DefaultRandomnessOracle",
     "IRuleset": "DefaultRuleset",
-    "IValidator": "DefaultValidator",
-    "ICPURNG": null,
     "IGachaRNG": null
   },
   "skipFiles": [
-    "DefaultValidator.sol",
     "DefaultRuleset.sol",
     "lib/Multicall3.sol",
-    "lib/CreateX.sol",
     "lib/Ownable.sol",
     "lib/EIP712.sol",
     "lib/ECDSA.sol",
@@ -129,7 +125,6 @@
     "game-layer/IExpAssigner.sol",
     "game-layer/IGachaPointsAssigner.sol",
     "game-layer/IPhantomTeamRegistry.sol",
-    "rng/ICPURNG.sol",
     "rng/IGachaRNG.sol",
     "game-layer/ReturnerGift.sol",
     "game-layer/SignedAssigner.sol"
