@@ -1,7 +1,7 @@
 """Mutable emission state for the Rust backend (analog of codegen.context)."""
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from ..parser.ast_nodes import TypeName
 
@@ -37,13 +37,17 @@ class RustCodeGenerationContext:
     # Storage locals bound to a DIRECT mapping index (`X storage y = m[k];`):
     # name -> {'place': substitution place text (re-derived per use, no held
     # borrows), 'key': key temp/expr text (for passing to key-lowered params),
-    # 'root': (contract, state_var, key SolType) or None}.
+    # 'root': (contract, state_var, key SolType) or None, 'world': whether the
+    # place borrows `world` (see `emit_place_ex`)}.
     storage_locals: Dict[str, dict] = field(default_factory=dict)
     # Storage locals bound to helper calls / reference params of storage type:
     # plain `&mut T` bindings; uses read through `(*name)` like ref params.
     storage_ref_locals: Set[str] = field(default_factory=set)
     # Deferred-selector marker -> closure slot names its assignments emitted.
     sel_slots: Dict[str, List[str]] = field(default_factory=dict)
+    # Key-lowered parameters held as mapping slot handles: (handle name, the
+    # `let` that resolves it), emitted at function entry when the body uses it.
+    param_slots: List[Tuple[str, str]] = field(default_factory=list)
     # Whether the function being emitted takes `world: &mut World`.
     current_fn_needs_world: bool = False
     # Whether it returns a storage reference (`-> &mut T`).
@@ -120,6 +124,7 @@ class RustCodeGenerationContext:
         self.storage_locals = {}
         self.storage_ref_locals = set()
         self.sel_slots = {}
+        self.param_slots = []
         self.current_fn_needs_world = False
         self.current_defining_container = ''
         self.in_constructor = False

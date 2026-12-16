@@ -337,7 +337,9 @@ pub fn hex_bytes(s: &str) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 const KECCAK_MEMO_SLOTS: usize = 4096;
-const KECCAK_MEMO_MAX_INPUT: usize = 192;
+/// Longest memoized input, inclusive. 224 bytes covers the engine's tagged-roll encodings (7 words);
+/// `len` is a `u8` with `u8::MAX` as the empty marker, so the cap must stay below 255.
+const KECCAK_MEMO_MAX_INPUT: usize = 224;
 
 /// Direct-mapped keccak cache: a slot hits only when its stored input equals the query byte for
 /// byte, so results are exact. Search forks rehash the same inputs (salt-0 turn rng, constant keys).
@@ -357,17 +359,25 @@ thread_local! {
 
 #[inline]
 fn keccak_memo_slot(bytes: &[u8]) -> usize {
+    // Whole 8-byte words convert in place; only the zero-padded tail copies (a variable-length
+    // copy per chunk compiles to a `memcpy` call per word).
     let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ bytes.len() as u64;
-    for chunk in bytes.chunks(8) {
+    let mut words = bytes.chunks_exact(8);
+    for chunk in &mut words {
+        let word: [u8; 8] = chunk.try_into().unwrap();
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    let tail = words.remainder();
+    if !tail.is_empty() {
         let mut word = [0u8; 8];
-        word[..chunk.len()].copy_from_slice(chunk);
+        word[..tail.len()].copy_from_slice(tail);
         h = (h.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
     (h >> 52) as usize & (KECCAK_MEMO_SLOTS - 1)
 }
 
 pub fn keccak256(bytes: &[u8]) -> B256 {
-    if bytes.len() >= KECCAK_MEMO_MAX_INPUT {
+    if bytes.len() > KECCAK_MEMO_MAX_INPUT {
         return alloy_primitives::keccak256(bytes);
     }
     let slot = keccak_memo_slot(bytes);
@@ -590,6 +600,17 @@ pub struct Mapping<K: Eq + Hash + Copy, V: Clone + Default> {
     last: Cell<Option<(K, u32)>>,
 }
 
+/// A resolved [`Mapping`] entry: see [`Mapping::slot`]. Debug builds carry the key to check the
+/// handle on use.
+#[derive(Clone, Copy)]
+pub struct Slot<K: Copy> {
+    i: u32,
+    #[cfg(debug_assertions)]
+    key: K,
+    #[cfg(not(debug_assertions))]
+    _key: std::marker::PhantomData<K>,
+}
+
 impl<K: Eq + Hash + Copy, V: Clone + Default> Clone for Mapping<K, V> {
     fn clone(&self) -> Self {
         Mapping { index: self.index.clone(), slots: self.slots.clone(), free: self.free.clone(), last: Cell::new(None) }
@@ -657,18 +678,48 @@ impl<K: Eq + Hash + Copy, V: Clone + Default> Mapping<K, V> {
         }
     }
 
-    /// Writable access: materializes the zero value on first touch.
+    /// Slot index of `key`, materializing the zero value on first touch.
     #[inline]
-    pub fn get_mut(&mut self, key: &K) -> &mut V {
-        let i = match self.slot_of(key) {
+    fn entry_index(&mut self, key: &K) -> usize {
+        match self.slot_of(key) {
             Some(i) => i,
             None => {
                 let i = self.claim_slot(*key);
                 self.slots[i] = V::default();
                 i
             }
-        };
+        }
+    }
+
+    /// Writable access: materializes the zero value on first touch.
+    #[inline]
+    pub fn get_mut(&mut self, key: &K) -> &mut V {
+        let i = self.entry_index(key);
         &mut self.slots[i]
+    }
+
+    /// Resolve `key` once (materializing the zero value, like [`Mapping::get_mut`]) and return a
+    /// handle for later [`Mapping::at_mut`] accesses. The handle stays valid until `remove(key)`;
+    /// growing the slab keeps indices. Generated code only takes handles on mappings it never
+    /// removes from; debug builds check the handle against the key on every access.
+    #[inline]
+    pub fn slot(&mut self, key: &K) -> Slot<K> {
+        let i = self.entry_index(key) as u32;
+        Slot {
+            i,
+            #[cfg(debug_assertions)]
+            key: *key,
+            #[cfg(not(debug_assertions))]
+            _key: std::marker::PhantomData,
+        }
+    }
+
+    /// Writable access through a handle from [`Mapping::slot`]: a plain slab index.
+    #[inline]
+    pub fn at_mut(&mut self, s: Slot<K>) -> &mut V {
+        #[cfg(debug_assertions)]
+        debug_assert!(self.index.get(&s.key) == Some(&s.i), "stale mapping slot handle");
+        &mut self.slots[s.i as usize]
     }
 
     pub fn set(&mut self, key: K, value: V) {
@@ -734,9 +785,10 @@ mod tests {
 
     #[test]
     fn keccak_memo_matches_uncached_hash() {
-        // Enough distinct inputs to force slot collisions, each hashed twice in interleaved order.
+        // Enough distinct inputs to force slot collisions, each hashed twice in interleaved order;
+        // lengths run past the memo cap so both sides of it are covered.
         let inputs: Vec<Vec<u8>> = (0..20_000u32)
-            .map(|i| (0..(i % 200) as usize).map(|j| (i as usize * 31 + j * 7) as u8).collect())
+            .map(|i| (0..(i % 240) as usize).map(|j| (i as usize * 31 + j * 7) as u8).collect())
             .collect();
         for _ in 0..2 {
             for x in &inputs {
@@ -891,6 +943,35 @@ mod tests {
         m.clone_entry(&2, 4);
         assert_eq!(m.get(&4), vec![5]);
         assert_eq!(m.get(&1), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn mapping_slot_handles_survive_growth_and_materialize_zero() {
+        let mut m: Mapping<u64, Vec<u8>> = Mapping::new();
+        m.set(1, vec![1]);
+        m.remove(&1);
+        // A handle on a new key materializes the zero value, even in a recycled slot.
+        let s = m.slot(&2);
+        assert!(m.at_mut(s).is_empty());
+        m.at_mut(s).push(7);
+        // Growth reallocates the slab but keeps indices.
+        for k in 3..200u64 {
+            m.set(k, vec![k as u8]);
+        }
+        m.at_mut(s).push(8);
+        assert_eq!(m.get(&2), vec![7, 8]);
+        assert_eq!(m.get(&150), vec![150]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "stale mapping slot handle")]
+    fn mapping_slot_handle_is_checked_after_remove() {
+        let mut m: Mapping<u64, u8> = Mapping::new();
+        let s = m.slot(&1);
+        m.remove(&1);
+        m.set(2, 5); // reuses the freed slot
+        let _ = m.at_mut(s);
     }
 
     #[test]

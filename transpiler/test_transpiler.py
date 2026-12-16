@@ -480,10 +480,52 @@ class TestRustDeferredStorageSelector(unittest.TestCase):
     def test_one_slot_per_assignment_declared_with_the_local(self):
         out = _rust(self.SRC)
         self.assertIn("let e_sel0; let e_sel1; let mut e_sel: &dyn for<'w> Fn(&'w mut World) -> &'w mut Eff;", out)
-        self.assertIn('e_sel0 = crate::world::sel(move |world: &mut World| &mut (*world.Toy.a.get_mut(&(__k', out)
+        self.assertIn('e_sel0 = crate::world::sel(move |world: &mut World| &mut (*world.Toy.a.at_mut(__s', out)
         self.assertIn('e_sel = &e_sel1;', out)
         self.assertNotIn('Box::new', out)
         self.assertNotIn('selslots', out)
+
+
+class TestRustSlotHandles(unittest.TestCase):
+    """A storage local over a state mapping resolves its entry once, unless entries get deleted."""
+
+    SRC = """
+    pragma solidity ^0.8.0;
+    struct Cfg { uint64 a; uint64 b; }
+    contract Toy {
+        mapping(bytes32 => Cfg) cfgs;
+        mapping(bytes32 => Cfg) gone;
+        function bump(bytes32 k) external {
+            Cfg storage c = cfgs[k];
+            c.a = c.b + 1;
+            Cfg storage g = gone[k];
+            g.a = 2;
+        }
+        function drop(bytes32 k) external { delete gone[k]; }
+    }
+    """
+
+    def _rust(self):
+        from transpiler.codegen_rs.generator import RustCodeGenerator
+        from transpiler.codegen_rs.symbols import RustSymbols
+
+        ast = Parser(Lexer(self.SRC).tokenize()).parse()
+        symbols = RustSymbols.build({'Toy': ast})
+        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'})
+        symbols.compute_needs_world()
+        return RustCodeGenerator(symbols, 'Toy').generate(ast)
+
+    def test_entry_resolved_once_then_indexed(self):
+        out = self._rust()
+        self.assertRegex(out, r'let __k(\d+) = k;\n\s*let __s\1 = world\.Toy\.cfgs\.slot\(&__k\1\);')
+        self.assertIn('(*world.Toy.cfgs.at_mut(__s', out)
+        self.assertNotIn('world.Toy.cfgs.get_mut', out)
+
+    def test_deleted_mapping_keeps_keyed_access(self):
+        out = self._rust()
+        self.assertIn('(*world.Toy.gone.get_mut(&(__k', out)
+        self.assertIn('world.Toy.gone.remove(&k);', out)
+        self.assertNotIn('world.Toy.gone.slot(', out)
 
 
 class TestRustStructClone(unittest.TestCase):

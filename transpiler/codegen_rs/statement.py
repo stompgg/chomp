@@ -223,6 +223,7 @@ class RustStatementGenerator:
                     'place': f'(*{rust_ident(name)}_sel(&mut *world))',
                     'key': None,
                     'root': ('!deferred_sel', t, marker),
+                    'world': False,
                 }
                 self._ctx.current_local_vars.add(name)
                 if decl.type_name is not None:
@@ -252,8 +253,9 @@ class RustStatementGenerator:
             # every intervening world access until the local's last use.
             inlined = self._try_inline_place_helper(init)
             if inlined is not None:
-                place, hoists = inlined
-                self._ctx.storage_locals[name] = {'place': place, 'key': None, 'root': None}
+                place, hoists, world = inlined
+                self._ctx.storage_locals[name] = {'place': place, 'key': None, 'root': None,
+                                                  'world': world}
                 self._ctx.current_local_vars.add(name)
                 if decl.type_name is not None:
                     self._ctx.var_types[name] = decl.type_name
@@ -269,7 +271,7 @@ class RustStatementGenerator:
 
         # Direct place: register a substitution with hoisted keys.
         hoists: list = []
-        place, _pt = self._expr.emit_place(init, hoists)
+        target = self._expr.emit_place_ex(init, hoists)
         key_text = None
         root = None
         if isinstance(init, IndexAccess) and isinstance(init.base, Identifier):
@@ -279,10 +281,9 @@ class RustStatementGenerator:
             st = svars.get(base_name)
             if st is not None and st.kind == 'mapping':
                 root = (container, base_name, st.key)
-                # emit_place hoisted the key as the LAST temp
-                if hoists:
-                    key_text = hoists[-1].split(' ')[1]
-        self._ctx.storage_locals[name] = {'place': place, 'key': key_text, 'root': root}
+                key_text = target.key
+        self._ctx.storage_locals[name] = {'place': target.code, 'key': key_text, 'root': root,
+                                          'world': target.world}
         self._ctx.current_local_vars.add(name)
         if decl.type_name is not None:
             self._ctx.var_types[name] = decl.type_name
@@ -296,7 +297,7 @@ class RustStatementGenerator:
         same-container helper whose body is a single `return <place>;` over
         its own params, inline it: bind value args to hoisted temps, storage
         args to their existing substitutions, and emit the body as a place.
-        Returns (place_text, hoist_lines) or None."""
+        Returns (place_text, hoist_lines, is_world_place) or None."""
         from ..parser.ast_nodes import FunctionCall as _FC, ReturnStatement as _Ret
 
         trailing = []  # member path applied after the call: `.stats`
@@ -345,7 +346,7 @@ class RustStatementGenerator:
                         # `&mut T` param/local: re-borrow through it per use.
                         self._ctx.storage_locals[p.name] = {
                             'place': f'(*{rust_ident(arg.name)})',
-                            'key': None, 'root': None,
+                            'key': None, 'root': None, 'world': False,
                         }
                     else:
                         return None  # storage arg we can't re-derive
@@ -357,10 +358,11 @@ class RustStatementGenerator:
                     if p.type_name is not None:
                         self._ctx.var_types[tmp] = p.type_name
                         self._ctx.var_types[p.name] = p.type_name
-            place, _ = self._expr.emit_place(ret.expression, hoists)
+            target = self._expr.emit_place_ex(ret.expression, hoists)
+            place = target.code
             for member in reversed(trailing):
                 place = f'{place}.{rust_ident(member)}'
-            return place, hoists
+            return place, hoists, target.world
         finally:
             (self._ctx.storage_locals, self._ctx.alias_map,
              self._ctx.current_local_vars, self._ctx.var_types) = saved
@@ -635,8 +637,8 @@ class RustStatementGenerator:
             place, _ = self._expr.emit_place(expr.right)
             return f'{self.ind()}{rust_ident(expr.left.name)} = &mut {place};'
 
-        lhs_code, _ = self._expr.emit_place(expr.left)
-        lhs_is_world_place = '.get_mut(' in lhs_code or lhs_code.startswith('world.')
+        lhs = self._expr.emit_place_ex(expr.left)
+        lhs_code, lhs_is_world_place = lhs.code, lhs.world
 
         if expr.operator == '=':
             if (isinstance(expr.left, Identifier)
