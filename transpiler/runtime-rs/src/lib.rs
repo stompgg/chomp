@@ -760,6 +760,231 @@ impl<K: Eq + Hash + Copy, V: Clone + Default> Mapping<K, V> {
     }
 }
 
+/// A mapping key that may index a [`DenseMapping`] page directly.
+pub trait DenseKey: Eq + Hash + Copy {
+    /// The key as an index, or None when it is too large to store densely.
+    fn dense_index(&self) -> Option<usize>;
+}
+
+impl DenseKey for U256 {
+    #[inline]
+    fn dense_index(&self) -> Option<usize> {
+        let l = self.as_limbs();
+        if (l[1] | l[2] | l[3]) == 0 && l[0] < DENSE_LIMIT as u64 {
+            Some(l[0] as usize)
+        } else {
+            None
+        }
+    }
+}
+
+macro_rules! dense_key_uint {
+    ($($t:ty),*) => {$(
+        impl DenseKey for $t {
+            #[inline]
+            fn dense_index(&self) -> Option<usize> {
+                if (*self as u128) < DENSE_LIMIT as u128 { Some(*self as usize) } else { None }
+            }
+        }
+    )*};
+}
+dense_key_uint!(u8, u16, u32, u64, u128);
+
+/// Keys below this index live in pages; larger ones spill to a hashed [`Mapping`].
+const DENSE_LIMIT: usize = 1 << 12;
+/// Entries per page (log2). Engine layouts stride per mon (`mon * 64 + i` effects, `mon * 16 + i`
+/// boost words), so a page holds one mon's effects or four mons' boost words.
+const DENSE_PAGE_SHIFT: u32 = 6;
+
+/// Storage mapping for keys that are small dense integers (selected per mapping type by the Rust
+/// config's `denseMappings`). Same semantics as [`Mapping`]: missing keys read as the zero value,
+/// writable access materializes it, `remove` resets the entry to zero. Keys index fixed-size pages
+/// that grow to the highest entry touched, so a lookup is two bounds checks and a fork clone copies
+/// only the entries in use; keys past [`DENSE_LIMIT`] spill to a hashed mapping, keeping every key
+/// exact.
+#[derive(Debug)]
+pub struct DenseMapping<K: DenseKey, V: Clone + Default> {
+    pages: Vec<Vec<V>>,
+    spill: Mapping<K, V>,
+}
+
+impl<K: DenseKey, V: Clone + Default> Clone for DenseMapping<K, V> {
+    fn clone(&self) -> Self {
+        DenseMapping { pages: self.pages.clone(), spill: self.spill.clone() }
+    }
+
+    fn clone_from(&mut self, src: &Self) {
+        // Page by page into existing allocations. Surplus pages are emptied rather than dropped
+        // (an empty page reads as all zero values), so recycled fork storage never reallocates.
+        for (p, page) in self.pages.iter_mut().enumerate() {
+            match src.pages.get(p) {
+                Some(sp) => page.clone_from(sp),
+                None => page.clear(),
+            }
+        }
+        if src.pages.len() > self.pages.len() {
+            self.pages.extend_from_slice(&src.pages[self.pages.len()..]);
+        }
+        self.spill.clone_from(&src.spill);
+    }
+}
+
+impl<K: DenseKey, V: Clone + Default> Default for DenseMapping<K, V> {
+    fn default() -> Self {
+        DenseMapping { pages: Vec::new(), spill: Mapping::new() }
+    }
+}
+
+impl<K: DenseKey, V: Clone + Default> DenseMapping<K, V> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    fn split(i: usize) -> (usize, usize) {
+        (i >> DENSE_PAGE_SHIFT, i & ((1 << DENSE_PAGE_SHIFT) - 1))
+    }
+
+    #[inline]
+    fn stored(&self, i: usize) -> Option<&V> {
+        let (p, o) = Self::split(i);
+        self.pages.get(p)?.get(o)
+    }
+
+    /// Read: missing keys are Solidity zero values.
+    pub fn get(&self, key: &K) -> V {
+        self.read(key, V::clone)
+    }
+
+    /// Read through a borrow: `f` sees the stored value (or the zero value) without cloning it.
+    #[inline]
+    pub fn read<R>(&self, key: &K, f: impl FnOnce(&V) -> R) -> R {
+        match key.dense_index() {
+            Some(i) => match self.stored(i) {
+                Some(v) => f(v),
+                None => f(&V::default()),
+            },
+            None => self.spill.read(key, f),
+        }
+    }
+
+    /// Writable access: materializes the zero value (and any untouched entries below it in the
+    /// same page) on first touch.
+    #[inline]
+    pub fn get_mut(&mut self, key: &K) -> &mut V {
+        if let Some(i) = key.dense_index() {
+            let (p, o) = Self::split(i);
+            if p < self.pages.len() && o < self.pages[p].len() {
+                return &mut self.pages[p][o];
+            }
+        }
+        self.materialize(key)
+    }
+
+    /// [`DenseMapping::get_mut`]'s first touch: grow the page (or spill).
+    #[cold]
+    #[inline(never)]
+    fn materialize(&mut self, key: &K) -> &mut V {
+        let Some(i) = key.dense_index() else {
+            return self.spill.get_mut(key);
+        };
+        let (p, o) = Self::split(i);
+        if p >= self.pages.len() {
+            self.pages.resize_with(p + 1, Vec::new);
+        }
+        let page = &mut self.pages[p];
+        if o >= page.len() {
+            page.resize_with(o + 1, V::default);
+        }
+        &mut page[o]
+    }
+
+    pub fn set(&mut self, key: K, value: V) {
+        *self.get_mut(&key) = value;
+    }
+
+    /// `delete mapping[key]`: reads then see the zero value.
+    pub fn remove(&mut self, key: &K) {
+        match key.dense_index() {
+            Some(i) => {
+                let (p, o) = Self::split(i);
+                if let Some(v) = self.pages.get_mut(p).and_then(|pg| pg.get_mut(o)) {
+                    *v = V::default();
+                }
+            }
+            None => self.spill.remove(key),
+        }
+    }
+}
+
+/// Address -> small `Copy` value table for the dispatch registry: every external call looks its
+/// target up here. Open addressing on the address's low two bytes with linear probing, so a lookup
+/// is one index and one 20-byte compare in the common case (registered addresses are hashes, so
+/// their low bits spread). Missing addresses read as `V::default()`, like a mapping.
+pub struct AddressTable<V: Copy + Default> {
+    slots: Vec<Option<(Address, V)>>,
+    len: usize,
+}
+
+impl<V: Copy + Default> Default for AddressTable<V> {
+    fn default() -> Self {
+        AddressTable { slots: vec![None; 16], len: 0 }
+    }
+}
+
+impl<V: Copy + Default> AddressTable<V> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    fn home(&self, a: &Address) -> usize {
+        let b = a.as_slice();
+        (u16::from_le_bytes([b[19], b[18]]) as usize) & (self.slots.len() - 1)
+    }
+
+    #[inline]
+    pub fn get(&self, a: &Address) -> V {
+        let mask = self.slots.len() - 1;
+        let mut i = self.home(a);
+        loop {
+            match &self.slots[i] {
+                Some((k, v)) if k == a => return *v,
+                Some(_) => i = (i + 1) & mask,
+                None => return V::default(),
+            }
+        }
+    }
+
+    pub fn set(&mut self, a: Address, v: V) {
+        // Keep the load at most a quarter so probes stay short (and a free slot always exists).
+        if (self.len + 1) * 4 > self.slots.len() {
+            let grown = vec![None; self.slots.len() * 2];
+            let old = std::mem::replace(&mut self.slots, grown);
+            self.len = 0;
+            for (k, v) in old.into_iter().flatten() {
+                self.set(k, v);
+            }
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = self.home(&a);
+        loop {
+            match &mut self.slots[i] {
+                Some((k, slot_v)) if *k == a => {
+                    *slot_v = v;
+                    return;
+                }
+                Some(_) => i = (i + 1) & mask,
+                empty @ None => {
+                    *empty = Some((a, v));
+                    self.len += 1;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests — golden vectors pinned against solc/viem behavior
 // ---------------------------------------------------------------------------
@@ -972,6 +1197,75 @@ mod tests {
         m.remove(&1);
         m.set(2, 5); // reuses the freed slot
         let _ = m.at_mut(s);
+    }
+
+    #[test]
+    fn dense_mapping_matches_mapping() {
+        // Random get / get_mut / set / remove / clone_from over dense, page-edge and spilled keys,
+        // checked against the hashed Mapping after every step.
+        let keys: Vec<U256> = [0u64, 1, 63, 64, 65, 130, 511, 4095, 4096, 1 << 40]
+            .iter()
+            .map(|&k| U256::from(k))
+            .chain([U256::MAX, U256::from(1u8) << 64])
+            .collect();
+        let mut d: DenseMapping<U256, u64> = DenseMapping::new();
+        let mut m: Mapping<U256, u64> = Mapping::new();
+        let mut snap: DenseMapping<U256, u64> = DenseMapping::new();
+        let mut msnap: Mapping<U256, u64> = Mapping::new();
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for step in 0..20_000u64 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let k = keys[(x % keys.len() as u64) as usize];
+            match (x >> 32) % 5 {
+                0 => *d.get_mut(&k) += step,
+                1 => d.set(k, step),
+                2 => d.remove(&k),
+                3 => snap.clone_from(&d),
+                _ => {}
+            }
+            match (x >> 32) % 5 {
+                0 => *m.get_mut(&k) += step,
+                1 => m.set(k, step),
+                2 => m.remove(&k),
+                3 => msnap = m.clone(),
+                _ => {}
+            }
+            for k in &keys {
+                assert_eq!(d.read(k, |v| *v), m.get(k));
+                assert_eq!(snap.get(k), msnap.get(k));
+            }
+        }
+        let c = d.clone();
+        for k in &keys {
+            assert_eq!(c.get(k), m.get(k));
+        }
+        assert_eq!(d.get(&U256::from(7u8)), m.get(&U256::from(7u8)));
+    }
+
+    #[test]
+    fn address_table_matches_a_map() {
+        // Colliding low bytes, overwrites and growth past the initial capacity.
+        let mut t: AddressTable<u32> = AddressTable::new();
+        let mut m: std::collections::HashMap<Address, u32> = Default::default();
+        for i in 0..300u32 {
+            let mut b = [0u8; 20];
+            b[0] = (i % 7) as u8;
+            b[18] = (i % 3) as u8; // low two bytes collide in threes
+            b[19] = (i / 3) as u8;
+            let a = Address::from(b);
+            t.set(a, i);
+            m.insert(a, i);
+            if i % 5 == 0 {
+                t.set(a, i + 1000);
+                m.insert(a, i + 1000);
+            }
+        }
+        for (a, v) in &m {
+            assert_eq!(t.get(a), *v);
+        }
+        assert_eq!(t.get(&Address::repeat_byte(0xee)), 0);
     }
 
     #[test]

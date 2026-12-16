@@ -51,7 +51,7 @@ transpiler/
 | interfaces | callable *parameter* positions in the `dynInterfaces` set → `&mut dyn Trait`; every other interface-typed value is its on-chain identity, an `Address`. Method calls on an address emit a loud `unimplemented!` until the Phase-3 dispatch enums |
 | `keccak256`/`sha256`/`abi.encode(Packed)` | `chomp-rt` (alloy keccak, sha2, hand-rolled head/tail ABI encoding pinned by chomp-rt unit tests) |
 | runtime-computed constants (`sha256(abi.encode("…"))`) | `LazyLock` statics — derivation stays in code |
-| mappings (struct fields) | `rt::Mapping` (HashMap with Solidity zero-default reads) |
+| mappings (struct fields) | `rt::Mapping` (HashMap with Solidity zero-default reads); types listed in `denseMappings` (small dense integer keys) → `rt::DenseMapping`, a paged Vec with the same semantics |
 
 ## Verification status
 

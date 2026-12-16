@@ -626,6 +626,49 @@ class TestRustDeferredStorageSelector(unittest.TestCase):
         self.assertNotIn('selslots', out)
 
 
+class TestRustDenseMappings(unittest.TestCase):
+    """`denseMappings` types are backed by rt::DenseMapping everywhere the type appears."""
+
+    SRC = """
+    pragma solidity ^0.8.0;
+    struct Eff { address effect; bytes32 data; }
+    struct Cfg { mapping(uint256 => Eff) effects; mapping(bytes32 => Eff) byKey; }
+    contract Toy {
+        mapping(bytes32 => Cfg) cfgs;
+        mapping(uint256 => Eff) loose;
+        function d(bytes32 k, uint256 i) external view returns (bytes32) {
+            return _data(cfgs[k].effects, i);
+        }
+        function _data(mapping(uint256 => Eff) storage m, uint256 i) internal view returns (bytes32) {
+            return m[i].data;
+        }
+    }
+    """
+
+    def _rust(self):
+        from transpiler.codegen_rs.generator import RustCodeGenerator
+        from transpiler.codegen_rs.symbols import RustSymbols
+
+        ast = Parser(Lexer(self.SRC).tokenize()).parse()
+        symbols = RustSymbols.build({'Toy': ast})
+        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'},
+                                dense_mappings=['uint256  =>  Eff'])
+        symbols.compute_needs_world()
+        return RustCodeGenerator(symbols, 'Toy').generate(ast)
+
+    def test_configured_type_is_dense_in_fields_and_params(self):
+        out = self._rust()
+        self.assertIn('pub effects: rt::DenseMapping<U256, Eff>,', out)
+        self.assertIn('pub loose: rt::DenseMapping<U256, Eff>,', out)
+        self.assertIn('m: &mut rt::DenseMapping<U256, Eff>', out)
+        self.assertIn('rt::DenseMapping::new()', out)
+
+    def test_other_key_types_stay_hashed(self):
+        out = self._rust()
+        self.assertIn('pub byKey: rt::Mapping<B256, Eff>,', out)
+        self.assertIn('pub cfgs: rt::Mapping<B256, Cfg>,', out)
+
+
 class TestRustSlotHandles(unittest.TestCase):
     """A storage local over a state mapping resolves its entry once, unless entries get deleted."""
 
