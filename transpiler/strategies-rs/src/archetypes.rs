@@ -17,9 +17,9 @@ use std::cmp::Reverse;
 use crate::bot::{Action, Bot, DecisionCtx};
 use crate::bots::SearchBot;
 use crate::evaluator::HELL_WEIGHTS;
-use crate::persona::{band_pick, row_bases, RowBase};
-use crate::plans::{env_or, read_field, roles_of, FieldState, Fld, Role};
-use crate::search::{decide_styled, RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
+use crate::persona::{band_decide, env_or, row_bases, Pref, RowBase};
+use crate::plans::{read_field, roles_of, FieldState, Fld, Role};
+use crate::search::{RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
 use crate::sim::Sim;
 use crate::view::{
     front_of, is_statused, mon_current_hp, mon_current_stamina, mon_status_class, skips_turn, turn_id, STATUS_BURN,
@@ -149,8 +149,6 @@ fn frac(hp: i64, max: i64) -> f64 {
     hp.max(0) as f64 / max.max(1) as f64
 }
 
-type Pref = (u8, Reverse<i64>);
-
 /// The Hexer's cash-ins on a statused target: a status-conditional move (a mutual one only while it
 /// trades up); the free turn a sleeping / zapped target hands over, spent on any investment (set-up,
 /// field, debuff, or a heal when hurt); and, against damage-over-time statuses (burn, frostbite,
@@ -230,16 +228,11 @@ impl Bot for ArchBot {
             front_hp_abs: mon_current_hp(ctx.sim, seat, bk, VOPP, front),
             field,
         };
-        let (pm, peek, opts) = self.inner.prepare(ctx);
-        let (arch, delta, cat, used) = (self.arch, self.delta, self.cat, self.used);
-        let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
-            let (forbid, pref): (Vec<bool>, Vec<Pref>) =
-                row_bases(sim, seat, view, front, &rv.rows).into_iter().map(|b| order(arch, &Row::of(b), &facts, used)).unzip();
-            band_pick(sim, rv, &forbid, &[], &pref, delta, cat)
+        let (arch, used) = (self.arch, self.used);
+        let mut rule = |sim: &mut Sim, rv: &RootValues| {
+            Some(row_bases(sim, seat, view, front, &rv.rows).into_iter().map(|b| order(arch, &Row::of(b), &facts, used)).unzip())
         };
-        // Guidance band = delta: see persona.rs.
-        let mv = decide_styled(ctx.sim, seat, view, pm, &self.inner.weights, MUNCH_SINGLES_DEPTH, peek, ctx.rng, &opts, delta, &mut policy);
-        self.inner.record(mv);
+        let mv = band_decide(&mut self.inner, ctx, self.delta, self.cat, &mut rule);
         if mv.move_index < 4 {
             self.used |= 1 << mv.move_index;
         }

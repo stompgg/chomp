@@ -280,7 +280,7 @@ impl Bot for NoPeekBot {
 #[derive(Clone)]
 pub struct SearchBot {
     pub(crate) weights: Weights,
-    depth: u32,
+    pub(crate) depth: u32,
     peek: bool,
     mixed: bool,
     pub(crate) opts: crate::search::SearchOpts,

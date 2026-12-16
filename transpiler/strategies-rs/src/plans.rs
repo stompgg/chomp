@@ -31,20 +31,15 @@ use crate::bot::{Action, BotConfig, Bot, DecisionCtx};
 use crate::bots::{self, SearchBot};
 use crate::evaluator::{score_state, HELL_WEIGHTS};
 use crate::jsrng::{derive, random_salt, JsRng};
-use crate::persona::{band_pick, StyleBot, StyleCfg};
+use crate::persona::{band_decide, env_or, StyleBot, StyleCfg};
 use crate::roster::addr_of;
-use crate::search::{decide_styled, decide_with, RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
+use crate::search::{MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
 use crate::sim::{HypoMove, Sim};
 use crate::view::{
     capture_view, decode_meta, front_of, is_statused, mon_status_class, move_slot, skips_turn,
     slot_is_damaging, turn_id, BattleView, Mv, Seat, NO_OP_INDEX, STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, STATUS_SLEEP,
     STATUS_ZAP, SWITCH_MOVE_INDEX, VCPU,
 };
-
-/// An environment override read once per process (measurement sweeps), else `default`.
-pub fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
-    std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
-}
 
 // ── Board: what plan predicates read ─────────────────────────────────────────────────────────
 
@@ -72,7 +67,7 @@ pub struct Board {
     pub eff: Vec<[i64; 4]>,
     /// Per lane of the own active: a one-turn engine simulation against the revealed opposing move
     /// takes HP off the opposing side (immunities, Blessed, entry abilities, a cured prime all
-    /// show up here). Filled on free decisions while a plan that reads it runs; all true otherwise.
+    /// show up here). Filled on free decisions while a plan runs; all true otherwise.
     pub lands: [bool; 4],
     pub own_hp: Vec<i64>,
     pub own_max: Vec<i64>,
@@ -387,21 +382,13 @@ fn is_primer(name: &str, class: Option<u8>) -> bool {
 
 // ── Plan records ─────────────────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Family {
-    Prime,
-    Trap,
-    Field,
-    Charge,
-    Setup,
-}
-
 /// What a rollout must reach for an instance to start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     /// The payoff, or the cash-in fired and still pending.
     Cash,
-    /// The trap was set.
+    /// The trap was set (a trap's main piece fires when it is set; its payoff is the player
+    /// walking into it later).
     Fired,
     /// The charge / field is up and the plan still running (its payoff lies past the rollout).
     Set,
@@ -486,7 +473,6 @@ pub enum End {
 /// A plan: data plus small predicates. New families add entries here.
 pub struct PlanDef {
     pub name: &'static str,
-    pub family: Family,
     /// The field a field plan sets and plays to.
     pub field: Option<Fld>,
     /// Free decisions the plan has to pay off.
@@ -506,20 +492,25 @@ pub struct PlanDef {
     pub reach: Reach,
     /// Selection preference among instances that clear the gate (higher first).
     pub flavour: fn(&Board, &Inst) -> u8,
-    /// Steps read `Board::lands` (the per-lane one-turn probe is skipped otherwise).
-    pub reads_lands: bool,
 }
 
-fn no_flavour(_: &Board, _: &Inst) -> u8 {
-    0
-}
-
-fn no_pick(_: &Board, _: &mut Run, _: Mv) -> bool {
-    false
-}
-
-fn no_observe(_: &mut Run, _: Mv, _: Option<Mv>, _: u64) -> Option<End> {
-    None
+impl PlanDef {
+    /// Defaults for the plan table: no field, nothing fired on the own pick, nothing read on
+    /// commit, no selection preference.
+    const BASE: PlanDef = PlanDef {
+        name: "",
+        field: None,
+        horizon: 5,
+        cooldown: 2,
+        support: |_| false,
+        enable: |_, _| Vec::new(),
+        step: |_, _| Step { prefer: Vec::new(), forbid: Vec::new() },
+        check: |_, _, _| None,
+        pick: |_, _, _| false,
+        observe: |_, _, _, _| None,
+        reach: Reach::Cash,
+        flavour: |_, _| 0,
+    };
 }
 
 /// A cash-in by a different mon than the primer: the line the depth-3 search does not play itself.
@@ -675,18 +666,13 @@ fn prime_check(b: &Board, _: &Habits, r: &mut Run) -> Option<End> {
             e
         };
     }
-    if !b.opp_alive[t] {
-        return Some(End::Abort);
-    }
-    if !b.own_alive[r.inst.piece.0] {
+    if !b.opp_alive[t] || !b.own_alive[r.inst.piece.0] {
         return Some(End::Abort);
     }
     if prime_ready(b, &r.inst) {
         r.primed_seen = true;
-    } else if r.primed_seen || r.inst.primer.is_none() {
-        return Some(End::Abort);
-    } else if r.inst.primer.is_some_and(|(m, _)| !b.own_alive[m]) {
-        return Some(End::Abort);
+    } else if r.primed_seen || r.inst.primer.is_none_or(|(m, _)| !b.own_alive[m]) {
+        return Some(End::Abort); // cleansed, or the primer is gone
     }
     if b.opp != t {
         r.absent += 1;
@@ -727,21 +713,9 @@ fn taboo_step(b: &Board, r: &Run) -> Step {
 
 fn taboo_check(b: &Board, h: &Habits, r: &mut Run) -> Option<End> {
     let t = r.inst.target;
-    if !b.opp_alive[t] {
-        return Some(End::Abort);
-    }
-    if b.opp != t {
-        return Some(End::Abort);
-    }
-    if r.armed.is_none() {
-        if !b.own_alive[r.inst.piece.0] {
-            return Some(End::Abort);
-        }
-        if h.repeat(t, HABIT_N, REPEAT_OF).is_none() {
-            return Some(End::Abort);
-        }
-    }
-    None
+    // The target left or fell; or, before the trap is set, the piece fell or the habit stopped.
+    let unset_gone = r.armed.is_none() && (!b.own_alive[r.inst.piece.0] || h.repeat(t, HABIT_N, REPEAT_OF).is_none());
+    (!b.opp_alive[t] || b.opp != t || unset_gone).then_some(End::Abort)
 }
 
 fn taboo_observe(r: &mut Run, own: Mv, opp: Option<Mv>, turn: u64) -> Option<End> {
@@ -1010,16 +984,9 @@ fn sweep_check(b: &Board, _: &Habits, r: &mut Run) -> Option<End> {
     if r.cash.is_some() {
         return hit_landed(b, r);
     }
+    // The sweeper fell or left, or lost its boost.
     let mon = r.inst.piece.0;
-    if !b.own_alive[mon] {
-        return Some(End::Abort);
-    }
-    match r.armed {
-        Some(_) if b.me != mon => Some(End::Abort),
-        Some(_) if !b.me_boosted => Some(End::Abort),
-        None if b.me != mon => Some(End::Abort),
-        _ => None,
-    }
+    (!b.own_alive[mon] || b.me != mon || (r.armed.is_some() && !b.me_boosted)).then_some(End::Abort)
 }
 
 // ── The plan library ─────────────────────────────────────────────────────────────────────────
@@ -1039,71 +1006,48 @@ pub const SWEEP: usize = 6;
 pub static PLANS: [PlanDef; N_PLANS] = [
     PlanDef {
         name: "prime1",
-        family: Family::Prime,
-        field: None,
-        horizon: 5,
-        cooldown: 2,
         support: |t| support_prime(t, true),
         enable: |b, _| enable_prime(b, true),
         step: prime_step,
         check: prime_check,
         pick: prime_pick,
-        observe: no_observe,
-        reach: Reach::Cash,
         flavour: cross_mon,
-        reads_lands: true,
+        ..PlanDef::BASE
     },
     PlanDef {
         name: "prime*",
-        family: Family::Prime,
-        field: None,
-        horizon: 5,
-        cooldown: 2,
         support: |t| support_prime(t, false),
         enable: |b, _| enable_prime(b, false),
         step: prime_step,
         check: prime_check,
         pick: prime_pick,
-        observe: no_observe,
-        reach: Reach::Cash,
         flavour: cross_mon,
-        reads_lands: true,
+        ..PlanDef::BASE
     },
     PlanDef {
         name: "taboo",
-        family: Family::Trap,
-        field: None,
-        horizon: 5,
         cooldown: 3,
         support: support_taboo,
         enable: enable_taboo,
         step: taboo_step,
         check: taboo_check,
-        pick: no_pick,
         observe: taboo_observe,
         reach: Reach::Fired,
-        flavour: no_flavour,
-        reads_lands: false,
+        ..PlanDef::BASE
     },
     PlanDef {
         name: "overclock",
-        family: Family::Field,
         field: Some(Fld::Overclock),
-        horizon: 5,
         cooldown: 3,
         support: |t| support_field(t, Fld::Overclock),
         enable: |b, _| enable_field(b, Fld::Overclock),
         step: field_step,
         check: field_check,
         pick: field_pick,
-        observe: no_observe,
-        reach: Reach::Cash,
-        flavour: no_flavour,
-        reads_lands: true,
+        ..PlanDef::BASE
     },
     PlanDef {
         name: "chain",
-        family: Family::Field,
         field: Some(Fld::Chain),
         horizon: 7,
         cooldown: 3,
@@ -1112,42 +1056,28 @@ pub static PLANS: [PlanDef; N_PLANS] = [
         step: field_step,
         check: field_check,
         pick: field_pick,
-        observe: no_observe,
         reach: Reach::Set,
-        flavour: no_flavour,
-        reads_lands: false,
+        ..PlanDef::BASE
     },
     PlanDef {
         name: "chrono",
-        family: Family::Charge,
-        field: None,
         horizon: 7,
-        cooldown: 2,
         support: support_chrono,
         enable: enable_chrono,
         step: chrono_step,
         check: chrono_check,
         pick: chrono_pick,
-        observe: no_observe,
         reach: Reach::Set,
-        flavour: no_flavour,
-        reads_lands: true,
+        ..PlanDef::BASE
     },
     PlanDef {
         name: "sweep",
-        family: Family::Setup,
-        field: None,
-        horizon: 5,
-        cooldown: 2,
         support: support_sweep,
         enable: enable_sweep,
         step: sweep_step,
         check: sweep_check,
         pick: sweep_pick,
-        observe: no_observe,
-        reach: Reach::Cash,
-        flavour: no_flavour,
-        reads_lands: true,
+        ..PlanDef::BASE
     },
 ];
 
@@ -1162,7 +1092,7 @@ pub enum Persona {
     /// Wind up, then release (Chronoffense).
     Clockwork,
     /// Weak early, strong late: every plan family plus set-up sweeps, with a selection budget that
-    /// shrinks to zero over the first `persona::ramp_turns()` turns, then the Brawler's ordering.
+    /// shrinks to zero over the first `RAMP_TURNS` turns, then the Brawler's ordering.
     Ramp,
 }
 
@@ -1177,8 +1107,10 @@ pub fn persona_by_name(name: &str) -> Persona {
     PERSONAS.iter().find(|(_, n)| *n == name).unwrap_or_else(|| panic!("unknown persona {name}")).0
 }
 
-/// The Ramp's opening selection budget (eval units a plan may give up against plain Hell).
+/// The Ramp's opening selection budget (eval units a plan may give up against plain Hell), and the
+/// turns over which it shrinks to 0 (`RAMP_TURNS` overrides).
 pub const RAMP_EPS: f64 = 200.0;
+static RAMP_TURNS: LazyLock<u64> = LazyLock::new(|| env_or("RAMP_TURNS", 10));
 
 impl Persona {
     /// The persona's plans, in selection order.
@@ -1230,7 +1162,7 @@ impl PlanCfg {
             delta: PLAN_DELTA,
             cat: PLAN_CAT,
             eps: if ramp { RAMP_EPS } else { PLAN_EPS },
-            eps_decay_turns: ramp.then(crate::persona::ramp_turns),
+            eps_decay_turns: ramp.then(|| *RAMP_TURNS),
             late: ramp.then(|| StyleCfg { rules: 4, ..StyleCfg::new(crate::persona::Style::Brawler) }),
             roll_turns: 4,
             // One salt: half the selection cost, strength within noise (measured on Clockwork and
@@ -1290,8 +1222,6 @@ pub struct PlanBot {
     /// (own active, opposing active, turn) at the last decision.
     at: (usize, usize, u64),
     sel_wait: u32,
-    /// Search depth (rollout copies may search shallower).
-    depth: u32,
     /// A rollout copy: no new plans are selected.
     rollout: bool,
     /// The late style (`PlanCfg::late`). It keeps its own search state, so its stall-breaker
@@ -1320,7 +1250,6 @@ impl PlanBot {
             status_src: Vec::new(),
             at: (usize::MAX, usize::MAX, 0),
             sel_wait: 0,
-            depth: MUNCH_SINGLES_DEPTH,
             rollout: false,
             late: cfg.late.map(|s| StyleBot::new(name, s)),
             fired: false,
@@ -1485,7 +1414,7 @@ impl PlanBot {
             cpu.run = run.clone();
             cpu.fired = false;
             cpu.outcome = None;
-            cpu.depth = self.cfg.roll_depth;
+            cpu.inner.depth = self.cfg.roll_depth;
             cpu.cooldown = [u32::MAX / 2; N_PLANS]; // no new plans inside a rollout
             acc += rollout_value(sim, seat, &mut cpu, self.cfg.model, self.cfg.roll_turns, seed.wrapping_add(s * 7919));
             let paid = cpu.outcome == Some(End::Paid);
@@ -1505,30 +1434,15 @@ impl PlanBot {
 
     /// One free decision under `step`, through the band.
     fn styled(&mut self, ctx: &mut DecisionCtx<'_>, step: &Step) -> Mv {
-        let view = ctx.singles_view();
-        let (pm, peek, opts) = self.inner.prepare(ctx);
-        let cfg = self.cfg;
-        let w = self.inner.weights;
-        let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
-            let forbid: Vec<bool> = rv.rows.iter().map(|&m| step.forbid.iter().any(|a| a.matches(m))).collect();
-            let pref: Vec<(u8, Reverse<i64>)> = rv
-                .rows
-                .iter()
-                .map(|&m| (step.prefer.iter().position(|a| a.matches(m)).map_or(u8::MAX, |p| p as u8), Reverse(0)))
-                .collect();
-            band_pick(sim, rv, &forbid, &[], &pref, cfg.delta, cfg.cat)
+        let mut rule = |_: &mut Sim, rv: &crate::search::RootValues| {
+            let rank = |m: Mv| (step.prefer.iter().position(|a| a.matches(m)).map_or(u8::MAX, |p| p as u8), Reverse(0));
+            Some(rv.rows.iter().map(|&m| (step.forbid.iter().any(|a| a.matches(m)), rank(m))).unzip())
         };
-        let band = cfg.delta.max(cfg.cat);
-        let mv = decide_styled(ctx.sim, ctx.seat, view, pm, &w, self.depth, peek, ctx.rng, &opts, band, &mut policy);
-        self.inner.record(mv);
-        mv
+        band_decide(&mut self.inner, ctx, self.cfg.delta, self.cfg.cat, &mut rule)
     }
 
     fn hell(&mut self, ctx: &mut DecisionCtx<'_>) -> Mv {
-        let (pm, peek, opts) = self.inner.prepare(ctx);
-        let mv = decide_with(ctx.sim, ctx.seat, ctx.singles_view(), pm, &self.inner.weights, self.depth, peek, false, ctx.rng, &opts);
-        self.inner.record(mv);
-        mv
+        self.inner.decide(ctx).single()
     }
 
     fn decide_free(&mut self, ctx: &mut DecisionCtx<'_>, b: &Board) -> Mv {
@@ -1603,8 +1517,7 @@ impl Bot for PlanBot {
         }
         let free = view.switch_flag == 2 && b.turn > 0;
         // Probe before `check`: a plan that ends there can be replaced by one started this decision.
-        let reads = self.usable.as_ref().is_some_and(|u| u.iter().any(|&d| PLANS[d].reads_lands));
-        if free && reads && self.run.is_some() && b.me < b.lanes.len() {
+        if free && self.run.is_some() && b.me < b.lanes.len() {
             let before = opp_hp_sum(ctx.sim, ctx.seat, view.bk, view.p0.len());
             for l in 0..4u8 {
                 let cash_in = b.lanes[b.me][l as usize].is_some_and(|n| roles_of(n).any(|r| matches!(r, Role::CashIn(_))));
@@ -1641,8 +1554,7 @@ impl Bot for PlanBot {
         let d = r.def;
         let was_armed = r.armed.is_some();
         let e = (PLANS[d].observe)(r, own, opp, turn);
-        // A trap fires when it is set (its payoff is the player walking into it later).
-        self.fired |= !was_armed && r.armed.is_some() && PLANS[d].family == Family::Trap;
+        self.fired |= !was_armed && r.armed.is_some() && PLANS[d].reach == Reach::Fired;
         if let Some(e) = e {
             self.end(e);
         }

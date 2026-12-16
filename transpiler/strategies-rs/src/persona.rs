@@ -16,7 +16,6 @@
 //! so every value the band compares is a full-depth value.
 
 use std::cmp::Reverse;
-use std::sync::LazyLock;
 
 use chomp_engine::Constants::DEFAULT_PRIORITY;
 use chomp_engine::Enums::MoveClass;
@@ -28,7 +27,6 @@ use crate::search::{decide_styled, RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPT
 use crate::shared::{build_damage_calc_context, estimate_damage_meta};
 use chomp_rt::U256;
 use crate::sim::Sim;
-use crate::plans::env_or;
 use crate::view::{
     decode_meta, front_of, mon_current_hp, move_slot, turn_id, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU,
     VOPP,
@@ -81,11 +79,9 @@ pub const BRAWLER_CAT: f64 = 120.0;
 /// No rest while an attack is affordable, damage/priority ordering.
 pub const BRAWLER_RULES: u8 = 5;
 
-static RAMP_TURNS: LazyLock<u64> = LazyLock::new(|| env_or("RAMP_TURNS", 10));
-
-/// Turns over which the Ramp persona's selection budget shrinks to 0 (`RAMP_TURNS` overrides).
-pub fn ramp_turns() -> u64 {
-    *RAMP_TURNS
+/// An environment override (measurement sweeps), else `default`.
+pub fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
+    std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 /// Own stat_sat above this counts as "boosted".
 const BOOSTED: f64 = 0.05;
@@ -173,27 +169,23 @@ fn classify(sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>, rows
         .collect()
 }
 
-/// The tolerance band (module docs): the chosen row. `pref[i]` sorts ascending = more preferred. `hard[i]` (empty =
-/// none) marks forbidden rows the catastrophe margin never brings back.
-pub(crate) fn band_pick(
-    sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], hard: &[bool], pref: &[(u8, Reverse<i64>)], delta: f64,
-    cat: f64,
-) -> usize {
+/// A row's preference: lower sorts first (more preferred).
+pub(crate) type Pref = (u8, Reverse<i64>);
+
+/// The tolerance band (module docs): the chosen row.
+pub(crate) fn band_pick(sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], pref: &[Pref], delta: f64, cat: f64) -> usize {
     let n = rv.rows.len();
     let g_best = rv.guide_best();
     let gate = delta.max(cat);
     let worth = |rv: &RootValues, i: usize| rv.guide[i] >= g_best - gate;
     let b = rv.hell_value();
-    let is_hard = |i: usize| hard.get(i).copied().unwrap_or(false);
-    let mut allowed: Vec<bool> = (0..n).map(|i| !forbid[i] && !is_hard(i)).collect();
+    let mut allowed: Vec<bool> = forbid.iter().map(|f| !f).collect();
     let (mut ref_i, mut ref_v) = (rv.hell, b);
     if !allowed[rv.hell] {
         let mut order: Vec<usize> = (0..n).filter(|&i| allowed[i] && worth(rv, i)).collect();
         order.sort_by(|&a, &c| rv.guide[c].total_cmp(&rv.guide[a]));
         let mut best: Option<(usize, f64)> = None;
-        let mut first: Option<usize> = None;
         for i in order.into_iter().take(ALLOWED_PROBES) {
-            first.get_or_insert(i);
             let v = rv.deepen(sim, i, b - cat);
             if v > b - cat && best.is_none_or(|(_, bv)| v > bv) {
                 best = Some((i, v));
@@ -201,15 +193,7 @@ pub(crate) fn band_pick(
         }
         match best {
             Some((i, v)) => (ref_i, ref_v) = (i, v),
-            None => {
-                allowed = (0..n).map(|i| !is_hard(i)).collect();
-                if is_hard(rv.hell) {
-                    // The shipped pick stays out: the best soft row becomes the reference.
-                    let top = first.or_else(|| (0..n).filter(|&i| allowed[i]).max_by(|&a, &c| rv.guide[a].total_cmp(&rv.guide[c])));
-                    let Some(i) = top else { return rv.hell };
-                    (ref_i, ref_v) = (i, rv.deepen(sim, i, f64::NEG_INFINITY));
-                }
-            }
+            None => allowed = vec![true; n], // the catastrophe margin: nothing is forbidden this turn
         }
     }
     let mut order: Vec<usize> = (0..n).filter(|&i| allowed[i]).collect();
@@ -233,6 +217,28 @@ pub(crate) fn band_pick(
         }
     }
     ref_i
+}
+
+/// One free decision through the band: the shipped search on `inner` values the root, `rule` turns
+/// the root rows into (forbid, preference) per row (None = play the shipped pick), and
+/// [`band_pick`] chooses. Guidance is exact only within `delta`: rows outside it come back as upper
+/// bounds, which `band_pick` gates safely and deepens on demand (a guidance band of `cat` cost about
+/// 0.1-0.2 ms per decision for the same picks in nearly every position).
+pub(crate) fn band_decide(
+    inner: &mut SearchBot, ctx: &mut DecisionCtx<'_>, delta: f64, cat: f64,
+    rule: &mut dyn FnMut(&mut Sim, &RootValues) -> Option<(Vec<bool>, Vec<Pref>)>,
+) -> Mv {
+    let view = ctx.singles_view();
+    let (pm, peek, opts) = inner.prepare(ctx);
+    let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
+        match rule(sim, rv) {
+            Some((forbid, pref)) => band_pick(sim, rv, &forbid, &pref, delta, cat),
+            None => rv.hell,
+        }
+    };
+    let mv = decide_styled(ctx.sim, ctx.seat, view, pm, &inner.weights, inner.depth, peek, ctx.rng, &opts, delta, &mut policy);
+    inner.record(mv);
+    mv
 }
 
 #[derive(Clone)]
@@ -277,13 +283,11 @@ impl Bot for StyleBot {
         if view.switch_flag != 2 || turn_id(ctx.sim, view.bk) == 0 {
             return self.inner.decide(ctx); // forced replacement / lead pick: plain Hell
         }
-        let (pm, peek, opts) = self.inner.prepare(ctx);
         let (seat, cfg, setup_used) = (ctx.seat, self.cfg, self.setup_used);
         let reveal = ctx.peek;
         let setup = setup_lane(&active_words(ctx.sim, seat, view));
         let boosted = cfg.style == Style::Sweeper && stat_sat_score(ctx.sim, seat, view.bk, VCPU, view.cpu_active) > BOOSTED;
-        let delta = cfg.delta;
-        let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
+        let mut rule = |sim: &mut Sim, rv: &RootValues| {
             let kinds = classify(sim, seat, view, reveal, &rv.rows, setup);
             let has_attack = kinds.iter().any(|k| matches!(k, Kind::Attack { .. }));
             let tooled = match cfg.style {
@@ -291,10 +295,10 @@ impl Bot for StyleBot {
                 Style::Brawler => has_attack,
             };
             if !tooled {
-                return rv.hell;
+                return None;
             }
             let r = |bit: u8| cfg.rules & bit != 0;
-            let (forbid, pref): (Vec<bool>, Vec<(u8, Reverse<i64>)>) = kinds
+            let rows: (Vec<bool>, Vec<Pref>) = kinds
                 .iter()
                 .map(|k| {
                     let (f, p) = match (cfg.style, *k) {
@@ -314,13 +318,9 @@ impl Bot for StyleBot {
                     (f, p)
                 })
                 .unzip();
-            band_pick(sim, rv, &forbid, &[], &pref, delta, cfg.cat)
+            Some(rows)
         };
-        // Guidance is exact only within the preference band: rows outside it come back as upper
-        // bounds, which `band_pick` gates safely and deepens on demand (a band of `cat` cost about
-        // 0.1-0.2 ms per decision for the same picks in nearly every position).
-        let mv = decide_styled(ctx.sim, seat, view, pm, &self.inner.weights, MUNCH_SINGLES_DEPTH, peek, ctx.rng, &opts, delta, &mut policy);
-        self.inner.record(mv);
+        let mv = band_decide(&mut self.inner, ctx, cfg.delta, cfg.cat, &mut rule);
         if setup == Some(mv.move_index as usize) {
             self.setup_used = true;
         }
