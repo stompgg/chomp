@@ -792,6 +792,47 @@ class TestAstVisitor(unittest.TestCase):
         self.assertIn('ping', visitor.calls)
 
 
+    def test_walk_nodes_is_preorder_and_accepts_lists(self):
+        from transpiler.parser.visitor import walk_nodes
+        from transpiler.parser.ast_nodes import FunctionDefinition, Identifier
+
+        ast = _parse('''
+        contract C { function f(uint256 a) public { g(a); } function h() public {} }
+        ''')
+        names = [n.name for n in walk_nodes(ast) if isinstance(n, FunctionDefinition)]
+        self.assertEqual(names, ['f', 'h'])
+        fn = ast.contracts[0].functions[0]
+        idents = [n.name for n in walk_nodes(fn.body.statements) if isinstance(n, Identifier)]
+        self.assertEqual(idents, ['g', 'a'])
+        self.assertEqual(list(walk_nodes(None)), [])
+
+
+class TestAllPathsReturn(unittest.TestCase):
+    """parser.control_flow.all_paths_return, shared by both backends."""
+
+    def _body(self, body: str):
+        ast = _parse(f'contract C {{ function f(uint256 x) public returns (uint256) {{ {body} }} }}')
+        return ast.contracts[0].functions[0].body.statements
+
+    def test_cases(self):
+        from transpiler.parser.control_flow import all_paths_return
+
+        cases = {
+            'return 1;': True,
+            'x = 1;': False,
+            'if (x > 0) { return 1; }': False,
+            'if (x > 0) { return 1; } else { return 2; }': True,
+            'if (x > 0) return 1; else return 2;': True,
+            'if (x > 0) { return 1; } else if (x > 1) { return 2; } else { return 3; }': True,
+            'if (x > 0) { return 1; } else if (x > 1) { return 2; }': False,
+            'if (x > 0) { x = 1; } else { return 2; }': False,
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                self.assertEqual(all_paths_return(self._body(body)), expected)
+        self.assertFalse(all_paths_return([]))
+
+
 class TestTranspilerConfig(unittest.TestCase):
     """Test the shared transpiler-config loader."""
 
