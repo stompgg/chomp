@@ -163,7 +163,7 @@ class RustFunctionGenerator:
         ov = self._symbols.lookup_overload(container, func.name, len(func.parameters)) \
             if hasattr(self._symbols, 'lookup_overload') else None
         sig = ov[0] if ov else self._symbols.lookup_function(container, func.name)
-        if func.name in getattr(self._symbols, 'stub_functions', set()):
+        if func.name in self._symbols.stub_functions:
             return self._generate_stub(func, sig, name_suffix)
         self._register_params(func, sig)
         self._ctx.current_defining_container = container
