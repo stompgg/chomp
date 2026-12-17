@@ -118,11 +118,12 @@ library FrameLib {
     //              (the turn's block timestamp carries it)
     //     176-180  flag (2 and below as is; 0x80 | mask as 0x10 | mask)
     //     181-182  winner + 1
-    //     183-190  spare
-    //     191      global bucket word count, bit 0 (P1 224)
+    //     183-190  side 0's slot lanes (P1 160-167)
+    //     191      spare
     //     240-244  boost source count (as CORE)
-    //     245-254  actives: per side slot 0 * 5 + slot 1 (5 bits each; EMPTY_SLOT as 4)
-    //     255      global bucket word count, bit 1 (P1 225)
+    //     245-252  side 1's slot lanes (P1 168-175)
+    //     253-254  global bucket word count (P1 224-225)
+    //     255      spare
     uint256 internal constant ST_KEEP = 0x001FFFFFFFFFFFFF0000FFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFF;
     uint256 internal constant ST_WINNER_SHIFT = 181;
     uint256 internal constant BUCKET_WORDS_MASK = (uint256(1) << 18) - 1;
@@ -952,6 +953,7 @@ library FrameLib {
     }
 
     /// @notice Frame CORE and the per-turn P1 bits (P1_VOLATILE_MASK) from a STATE word.
+    /// @custom:solar-inline always
     function unpackState(uint256 st) internal pure returns (uint256 c, uint256 p1Vol) {
         assembly ("memory-safe") {
             let fl := and(shr(176, st), 0x1f)
@@ -959,44 +961,27 @@ library FrameLib {
                 and(st, ST_KEEP),
                 or(shl(176, add(fl, mul(gt(fl, 0xf), 0x70))), shl(184, and(shr(ST_WINNER_SHIFT, st), 3)))
             )
-            let a0 := and(shr(245, st), 0x1f)
-            let a1 := and(shr(250, st), 0x1f)
-            // A base-5 digit back to a slot lane: 4 (empty) -> 0xF.
-            let s0 := div(a0, 5)
-            let s1 := mod(a0, 5)
-            let s2 := div(a1, 5)
-            let s3 := mod(a1, 5)
-            s0 := or(s0, mul(eq(s0, 4), 0xb))
-            s1 := or(s1, mul(eq(s1, 4), 0xb))
-            s2 := or(s2, mul(eq(s2, 4), 0xb))
-            s3 := or(s3, mul(eq(s3, 4), 0xb))
             p1Vol := or(
-                shl(160, or(or(s0, shl(4, s1)), or(shl(8, s2), shl(12, s3)))),
-                shl(208, or(and(shr(112, st), 0xffff), or(shl(16, and(shr(191, st), 1)), shl(17, shr(255, st)))))
+                or(shl(160, and(shr(183, st), 0xff)), shl(168, and(shr(245, st), 0xff))),
+                shl(208, or(and(shr(112, st), 0xffff), shl(16, and(shr(253, st), 3))))
             )
         }
     }
 
     /// @notice The STATE word of a frame CORE and P1 (inverse of unpackState).
+    /// @custom:solar-inline always
     function packState(uint256 c, uint256 p1Word) internal pure returns (uint256 st) {
         assembly ("memory-safe") {
             let fl := and(shr(176, c), 0xff)
             let b := shr(208, p1Word)
-            let a := shr(160, p1Word)
-            // A slot lane (0-3 or 0xF) as a base-5 digit: 0xF -> 4.
-            let s0 := and(a, 0xf)
-            let s1 := and(shr(4, a), 0xf)
-            let s2 := and(shr(8, a), 0xf)
-            let s3 := and(shr(12, a), 0xf)
-            s0 := xor(s0, mul(eq(s0, 0xf), 0xb))
-            s1 := xor(s1, mul(eq(s1, 0xf), 0xb))
-            s2 := xor(s2, mul(eq(s2, 0xf), 0xb))
-            s3 := xor(s3, mul(eq(s3, 0xf), 0xb))
             st := or(
-                or(and(c, ST_KEEP), or(shl(176, sub(fl, mul(gt(fl, 0x7f), 0x70))), shl(ST_WINNER_SHIFT, and(shr(184, c), 3)))),
                 or(
-                    or(shl(112, and(b, 0xffff)), or(shl(191, and(shr(16, b), 1)), shl(255, and(shr(17, b), 1)))),
-                    or(shl(245, add(mul(s0, 5), s1)), shl(250, add(mul(s2, 5), s3)))
+                    and(c, ST_KEEP),
+                    or(shl(176, sub(fl, mul(gt(fl, 0x7f), 0x70))), shl(ST_WINNER_SHIFT, and(shr(184, c), 3)))
+                ),
+                or(
+                    or(shl(183, and(shr(160, p1Word), 0xff)), shl(245, and(shr(168, p1Word), 0xff))),
+                    or(shl(112, and(b, 0xffff)), shl(253, and(shr(16, b), 3)))
                 )
             )
         }
