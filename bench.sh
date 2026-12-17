@@ -102,7 +102,7 @@ pgo() {
   "$bin/bench" --bot heuristic --games 200 --seed 0x5eed4 --threads "$jobs" >/dev/null
   "$bin/bench" --bot brawler --vs heuristic,greedy --info cand --games 100 --seed 0x5eed5 --threads "$jobs" >/dev/null
   "$bin/bench" --bot doubles-hard --mode doubles --games 100 --seed 0x5eed6 --threads "$jobs" >/dev/null
-  "$bin/bench" --bot hexer-doubles --mode doubles --vs doubles-sparse-shipped --games 20 --seed 0x5eed7 --threads "$jobs" >/dev/null
+  "$bin/bench" --bot fieldlord-doubles --mode doubles --vs doubles-sparse-shipped --games 20 --seed 0x5eed7 --threads "$jobs" >/dev/null
   "$profdata" merge -o "$dir/merged.profdata" "$dir/profraw"
 
   echo "==> building profile-optimized binaries"
