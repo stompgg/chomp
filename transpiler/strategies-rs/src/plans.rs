@@ -435,7 +435,7 @@ fn status_chance(name: &str, class: Option<u8>) -> u32 {
 /// with lower payoff).
 const PRIMER_CHANCE: u32 = 100;
 
-fn is_primer(name: &str, class: Option<u8>) -> bool {
+pub(crate) fn is_primer(name: &str, class: Option<u8>) -> bool {
     status_chance(name, class) >= PRIMER_CHANCE
 }
 
@@ -984,7 +984,7 @@ fn big_hits(b: &Board) -> Vec<Act> {
 
 /// A set-up move that only boosts (a `Setup` role and nothing else: Hard Reset and Nine Nine Nine
 /// carry other roles too).
-fn boost_setup(name: &str) -> bool {
+pub(crate) fn boost_setup(name: &str) -> bool {
     roles_of(name).any(|r| r == Role::Setup) && roles_of(name).all(|r| r == Role::Setup)
 }
 
@@ -1151,6 +1151,16 @@ impl Persona {
             Persona::Stormcaller => &[OVERCLOCK, CHAIN],
             Persona::Clockwork => &[CHRONO],
             Persona::Ramp => &[SWEEP, PRIME1, PRIME_ANY, TABOO, OVERCLOCK, CHAIN, CHRONO],
+        }
+    }
+
+    /// The persona's lead rule (`lead.rs`).
+    pub fn lead(self) -> crate::lead::Lead {
+        match self {
+            Persona::Trickster => crate::lead::Lead::Trickster,
+            Persona::Stormcaller => crate::lead::Lead::Stormcaller,
+            Persona::Clockwork => crate::lead::Lead::Clockwork,
+            Persona::Ramp => crate::lead::Lead::Ramp,
         }
     }
 
@@ -1455,6 +1465,10 @@ impl Bot for PlanBot {
             self.usable = Some(self.persona.support(&b.kit.lanes));
         }
         let free = view.switch_flag == 2 && b.turn > 0;
+        if view.switch_flag == 2 && b.turn == 0 && self.usable.as_ref().is_some_and(|u| !u.is_empty()) {
+            self.at = (b.me, b.opp, b.turn);
+            return Action::Single(crate::lead::lead_decide(&mut self.inner, ctx, self.persona.lead()));
+        }
         let checked = self.run.as_mut().and_then(|r| (PLANS[r.def].check)(&b, &self.habits, r));
         if let Some(e) = checked {
             self.end(e);

@@ -46,6 +46,20 @@ pub enum Arch {
 impl Arch {
     /// (delta, cat): the band below the best allowed value inside which preference decides, and the
     /// catastrophe margin that brings forbidden rows back (eval units).
+    /// The persona's lead rule (`lead.rs`); the Ramp's late ordering has none.
+    fn lead(self) -> Option<crate::lead::Lead> {
+        use crate::lead::Lead;
+        match self {
+            Arch::Sweeper => Some(Lead::Sweeper),
+            Arch::Brawler => Some(Lead::Brawler),
+            Arch::BrawlerOrder => None,
+            Arch::Hexer => Some(Lead::Hexer),
+            Arch::Fortress => Some(Lead::Fortress),
+            Arch::Countdown => Some(Lead::Countdown),
+            Arch::FieldLord => Some(Lead::FieldLord),
+        }
+    }
+
     fn band(self) -> (f64, f64) {
         match self {
             Arch::Sweeper => (20.0, 120.0),
@@ -257,6 +271,11 @@ impl Bot for ArchBot {
         if me != self.stint_mon {
             self.stint_mon = me;
             self.used = 0;
+        }
+        if view.switch_flag == 2 && turn_id(ctx.sim, bk) == 0 {
+            if let Some(lead) = self.arch.lead() {
+                return Action::Single(crate::lead::lead_decide(&mut self.inner, ctx, lead));
+            }
         }
         if view.switch_flag != 2 || turn_id(ctx.sim, bk) == 0 {
             return self.inner.decide(ctx); // forced replacement / lead pick: plain Hell

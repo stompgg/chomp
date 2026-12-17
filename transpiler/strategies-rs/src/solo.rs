@@ -90,7 +90,7 @@ impl Solo {
 }
 
 /// The most damage `att` (virtual side `vp`) estimates against the other side's `def`.
-fn best_hit(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8, att: usize, def: usize) -> i64 {
+pub(crate) fn best_hit(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8, att: usize, def: usize) -> i64 {
     let bk = view.bk;
     let mut best = 0;
     for lane in 0..4 {

@@ -38,6 +38,7 @@ pub mod events;
 pub mod game;
 pub mod heuristic;
 pub mod jsrng;
+pub mod lead;
 pub mod native;
 pub mod greedy;
 pub mod persona;
