@@ -192,9 +192,10 @@ speed-control core, or a specific two-mon combo, and sequences toward it, is ope
 
 ### Wall / check exploitation
 
-`src/matrix.rs` computes the static damage-to-KO matrix (`cert` uses it) — how many hits each mon
-needs on each other. A bot that consults that structure mid-game — pivoting to its check instead
-of clicking damage — doesn't exist yet.
+Who *checks* whom (2HKOs and out-damages) and who *walls* whom is a static damage-to-KO
+matrix, a few lines over `shared::estimate_damage` (the retired `matrix.rs` computed it; git
+history has it). A bot that consults that structure mid-game — pivoting to its check instead of
+clicking damage — doesn't exist yet.
 
 ### Bots humans enjoy losing to
 

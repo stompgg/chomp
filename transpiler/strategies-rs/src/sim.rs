@@ -426,3 +426,60 @@ impl Sim {
         self.world.Engine.globalKVKeySlots.remove(&fork);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Pilot;
+    use crate::game::{ask, play, Observer, Turn};
+    use crate::jsrng::JsRng;
+
+    /// The live battle's state, as text: everything a fork clones from it (battle data, config with
+    /// mon states and effects, globalKV and its key slots). Cloning first drops the maps' read
+    /// caches, which are not state.
+    fn live_state(sim: &mut Sim) -> String {
+        let bk = sim.battle_key;
+        let sk = sim.storage_key(bk);
+        let e = &sim.world.Engine;
+        format!("{:?}\n{:?}\n{:?}\n{:?}", e.battleData.get(&bk), e.battleConfig.get(&sk), e.globalKV.get(&sk), e.globalKVKeySlots.get(&sk))
+    }
+
+    /// At mid-game positions, runs `pilot`'s decision for each side and checks it left the live
+    /// battle untouched.
+    struct Isolation {
+        pilot: Pilot,
+        checked: u32,
+    }
+
+    impl Observer for Isolation {
+        fn before_decide(&mut self, sim: &mut Sim, turn: &Turn) {
+            if turn.t < 3 || turn.t % 3 != 0 || (sim.mode() == BattleMode::Singles && turn.flag != 2) {
+                return;
+            }
+            for side in 0..2 {
+                let before = live_state(sim);
+                let mut bot = self.pilot.build();
+                ask(sim, side, &mut *bot, None, &mut JsRng::new(7));
+                assert!(before == live_state(sim), "{} at turn {} side {side} wrote to the live battle", self.pilot.name, turn.t);
+                self.checked += 1;
+            }
+        }
+    }
+
+    /// A pilot's search runs on forks; none of it may write through to the live battle (the
+    /// globalKV class of bug: a fork sharing state with the live key).
+    #[test]
+    fn decisions_leave_the_live_battle_alone() {
+        let roster = crate::roster::load_roster(&crate::cli::chomp_root());
+        let book = crate::roster::address_book();
+        for (name, mode) in [("search-shipped", BattleMode::Singles), ("doubles-sparse-shipped", BattleMode::Doubles)] {
+            let pilot = Pilot::named(name);
+            let mut obs = Isolation { pilot, checked: 0 };
+            for mut m in crate::draft::basket(&roster, mode, 3, 0xbeefcafe, 10_000, &[[pilot; 2]], false) {
+                m.max_turns = 25;
+                play(&m, &book, &mut obs);
+            }
+            assert!(obs.checked >= 10, "{name}: only {} decisions checked", obs.checked);
+        }
+    }
+}

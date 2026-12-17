@@ -30,7 +30,7 @@ transpiler/
   transpiler-config-rust.json   includeFiles allowlist + world/dispatch config
   runtime-rs/            hand-written chomp-rt crate (source of truth; synced to rs-output/runtime)
   strategies-rs/         native CPU strategies + game loop + studies
-                         (bins: `bench` ladder, `cert` known answers, `replay` mainnet logs,
+                         (bins: `bench` ladder, `replay` mainnet logs,
                           `trace` behavioural analysis + counterfactual, `analyze` per-mon win%/KO
                           matrix, `trajlab` persona trajectory metrics; see BENCH.md)
   rs-output/             GENERATED cargo workspace (gitignored, like ts-output)

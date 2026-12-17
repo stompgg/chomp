@@ -39,7 +39,6 @@ pub mod game;
 pub mod greedy;
 pub mod heuristic;
 pub mod jsrng;
-pub mod matrix;
 pub mod native;
 pub mod nopeek;
 pub mod override_cpu;
