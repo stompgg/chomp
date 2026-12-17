@@ -11,7 +11,6 @@
 //! - **Read the opponent's move only through `ctx.peek`.** It is `None` in
 //!   blind mode, so a bot cannot accidentally depend on seeing a reveal.
 
-use crate::evaluator::Weights;
 use crate::jsrng::JsRng;
 use crate::sim::Sim;
 use crate::view::{BattleView, Mv, Seat};
@@ -103,42 +102,6 @@ impl<'a> DecisionCtx<'a> {
     /// The singles snapshot. Panics in doubles, where it does not exist.
     pub fn singles_view(&self) -> &'a BattleView {
         self.view.expect("singles_view() called in doubles; read ctx.sim instead")
-    }
-}
-
-/// Tuning a built-in policy reads at construction (see [`crate::config`]). Entrants are free to
-/// ignore it.
-#[derive(Clone, Copy, Debug)]
-pub struct BotConfig {
-    /// Singles evaluator weights.
-    pub weights: Weights,
-    /// Doubles search evaluator.
-    pub doubles_eval: crate::doubles::DoublesEvalW,
-    pub search_depth: u32,
-    /// Singles search: best-respond to the revealed move at the root when the match grants one.
-    pub search_peek: bool,
-    /// Singles search shape (beam, caps, settlement, root vetoes).
-    pub search_opts: crate::search::SearchOpts,
-    /// Doubles epsilon-greedy tier.
-    pub difficulty: crate::doubles::Difficulty,
-    /// Doubles sparse-beam shape.
-    pub sparse: crate::doubles::SparseCfg,
-    /// Singles search: play a persona's style over it (`persona.rs`); None plays the search itself.
-    pub style: Option<crate::persona::Style>,
-}
-
-impl Default for BotConfig {
-    fn default() -> Self {
-        BotConfig {
-            weights: crate::evaluator::DEFAULT_WEIGHTS,
-            doubles_eval: crate::doubles::DoublesEvalW::default(),
-            search_depth: 0,
-            search_peek: false,
-            search_opts: crate::search::SearchOpts::default(),
-            difficulty: crate::doubles::Difficulty::Hard,
-            sparse: crate::doubles::SPARSE_SHIPPED,
-            style: None,
-        }
     }
 }
 

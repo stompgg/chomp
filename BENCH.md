@@ -47,17 +47,13 @@ pub trait Bot: Send {
 | `ctx.rng` | your private random stream |
 
 A fresh bot is built for every game, so per-game state lives in the struct. To register: add
-`pub mod my_bot;` to `src/lib.rs`, a `Policy` variant (name and mode in the `policies!` table)
-with its `build` arm in `src/config.rs`, and a `("my-bot", "my-bot")` row in its `CONFIGS`
-table. Then `./bench.sh run --bot my-bot`.
+`pub mod my_bot;` to `src/lib.rs`, a `Policy` variant with its `mode` and `build` arms in
+`src/config.rs`, and a `("my-bot", Policy::MyBot)` row in its `CONFIGS` table. Then
+`./bench.sh run --bot my-bot`. The personas are rows of the same table, e.g.
+`("brawler", Search(Some(Style::Arch(Brawler))))`.
 
-A new *configuration* of an existing policy is only a `CONFIGS` row, e.g.
-`("search-deep", "search d=3 w=hell")`; the personas are rows like
-`("brawler", "search-shipped style=brawler")`. Any tool takes the same edits inline:
-`--bot "search-shipped settle=1"`. `src/config.rs` lists the tokens.
-
-`./bench.sh test` runs a smoke test that plays one game with every named config. If your bot
-has a `CONFIGS` row, it is covered.
+`./bench.sh test` runs a smoke test that plays one game with every named CPU. If your bot has a
+`CONFIGS` row, it is covered.
 
 ### Guidelines
 

@@ -926,8 +926,8 @@ mod tests {
         let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
         let roster = load_roster(&root);
         let book = address_book();
-        let p = crate::config::edit("search-shipped", "settle=5").unwrap();
-        let cfg = &p.cfg;
+        let p = crate::config::Pilot::named("search-shipped");
+        let opts = SearchOpts { settle_rounds: 5, ..MUNCH_SINGLES };
         let team = |ids: &[u32]| ids.iter().map(|&i| build_team_mon(roster.mon_by_id(i).unwrap())).collect::<Vec<_>>();
         let (p0_ids, p1_ids) = (vec![11, 0, 4, 8], vec![7, 2, 8, 14]);
         let ids = [p0_ids.clone(), p1_ids.clone()];
@@ -948,7 +948,7 @@ mod tests {
                 }
                 let seat = Seat { cpu: side };
                 let view = capture_view(sim, seat, bk);
-                decide_inner(sim, seat, &view, Mv { move_index: 0, extra_data: 0 }, &cfg.weights, cfg.search_depth, false, &cfg.search_opts);
+                decide_inner(sim, seat, &view, Mv { move_index: 0, extra_data: 0 }, &crate::evaluator::HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, false, &opts);
             }
         }));
         assert!(reached, "the game ended before turn 14; the regression position moved");

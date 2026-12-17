@@ -28,7 +28,7 @@ use chomp_engine::Engine;
 use chomp_engine::Enums::{MoveClass, Type};
 use chomp_rt::{B256, U256};
 
-use crate::bot::{Action, BotConfig, Bot, DecisionCtx};
+use crate::bot::{Action, Bot, DecisionCtx};
 use crate::config::Policy;
 use crate::game::rollout;
 use crate::bots::SearchBot;
@@ -1492,7 +1492,7 @@ impl Bot for PlanBot {
 /// against a fresh blind `model` that commits first (the CPU sees the model's move, as the live CPU
 /// sees the player's), then score the position for the CPU (0 if a turn panicked).
 fn rollout_value(sim: &mut Sim, seat: Seat, cpu: &mut PlanBot, model: Policy, turns: u32, seed: u32) -> f64 {
-    let mut mbot = model.build(&BotConfig::default());
+    let mut mbot = model.build();
     let me = seat.cpu as usize;
     let mut seats = [derive(seed, 1); 2];
     seats[me] = derive(seed, 0);

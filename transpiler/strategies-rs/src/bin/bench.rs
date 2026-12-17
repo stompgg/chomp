@@ -31,15 +31,14 @@ fn main() {
     let st = Study::from_args(&args, 2000);
     let resolve = |spec: &str| {
         config::parse(spec).unwrap_or_else(|e| {
-            eprintln!("{e}\nnamed configs: {}", names(st.mode).join(", "));
+            eprintln!("{e}\nnamed CPUs: {}", names(st.mode).join(", "));
             std::process::exit(2)
         })
     };
     let Some(cand) = arg(&args, "--bot").map(|b| resolve(&b)) else {
-        eprintln!("usage: bench --bot <config> [--mode singles|doubles] [--games N] [--info blind|rotate|cand] [--vs a,b] [--team set:PERSONA] [--events FILE]");
-        eprintln!("singles configs: {}", names(chomp_strategies::bot::BattleMode::Singles).join(", "));
-        eprintln!("doubles configs: {}", names(chomp_strategies::bot::BattleMode::Doubles).join(", "));
-        eprintln!("(a config may carry edits, e.g. --bot \"search-shipped settle=1\"; see config.rs)");
+        eprintln!("usage: bench --bot <name> [--mode singles|doubles] [--games N] [--info blind|rotate|cand] [--vs a,b] [--team set:PERSONA] [--events FILE]");
+        eprintln!("singles CPUs: {}", names(chomp_strategies::bot::BattleMode::Singles).join(", "));
+        eprintln!("doubles CPUs: {}", names(chomp_strategies::bot::BattleMode::Doubles).join(", "));
         std::process::exit(2);
     };
     let bot = cand.name;

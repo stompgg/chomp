@@ -79,20 +79,20 @@ pub trait Bot: Send {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
     fn observe(&mut self, _own: Option<Mv>, _opp: Option<Mv>, _flag: u8) {}
 }
-pub enum Policy { Random, Example, Greedy, Heuristic, Override, NoPeek, NoPeekWorst, Search,
-                  DoublesGreedy, DoublesSearch, DoublesSparse }          // the policies! table
-pub struct Pilot { pub name: &'static str, pub policy: Policy, pub cfg: BotConfig }
-pub const CONFIGS: &[(&str, &str)];   // ("search-shipped", "search d=3 w=hell shape=munch peek"),
-                                       // ("brawler", "search-shipped style=brawler"), ...
-pub fn parse(spec: &str) -> Result<Pilot, String>;   // "search-shipped settle=1 f3=0.5"
+pub enum Policy { Random, Greedy, Heuristic, Search(Option<Style>),
+                  DoublesGreedy(Difficulty), DoublesSearch, DoublesSparse }
+pub struct Pilot { pub name: &'static str, pub policy: Policy }
+pub const CONFIGS: &[(&str, Policy)];  // ("search-shipped", Search(None)),
+                                        // ("brawler", Search(Some(Style::Arch(Brawler)))), ...
+pub fn parse(name: &str) -> Result<Pilot, String>;
 ```
 
-- A spec resolves once, at startup. Games carry the `Pilot` by value.
-- Every tool shares one override syntax, listed at the top of `config.rs`: `bench --bot` / `--vs`,
-  and `REPLAY_EDITS`.
-- A persona is the search policy with `style=NAME`. `persona::Style` wraps the `SearchBot` the config
-  describes, as either an `ArchBot` (a role ordering) or a `PlanBot` (multi-turn plans). Both go
-  through the tolerance band in `persona.rs`.
+- Every name ships to munch, or will (`random` is the baseline). A policy carries its shipped
+  tuning: there are no per-run knobs.
+- A name resolves once, at startup. Games carry the `Pilot` by value.
+- A persona is the shipped search played in a `persona::Style`. The style wraps the `SearchBot` as
+  either an `ArchBot` (a role ordering) or a `PlanBot` (multi-turn plans). Both go through the
+  tolerance band in `persona.rs`.
 
 ## Engine access (`sim.rs`, `view.rs`)
 
@@ -106,15 +106,13 @@ pub fn parse(spec: &str) -> Result<Pilot, String>;   // "search-shipped settle=1
 
 ## Extending
 
-**A CPU config.** If an existing policy can express it, add one row to `CONFIGS`. The tests
-`configs_resolve` and `every_config_plays` cover it automatically.
+**A CPU.** A new algorithm needs a `Bot` impl, a `Policy` variant (its `mode` and `build` arms)
+and a `CONFIGS` row; `every_config_plays` covers it automatically. A new persona style needs a
+`Style` variant and its row:
 
 ```rust
-("search-wide", "search d=2 shape=full settle=1"),   // in CONFIGS
+("tactician", Search(Some(Style::Arch(Tactician)))),   // in CONFIGS
 ```
-
-A new algorithm needs a `Bot` impl, one line in `policies!` and one arm in `Policy::build`. A new
-persona style needs a `Style` variant and its row.
 
 **A reducer or analysis.** First, try a script over `bench --events`. In Rust, an observer plus
 `play`:

@@ -938,11 +938,6 @@ pub struct SparseCfg {
     pub int_status: usize,
 }
 
-/// Full-width interiors — maximum fidelity to true d2 within the beam.
-pub const SPARSE_DEFAULT: SparseCfg =
-    SparseCfg { k_my: 6, k_opp: 6, int_dmg: MAX_DAMAGING, int_status: MAX_STATUS };
-/// Lean interiors + trimmed reply set — the client-budget shape (the TS twin's config).
-pub const SPARSE_LEAN: SparseCfg = SparseCfg { k_my: 6, k_opp: 4, int_dmg: 2, int_status: 0 };
 /// The narrower shape munch ships for doubles Hell.
 pub const SPARSE_SHIPPED: SparseCfg = SparseCfg { k_my: 4, k_opp: 2, int_dmg: 1, int_status: 0 };
 
