@@ -126,6 +126,7 @@
     "game-layer/IGachaPointsAssigner.sol",
     "game-layer/IPhantomTeamRegistry.sol",
     "rng/IGachaRNG.sol",
+    "kernel/PackedHeaderFrameLib.sol",
     "game-layer/ReturnerGift.sol",
     "game-layer/SignedAssigner.sol"
   ],
