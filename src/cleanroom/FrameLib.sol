@@ -87,6 +87,9 @@ library FrameLib {
     // Ability records: kind 0 = self-registering mon-local effect (steps in params, no call),
     // kind 1 = kit call at AbilityOnSwitchIn, kind 2 = none.
     uint256 internal constant DYNAMIC_PRIORITY = 7;
+    uint256 internal constant DYNAMIC_STAMINA = 7;
+    /// @dev MOVES limb bit set once that slot has acted (or is acting) this turn.
+    uint256 internal constant ACTED_BIT = 44;
     /// @dev Kind-1 move capability: the kit reads arbitrary party members' STATIC words, so the PvP
     ///      shell loads all of them before the call. Params bit 11.
     uint256 internal constant CAP_ALL_STATICS = 1 << 11;

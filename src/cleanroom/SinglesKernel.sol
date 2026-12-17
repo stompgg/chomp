@@ -34,6 +34,7 @@ library SinglesKernel {
     uint256 private constant UNION_SHIFT = 16;
     uint256 private constant GLOBAL_UNION_SHIFT = 112;
     uint256 private constant LEN_SHIFT = 128;
+    uint256 private constant INFLIGHT_SHIFT = 192; // TMP: in-flight PreDamage value (int32)
 
     error GameAlreadyOver();
     error KitCallFailed();
@@ -66,8 +67,15 @@ library SinglesKernel {
                 uint256 prio = _priorityPlayer(f, p0Limb, p1Limb, turnRng);
                 uint256 other = 1 - prio;
                 flag = _roundPhase(f, prio, other, Cmd.STEP_ROUND_START, flag);
+                // Acted bits (legacy actedSlotsThisTurnMask): the priority slot, then both.
+                f.setWordRaw(
+                    FrameLib.W_MOVES, f.word(FrameLib.W_MOVES) | (uint256(1) << ((prio << 7) + FrameLib.ACTED_BIT))
+                );
                 flag = _handleMove(f, prio, flag);
                 flag = _afterMovePhase(f, prio, flag);
+                f.setWordRaw(
+                    FrameLib.W_MOVES, f.word(FrameLib.W_MOVES) | (uint256(1) << ((other << 7) + FrameLib.ACTED_BIT))
+                );
                 flag = _handleMove(f, other, flag);
                 if (tid == 0) {
                     _activateAbility(f, prio);
@@ -105,15 +113,122 @@ library SinglesKernel {
         unchecked {
             uint256 p0 = _movePriority(f, 0, p0Limb);
             uint256 p1 = _movePriority(f, 1, p1Limb);
+            uint256 s0 = FrameLib.effStatOf(f.word(FrameLib.W_EFFSTAT), 4);
+            uint256 s1 = FrameLib.effStatOf(f.word(FrameLib.W_EFFSTAT + 1), 4);
+            if (_orderHooked(f)) {
+                return _hookedFirst(f, p0, p1, s0, s1, turnRng);
+            }
             if (p0 != p1) {
                 return p0 > p1 ? 0 : 1;
             }
-            uint256 s0 = FrameLib.effStatOf(f.word(FrameLib.W_EFFSTAT), 4);
-            uint256 s1 = FrameLib.effStatOf(f.word(FrameLib.W_EFFSTAT + 1), 4);
             if (s0 != s1) {
                 return s0 > s1 ? 0 : 1;
             }
             return turnRng % 2;
+        }
+    }
+
+    // OnComputeOrder word: one 64-bit lane per absolute slot: speed 32 | priority 16 @32
+    // | slower-first @48 | exempt @49 (legacy TargetLib.order*). Singles slots 1 and 3 are empty and exempt.
+    uint256 private constant ORDER_PRIORITY_SHIFT = 32;
+    uint256 private constant ORDER_SLOWER_FIRST_BIT = 48;
+    uint256 private constant ORDER_EXEMPT_BIT = 49;
+
+    /// @dev Any OnComputeOrder subscriber among the global and the active mons' instances.
+    function _orderHooked(uint256 f) private pure returns (bool) {
+        uint256 tmp = f.word(FrameLib.W_TMP);
+        uint256 bit = uint256(1) << Cmd.STEP_COMPUTE_ORDER;
+        return (tmp >> GLOBAL_UNION_SHIFT) & bit != 0 || (tmp >> (UNION_SHIFT + 12 * f.active(0))) & bit != 0
+            || (tmp >> (UNION_SHIFT + 12 * (4 | f.active(1)))) & bit != 0;
+    }
+
+    function _orderLane(uint256 priority, uint256 speed) private pure returns (uint256 lane) {
+        lane = speed | (priority << ORDER_PRIORITY_SHIFT);
+        if (priority >= SWITCH_PRIORITY) {
+            lane |= uint256(1) << ORDER_EXEMPT_BIT;
+        }
+    }
+
+    function _orderKey(uint256 lane) private pure returns (uint256) {
+        uint256 speed = lane & 0xFFFFFFFF;
+        if ((lane >> ORDER_SLOWER_FIRST_BIT) & 1 != 0) {
+            speed = 0xFFFFFFFF - speed;
+        }
+        return (((lane >> ORDER_PRIORITY_SHIFT) & 0xFFFF) << 32) | speed;
+    }
+
+    /// @dev Legacy _hookedPriorityPlayerIndex: hooks run on the global bucket in list order, then on the
+    ///      actives' buckets in slot order, each transforming the previous output. Exempt lanes keep
+    ///      their inputs; others take the hooked priority (clamped below switch) and slower-first bit.
+    function _hookedFirst(uint256 f, uint256 p0, uint256 p1, uint256 s0, uint256 s1, uint256 turnRng)
+        private
+        returns (uint256)
+    {
+        unchecked {
+            uint256 order = _orderLane(p0, s0) | (_orderLane(SWITCH_PRIORITY, 0) << 64) | (_orderLane(p1, s1) << 128)
+                | (_orderLane(SWITCH_PRIORITY, 0) << 192);
+            uint256 out = _runOrderHooks(f, FrameLib.TARGET_GLOBAL, order);
+            out = _runOrderHooks(f, f.active(0), out);
+            out = _runOrderHooks(f, 4 | f.active(1), out);
+            uint256 k0;
+            uint256 k1;
+            for (uint256 slot; slot < 4; slot += 2) {
+                uint256 lane = (order >> (slot << 6)) & 0xFFFFFFFFFFFFFFFF;
+                if ((lane >> ORDER_EXEMPT_BIT) & 1 == 0) {
+                    uint256 hooked = out >> (slot << 6);
+                    uint256 pr = (hooked >> ORDER_PRIORITY_SHIFT) & 0xFFFF;
+                    if (pr >= SWITCH_PRIORITY) {
+                        pr = SWITCH_PRIORITY - 1;
+                    }
+                    lane = (lane & 0xFFFFFFFF) | (pr << ORDER_PRIORITY_SHIFT)
+                        | (hooked & (uint256(1) << ORDER_SLOWER_FIRST_BIT));
+                }
+                if (slot == 0) {
+                    k0 = _orderKey(lane);
+                } else {
+                    k1 = _orderKey(lane);
+                }
+            }
+            if (k0 != k1) {
+                return k0 > k1 ? 0 : 1;
+            }
+            return turnRng % 2;
+        }
+    }
+
+    /// @dev OnComputeOrder over one bucket. The order word goes to the kit as the calldata word after
+    ///      the frame; the kit returns the transformed word as its first output word.
+    function _runOrderHooks(uint256 f, uint256 target, uint256 order) private returns (uint256) {
+        unchecked {
+            uint256 b = FrameLib.bucketOf(target);
+            uint256 bit = uint256(1) << (16 + Cmd.STEP_COMPUTE_ORDER);
+            uint256 mask = (uint256(1) << 27) | bit;
+            uint256 base = b * FrameLib.BUCKET_SLOTS;
+            uint256 end = base + _len(f, b);
+            uint256 i = _scan(f, base, end, mask, bit);
+            while (i < end) {
+                uint256 inst = f.effectAt(i);
+                uint256 id = FrameLib.instId(inst);
+                uint256 call = Cmd.packCall(
+                    Cmd.HOOK_STEP_BASE + Cmd.STEP_COMPUTE_ORDER,
+                    id & 63,
+                    target < 16 ? target : NO_SUBJECT,
+                    0,
+                    0,
+                    FrameLib.instData(inst),
+                    0
+                );
+                assembly ("memory-safe") {
+                    mstore(add(f, 1952), order) // FRAME_BYTES: the extra calldata word
+                }
+                (, uint256 out) = _invokeLen(f, id, call, 2016);
+                assembly ("memory-safe") {
+                    order := mload(add(out, 0x20))
+                }
+                _release(out);
+                i = _scan(f, i + 1, end, mask, bit);
+            }
+            return order;
         }
     }
 
@@ -194,6 +309,16 @@ library SinglesKernel {
                     return flag;
                 }
                 uint256 cost = FrameLib.recStamina(rec);
+                if (cost == FrameLib.DYNAMIC_STAMINA) {
+                    uint256 id = FrameLib.recId(rec);
+                    (uint256 hdr, uint256 out) = _invoke(
+                        f,
+                        id,
+                        Cmd.packCall(Cmd.HOOK_MOVE_STAMINA, id & 63, l, _impliedTarget(side), extra & 0xFFF, 0, rec)
+                    );
+                    _release(out);
+                    cost = Cmd.hdrInflight(hdr);
+                }
                 uint256 st = FrameLib.staminaOf(ln);
                 if (st < cost) {
                     return flag;
@@ -515,20 +640,31 @@ library SinglesKernel {
         }
     }
 
+    /// @dev `prior` carries the hook's 32-bit prior result in its low bits and, for OnUpdateMonState,
+    ///      the state-variable id above them (sent as the CALL payload). PreDamage hooks read and
+    ///      update the in-flight damage in TMP, so each sees the previous one's output.
     function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 subject, uint256 prior) private {
         unchecked {
             uint256 id = FrameLib.instId(inst);
-            if (id < 64) {
+            if (id == Cmd.BURN || id == Cmd.FROSTBITE) {
                 _builtinHook(f, inst, step);
                 return;
             }
-            uint256 call = Cmd.packCall(Cmd.HOOK_STEP_BASE + step, id & 63, subject, 0, 0, FrameLib.instData(inst), 0)
-                | ((prior & 0xFFFFFFFF) << 131);
+            if (step == Cmd.STEP_PRE_DAMAGE) {
+                prior = (f.word(FrameLib.W_TMP) >> INFLIGHT_SHIFT) & 0xFFFFFFFF;
+            }
+            uint256 call = Cmd.packCall(
+                Cmd.HOOK_STEP_BASE + step, id & 63, subject, 0, (prior >> 32) & 0xFFF, FrameLib.instData(inst), 0
+            ) | ((prior & 0xFFFFFFFF) << 131);
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
             _applyCommands(f, out, Cmd.hdrCount(hdr), id);
             _release(out);
             if (step == Cmd.STEP_ON_REMOVE) {
                 return;
+            }
+            if (step == Cmd.STEP_PRE_DAMAGE && (hdr >> 131) & 1 != 0) {
+                uint256 tmp = f.word(FrameLib.W_TMP) & ~(uint256(0xFFFFFFFF) << INFLIGHT_SHIFT);
+                f.setWordRaw(FrameLib.W_TMP, tmp | (Cmd.hdrInflight(hdr) << INFLIGHT_SHIFT));
             }
             if (Cmd.hdrRemove(hdr)) {
                 _removeEffectAt(f, i);
@@ -538,21 +674,20 @@ library SinglesKernel {
         }
     }
 
-    /// @dev Kit 0: Burn (status class 1). RoundEnd deals maxHp / 16, 8, 4 by degree; OnRemove drops
-    ///      its attack debuff. Max HP comes from the frame (no apply-time snapshot).
+    /// @dev Kit 0 inline: Burn (RoundEnd maxHp / 16, 8, 4 by degree) and Frostbite (RoundEnd maxHp / 16).
+    ///      Their stat debuffs are implied by the status nibble in the fold; max HP comes from the frame.
     function _builtinHook(uint256 f, uint256 inst, uint256 step) private {
         unchecked {
-            uint256 id = FrameLib.instId(inst);
-            uint256 l = FrameLib.instTarget(inst);
-            if (id == Cmd.BURN) {
-                if (step == Cmd.STEP_ROUND_END) {
-                    uint256 degree = FrameLib.instData(inst) & 0x3;
-                    uint256 denom = degree == 3 ? 4 : (degree == 2 ? 8 : 16);
-                    _dealDamage(f, l, FrameLib.maxHpOf(f.staticS(l)) / denom);
-                }
+            if (step != Cmd.STEP_ROUND_END) {
                 return;
             }
-            revert Unsupported(id);
+            uint256 l = FrameLib.instTarget(inst);
+            uint256 denom = 16;
+            if (FrameLib.instId(inst) == Cmd.BURN) {
+                uint256 degree = FrameLib.instData(inst) & 0x3;
+                denom = degree == 3 ? 4 : (degree == 2 ? 8 : 16);
+            }
+            _dealDamage(f, l, FrameLib.maxHpOf(f.staticS(l)) / denom);
         }
     }
 
@@ -611,14 +746,22 @@ library SinglesKernel {
                 }
             }
             if ((steps >> Cmd.STEP_ON_APPLY) & 1 != 0) {
-                revert Unsupported(steps);
+                // OnApply runs before the instance exists; the kit refuses (legacy shouldApply) by
+                // returning remove, or replaces the initial data.
+                (bool refused, uint256 newData) = _onApply(f, id, target, data);
+                if (refused) {
+                    return;
+                }
+                data = newData;
             }
             _append(f, FrameLib.packInstance(id, steps, target, data));
         }
     }
 
-    /// @dev Exclusive statuses: a different status blocks; the same class re-applies (Burn
-    ///      escalates its degree, capped at 3); a free lane applies.
+    /// @dev Exclusive statuses: a different status blocks; the same class re-applies (only Burn
+    ///      escalates, its degree capped at 3); a free lane applies. Burn and Frostbite are inline;
+    ///      Sleep, Panic, Zap and Blessed run their OnApply (and Sleep's apply condition) in the
+    ///      status kit before the instance and the status nibble are written.
     function _addStatus(uint256 f, uint256 cls, uint256 l) private {
         unchecked {
             uint256 ln = f.lane(l);
@@ -633,16 +776,46 @@ library SinglesKernel {
                 }
                 return;
             }
-            if (cls != Cmd.BURN) {
-                revert Unsupported(cls);
+            uint256 steps;
+            uint256 data;
+            if (cls == Cmd.BURN || cls == Cmd.FROSTBITE) {
+                steps = 1 << Cmd.STEP_ROUND_END;
+                data = cls == Cmd.BURN ? 1 : 0;
+            } else {
+                if (cls == Cmd.BLESSED) {
+                    steps = (1 << Cmd.STEP_ON_REMOVE) | (1 << Cmd.STEP_PRE_DAMAGE);
+                } else if (cls <= Cmd.ZAP) {
+                    steps = (1 << Cmd.STEP_ROUND_START) | (1 << Cmd.STEP_ROUND_END) | (1 << Cmd.STEP_ON_REMOVE);
+                } else {
+                    revert Unsupported(cls);
+                }
+                bool refused;
+                (refused, data) = _onApply(f, cls, l, 0);
+                if (refused) {
+                    return;
+                }
             }
-            // Burn's attack debuff (one /50% factor) is implied by the status nibble in the stat fold,
-            // exactly as the legacy per-source boost it replaces: added on apply, gone on removal.
-            _append(f, FrameLib.packInstance(Cmd.BURN, 1 << Cmd.STEP_ROUND_END, l, 1));
+            _append(f, FrameLib.packInstance(cls, steps, l, data));
             ln = f.lane(l);
             f.setLane(l, (ln & ~(FrameLib.STATUS_MASK << FrameLib.STATUS_SHIFT)) | (cls << FrameLib.STATUS_SHIFT));
             _refreshIfActive(f, l);
         }
+    }
+
+    function _onApply(uint256 f, uint256 id, uint256 target, uint256 data) private returns (bool refused, uint256) {
+        (uint256 hdr, uint256 out) = _invoke(
+            f,
+            id,
+            Cmd.packCall(
+                Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_APPLY, id & 63, target < 16 ? target : NO_SUBJECT, 0, 0, data, 0
+            )
+        );
+        _applyCommands(f, out, Cmd.hdrCount(hdr), id);
+        _release(out);
+        if (Cmd.hdrRemove(hdr)) {
+            return (true, 0);
+        }
+        return (false, Cmd.hdrHasData(hdr) ? Cmd.hdrData(hdr) : data);
     }
 
     function _removeEffectAt(uint256 f, uint256 i) private {
@@ -809,6 +982,19 @@ library SinglesKernel {
                     }
                 } else if (op == Cmd.OP_STATUS_CLEAR) {
                     _statusClear(f, (cmd >> 8) & 0xF, (cmd >> 12) & 0xF);
+                } else if (op == Cmd.OP_SET_MOVE) {
+                    uint256 sh = ((cmd >> 8) & 1) << 7;
+                    uint256 mv = f.word(FrameLib.W_MOVES);
+                    f.setWordRaw(FrameLib.W_MOVES, (mv & ~(uint256(0xFFFFFF) << sh)) | (((cmd >> 16) & 0xFFFFFF) << sh));
+                } else if (op == Cmd.OP_SET_SKIP) {
+                    uint256 l = (cmd >> 8) & 0xF;
+                    uint256 ln = f.lane(l);
+                    f.setLane(l, (cmd >> 12) & 1 != 0 ? ln | FrameLib.SKIP_BIT : ln & ~FrameLib.SKIP_BIT);
+                    _updateStateHook(f, l, Cmd.VAR_SKIP, (cmd >> 12) & 1);
+                } else if (op == Cmd.OP_SET_KO) {
+                    _setKo(f, (cmd >> 8) & 0xF, (cmd >> 12) & 1 != 0);
+                } else if (op == Cmd.OP_BOOST_CLEAR) {
+                    _boostClear(f, (cmd >> 8) & 0xF);
                 } else if (op == Cmd.OP_SWITCH) {
                     _switchFromCommand(f, (cmd >> 8) & 1, (cmd >> 12) & 0xF);
                 } else {
@@ -923,15 +1109,25 @@ library SinglesKernel {
             if (FrameLib.isKo(ln)) {
                 return;
             }
+            uint256 side = l >> 2;
             if (_laneListens(f, l, Cmd.STEP_PRE_DAMAGE)) {
-                revert Unsupported(Cmd.STEP_PRE_DAMAGE);
+                // Victim-side effects compose the in-flight value in list order (legacy tempPreDamage).
+                uint256 tmp = f.word(FrameLib.W_TMP) & ~(uint256(0xFFFFFFFF) << INFLIGHT_SHIFT);
+                f.setWordRaw(FrameLib.W_TMP, tmp | ((dmg & 0xFFFFFFFF) << INFLIGHT_SHIFT));
+                uint256 activeLane = (side << 2) | f.active(side);
+                _runEffects(f, activeLane, Cmd.STEP_PRE_DAMAGE, activeLane, 0);
+                int256 v = int256(int32(uint32(f.word(FrameLib.W_TMP) >> INFLIGHT_SHIFT)));
+                if (v <= 0) {
+                    return;
+                }
+                dmg = uint256(v);
+                ln = f.lane(l);
             }
             if (dmg == 0) {
                 return;
             }
             int256 d = FrameLib.hpDeltaOf(ln) - int256(dmg);
             ln = FrameLib.withHpDelta(ln, d);
-            uint256 side = l >> 2;
             if (d + int256(FrameLib.maxHpOf(f.staticS(l))) <= 0) {
                 f.setLane(l, ln | FrameLib.KO_BIT);
                 f.setKoOccurred(true);
@@ -941,7 +1137,7 @@ library SinglesKernel {
             }
             if (_laneListens(f, l, Cmd.STEP_AFTER_DAMAGE)) {
                 uint256 activeLane = (side << 2) | f.active(side);
-                _runEffects(f, activeLane, Cmd.STEP_AFTER_DAMAGE, activeLane, dmg);
+                _runEffects(f, activeLane, Cmd.STEP_AFTER_DAMAGE, activeLane, dmg & 0xFFFFFFFF);
             }
         }
     }
@@ -953,7 +1149,7 @@ library SinglesKernel {
             // Heals and drains carry no KO logic and do not clamp (legacy updateMonState(Hp)):
             // overheal is a positive delta.
             f.setLane(l, FrameLib.withHpDelta(ln, FrameLib.hpDeltaOf(ln) + amount));
-            _updateStateHook(f, l);
+            _updateStateHook(f, l, Cmd.VAR_HP, uint256(amount));
         }
     }
 
@@ -967,7 +1163,7 @@ library SinglesKernel {
                 st = 15;
             }
             f.setLane(l, (ln & ~(uint256(0xF) << FrameLib.STAMINA_SHIFT)) | (uint256(st) << FrameLib.STAMINA_SHIFT));
-            _updateStateHook(f, l);
+            _updateStateHook(f, l, Cmd.VAR_STAMINA, uint256(delta));
         }
     }
 
@@ -980,18 +1176,34 @@ library SinglesKernel {
                 return;
             }
             f.setLane(l, ln + (uint256(1) << FrameLib.STAMINA_SHIFT));
-            _updateStateHook(f, l);
+            _updateStateHook(f, l, Cmd.VAR_STAMINA, 1);
         }
     }
 
-    function _updateStateHook(uint256 f, uint256 l) private {
+    /// @dev OnUpdateMonState fires on the changed mon's side's active list (the legacy singles
+    ///      pipeline), with the state-variable id and the signed value added.
+    function _updateStateHook(uint256 f, uint256 l, uint256 stateVar, uint256 value) private {
         unchecked {
             if (_laneListens(f, l, Cmd.STEP_UPDATE_STATE)) {
                 uint256 side = l >> 2;
                 uint256 activeLane = (side << 2) | f.active(side);
-                _runEffects(f, activeLane, Cmd.STEP_UPDATE_STATE, l, 0);
+                _runEffects(f, activeLane, Cmd.STEP_UPDATE_STATE, l, (stateVar << 32) | (value & 0xFFFFFFFF));
             }
         }
+    }
+
+    /// @dev Legacy updateMonState(IsKnockedOut): a new KO locks the winner at once; clearing revives.
+    function _setKo(uint256 f, uint256 l, bool value) private {
+        uint256 ln = f.lane(l);
+        bool was = FrameLib.isKo(ln);
+        if (value && !was) {
+            f.setLane(l, ln | FrameLib.KO_BIT);
+            f.setKoOccurred(true);
+            _checkWinner(f, l >> 2);
+        } else if (!value && was) {
+            f.setLane(l, ln & ~FrameLib.KO_BIT);
+        }
+        _updateStateHook(f, l, Cmd.VAR_IS_KO, value ? 1 : 0);
     }
 
     // =========================================================================================
@@ -1007,6 +1219,7 @@ library SinglesKernel {
     }
 
     function _boostAdd(uint256 f, uint256 l, bool perm, uint256 lanes, uint256 issuer) private {
+        uint256 hookBefore = _boostListeners(f, l);
         unchecked {
             uint256 n = f.boostCount();
             uint256 key = issuer | (l << 16) | ((perm ? uint256(1) : 0) << 20);
@@ -1033,6 +1246,7 @@ library SinglesKernel {
                 }
                 f.setBoostAt(j, src);
                 _refreshIfActive(f, l);
+                _fireBoostHooks(f, l, hookBefore);
                 return;
             }
             if (n >= FrameLib.MAX_BOOSTS) {
@@ -1045,10 +1259,59 @@ library SinglesKernel {
             f.setBoostAt(n, fresh);
             f.setBoostCount(n + 1);
             _refreshIfActive(f, l);
+            _fireBoostHooks(f, l, hookBefore);
+        }
+    }
+
+    /// @dev clearAllStatBoosts: drops every source on the mon, perm and temp.
+    function _boostClear(uint256 f, uint256 l) private {
+        unchecked {
+            uint256 before = _boostListeners(f, l);
+            uint256 n = f.boostCount();
+            uint256 kept = n;
+            uint256 j;
+            while (j < kept) {
+                if ((f.boostAt(j) >> 16) & 0xF != l) {
+                    ++j;
+                    continue;
+                }
+                --kept;
+                if (j != kept) {
+                    f.setBoostAt(j, f.boostAt(kept));
+                }
+            }
+            if (kept != n) {
+                f.setBoostCount(kept);
+                _refreshIfActive(f, l);
+                _fireBoostHooks(f, l, before);
+            }
+        }
+    }
+
+    /// @dev Folded stats before a boost change when the mon has OnUpdateMonState listeners (else 0).
+    function _boostListeners(uint256 f, uint256 l) private pure returns (uint256) {
+        return _laneListens(f, l, Cmd.STEP_UPDATE_STATE) ? _foldAll(f, l) | (uint256(1) << 255) : 0;
+    }
+
+    /// @dev Legacy _applyBoostsWithListeners: OnUpdateMonState per changed stat, in lane order
+    ///      (attack, defense, spAtk, spDef, speed), with the signed change.
+    function _fireBoostHooks(uint256 f, uint256 l, uint256 before) private {
+        unchecked {
+            if (before == 0) {
+                return;
+            }
+            uint256 afterW = _foldAll(f, l);
+            for (uint256 k; k < 5; ++k) {
+                int256 d = int256((afterW >> (k << 4)) & 0xFFFF) - int256((before >> (k << 4)) & 0xFFFF);
+                if (d != 0) {
+                    _updateStateHook(f, l, k == 4 ? Cmd.VAR_SPEED : Cmd.VAR_ATTACK + k, uint256(d));
+                }
+            }
         }
     }
 
     function _boostRemove(uint256 f, uint256 l, bool perm, uint256 issuer) private {
+        uint256 hookBefore = _boostListeners(f, l);
         unchecked {
             uint256 n = f.boostCount();
             uint256 key = issuer | (l << 16) | ((perm ? uint256(1) : 0) << 20);
@@ -1062,12 +1325,14 @@ library SinglesKernel {
                 }
                 f.setBoostCount(last);
                 _refreshIfActive(f, l);
+                _fireBoostHooks(f, l, hookBefore);
                 return;
             }
         }
     }
 
     function _expireTempBoosts(uint256 f, uint256 l) private {
+        uint256 hookBefore = _boostListeners(f, l);
         unchecked {
             uint256 n = f.boostCount();
             uint256 kept = n;
@@ -1086,6 +1351,7 @@ library SinglesKernel {
             if (kept != n) {
                 f.setBoostCount(kept);
                 _refreshIfActive(f, l);
+                _fireBoostHooks(f, l, hookBefore);
             }
         }
     }
@@ -1125,11 +1391,14 @@ library SinglesKernel {
 
     /// @notice StatBoostLib aggregation for all five stats of lane l in one pass over the sources:
     ///         base * prod(factor^count) / 100^(sum of counts), at least 1, capped at 16 bits. A burned
-    ///         mon carries Burn's implied /50% attack factor.
+    ///         mon carries Burn's implied /50% attack factor, a frostbitten one Frostbite's /50%
+    ///         special-attack factor (each exactly the legacy per-source boost it replaces).
     function _foldAll(uint256 f, uint256 l) private pure returns (uint256 w) {
         uint256 s = f.word(FrameLib.W_STATIC_S + l);
         uint256 n = f.boostCount();
-        bool burned = FrameLib.statusOf(f.lane(l)) == Cmd.BURN;
+        uint256 status = FrameLib.statusOf(f.lane(l));
+        bool burned = status == Cmd.BURN;
+        bool frostbitten = status == Cmd.FROSTBITE;
         assembly ("memory-safe") {
             // Base stats: attack, defense, spAtk, spDef at 14 + 12k; speed at 64.
             w := or(
@@ -1139,7 +1408,7 @@ library SinglesKernel {
                     shl(64, and(shr(64, s), 0xFFF))
                 )
             )
-            if or(n, burned) {
+            if or(n, or(burned, frostbitten)) {
                 // Scratch accumulators past the free pointer, initialised on first touch:
                 // num_k at sc + 32k, total_k at sc + 160 + 32k; `touched` has bit k once stat k is.
                 let sc := mload(0x40)
@@ -1148,6 +1417,12 @@ library SinglesKernel {
                     mstore(sc, mul(and(w, 0xFFFF), 50))
                     mstore(add(sc, 0xa0), 1)
                     touched := 1
+                }
+                if frostbitten {
+                    // Frostbite's implied /50% special-attack factor (stat lane 2).
+                    mstore(add(sc, 0x40), mul(and(shr(32, w), 0xFFFF), 50))
+                    mstore(add(sc, 0xe0), 1)
+                    touched := or(touched, 4)
                 }
                 let bw := add(f, 0x6a0) // W_BOOST * 32
                 for { let j := 0 } lt(j, n) { j := add(j, 1) } {
@@ -1221,6 +1496,15 @@ library SinglesKernel {
     ///      reserved for the CALL word). The return buffer is bump-allocated; callers release it
     ///      once its commands are applied (calls nest LIFO).
     function _invoke(uint256 f, uint256 mechId, uint256 callWord) private view returns (uint256 hdr, uint256 out) {
+        return _invokeLen(f, mechId, callWord, 1984);
+    }
+
+    /// @dev `len`: calldata bytes from the CALL word (1984 = CALL + frame; 2016 adds the extra word).
+    function _invokeLen(uint256 f, uint256 mechId, uint256 callWord, uint256 len)
+        private
+        view
+        returns (uint256 hdr, uint256 out)
+    {
         unchecked {
             address kit = _kit(f, mechId >> 6);
             bool ok;
@@ -1229,7 +1513,7 @@ library SinglesKernel {
                 mstore(base, callWord)
                 out := mload(0x40)
                 mstore(0x40, add(out, 0x100))
-                ok := staticcall(gas(), kit, base, 1984, out, 0x100)
+                ok := staticcall(gas(), kit, base, len, out, 0x100)
                 hdr := mload(out)
             }
             if (!ok) {
@@ -1244,7 +1528,7 @@ library SinglesKernel {
         uint256 slot;
         uint256 e;
         assembly ("memory-safe") {
-            slot := add(add(f, 1952), shl(5, and(kitId, 7)))
+            slot := add(add(f, 1984), shl(5, and(kitId, 7))) // after the frame and the extra word
             e := mload(slot)
         }
         if (e >> 160 == kitId + 1) {

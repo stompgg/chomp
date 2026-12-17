@@ -131,6 +131,19 @@ abstract contract KitBase {
         }
     }
 
+    /// @dev The extra calldata word after the frame (the order word for OnComputeOrder hooks).
+    function _extra() internal pure returns (uint256 v) {
+        assembly ("memory-safe") {
+            v := calldataload(add(0x20, 1952))
+        }
+    }
+
+    /// @dev Returns `word` as the first output word (OnComputeOrder's transformed order).
+    function _returnWord(Out memory o, uint256 word) internal pure {
+        o.w[0] = (o.w[0] & ~uint256(7)) | 1;
+        o.w[1] = word;
+    }
+
     /// @dev (found, data) of the first live instance with this mechanic id and target in the target's
     ///      bucket. Same word-parallel match as the kernel's scan (id and target sit below bit 33 of a
     ///      lane; slots past the bucket's live length are tombstones with id 0).

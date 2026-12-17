@@ -12,6 +12,7 @@ import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
 import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
 import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
 import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
+import {StatusKit} from "../../src/cleanroom/kits/StatusKit.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {CleanroomHarness} from "./CleanroomHarness.sol";
 import {LegacyReplayBase, ReplaySnapshot} from "./LegacyReplayBase.sol";

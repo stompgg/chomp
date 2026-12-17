@@ -372,14 +372,14 @@ contract CleanroomEngine {
     // Frame allocation
     // =========================================================================================
 
-    /// @dev A zeroed frame with one reserved word before it for the kit CALL word and eight words
-    ///      after it for the kit address cache.
+    /// @dev A zeroed frame with one reserved word before it for the kit CALL word, one after it for
+    ///      a hook's extra calldata word (the OnComputeOrder order word), then the kit address cache.
     function _newFrame() internal pure returns (uint256 f) {
         assembly ("memory-safe") {
             let p := mload(0x40)
             f := add(p, 0x20)
-            mstore(0x40, add(f, 2208)) // frame 1952 + kit cache 256
-            codecopy(p, codesize(), 2240)
+            mstore(0x40, add(f, 2240)) // frame 1952 + extra calldata word + kit cache 256
+            codecopy(p, codesize(), 2272)
         }
     }
 }

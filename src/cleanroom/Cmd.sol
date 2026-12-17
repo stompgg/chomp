@@ -10,6 +10,7 @@ library Cmd {
     uint256 internal constant HOOK_ABILITY = 1;
     uint256 internal constant HOOK_MOVE_ORDER = 2;
     uint256 internal constant HOOK_STEP_BASE = 3; // effect step s -> hook 3 + s
+    uint256 internal constant HOOK_MOVE_STAMINA = 14; // dynamic stamina cost (record stamina 7)
 
     // ---- effect steps (bit positions in the 12-bit steps field; legacy EffectStep order) ----
     uint256 internal constant STEP_ON_APPLY = 0;
@@ -36,10 +37,28 @@ library Cmd {
     uint256 internal constant OP_STATUS_CLEAR = 9;
     uint256 internal constant OP_SWITCH = 10;
     uint256 internal constant OP_EFFECT_EDIT = 11;
+    uint256 internal constant OP_SET_MOVE = 12;
+    uint256 internal constant OP_SET_SKIP = 13;
+    uint256 internal constant OP_SET_KO = 14;
+    uint256 internal constant OP_BOOST_CLEAR = 15;
+
+    // ---- OnUpdateMonState state-variable ids (legacy MonStateIndexName), in the CALL payload ----
+    uint256 internal constant VAR_HP = 0;
+    uint256 internal constant VAR_STAMINA = 1;
+    uint256 internal constant VAR_SPEED = 2;
+    uint256 internal constant VAR_ATTACK = 3;
+    uint256 internal constant VAR_IS_KO = 7;
+    uint256 internal constant VAR_SKIP = 8;
 
     // ---- built-in (kit 0) mechanic ids; status ids equal their status class ----
     uint256 internal constant BURN = 1;
     uint256 internal constant FROSTBITE = 2;
+    uint256 internal constant SLEEP = 3;
+    uint256 internal constant PANIC = 4;
+    uint256 internal constant ZAP = 5;
+    uint256 internal constant BLESSED = 6;
+    /// @dev Kit-0 marker: the side's current sleeper (target = side marker, data = mon + 1).
+    uint256 internal constant SLEEP_MARKER = 16;
 
     uint256 internal constant MAX_COMMANDS = 7;
 
@@ -313,6 +332,25 @@ library Cmd {
         unchecked {
             return OP_STATUS_CLEAR | (targetLane << 8) | (statusClass << 12);
         }
+    }
+
+    /// @dev SET_MOVE: side 1 @8 | move limb 24 (index 8 | extraData 16) @16. Rewrites the side's
+    ///      submitted move for the rest of the turn (Sleep turning a move into a rest).
+    function setMove(uint256 side, uint256 moveIndex, uint256 extraData) internal pure returns (uint256) {
+        return OP_SET_MOVE | (side << 8) | ((moveIndex | (extraData << 8)) << 16);
+    }
+
+    /// @dev SET_SKIP / SET_KO: lane 4 @8 | value 1 @12 (legacy updateMonState(ShouldSkipTurn / IsKnockedOut)).
+    function setSkip(uint256 targetLane, bool value) internal pure returns (uint256) {
+        return OP_SET_SKIP | (targetLane << 8) | ((value ? uint256(1) : 0) << 12);
+    }
+
+    function setKo(uint256 targetLane, bool value) internal pure returns (uint256) {
+        return OP_SET_KO | (targetLane << 8) | ((value ? uint256(1) : 0) << 12);
+    }
+
+    function boostClear(uint256 targetLane) internal pure returns (uint256) {
+        return OP_BOOST_CLEAR | (targetLane << 8);
     }
 
     /// @dev SWITCH: side 1 @8 | slot 2 @9 | mon 4 @12
