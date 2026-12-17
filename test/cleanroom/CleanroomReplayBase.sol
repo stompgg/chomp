@@ -163,7 +163,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         }
     }
 
-    function _frameSnapshot(uint256[50] memory fr) internal view returns (ReplaySnapshot memory s) {
+    function _frameSnapshot(uint256[61] memory fr) internal view returns (ReplaySnapshot memory s) {
         uint256 c = fr[FrameLib.W_CORE];
         int256[5][8] memory d = cr.statDeltas(fr);
         for (uint256 l; l < 8; l++) {

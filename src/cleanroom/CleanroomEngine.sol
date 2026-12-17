@@ -19,7 +19,7 @@ contract CleanroomEngine {
     using FrameLib for uint256;
 
     uint256 internal constant REGION_BASE = uint256(keccak256("chomp.cleanroom.region"));
-    uint256 internal constant REGION_WORDS = 96;
+    uint256 internal constant REGION_WORDS = 128;
     uint256 internal constant MAX_BATTLE_DURATION = 1 hours;
     uint256 internal constant RAW_ENTRY_BYTES = 19;
     uint256 internal constant SEED_ENTRY_BYTES = 8;
@@ -206,14 +206,17 @@ contract CleanroomEngine {
         f.setWordRaw(FrameLib.W_CORE, core);
         f.setWordRaw(FrameLib.W_P0, uint256(uint160(p0)));
         f.setWordRaw(FrameLib.W_P1, uint256(uint160(cpu)));
-        f.setWordRaw(FrameLib.W_DIRTY, uint256(0xFFFF) << FrameLib.LOADED_S_SHIFT);
+        f.setWordRaw(
+            FrameLib.W_DIRTY, (uint256(0xFF) << FrameLib.LOADED_S_SHIFT) | (uint256(0x1FF) << FrameLib.LOADED_E_SHIFT)
+        );
         SinglesKernel.refreshEffStat(f, 0);
         SinglesKernel.refreshEffStat(f, 1);
     }
 
     // =========================================================================================
     // Storage-backed PvP shell (signatures and stage-then-drain are milestone 3)
-    // Region words: 0 P0 | 1 P1 | 2 CORE | 8-15 STATIC_S | 24-31 STATIC_M | 40-55 EFFECT | 56-63 BOOST
+    // Region words: 0 P0 | 1 P1 | 2 CORE | 8-15 STATIC_S | 24-31 STATIC_M | 40-66 EFFECT buckets (3 words
+    // each, bucket b at 40 + 3b) | 80-87 BOOST
     // =========================================================================================
 
     function startPvp(uint256 regionIndex, address p1, uint256 teamIndices) external returns (uint256 handle) {
@@ -304,21 +307,23 @@ contract CleanroomEngine {
         f.setWordRaw(FrameLib.W_P0, p0Word);
         f.setWordRaw(FrameLib.W_P1, p1Word);
         f.setWordRaw(FrameLib.W_REGION, region);
-        uint256 ew = (FrameLib.effectCountOf(core) + 3) >> 2;
         uint256 bw = (FrameLib.boostCountOf(core) + 1) >> 1;
         assembly ("memory-safe") {
-            for { let i := 0 } lt(i, ew) { i := add(i, 1) } {
-                mstore(add(f, shl(5, add(26, i))), sload(add(region, add(40, i))))
-            }
             for { let i := 0 } lt(i, bw) { i := add(i, 1) } {
-                mstore(add(f, shl(5, add(42, i))), sload(add(region, add(56, i))))
+                mstore(add(f, shl(5, add(53, i))), sload(add(region, add(80, i))))
             }
         }
-        f.ensureStatic(FrameLib.activeOf(p1Word, 0));
-        f.ensureStatic(4 | FrameLib.activeOf(p1Word, 1));
+        uint256 a0 = FrameLib.activeOf(p1Word, 0);
+        uint256 a1 = 4 | FrameLib.activeOf(p1Word, 1);
+        f.ensureStatic(a0);
+        f.ensureStatic(a1);
+        // Only the buckets a turn touches: both actives and global (with the side markers). Empty
+        // buckets cost nothing; a bench mon's bucket loads when it switches in.
+        SinglesKernel.ensureBucket(f, a0);
+        SinglesKernel.ensureBucket(f, a1);
+        SinglesKernel.ensureBucket(f, FrameLib.GLOBAL_BUCKET);
         SinglesKernel.refreshEffStat(f, 0);
         SinglesKernel.refreshEffStat(f, 1);
-        SinglesKernel.rebuildUnions(f);
     }
 
     /// @dev Writes only dirty words. EFFECT and BOOST words entirely past the live counts are stale
@@ -335,12 +340,20 @@ contract CleanroomEngine {
                 sstore(add(region, 1), p1Word)
             }
         }
-        uint256 ec = FrameLib.effectCountOf(c);
-        for (uint256 i; i << 2 < ec; ++i) {
-            if (d & (1 << (FrameLib.W_EFFECT + i)) != 0) {
-                uint256 v = f.word(FrameLib.W_EFFECT + i);
-                assembly ("memory-safe") {
-                    sstore(add(region, add(40, i)), v)
+        // EFFECT words: bucket b's first (word count) words, dirty ones only.
+        uint256 effDirty = (d >> FrameLib.W_EFFECT) & ((uint256(1) << 27) - 1);
+        if (effDirty != 0) {
+            uint256 p1Word = f.word(FrameLib.W_P1);
+            for (uint256 b; b < FrameLib.BUCKETS; ++b) {
+                uint256 n = FrameLib.bucketWordsOf(p1Word, b);
+                for (uint256 k; k < n; ++k) {
+                    uint256 w = 3 * b + k;
+                    if ((effDirty >> w) & 1 != 0) {
+                        uint256 v = f.word(FrameLib.W_EFFECT + w);
+                        assembly ("memory-safe") {
+                            sstore(add(region, add(40, w)), v)
+                        }
+                    }
                 }
             }
         }
@@ -349,7 +362,7 @@ contract CleanroomEngine {
             if (d & (1 << (FrameLib.W_BOOST + j)) != 0) {
                 uint256 v = f.word(FrameLib.W_BOOST + j);
                 assembly ("memory-safe") {
-                    sstore(add(region, add(56, j)), v)
+                    sstore(add(region, add(80, j)), v)
                 }
             }
         }
@@ -359,14 +372,14 @@ contract CleanroomEngine {
     // Frame allocation
     // =========================================================================================
 
-    /// @dev A zeroed frame with one reserved word before it for the kit CALL word, then eight words
-    ///      after it for the kit address cache and one for the effect index.
+    /// @dev A zeroed frame with one reserved word before it for the kit CALL word and eight words
+    ///      after it for the kit address cache.
     function _newFrame() internal pure returns (uint256 f) {
         assembly ("memory-safe") {
             let p := mload(0x40)
             f := add(p, 0x20)
-            mstore(0x40, add(f, 1888))
-            codecopy(p, codesize(), 1920)
+            mstore(0x40, add(f, 2208)) // frame 1952 + kit cache 256
+            codecopy(p, codesize(), 2240)
         }
     }
 }

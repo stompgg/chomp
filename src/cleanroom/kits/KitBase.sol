@@ -131,28 +131,27 @@ abstract contract KitBase {
         }
     }
 
-    /// @dev (found, data) of the first live instance with this mechanic id on this target. Same
-    ///      word-parallel match as the kernel's scan (id and target sit below bit 33 of a lane).
+    /// @dev (found, data) of the first live instance with this mechanic id and target in the target's
+    ///      bucket. Same word-parallel match as the kernel's scan (id and target sit below bit 33 of a
+    ///      lane; slots past the bucket's live length are tombstones with id 0).
     function _findEffect(uint256 id, uint256 target) internal pure returns (bool found, uint256 data) {
-        uint256 n = FrameLib.effectCountOf(_core());
-        uint256 want = id | (target << 28);
+        uint256 b = FrameLib.bucketOf(target);
+        uint256 n = FrameLib.bucketWordsOf(_w(FrameLib.W_P1), b);
+        uint256 first = 0x20 + ((FrameLib.W_EFFECT + 3 * b) << 5);
         assembly ("memory-safe") {
             let ones := 0x0000000000000001000000000000000100000000000000010000000000000001
             let low := 0x7fffffffffffffff7fffffffffffffff7fffffffffffffff7fffffffffffffff
             let high := not(low)
             let mrep := mul(or(0xFFFF, shl(28, 0x1F)), ones)
-            let wrep := mul(want, ones)
-            let wend := shr(2, add(n, 3))
-            for { let wi := 0 } lt(wi, wend) { wi := add(wi, 1) } {
-                let w := calldataload(add(0x360, shl(5, wi))) // 0x20 + W_EFFECT * 32
+            let wrep := mul(or(id, shl(28, target)), ones)
+            for { let k := 0 } lt(k, n) { k := add(k, 1) } {
+                let w := calldataload(add(first, shl(5, k)))
                 let m := and(not(add(and(xor(w, wrep), mrep), low)), high)
                 if m {
-                    let b := and(m, sub(0, m))
-                    let lane := add(gt(b, shl(63, 1)), add(gt(b, shl(127, 1)), gt(b, shl(191, 1))))
-                    if lt(add(shl(2, wi), lane), n) {
-                        found := 1
-                        data := and(shr(add(shl(6, lane), 34), w), 0x3FFFFFFF)
-                    }
+                    let bit := and(m, sub(0, m))
+                    let lane := add(gt(bit, shl(63, 1)), add(gt(bit, shl(127, 1)), gt(bit, shl(191, 1))))
+                    found := 1
+                    data := and(shr(add(shl(6, lane), 34), w), 0x3FFFFFFF)
                     break
                 }
             }

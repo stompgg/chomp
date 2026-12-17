@@ -29,12 +29,11 @@ library SinglesKernel {
     /// @dev keccak256 of the CREATE3 proxy initcode 0x67363d3d37363d34f03d5260086018f3.
     bytes32 internal constant PROXY_INITCODE_HASH = 0x21c35dbe1b344a2488cf3321d6ce542f8e9f305544ff09e4993a62319a497c1f;
 
-    // TMP word: bit 0 KO occurred | lane step unions 8 x 12 @16 | global union 12 @112 | has-global @124
+    // TMP word: bit 0 KO occurred | lane step unions 8 x 12 @16 | global union 12 @112
+    //           | bucket lengths 9 x 4 @128 (memory only; the stored word counts are in P1)
     uint256 private constant UNION_SHIFT = 16;
     uint256 private constant GLOBAL_UNION_SHIFT = 112;
-    uint256 private constant HAS_GLOBAL_BIT = 1 << 124;
-    // OR of the eight lane unions' bit for step s: mask of bit s in every 12-bit lane field.
-    uint256 private constant LANE_UNION_ONES = 0x001001001001001001001001 << UNION_SHIFT;
+    uint256 private constant LEN_SHIFT = 128;
 
     error GameAlreadyOver();
     error KitCallFailed();
@@ -278,6 +277,7 @@ library SinglesKernel {
             f.setActive(side, newMon);
             uint256 newLane = (side << 2) | newMon;
             f.ensureStatic(newLane);
+            ensureBucket(f, newLane);
             refreshEffStat(f, side);
             if (_laneListens(f, newLane, Cmd.STEP_SWITCH_IN)) {
                 _runEffects(f, newLane, Cmd.STEP_SWITCH_IN, newLane, 0);
@@ -388,19 +388,15 @@ library SinglesKernel {
             if (_hasGlobal(f)) {
                 flag = _handleEffects(f, 2, true, step, flag);
             }
-            if (_anyLaneListens(f, step)) {
-                flag = _handleEffects(f, prio, false, step, flag);
-                flag = _handleEffects(f, other, false, step, flag);
-            }
+            flag = _handleEffects(f, prio, false, step, flag);
+            flag = _handleEffects(f, other, false, step, flag);
             return flag;
         }
     }
 
     function _afterMovePhase(uint256 f, uint256 side, uint256 flag) private returns (uint256) {
         unchecked {
-            if (_anyLaneListens(f, Cmd.STEP_AFTER_MOVE)) {
-                flag = _handleEffects(f, side, false, Cmd.STEP_AFTER_MOVE, flag);
-            }
+            flag = _handleEffects(f, side, false, Cmd.STEP_AFTER_MOVE, flag);
             if (_hasGlobal(f)) {
                 flag = _handleEffects(f, side, true, Cmd.STEP_AFTER_MOVE, flag);
             }
@@ -445,35 +441,31 @@ library SinglesKernel {
         }
     }
 
-    /// @dev Runs every live instance on `target` that listens at `step`, in insertion order. The
-    ///      live count is re-read each iteration, so an instance appended to the same target
-    ///      during the pass also runs (the legacy dirty-count rule).
+    /// @dev Runs every live instance in `target`'s bucket that listens at `step`, in insertion order.
+    ///      The bucket length is re-read after each dispatch, so an instance appended to the same
+    ///      target during the pass also runs (the legacy dirty-count rule).
     function _runEffects(uint256 f, uint256 target, uint256 step, uint256 subject, uint256 prior) private {
         unchecked {
-            // A live instance on `target` listening at `step`. Tombstones carry the spare step bit
-            // 27, which the mask requires to be clear, so they never match.
+            uint256 b = FrameLib.bucketOf(target);
+            ensureBucket(f, b);
+            // Tombstones carry the spare step bit 27, which the mask requires to be clear.
             uint256 bit = uint256(1) << (16 + step);
-            uint256 mask = (uint256(0x1F) << 28) | (uint256(1) << 27) | bit;
-            uint256 want = (target << 28) | bit;
-            uint256 n = f.effectCount();
-            uint256 i = _scan(f, 0, n, mask, want, _words(f, target));
-            while (i < n) {
+            uint256 mask = (uint256(1) << 27) | bit;
+            uint256 base = b * FrameLib.BUCKET_SLOTS;
+            uint256 end = base + _len(f, b);
+            uint256 i = _scan(f, base, end, mask, bit);
+            while (i < end) {
                 _dispatchEffect(f, i, f.effectAt(i), step, subject, prior);
-                n = f.effectCount(); // a hook may append to the same target
-                i = _scan(f, i + 1, n, mask, want, _words(f, target));
+                end = base + _len(f, b);
+                i = _scan(f, i + 1, end, mask, bit);
             }
         }
     }
 
-    /// @dev First index in [i, n) whose instance satisfies inst & mask == want, else n, visiting only
-    ///      the EFFECT words flagged in `words`. Word-parallel: mask and want only use bits below 33 of
-    ///      a lane, so adding 2^63 - 1 to each masked lane of (word xor want) sets that lane's top bit
-    ///      unless the lane matched, with no carry across lanes.
-    function _scan(uint256 f, uint256 i, uint256 n, uint256 mask, uint256 want, uint256 words)
-        private
-        pure
-        returns (uint256 r)
-    {
+    /// @dev First index in [i, n) whose instance satisfies inst & mask == want, else n. Word-parallel:
+    ///      mask and want only use bits below 33 of a lane, so adding 2^63 - 1 to each masked lane of
+    ///      (word xor want) sets that lane's top bit unless the lane matched, with no carry across lanes.
+    function _scan(uint256 f, uint256 i, uint256 n, uint256 mask, uint256 want) private pure returns (uint256 r) {
         assembly ("memory-safe") {
             r := n
             if lt(i, n) {
@@ -487,16 +479,13 @@ library SinglesKernel {
                 let wend := shr(2, add(n, 3))
                 let valid := and(high, shl(shl(6, and(i, 3)), not(0)))
                 for {} lt(wi, wend) { wi := add(wi, 1) } {
-                    if and(shr(wi, words), 1) {
-                        let x := and(xor(mload(add(base, shl(5, wi))), wrep), mrep)
-                        let m := and(and(not(add(x, low)), valid), high)
-                        if m {
-                            let b := and(m, sub(0, m))
-                            let idx :=
-                                add(shl(2, wi), add(gt(b, shl(63, 1)), add(gt(b, shl(127, 1)), gt(b, shl(191, 1)))))
-                            if lt(idx, n) { r := idx }
-                            break
-                        }
+                    let x := and(xor(mload(add(base, shl(5, wi))), wrep), mrep)
+                    let m := and(and(not(add(x, low)), valid), high)
+                    if m {
+                        let b := and(m, sub(0, m))
+                        let idx := add(shl(2, wi), add(gt(b, shl(63, 1)), add(gt(b, shl(127, 1)), gt(b, shl(191, 1)))))
+                        if lt(idx, n) { r := idx }
+                        break
                     }
                     valid := high
                 }
@@ -504,22 +493,25 @@ library SinglesKernel {
         }
     }
 
-    /// @dev Bit offset of a target's 16-bit word mask in the effect index (the word after the kit
-    ///      cache): lanes 0-7, then global, then the two side-marker targets.
+    /// @dev Live length of a bucket (one past its last live instance).
     /// @custom:solar-inline always
-    function _idxShift(uint256 target) private pure returns (uint256) {
+    function _len(uint256 f, uint256 b) private pure returns (uint256) {
         unchecked {
-            // Lanes 0-7 -> 16 * lane; global (16) and the side markers (17, 18) -> 128, 144, 160.
-            return (target & 7) << 4 | (target & 16) << 3;
+            return (f.word(FrameLib.W_TMP) >> (LEN_SHIFT + (b << 2))) & 0xF;
         }
     }
 
-    /// @dev EFFECT words that may hold instances on `target` (a superset: never cleared mid-frame).
-    /// @custom:solar-inline always
-    function _words(uint256 f, uint256 target) private pure returns (uint256 w) {
-        uint256 sh = _idxShift(target);
-        assembly ("memory-safe") {
-            w := and(shr(sh, mload(add(f, 1856))), 0xFFFF)
+    /// @dev Sets a bucket's length and, when its word count changes, the stored count in P1.
+    function _setLen(uint256 f, uint256 b, uint256 len) private pure {
+        unchecked {
+            uint256 sh = LEN_SHIFT + (b << 2);
+            f.setWordRaw(FrameLib.W_TMP, (f.word(FrameLib.W_TMP) & ~(uint256(0xF) << sh)) | (len << sh));
+            uint256 p1 = f.word(FrameLib.W_P1);
+            uint256 words = (len + 3) >> 2;
+            if (FrameLib.bucketWordsOf(p1, b) != words) {
+                uint256 ws = FrameLib.BUCKET_WORDS_SHIFT + (b << 1);
+                f.setWord(FrameLib.W_P1, (p1 & ~(uint256(3) << ws)) | (words << ws));
+            }
         }
     }
 
@@ -531,7 +523,7 @@ library SinglesKernel {
                 return;
             }
             uint256 call = Cmd.packCall(Cmd.HOOK_STEP_BASE + step, id & 63, subject, 0, 0, FrameLib.instData(inst), 0)
-                | ((prior & 0xFFFFFFFF) << 131) | (i << 163);
+                | ((prior & 0xFFFFFFFF) << 131);
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
             _applyCommands(f, out, Cmd.hdrCount(hdr), id);
             _release(out);
@@ -568,11 +560,14 @@ library SinglesKernel {
     // Effect list
     // =========================================================================================
 
-    function _find(uint256 f, uint256 id, uint256 target) private pure returns (uint256) {
+    function _find(uint256 f, uint256 id, uint256 target) private view returns (uint256) {
         unchecked {
-            uint256 n = f.effectCount();
-            uint256 i = _scan(f, 0, n, 0xFFFF | (uint256(0x1F) << 28), id | (target << 28), _words(f, target));
-            return i < n ? i : NOT_FOUND;
+            uint256 b = FrameLib.bucketOf(target);
+            ensureBucket(f, b);
+            uint256 base = b * FrameLib.BUCKET_SLOTS;
+            uint256 end = base + _len(f, b);
+            uint256 i = _scan(f, base, end, 0xFFFF | (uint256(0x1F) << 28), id | (target << 28));
+            return i < end ? i : NOT_FOUND;
         }
     }
 
@@ -588,16 +583,17 @@ library SinglesKernel {
         }
     }
 
-    function _append(uint256 f, uint256 inst) private pure {
+    function _append(uint256 f, uint256 inst) private view {
         unchecked {
-            uint256 n = f.effectCount();
-            if (n >= FrameLib.MAX_EFFECTS - 1) {
+            uint256 b = FrameLib.bucketOf((inst >> 28) & 0x1F);
+            ensureBucket(f, b);
+            uint256 len = _len(f, b);
+            if (len >= FrameLib.BUCKET_SLOTS) {
                 revert TooManyEffects();
             }
-            f.setEffectAt(n, inst);
-            f.setEffectCount(n + 1);
-            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | _unionBits(inst));
-            _index(f, n, (inst >> 28) & 0x1F);
+            f.setEffectAt(b * FrameLib.BUCKET_SLOTS + len, inst);
+            _setLen(f, b, len + 1);
+            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | _unionBits(b, inst));
         }
     }
 
@@ -668,12 +664,14 @@ library SinglesKernel {
             // Tombstone: clear only the id and set the spare step bit, so a stored EFFECT word never
             // returns to zero (the PvP shell keeps its writes nonzero-to-nonzero).
             f.setEffectAt(i, (inst & ~uint256(0xFFFF)) | (uint256(1) << 27));
-            uint256 n = f.effectCount();
-            while (n > 0 && FrameLib.instId(f.effectAt(n - 1)) == 0) {
-                --n;
+            uint256 b = i / FrameLib.BUCKET_SLOTS;
+            uint256 base = b * FrameLib.BUCKET_SLOTS;
+            uint256 len = _len(f, b);
+            while (len > 0 && FrameLib.instId(f.effectAt(base + len - 1)) == 0) {
+                --len;
             }
-            f.setEffectCount(n);
-            rebuildUnions(f);
+            _setLen(f, b, len);
+            rebuildBucket(f, b);
         }
     }
 
@@ -690,49 +688,63 @@ library SinglesKernel {
         }
     }
 
-    /// @notice Recomputes the per-lane and global step unions in TMP and the per-target word index
-    ///         from the live list. Called on removal and by the PvP shell after loading EFFECT words.
-    function rebuildUnions(uint256 f) internal pure {
+    /// @notice Loads a bucket's live words on first use (PvP shell; the CPU shell marks every bucket
+    ///         loaded). Bucket b lives at region offset 40 + 3b.
+    function ensureBucket(uint256 f, uint256 b) internal view {
         unchecked {
-            uint256 tmp = f.word(FrameLib.W_TMP) & 1;
-            uint256 n = f.effectCount();
-            assembly ("memory-safe") {
-                mstore(add(f, 1856), 0)
+            uint256 d = f.word(FrameLib.W_DIRTY);
+            if ((d >> (FrameLib.LOADED_E_SHIFT + b)) & 1 != 0) {
+                return;
             }
-            for (uint256 i; i < n; ++i) {
-                uint256 inst = f.effectAt(i);
-                tmp |= _unionBits(inst);
-                if (inst & 0xFFFF != 0) {
-                    _index(f, i, (inst >> 28) & 0x1F);
+            uint256 region = f.word(FrameLib.W_REGION);
+            uint256 n = FrameLib.bucketWordsOf(f.word(FrameLib.W_P1), b);
+            uint256 o = 3 * b;
+            assembly ("memory-safe") {
+                for { let k := 0 } lt(k, n) { k := add(k, 1) } {
+                    mstore(add(f, shl(5, add(26, add(o, k)))), sload(add(region, add(40, add(o, k)))))
                 }
             }
-            f.setWordRaw(FrameLib.W_TMP, tmp);
+            f.setWordRaw(FrameLib.W_DIRTY, d | (uint256(1) << (FrameLib.LOADED_E_SHIFT + b)));
+            rebuildBucket(f, b);
         }
     }
 
-    /// @custom:solar-inline always
-    function _index(uint256 f, uint256 i, uint256 target) private pure {
-        uint256 bit = uint256(1) << (_idxShift(target) + (i >> 2));
-        assembly ("memory-safe") {
-            let p := add(f, 1856)
-            mstore(p, or(mload(p), bit))
+    /// @notice Recomputes a bucket's length and step union from its words. Run when a bucket is loaded
+    ///         and after a removal.
+    function rebuildBucket(uint256 f, uint256 b) internal pure {
+        unchecked {
+            uint256 base = b * FrameLib.BUCKET_SLOTS;
+            uint256 tmp = f.word(FrameLib.W_TMP);
+            if (b < 8) {
+                tmp &= ~(uint256(0xFFF) << (UNION_SHIFT + 12 * b));
+            } else if (b == FrameLib.GLOBAL_BUCKET) {
+                tmp &= ~(uint256(0xFFF) << GLOBAL_UNION_SHIFT);
+            }
+            uint256 len = FrameLib.bucketWordsOf(f.word(FrameLib.W_P1), b) << 2;
+            while (len > 0 && FrameLib.instId(f.effectAt(base + len - 1)) == 0) {
+                --len;
+            }
+            for (uint256 i; i < len; ++i) {
+                tmp |= _unionBits(b, f.effectAt(base + i));
+            }
+            uint256 sh = LEN_SHIFT + (b << 2);
+            f.setWordRaw(FrameLib.W_TMP, (tmp & ~(uint256(0xF) << sh)) | (len << sh));
         }
     }
 
-    /// @dev TMP bits contributed by one instance (none for a tombstone or a side marker).
+    /// @dev TMP union bits contributed by one instance of bucket b (none for a tombstone or a marker).
     /// @custom:solar-inline always
-    function _unionBits(uint256 inst) private pure returns (uint256) {
+    function _unionBits(uint256 b, uint256 inst) private pure returns (uint256) {
         unchecked {
             if (inst & 0xFFFF == 0) {
                 return 0;
             }
-            uint256 t = (inst >> 28) & 0x1F;
             uint256 steps = (inst >> 16) & 0x7FF;
-            if (t < 8) {
-                return steps << (UNION_SHIFT + 12 * t);
+            if (b < 8) {
+                return steps << (UNION_SHIFT + 12 * b);
             }
-            if (t == FrameLib.TARGET_GLOBAL) {
-                return (steps << GLOBAL_UNION_SHIFT) | HAS_GLOBAL_BIT;
+            if (b == FrameLib.GLOBAL_BUCKET) {
+                return steps << GLOBAL_UNION_SHIFT;
             }
             return 0;
         }
@@ -746,17 +758,9 @@ library SinglesKernel {
     }
 
     /// @custom:solar-inline always
-    function _anyLaneListens(uint256 f, uint256 step) private pure returns (bool) {
-        unchecked {
-            return f.word(FrameLib.W_TMP) & (LANE_UNION_ONES << step) != 0;
-        }
-    }
-
-    /// @custom:solar-inline always
     function _hasGlobal(uint256 f) private pure returns (bool) {
-        unchecked {
-            return f.word(FrameLib.W_TMP) & HAS_GLOBAL_BIT != 0;
-        }
+        // Any global instance with a lifecycle step (side markers have none and never run).
+        return (f.word(FrameLib.W_TMP) >> GLOBAL_UNION_SHIFT) & 0xFFF != 0;
     }
 
     // =========================================================================================
@@ -1153,7 +1157,7 @@ library SinglesKernel {
                     mstore(add(sc, 0xa0), 1)
                     touched := 1
                 }
-                let bw := add(f, 0x540) // W_BOOST * 32
+                let bw := add(f, 0x6a0) // W_BOOST * 32
                 for { let j := 0 } lt(j, n) { j := add(j, 1) } {
                     let src := shr(shl(7, and(j, 1)), mload(add(bw, shl(5, shr(1, j)))))
                     if eq(and(shr(16, src), 0xF), l) {
@@ -1233,7 +1237,7 @@ library SinglesKernel {
                 mstore(base, callWord)
                 out := mload(0x40)
                 mstore(0x40, add(out, 0x100))
-                ok := staticcall(gas(), kit, base, 1632, out, 0x100)
+                ok := staticcall(gas(), kit, base, 1984, out, 0x100)
                 hdr := mload(out)
             }
             if (!ok) {
@@ -1248,7 +1252,7 @@ library SinglesKernel {
         uint256 slot;
         uint256 e;
         assembly ("memory-safe") {
-            slot := add(add(f, 1600), shl(5, and(kitId, 7)))
+            slot := add(add(f, 1952), shl(5, and(kitId, 7)))
             e := mload(slot)
         }
         if (e >> 160 == kitId + 1) {

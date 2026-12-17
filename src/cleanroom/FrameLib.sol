@@ -17,8 +17,13 @@ pragma solidity ^0.8.0;
 ///        7  TMP       kernel scratch (KO-occurred bit)
 ///        8  DIRTY     dirty bit per frame word | STATIC_S loaded bits (64+) | STATIC_M loaded (72+)
 ///        9  REGION    storage slot of the battle region (PvP shell), 0 in the CPU shell
-///        10-17 STATIC_S, 18-25 STATIC_M, 26-41 EFFECT (4 instances/word), 42-49 BOOST (2/word)
-///      Kits receive [CALL word | the 50 frame words] as raw calldata.
+///        10-17 STATIC_S, 18-25 STATIC_M
+///        26-52 EFFECT: nine per-target buckets of three words (12 instances, 4 per word): lanes 0-7,
+///              then global (which also holds the side-marker targets). A bucket is one legacy
+///              per-mon (or global) list; its word count lives in P1 so a PvP turn loads only the
+///              buckets it touches.
+///        53-60 BOOST (2 sources/word)
+///      Kits receive [CALL word | the 61 frame words] as raw calldata.
 library FrameLib {
     // ---- word indices ----
     uint256 internal constant W_CORE = 0;
@@ -33,10 +38,14 @@ library FrameLib {
     uint256 internal constant W_STATIC_S = 10;
     uint256 internal constant W_STATIC_M = 18;
     uint256 internal constant W_EFFECT = 26;
-    uint256 internal constant W_BOOST = 42;
-    uint256 internal constant FRAME_WORDS = 50;
-    uint256 internal constant FRAME_BYTES = 1600;
-    uint256 internal constant MAX_EFFECTS = 64;
+    uint256 internal constant W_BOOST = 53;
+    uint256 internal constant FRAME_WORDS = 61;
+    uint256 internal constant FRAME_BYTES = 1952;
+    uint256 internal constant BUCKETS = 9;
+    uint256 internal constant BUCKET_SLOTS = 12; // three words
+    uint256 internal constant GLOBAL_BUCKET = 8;
+    /// @dev P1 bits holding each bucket's live word count (2 bits per bucket).
+    uint256 internal constant BUCKET_WORDS_SHIFT = 208;
     uint256 internal constant MAX_BOOSTS = 15;
 
     // ---- CORE ----
@@ -51,7 +60,6 @@ library FrameLib {
     uint256 internal constant ELAPSED_SHIFT = 112; // limb 1
     uint256 internal constant FLAG_SHIFT = 176; // limb 2: switch flag 8
     uint256 internal constant WINNER_SHIFT = 184; // limb 2: winner+1 (0 = none)
-    uint256 internal constant ECOUNT_SHIFT = 240; // limb 3: live effect lanes 6
     uint256 internal constant BCOUNT_SHIFT = 246; // limb 3: boost sources 4
 
     // ---- P0 / P1 ----
@@ -86,8 +94,8 @@ library FrameLib {
     uint256 internal constant DATA_MASK = (1 << 30) - 1;
 
     // ---- dirty / loaded ----
-    uint256 internal constant LOADED_S_SHIFT = 64;
-    uint256 internal constant LOADED_M_SHIFT = 72;
+    uint256 internal constant LOADED_S_SHIFT = 128;
+    uint256 internal constant LOADED_E_SHIFT = 144;
 
     // =========================================================================================
     // Pure decoders (shared with kits)
@@ -158,13 +166,6 @@ library FrameLib {
     function winnerOf(uint256 core) internal pure returns (uint256) {
         unchecked {
             return (core >> WINNER_SHIFT) & 0x3;
-        }
-    }
-
-    /// @custom:solar-inline always
-    function effectCountOf(uint256 core) internal pure returns (uint256) {
-        unchecked {
-            return (core >> ECOUNT_SHIFT) & 0x3F;
         }
     }
 
@@ -469,20 +470,6 @@ library FrameLib {
     }
 
     /// @custom:solar-inline always
-    function effectCount(uint256 f) internal pure returns (uint256) {
-        unchecked {
-            return effectCountOf(core(f));
-        }
-    }
-
-    /// @custom:solar-inline always
-    function setEffectCount(uint256 f, uint256 n) internal pure {
-        unchecked {
-            setCore(f, (core(f) & ~(uint256(0x3F) << ECOUNT_SHIFT)) | (n << ECOUNT_SHIFT));
-        }
-    }
-
-    /// @custom:solar-inline always
     function boostCount(uint256 f) internal pure returns (uint256) {
         unchecked {
             return boostCountOf(core(f));
@@ -569,6 +556,22 @@ library FrameLib {
         setWordRaw(f, W_STATIC_S + l, s);
         setWordRaw(f, W_STATIC_M + l, m);
         setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_SHIFT + l)));
+    }
+
+    /// @notice Effect bucket of a target: lanes 0-7 map to themselves; global (16) and the side
+    ///         markers (17, 18) share bucket 8.
+    /// @custom:solar-inline always
+    function bucketOf(uint256 target) internal pure returns (uint256) {
+        unchecked {
+            return target < 8 ? target : GLOBAL_BUCKET;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function bucketWordsOf(uint256 p1Word, uint256 b) internal pure returns (uint256) {
+        unchecked {
+            return (p1Word >> (BUCKET_WORDS_SHIFT + (b << 1))) & 3;
+        }
     }
 
     /// @custom:solar-inline always

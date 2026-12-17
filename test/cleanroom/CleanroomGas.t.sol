@@ -260,7 +260,7 @@ contract CleanroomGasTest is CleanroomReplayBase, GasMeasure {
         for (uint256 i; i < e.length; i++) {
             uint256 flag = 2;
             if (i > 0) {
-                uint256[50] memory fr = cr.previewRaw(p0, cpu, 0, raw, i);
+                uint256[61] memory fr = cr.previewRaw(p0, cpu, 0, raw, i);
                 flag = FrameLib.flagOf(fr[FrameLib.W_CORE]);
             }
             mvm[i] = flag == 2 && uint8(e[i]) < 4 && uint8(e[i] >> 128) < 4;
