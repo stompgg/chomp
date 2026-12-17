@@ -419,24 +419,35 @@ abstract contract CleanroomShellBase is EIP712 {
                 FrameLib.rstore(region, FrameLib.R_HDR, h);
             }
         }
-        // EFFECT words: bucket b's first (word count) words, dirty ones only.
-        uint256 effDirty = (d >> FrameLib.W_EFFECT) & ((uint256(1) << (FrameLib.BUCKETS * 3)) - 1);
-        if (effDirty != 0) {
-            for (uint256 b; b < FrameLib.BUCKETS; ++b) {
-                uint256 n = FrameLib.bucketWordsOf(p1Word, b);
-                for (uint256 k; k < n; ++k) {
-                    uint256 w = 3 * b + k;
-                    if ((effDirty >> w) & 1 != 0) {
-                        FrameLib.rstore(region, FrameLib.R_EFFECT + w, f.word(FrameLib.W_EFFECT + w));
-                    }
-                }
+        // EFFECT words: dirty ones within their bucket's live word count (word w is bucket w / 3's
+        // (w % 3)th), visited by set bit.
+        uint256 dirty = (d >> FrameLib.W_EFFECT) & ((uint256(1) << (FrameLib.BUCKETS * 3)) - 1);
+        while (dirty != 0) {
+            uint256 w = _lowestBit32(dirty);
+            dirty &= dirty - 1;
+            uint256 b = w / 3;
+            if (w - 3 * b < FrameLib.bucketWordsOf(p1Word, b)) {
+                FrameLib.rstore(region, FrameLib.R_EFFECT + w, f.word(FrameLib.W_EFFECT + w));
             }
         }
-        uint256 bc = FrameLib.boostCountOf(c);
-        for (uint256 j; j << 1 < bc; ++j) {
-            if (d & (1 << (FrameLib.W_BOOST + j)) != 0) {
-                FrameLib.rstore(region, FrameLib.R_BOOST + j, f.word(FrameLib.W_BOOST + j));
-            }
+        // BOOST words: dirty ones within the live count.
+        dirty = (d >> FrameLib.W_BOOST) & ((uint256(1) << ((FrameLib.boostCountOf(c) + 1) >> 1)) - 1);
+        while (dirty != 0) {
+            uint256 j = _lowestBit32(dirty);
+            dirty &= dirty - 1;
+            FrameLib.rstore(region, FrameLib.R_BOOST + j, f.word(FrameLib.W_BOOST + j));
+        }
+    }
+
+    /// @dev Index of the lowest set bit of a nonzero x below 2^32.
+    function _lowestBit32(uint256 x) internal pure returns (uint256 r) {
+        assembly ("memory-safe") {
+            let b := and(x, sub(0, x))
+            r := shl(4, gt(b, 0xffff))
+            r := or(r, shl(3, gt(shr(r, b), 0xff)))
+            r := or(r, shl(2, gt(shr(r, b), 0xf)))
+            r := or(r, shl(1, gt(shr(r, b), 0x3)))
+            r := or(r, gt(shr(r, b), 0x1))
         }
     }
 
