@@ -10,7 +10,8 @@ pragma solidity ^0.8.0;
 ///      Frame words (word offsets from the frame pointer):
 ///        0  CORE      volatile state: eight 24-bit mon lanes + turnId / elapsed / flags / counts
 ///        1  P0        p0 address 160 | generation 16 | mode 2 | start timestamp 40
-///        2  P1        p1 address 160 | actives 16 (four 4-bit slot lanes) | implied-debuff-off 8
+///        2  P1        p1 address 160 | actives 16 (four 4-bit slot lanes) | end-hook rule bit @176
+///                     | implied-debuff-off 8 @184
 ///                     | bucket word counts 18 @208
 ///        3  MOVES     one 64-bit limb per absolute slot (singles: slots 0 and 2)
 ///        4-5 EFFSTAT  effective (boosted) stats of each side's active mon
@@ -65,7 +66,7 @@ library FrameLib {
     uint256 internal constant ELAPSED_SHIFT = 112; // limb 1
     uint256 internal constant FLAG_SHIFT = 176; // limb 2: switch flag 8
     uint256 internal constant WINNER_SHIFT = 184; // limb 2: winner+1 (0 = none)
-    uint256 internal constant BCOUNT_SHIFT = 246; // limb 3: boost sources 5
+    uint256 internal constant BCOUNT_SHIFT = 240; // limb 3: boost sources 5 (250-255: the PvP shell's staged turns)
 
     // ---- P0 / P1 ----
     uint256 internal constant GEN_SHIFT = 160;
@@ -74,7 +75,7 @@ library FrameLib {
     /// @dev P1 bit per lane: the lane's Burn / Frostbite stat debuff (implied by the status nibble) has
     ///      been dropped by clearAllStatBoosts, as legacy dropped the status's boost source. A fresh
     ///      status application clears it.
-    uint256 internal constant DEBUFF_OFF_SHIFT = 176;
+    uint256 internal constant DEBUFF_OFF_SHIFT = 184;
 
     // ---- STATIC_S ----
     uint256 internal constant S_SPEED_SHIFT = 64;

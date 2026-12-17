@@ -13,6 +13,20 @@ contract CleanroomHarness is CleanroomEngine {
 
     constructor(CleanroomCatalog c) CleanroomEngine(c) {}
 
+    /// @notice Test-only unsigned start (p0 = caller).
+    function startPvp(uint256 regionIndex, address p1, uint256 teamIndices) external returns (uint256) {
+        return _startRegion(regionIndex, msg.sender, p1, teamIndices, address(0));
+    }
+
+    /// @notice Test-only unsigned turn from a (p0 | p1) legacy wire word: the production flow
+    ///         (submitTurnAndExecute) minus the signature check, for differential and per-turn gas tests.
+    function executePvpTurn(uint256 handle, uint256 entry) external returns (uint256 winnerPlusOne) {
+        uint256 region = REGION_BASE + (handle >> 16) * REGION_WORDS;
+        uint256 f = _loadPvp(region, handle);
+        winnerPlusOne = _runPacked(f, entry);
+        _finishPvp(f, region, handle, winnerPlusOne);
+    }
+
     /// @notice The CPU shell's frame after the first `n` raw entries (no settlement, no event).
     function previewRaw(address p0, address cpu, uint256 teamIndices, bytes calldata entries, uint256 n)
         external

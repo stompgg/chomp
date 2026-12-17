@@ -7,6 +7,7 @@ import {Cmd} from "../../src/cleanroom/Cmd.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
+import {GhouliathKit} from "../../src/cleanroom/kits/GhouliathKit.sol";
 import {GorillaxKit} from "../../src/cleanroom/kits/GorillaxKit.sol";
 import {IblivionKit} from "../../src/cleanroom/kits/IblivionKit.sol";
 import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
@@ -45,7 +46,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         catalog = new CleanroomCatalog();
         cr = new CleanroomHarness(catalog);
         cpu = p1;
-        // Kit 0: the built-in statuses the kernel does not run inline (Sleep, Panic, Zap, Blessed).
+        // Kit 0: Sleep, Panic, Zap and Blessed (Burn and Frostbite are kernel built-ins).
         cr.publishKit(0, type(StatusKit).creationCode);
         cr.publishKit(
             KitIds.EMBURSA, abi.encodePacked(type(EmbursaKit).creationCode, abi.encode(ReplayData.MAINNET_TINDERCLAWS))
@@ -54,6 +55,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         cr.publishKit(KitIds.INUTIA, type(InutiaKit).creationCode);
         cr.publishKit(KitIds.PENGYM, type(PengymKit).creationCode);
         cr.publishKit(KitIds.GORILLAX, type(GorillaxKit).creationCode);
+        cr.publishKit(KitIds.GHOULIATH, type(GhouliathKit).creationCode);
         cr.publishKit(KitIds.MALALIEN, type(MalalienKit).creationCode);
         cr.publishKit(KitIds.IBLIVION, type(IblivionKit).creationCode);
         _setPools();
@@ -71,7 +73,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
     }
 
     function _setPools() internal {
-        uint256[5] memory ids = [uint256(1), 4, 5, 6, 7];
+        uint256[6] memory ids = [uint256(0), 1, 4, 5, 6, 7];
         for (uint256 i; i < ids.length; i++) {
             catalog.setPool(ids[i], _poolWord(ids[i]));
         }
