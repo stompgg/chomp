@@ -36,6 +36,11 @@ Families, each candidate vs base. A free decision is a turn line with turn > 0 a
   switches per slot decision), ally support (a move aimed at or naming the ally), support
   (non-damaging) moves, double-KO turns, and
   lead pairs that differ from the base's on the same draft (minus the floor's).
+* singles: switch and rest rates (per free decision), support / Self / Other moves (shares of own
+  moves), repeated actions (the previous free action again), opposing active statused and own
+  active boosted (per free decision), and leads that differ from the base's on the same draft
+  (minus the floor's). Both modes: game length (turns, per draft) and turn caps (games without a
+  winner, per run).
 * high-stakes: boards and combos restricted to turns 1-3 before any KO, and in doubles to
   focus-fire-only KO states (the log's `ffko`: an opposing mon only both actives together can KO)
   and to boards with a Rubikid active; `ffko focus` is the share of those states the candidate
@@ -93,6 +98,8 @@ class Game:
         self.team_hp = [sum(m["max_hp"] for m in team) or 1 for team in result["teams"]]
         self.classes = classes
         self.dbl = Counter()
+        self.sgl = Counter()
+        self.turns = result.get("turns", 0)
         self.lead = None
         self._derive()
 
@@ -122,6 +129,7 @@ class Game:
         hp = list(self.team_hp)
         self.adv = {}
         prev, kos_seen = None, False
+        prev_action = None
         for e in self.lines:
             t = e["turn"]
             self.adv[t] = hp[me] / self.team_hp[me] - hp[opp] / self.team_hp[opp]
@@ -131,6 +139,8 @@ class Game:
             mine = sorted((a for a in e["actions"] if a["side"] == me), key=lambda a: a["slot"])
             if t == 0 and self.doubles and mine:
                 self.lead = tuple(sorted(a.get("switch", -1) for a in mine))
+            elif t == 0 and mine:
+                self.lead = (mine[0].get("switch", -1),)
             if t > 0 and e.get("flag", 2) == 2 and mine:
                 side = lambda s: tuple(sorted((b["status"], b["boosted"]) for b in e["before"] if b["side"] == s))
                 board = (tuple(sorted(e["fields"])), side(me), side(opp), sum(1 for s in statused.values() if s))
@@ -159,6 +169,9 @@ class Game:
                         self.hits += hit
                 if self.doubles:
                     self._doubles_rates(mine, e)
+                else:
+                    self._singles_rates(mine, e, t, action, prev_action)
+                prev_action = action
             lost, _ = dmg[t]
             hp[0] -= lost[0]
             hp[1] -= lost[1]
@@ -174,6 +187,25 @@ class Game:
         """HP advantage (own team share minus opposing) at the start of turn `t`; the final one past
         the game's end."""
         return self.adv.get(t, self.final if t > self.last else 0.0)
+
+    def _singles_rates(self, mine, e, t, action, prev_action):
+        """Singles action mix per free decision (added for the singles diversity study)."""
+        me, s = self.me, self.sgl
+        a = mine[0]
+        s["decisions"] += 1
+        s["switches"] += "switch" in a
+        s["rests"] += bool(a.get("rest"))
+        if "name" in a:
+            s["moves"] += 1
+            s["support"] += not self.damaging(a)
+            s["status"] += self.classes.get(a["name"]) == "Other"
+            s["self"] += self.classes.get(a["name"]) == "Self"
+        s["repeat"] += prev_action is not None and action == prev_action
+        opp_active = [b for b in e["before"] if b["side"] != me]
+        own_active = [b for b in e["before"] if b["side"] == me]
+        s["opp statused"] += bool(opp_active and opp_active[0]["status"])
+        s["own boosted"] += bool(own_active and own_active[0]["boosted"])
+        s["early"] += t <= 3
 
     def _doubles_rates(self, mine, e):
         me, d = self.me, self.dbl
@@ -395,6 +427,19 @@ def single(args, classes):
             rows.append(row(name, obs, ci=ci))
         obs, ci = mean_diff(keys, lambda k: (C[k].lead != B[k].lead) - (F[k].lead != B[k].lead), args.boots, rng)
         rows.append(row("lead pair differs", obs, ci=ci))
+    else:
+        for name, num, den in (("switch rate", "switches", "decisions"), ("rest rate", "rests", "decisions"),
+                               ("support moves", "support", "moves"), ("self moves", "self", "moves"),
+                               ("other moves", "status", "moves"), ("repeat action", "repeat", "decisions"),
+                               ("opp statused", "opp statused", "decisions"), ("own boosted", "own boosted", "decisions")):
+            obs, ci = ratio_diff(keys, C, B, lambda g, n=num: g.sgl[n], lambda g, d=den: g.sgl[d], args.boots, rng)
+            rows.append(row(name, obs, ci=ci))
+        obs, ci = mean_diff(keys, lambda k: (C[k].lead != B[k].lead) - (F[k].lead != B[k].lead), args.boots, rng)
+        rows.append(row("lead differs", obs, ci=ci))
+    obs, ci = mean_diff(keys, lambda k: C[k].turns - B[k].turns, args.boots, rng)
+    rows.append(row("game length", obs, ci=ci, unit="turns"))
+    caps = [sum(1 for k in keys if R[k].winner is None) for R in (C, B, F)]
+    print(f"  turn caps (no winner): candidate {caps[0]}, base {caps[1]}, floor {caps[2]} of {len(keys)} games")
     print("\n".join(r["text"] for r in rows))
     fams = [r["family"] for r in rows if r["distinct"]]
     print(f"distinct families: {', '.join(fams) or 'none'}")
