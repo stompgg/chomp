@@ -502,6 +502,18 @@ third entry point. The buffer holds up to 16 singles turns or 8 2-slot turns.
 `SimplePM` and the wager flow. `battleKey` stays the hash of the pair and nonce and is carried
 in the start event, so off-chain consumers map handle to key. CPU games write no result word.
 
+**Implemented (2026-12-17): no stored result.** Decision: skip recording for now. The result word
+was a zero-to-nonzero SSTORE in every PvP game's last transaction. Settlement
+(`CleanroomShellBase._settlePvp`) now emits `PvpEnd`, an anonymous log with two topics (the handle,
+then winner side + 1) and no data. Topic 0 is the handle, as in the turn record, so one `eth_getLogs`
+filter on the handle returns a battle's turns (one topic) and its end (two topics). `winnerOf(handle)`
+reads the winner from the region's STATE word: winner + 1, or 0 while the battle runs. It answers
+only while the handle is current and reverts `StaleHandle` once a later battle reuses the region;
+from then on the log is the record. The end hook is called as before, after the winner is committed,
+so it can call `winnerOf`. Measured saving per finished PvP game: 20.7k std, 13.2k Mega (replay game
+and doubles corpus; the singles corpus averages 18.8k std / 12.0k Mega per game because its capped
+games end in an unmeasured forfeit).
+
 ---
 
 ## 5. Transaction shapes and gas
@@ -526,8 +538,9 @@ form would save 4.1k Mega per turn and is not recommended.
 anonymous log whose only topic is the battle handle, with 34 data bytes `turn id 2 | turn word 32`
 (big-endian), the turn word being what the ring stores: singles `p0 move 8 | p0 extra 16 | p0 salt
 104 | p1 ...` from the low bits, doubles `side0 | side1 << 128`. A client filters one battle's turns
-with `eth_getLogs` on topic0 = handle; the engines' other events are non-anonymous with an indexed
-field (two topics), so any one-topic log from the engine is a turn record
+with `eth_getLogs` on topic0 = handle; the engines' other logs have at least two topics (the named
+events: signature and an indexed field; the anonymous end record `PvpEnd`: handle and winner, section
+4.4), so any one-topic log from the engine is a turn record
 (`CleanroomShellBase._emitTurn`; `CleanroomPvpEventReplay` replays corpus games from them alone).
 Against the earlier two-topic events it saves one topic per turn (4,125 Mega); a fully topic-free
 record would save another 4.1k Mega but loses per-battle filtering.
@@ -568,7 +581,8 @@ exists for the flow, not for gas.
 - Start (`SignedMatchmaker.startGame`): two signatures, about 20-24 catalog reads, 3 header
   words and 16 STATIC words written. About **185-225k std, 265-305k Mega** on a recycled region, against
   499-566k std measured today. This needs the registry to serve packed words (section 7.2).
-- End: inside the last turn. One result word (22k) plus the reward hook.
+- End: inside the last turn. One result word (22k) plus the reward hook. Implemented without the
+  result word: a two-topic end record and the hook (section 4.4).
 
 ### 5.3 CPU game: one stateless transaction
 
@@ -1242,7 +1256,7 @@ this document. Each phase ends on its stated criteria, not on a date.
 | 1. Kernel and tooling (weeks 2-5) | Complete `SinglesKernel`, full command set, Tier 0 descriptors, kit generator, `LocalId` columns, packed registry catalog, transpiler extensions for frame access and resolver dispatch, the synthetic corpus | every command and hook has a unit test; the Rust and TS sims run the singles corpus bit-identically to the Solidity kernel |
 | 2. Content port (weeks 4-9) | All 15 mons, shared effects and fields, in corpus order; `validateMoves.py` updated | every per-mon test scenario passes on both engines with identical per-turn state; zero Tier 2 mechanics; arena no slower |
 | 3. 2-slot kernel (weeks 7-10) | `TwoSlotKernel`, `OnComputeOrder` at lock and per pick, multi seats; milestone 2 | doubles replay anchor and doubles corpus identical on both engines; gas criteria scaled as in section 9 |
-| 4. Shells (weeks 9-12) | Stateless CPU shell, PvP shell with regions and the signed flow, start and end, events, results word, reward hook, view contract, Tier 2 path | flow-equivalence, recycled-region hygiene and signature tests green; KPI runner covers every transaction shape in section 5 |
+| 4. Shells (weeks 9-12) | Stateless CPU shell, PvP shell with regions and the signed flow, start and end, events, end record (no results word, section 4.4), reward hook, view contract, Tier 2 path | flow-equivalence, recycled-region hygiene and signature tests green; KPI runner covers every transaction shape in section 5 |
 | 5. Pre-production (weeks 12-14) | Differential fuzzing of both engines on random teams and moves; testnet deployment; munch and belch cutover work lands on their branches | a fixed fuzz budget with no divergence outside the approved list in section 14; a full CPU and PvP game played end to end on testnet through the real clients |
 | 6. Cutover (weeks 14-17) | Mainnet deploy. CPU singles first, CPU doubles a few days later, PvP singles, then PvP doubles and multi | each flow has run in production for a week with no fallback to the old Engine |
 | 7. Retirement (4 weeks after the last flow cuts over) | Matchmakers and the CPU contract stop authorising the old Engine; old Engine, legacy move and effect contracts, commit managers and their tests are deleted from the repo; benchmark corpus re-recorded from real games | no code path can start a battle on the old Engine; the repo builds and tests without it |

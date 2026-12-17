@@ -30,14 +30,17 @@ current figures, run the benchmarks below.
 FOUNDRY_PROFILE=fast forge test --match-path "test/cleanroom/*.t.sol" --fuzz-runs 1000
 ```
 - `CleanroomEquivalence`: the 27-entry mainnet replay, compared after every entry through both shells.
-- `CleanroomDifferential` / `CleanroomDoublesDifferential`: random teams over every species and random
-  legal turns on both engines, compared after every turn (singles PvP shell; doubles `TwoSlotKernel`).
+- `CleanroomDifferential` / `CleanroomDoublesDifferential`: random teams over every species (random
+  facets and move picks) and random legal turns on both engines, compared after every turn (singles PvP shell; doubles `TwoSlotKernel`).
   Run them at 3,000 runs before landing kernel or kit changes.
 
 ## Benchmarks
 The corpus suites are the primary gas measure: each plays 24 seeded games with random teams over all
-16 species and legal random moves, so one replay's quirks don't steer tuning. Run them on the default
-(optimized) profile; they log and write no snapshots.
+16 species and legal random moves, so one replay's quirks don't steer tuning. Each corpus mon has a
+random facet (0-12) and four distinct moves drawn from its species' whole pool in a random order
+(`CleanroomGasBase._randomTeam`), so every pool move and facet is played. Every corpus suite checks
+that legacy and the clean room reach the same winner in each game. Run them on the default (optimized)
+profile; they log and write no snapshots.
 
 ```bash
 FOUNDRY_GAS_SNAPSHOT_EMIT=false forge test --match-path "test/cleanroom/*Gas*.t.sol" -vv
@@ -45,15 +48,28 @@ FOUNDRY_GAS_SNAPSHOT_EMIT=false forge test --match-path "test/cleanroom/*Gas*.t.
 
 | Suite | Shape | Legacy | Clean room |
 |---|---|---:|---:|
-| `CleanroomCorpusGas` | singles PvE: one stateless tx per game | 2,192,047 / game | 724,100 / game |
-| `CleanroomDoublesCorpusGas` | doubles PvE: one stateless tx per game | 2,890,798 / game | 1,083,109 / game |
-| `CleanroomPvpCorpusGas` | singles PvP: signed start, one unsigned tx per turn | 121,428 / turn | 80,079 / turn |
-| `CleanroomPvpCorpusGas` (signed) | singles PvP: signed start, one signed compact tx per turn | 125,721 / turn | 86,200 / turn |
-| `CleanroomDoublesPvpCorpusGas` | doubles PvP: signed start, one signed compact tx per turn | 212,513 / turn | 132,704 / turn |
+| `CleanroomCorpusGas` | singles PvE: one stateless tx per game | 2,397,428 / game | 821,864 / game |
+| `CleanroomDoublesCorpusGas` | doubles PvE: one stateless tx per game | 2,935,261 / game | 1,100,870 / game |
+| `CleanroomPvpCorpusGas` | singles PvP: signed start, one unsigned tx per turn | 120,036 / turn | 79,542 / turn |
+| `CleanroomPvpCorpusGas` (signed) | singles PvP: signed start, one signed compact tx per turn | 124,821 / turn | 85,908 / turn |
+| `CleanroomDoublesPvpCorpusGas` | doubles PvP: signed start, one signed compact tx per turn | 206,285 / turn | 129,595 / turn |
 
-Measured 2026-12-17 (std gas; the suites also log MegaETH prices). The single-game suites break one
-shape down further:
-- `CleanroomGas`: the 27-entry replay as one CPU tx (599,408), marginal and no-op entry costs,
+Measured 2026-12-17 on the widened corpus (std gas; the suites also log MegaETH prices). The corpus
+games run 1,012 singles PvE turns, 1,086 singles PvP turns and 584 doubles turns; per-game figures
+move with the corpus, so compare per-turn figures and the legacy ratio across corpus changes.
+
+`CORPUS_COVERAGE=true` makes the generators mirror each game on the clean room and the corpus suites
+print what their games covered: team slots per species and facet, each (species, pool position)
+move's team slots and times chosen, acting choices, the share of turns each status is present and
+its onsets, and boost sources and effect instances per turn. It adds test gas: on the fast profile
+pass `--gas-limit 4000000000`, and measure with it off.
+
+Test-gas headroom: the signed singles PvP corpus test uses 1.00B of the 1.07B per-test gas limit on the
+fast profile (0.87B on the default profile), so the 24-game default cannot grow without a larger
+`gas_limit`. The other corpus tests use 0.4-0.7B.
+
+The single-game suites break one shape down further:
+- `CleanroomGas`: the 27-entry replay as one CPU tx, marginal and no-op entry costs,
   per-turn PvP, callbacks and size;
 - `CleanroomPvpGas`: the replay as a signed PvP game (start, turns, stage-then-drain) and a per-turn
   breakdown into intrinsic, storage, account and execution gas;
