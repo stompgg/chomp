@@ -281,14 +281,12 @@ pub struct DoublesArchBot {
     /// Per own lane: the stint's mon and the lanes it used.
     stint: [(u32, u8); 2],
     base_fields: Option<usize>,
-    /// Plays the plain search until this turn (the Ramp's opening).
-    from_turn: u64,
     stall: crate::persona::StallGuard,
 }
 
 impl DoublesArchBot {
-    pub fn new(arch: Arch, from_turn: u64) -> Self {
-        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, from_turn, stall: Default::default() }
+    pub fn new(arch: Arch) -> Self {
+        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, stall: Default::default() }
     }
 }
 
@@ -306,7 +304,7 @@ impl Bot for DoublesArchBot {
                 self.stint[s] = (slots[mine[s]], 0);
             }
         }
-        let arch = if turn_id(sim, bk) < self.from_turn { None } else { Some(self.arch) };
+        let arch = self.arch;
         let (delta, cat) = self.arch.band();
         let ko = [side_ko_bitmap(sim, bk, 0), side_ko_bitmap(sim, bk, 1)];
         let teams = [0u8, 1].map(|p| crate::view::read_team(sim, bk, chomp_rt::U256::from(p), ko[p as usize], 0));
@@ -340,7 +338,6 @@ impl Bot for DoublesArchBot {
         let used = [self.stint[0].1, self.stint[1].1];
         let bitmap = self.bitmap;
         let rule = |sim: &mut Sim, jv: &mut crate::doubles::JointValues| -> usize {
-            let Some(arch) = arch else { return jv.hell };
             // Per slot: (forbid, preference) of every move it may play, offered by the search or not.
             let mut slot_rule: [Vec<(Mv, (bool, Pref))>; 2] = [Vec::new(), Vec::new()];
             for s in 0..2 {

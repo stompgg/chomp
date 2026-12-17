@@ -71,15 +71,12 @@ impl Style {
         }
     }
 
-    /// This style over the doubles sparse search, or None where it has no doubles version yet. The
-    /// orderings carry over per slot; of the plan personas only the Ramp's late phase (the
-    /// Brawler's ordering from its tenth turn) does, while its plans and the other plan personas'
-    /// stay singles-only.
+    /// This style over the doubles sparse search, or None where it has none. The orderings carry over
+    /// per slot; the plan personas stay singles-only (a Ramp playing only its late Brawler phase was
+    /// measured not distinct from the plain search, notes/PERSONAS.md).
     pub fn build_doubles(self) -> Option<Box<dyn crate::bot::Bot>> {
-        use crate::archetypes::{Arch, DoublesArchBot};
         match self {
-            Style::Arch(a) => Some(Box::new(DoublesArchBot::new(a, 0))),
-            Style::Plan(crate::plans::Persona::Ramp) => Some(Box::new(DoublesArchBot::new(Arch::BrawlerOrder, crate::plans::RAMP_TURNS))),
+            Style::Arch(a) => Some(Box::new(crate::archetypes::DoublesArchBot::new(a))),
             Style::Plan(_) => None,
         }
     }

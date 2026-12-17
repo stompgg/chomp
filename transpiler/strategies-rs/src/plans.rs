@@ -1167,7 +1167,7 @@ const PLAN_CAT: f64 = 120.0;
 /// starts with a wider budget that shrinks to 0 over its first `RAMP_TURNS` turns.
 const PLAN_EPS: f64 = 80.0;
 const RAMP_EPS: f64 = 200.0;
-pub(crate) const RAMP_TURNS: u64 = 10;
+const RAMP_TURNS: u64 = 10;
 /// Rollouts: turns played, the persona's own search depth inside them, and the blind player model.
 /// One fresh salt per rollout (two doubled the selection cost for the same strength).
 const ROLL_TURNS: u32 = 4;
