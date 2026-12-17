@@ -1258,7 +1258,7 @@ library SinglesKernel {
     // =========================================================================================
 
     /// @return result Damage of the last ATTACK (the continuation's prior result).
-    /// @param attackRng The rng ATTACK commands roll on unless they carry their own (ATTACK_RNG_NEXT).
+    /// @param attackRng The rng ATTACK commands roll on unless the kit pre-rolled them (ATTACK_ROLLS).
     function _applyCommands(uint256 f, uint256 out, uint256 n, uint256 issuer, uint256 attackRng)
         internal
         returns (uint256 result)
@@ -1271,14 +1271,7 @@ library SinglesKernel {
                 }
                 uint256 op = cmd & 0xFF;
                 if (op == Cmd.OP_ATTACK) {
-                    uint256 r = attackRng;
-                    if (cmd & Cmd.ATTACK_RNG_NEXT != 0) {
-                        ++i;
-                        assembly ("memory-safe") {
-                            r := mload(add(out, shl(5, add(i, 1))))
-                        }
-                    }
-                    result = _attack(f, cmd, r, Cmd.mechanicSource(issuer));
+                    result = _attack(f, cmd, attackRng, Cmd.mechanicSource(issuer));
                 } else if (op == Cmd.OP_DAMAGE) {
                     _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF, Cmd.mechanicSource(issuer));
                 } else if (op == Cmd.OP_HP_DELTA) {
@@ -1340,7 +1333,8 @@ library SinglesKernel {
     // Damage
     // =========================================================================================
 
-    /// @param r The attack's rng: the turn rng, or the operand word of an ATTACK_RNG_NEXT attack.
+    /// @param r The attack's rng (the turn rng, or a 2-slot odd slot's action rng): the damage hash and
+    ///        the effect rider roll on it unless the kit supplied the hash (Cmd.ATTACK_ROLLS).
     /// @param source The damage source handed to AfterDamage hooks (see `_dealDamage`).
     function _attack(uint256 f, uint256 cmd, uint256 r, uint256 source) internal returns (uint256 dmg) {
         unchecked {
@@ -1365,14 +1359,6 @@ library SinglesKernel {
                     assembly ("memory-safe") {
                         mstore(0x00, r)
                         mstore(0x20, attackerSide)
-                        h := keccak256(0x00, 0x40)
-                    }
-                }
-                if (cmd & Cmd.ATTACK_SLOT_HASH != 0) {
-                    // Legacy dispatchCustomAttackMulti: one hash per target slot over the attacker mix.
-                    assembly ("memory-safe") {
-                        mstore(0x00, h)
-                        mstore(0x20, defSlot)
                         h := keccak256(0x00, 0x40)
                     }
                 }

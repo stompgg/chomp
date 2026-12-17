@@ -127,12 +127,14 @@ contract VolthareKit is KitBase {
                 }
                 // Legacy dispatchCustomAttack: 15 power, 100 accuracy, Lightning Physical, crit 0, at
                 // TargetLib.impliedSinglesTargetBits (the opposing slot 0, in every mode).
+                // Its damage hash: keccak(abi.encode(shockRng, side)).
                 _push(
                     o,
-                    Cmd.attack(self, (1 - side) << 1, SHOCK_POWER, 100, DEFAULT_VOL, LIGHTNING, PHYSICAL, 0, 0, 0)
-                        | Cmd.ATTACK_RNG_NEXT
+                    Cmd.withRolls(
+                        Cmd.attack(self, (1 - side) << 1, SHOCK_POWER, 100, DEFAULT_VOL, LIGHTNING, PHYSICAL, 0, 0, 0),
+                        _hash2(shockRng, side)
+                    )
                 );
-                _push(o, shockRng);
                 // Arm Quickstorm: a mon entering on turn T first acts on T + 1; store T + 2.
                 _push(o, Cmd.effectUpsert(KitIds.QUICKSTORM_WINDOW, 0, self, FrameLib.turnIdOf(_core()) + 2));
                 return o;

@@ -42,8 +42,8 @@ contract EkinekiKit is KitBase {
                         0
                     );
                     _push(o, hit);
-                    _push(o, hit | Cmd.ATTACK_RNG_WORD);
-                    _push(o, _secondHitRng(_rng()));
+                    // The second hit's damage hash: keccak(abi.encode(secondHitRng, side)).
+                    _push(o, Cmd.withRolls(hit, _hash2(_secondHitRng(_rng()), side)));
                     return o;
                 }
                 if (id == KitIds.OVERFLOW) {

@@ -42,16 +42,20 @@ contract MulongKit is KitBase {
             }
             if (id == KitIds.STORM && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                 // dispatchCustomAttackMulti over every slot from the latched caster (active or not):
-                // singles slots 0 and 2, 2-slot all four, in slot order, each with its own hash; crit
-                // rate 0. Vacant slots miss; KO'd mons take nothing.
+                // singles slots 0 and 2, 2-slot all four, in slot order, each with its own hash
+                // keccak(keccak(rng, casterSide), slot); crit rate 0. Vacant slots miss; KO'd mons take
+                // nothing.
                 uint256 data = Cmd.callData(c);
                 uint256 caster = (data >> 3) & 7;
+                uint256 casterHash = _hash2(_rng(), caster >> 2);
                 uint256 stride = _twoSlot() ? 1 : 2;
                 for (uint256 slot; slot < 4; slot += stride) {
                     _push(
                         o,
-                        Cmd.attack(caster, slot, STORM_POWER, 100, 10, LIGHTNING, SPECIAL, 0, 0, 0)
-                            | Cmd.ATTACK_SLOT_HASH
+                        Cmd.withRolls(
+                            Cmd.attack(caster, slot, STORM_POWER, 100, 10, LIGHTNING, SPECIAL, 0, 0, 0),
+                            _hash2(casterHash, slot)
+                        )
                     );
                 }
                 uint256 duration = data & 7;

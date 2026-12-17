@@ -261,21 +261,9 @@ library Cmd {
     // Command builders
     // =========================================================================================
 
-    /// @dev ATTACK flag: derive the damage hash per target slot, keccak(keccak(rng, attacker side), slot),
-    ///      as legacy dispatchCustomAttackMulti does (one ATTACK per slot, in slot order).
-    uint256 internal constant ATTACK_SLOT_HASH = 1 << 89;
-
-    /// @dev ATTACK flag @90: the attack rolls on the rng in the next command word instead of the turn
-    ///      rng (legacy dispatchStandardAttack / dispatchCustomAttack called with a derived rng). The
-    ///      kernel consumes that word as the operand; push it right after the ATTACK.
-    uint256 internal constant ATTACK_RNG_NEXT = 1 << 90;
-
     /// @dev ATTACK: attacker lane 4 @8 | target slot 3 @12 | power 16 @16 | accuracy 8 @32
     ///      | volatility 8 @40 | type 4 @48 | class 2 @52 | crit 8 @56 | effect id 16 @64 | chance 8 @80
-    ///      | rng-in-next-word 1 @90 (ATTACK_RNG_NEXT) | slot-hash 1 @89
-
-    /// @dev Alias of ATTACK_RNG_NEXT (both ports added the same flag).
-    uint256 internal constant ATTACK_RNG_WORD = ATTACK_RNG_NEXT;
+    ///      | pre-rolled 1 @88 (ATTACK_ROLLS, with the rolls @96) | lane target 1 @89 (ATTACK_TARGET_LANE)
     /// @custom:solar-inline always
     function attack(
         uint256 attackerLane,
@@ -296,13 +284,20 @@ library Cmd {
         }
     }
 
-    /// @dev ATTACK flag @88: the kit supplies the damage rolls instead of the kernel deriving them from
-    ///      the turn rng. For a legacy attack whose rng argument is not the turn rng (re-derived per hit).
-    ///      Fields: accuracy roll 7 @96 | crit roll 7 @103 | scaling roll 64 @110. No effect rider.
+    /// @dev ATTACK flag @88: the kit supplies the damage hash instead of the kernel deriving it as
+    ///      keccak256(abi.encode(attackRng, attackerSide)). For every legacy attack whose hash is not
+    ///      that one: a re-derived rng (a second hit, a switch-in strike: keccak(derivedRng, side)), a
+    ///      per-slot hash (keccak(keccak(rng, side), slot)), or a hash with no attacker mix
+    ///      (keccak(rng)). Fields: accuracy roll 7 @96 | crit roll 7 @103 | scaling roll 64 @110. The
+    ///      effect rider rolls on the attack rng, so a pre-rolled attack carries none (effect id 0).
     uint256 internal constant ATTACK_ROLLS = 1 << 88;
 
-    /// @notice Marks an ATTACK as pre-rolled from `h`, the legacy damage hash
-    ///         keccak256(abi.encode(rng, attackerSide)): the slices its accuracy (uint64 % 100),
+    /// @dev ATTACK flag @89: the target field holds a lane (side * 4 + mon) instead of an absolute slot,
+    ///      so the attack can reach a benched mon or the attacker itself (legacy damage computed over
+    ///      an arbitrary defender, then dealDamage). No vacancy check: the lane always holds a mon.
+    uint256 internal constant ATTACK_TARGET_LANE = 1 << 89;
+
+    /// @notice Marks an ATTACK as pre-rolled from `h`, the damage hash its accuracy (uint64 % 100),
     ///         volatility (bits 64-127) and crit ((h >> 128) % 100) rolls read.
     /// @custom:solar-inline always
     function withRolls(uint256 attackCmd, uint256 h) internal pure returns (uint256) {
