@@ -65,14 +65,17 @@ contract CleanroomDifferentialTest is DifferentialBase {
 
     function testFuzz_differential(uint256 seed) public {
         seed = vm.envOr("CLEANROOM_DIFF_SEED", seed);
-        (bytes32 key, uint256 handle) = _start(_side(seed, 0), _side(seed, 1));
+        Side memory a = _side(seed, 0);
+        Side memory b = _side(seed, 1);
+        uint256 match_ = a.desc | (b.desc << 128);
+        (bytes32 key, uint256 handle) = _start(a, b);
         ReplaySnapshot memory st = _legacySnapshot(key);
         uint256 hpOutOfLane; // lanes whose legacy HP delta left the clean room's 15-bit range while KO'd
         for (uint256 t; t < MAX_TURNS && st.winner == 2; t++) {
             uint256 r = _rand(seed, 1000 + t);
             bool turn0 = st.turnId == 0;
-            uint256 m0 = _pick(r, st, 0, turn0 || st.flag == 0, SWITCH_PCT, REST_PCT);
-            uint256 m1 = _pick(r >> 128, st, 1, turn0 || st.flag == 1, SWITCH_PCT, REST_PCT);
+            uint256 m0 = _pick(r, st, 0, turn0 || st.flag == 0, SWITCH_PCT, REST_PCT, match_);
+            uint256 m1 = _pick(r >> 128, st, 1, turn0 || st.flag == 1, SWITCH_PCT, REST_PCT, match_);
             uint256 entry = _entry(m0, m1, r);
             if (diffLog) {
                 console.log("turn", t, m0, m1);

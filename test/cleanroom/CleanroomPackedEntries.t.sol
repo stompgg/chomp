@@ -112,9 +112,7 @@ contract CleanroomPackedEntriesTest is CleanroomDoublesBase {
         uint256 turns;
         uint256 finishedGames;
         for (uint256 g; g < games; g++) {
-            uint256 seed = _rand(0xC0FFEE, g);
-            _randomTeam(seed, 0, p0);
-            _randomTeam(seed, 1, p1);
+            uint256 seed = _corpusGame(0xC0FFEE, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             saltSeed = uint64(_rand(seed, 0x5EED));
             vm.recordLogs();
@@ -140,9 +138,7 @@ contract CleanroomPackedEntriesTest is CleanroomDoublesBase {
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         uint256 finishedGames;
         for (uint256 g; g < games; g++) {
-            uint256 seed = _rand(0xD0B1E5, g);
-            _randomTeam(seed, 0, p0);
-            _randomTeam(seed, 1, p1);
+            uint256 seed = _corpusGame(0xD0B1E5, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             saltSeed = uint64(_rand(seed, 0x5EED));
             vm.recordLogs();

@@ -36,9 +36,18 @@ FOUNDRY_PROFILE=fast forge test --match-path "test/cleanroom/*.t.sol" --fuzz-run
 
 ## Benchmarks
 The corpus suites are the primary gas measure: each plays 24 seeded games with random teams over all
-16 species and legal random moves, so one replay's quirks don't steer tuning. Each corpus mon has a
-random facet (0-12) and four distinct moves drawn from its species' whole pool in a random order
-(`CleanroomGasBase._randomTeam`), so every pool move and facet is played. Every corpus suite checks
+16 species and legal random moves, so one replay's quirks don't steer tuning.
+- Species are dealt from a seeded deck per block of 12 games (`CleanroomGasBase._corpusGame`), so each
+  species fills the same number of team slots: 12 in a 24-game corpus. A deck holds six copies of each
+  species, so a team can still repeat one, as with independent draws. Any game reproduces from the corpus
+  seed and its index alone.
+- Each corpus mon has a random facet (0-12) and four distinct moves drawn from its species' whole pool
+  in a random order (`_randomTeam`), so every pool move and facet is played.
+- The move picker (`CleanroomReplayBase._weightedSlot`, used by both corpus generators and the singles
+  differential) skips moves the mon can't afford and picks a status move twice as often when its target
+  has no status. Status moves come from `test/cleanroom/CorpusMoveTags.sol`, generated from
+  `drool/moves.csv` by `processing/cleanroom/generateCorpusMoveTags.py` (the rule is in its docstring).
+  Switch and rest rates are unchanged. Every corpus suite checks
 that legacy and the clean room reach the same winner in each game. Run them on the default (optimized)
 profile; they log and write no snapshots.
 

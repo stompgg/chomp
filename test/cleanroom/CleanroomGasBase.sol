@@ -2,6 +2,7 @@
 pragma solidity ^0.8.0;
 
 import {SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
+import {MonStateIndexName} from "../../src/Enums.sol";
 import {Mon} from "../../src/Structs.sol";
 import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
 import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
@@ -130,16 +131,49 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         );
     }
 
-    /// @dev Random team on both engines as `player`'s team 0: four species (repeats allowed), each with a
-    ///      random facet (0-12) and four distinct pool positions drawn from its whole pool in a random
-    ///      order (_csvMon: the legacy Mon gets the facet-folded stats and those moves in that order, the
-    ///      catalog the matching descriptor).
-    function _randomTeam(uint256 seed, uint256 side, address player) internal {
+    /// @dev Games per species deck: a deck holds DECK_GAMES * 8 team slots, DECK_GAMES / 2 copies of each
+    ///      of the 16 species, so every block of DECK_GAMES games gives each species the same share of team
+    ///      slots (a 24-game corpus: 12 each). Copies are shuffled together, so a team can hold a species
+    ///      twice, as with independent draws (about 29% of teams against 33%).
+    uint256 constant DECK_GAMES = 12;
+
+    /// @dev Sets up corpus game `g` of the corpus seeded `corpusSeed` on both engines (both team 0s) and
+    ///      returns its game seed (`_rand(corpusSeed, g)`, which drives the rest of the game). The species
+    ///      come from block g / DECK_GAMES's deck, shuffled from (corpusSeed, block) alone, so any game
+    ///      can be reproduced on its own.
+    function _corpusGame(uint256 corpusSeed, uint256 g) internal returns (uint256 seed) {
+        seed = _rand(corpusSeed, g);
+        uint256 n = DECK_GAMES * 8;
+        uint256[] memory deck = new uint256[](n);
+        for (uint256 k; k < n; k++) {
+            deck[k] = k % 16;
+        }
+        uint256 deckSeed = _rand(_rand(corpusSeed, 0xDEC4), g / DECK_GAMES);
+        for (uint256 k = n - 1; k > 0; k--) {
+            uint256 j = _rand(deckSeed, k) % (k + 1);
+            (deck[k], deck[j]) = (deck[j], deck[k]);
+        }
+        uint256 at = (g % DECK_GAMES) * 8;
+        uint256 a;
+        uint256 b;
+        for (uint256 i; i < 4; i++) {
+            a |= deck[at + i] << (i << 3);
+            b |= deck[at + 4 + i] << (i << 3);
+        }
+        _randomTeam(seed, 0, p0, a);
+        _randomTeam(seed, 1, p1, b);
+    }
+
+    /// @dev A team on both engines as `player`'s team 0: the species in `species` (8 bits per mon), each
+    ///      with a random facet (0-12) and four distinct pool positions drawn from its whole pool in a
+    ///      random order (_csvMon: the legacy Mon gets the facet-folded stats and those moves in that
+    ///      order, the catalog the matching descriptor).
+    function _randomTeam(uint256 seed, uint256 side, address player, uint256 species) internal {
         Mon[] memory legacyTeam = new Mon[](4);
         uint256 team;
         for (uint256 i; i < 4; i++) {
             uint256 r = _rand(seed, 100 + side * 10 + i);
-            uint256 monId = r % 16;
+            uint256 monId = (species >> (i << 3)) & 0xFF;
             uint256 picks = _randomPicks(_rand(r, 1), RosterData.pool(monId).length);
             (Mon memory mon, uint256 desc,,) = _csvMon(monId, _rand(r, 2) % (TeamDescLib.MAX_FACET + 1), picks);
             legacyTeam[i] = mon;
@@ -147,6 +181,17 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         }
         legacyRegistry.setTeam(player, legacyTeam);
         catalog.setTeam(player, 0, V_CSV, team);
+    }
+
+    /// @dev Fills `st` with the stamina and status of the mons in `lanes` (a lane bitmask), which the
+    ///      move picker reads (`_legacyPickState` leaves them out).
+    function _withLanes(bytes32 key, ReplaySnapshot memory st, uint256 lanes) internal view {
+        for (uint256 l; l < 8; l++) {
+            if ((lanes >> l) & 1 != 0) {
+                st.stamina[l] = legacy.getMonCurrentValue(key, l >> 2, l & 3, MonStateIndexName.Stamina);
+                st.status[l] = legacy.getMonStatusClass(key, l >> 2, l & 3);
+            }
+        }
     }
 
     /// @dev min(4, len) distinct positions of a `len`-move pool in a random order (a partial
@@ -174,12 +219,16 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         uint256[] memory buf = new uint256[](SINGLES_MAX_TURNS);
         uint256 n;
         ReplaySnapshot memory st = _legacyPickState(key);
+        (, uint256 match_) = catalog.getMatchDesc(p0, 0, p1, 0);
         uint256 h = covOn ? _covStartSingles() : 0;
         for (uint256 t; t < SINGLES_MAX_TURNS && st.winner == 2; t++) {
             uint256 r = _rand(seed, 1000 + t);
             bool turn0 = st.turnId == 0;
-            uint256 m0 = _pick(r, st, 0, turn0 || st.flag == 0, CORPUS_SWITCH_PCT, CORPUS_REST_PCT);
-            uint256 m1 = _pick(r >> 128, st, 1, turn0 || st.flag == 1, CORPUS_SWITCH_PCT, CORPUS_REST_PCT);
+            if (!turn0 && st.flag == 2) {
+                _withLanes(key, st, (uint256(1) << st.actives[0]) | (uint256(1) << (4 + st.actives[1])));
+            }
+            uint256 m0 = _pick(r, st, 0, turn0 || st.flag == 0, CORPUS_SWITCH_PCT, CORPUS_REST_PCT, match_);
+            uint256 m1 = _pick(r >> 128, st, 1, turn0 || st.flag == 1, CORPUS_SWITCH_PCT, CORPUS_REST_PCT, match_);
             uint256 entry = saltSeed == 0 ? _entry(m0, m1, r) : _seededSaltEntry(m0, m1, t);
             _corpusStep(key, entry);
             if (covOn) {
@@ -450,6 +499,38 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
                 );
             }
             console.log(line);
+        }
+        {
+            uint256 sMin = type(uint256).max;
+            uint256 sMax;
+            uint256 mMin = type(uint256).max;
+            uint256 mMax;
+            uint256 moves;
+            for (uint256 id; id < 16; id++) {
+                sMin = covSpecies[id] < sMin ? covSpecies[id] : sMin;
+                sMax = covSpecies[id] > sMax ? covSpecies[id] : sMax;
+                uint256 len = RosterData.pool(id).length;
+                for (uint256 pos; pos < len; pos++) {
+                    uint256 u = covMoveUsed[id][pos];
+                    mMin = u < mMin ? u : mMin;
+                    mMax = u > mMax ? u : mMax;
+                    moves++;
+                }
+            }
+            console.log(
+                string.concat(
+                    "  spread: species team slots min / max ",
+                    vm.toString(sMin),
+                    " / ",
+                    vm.toString(sMax),
+                    "; times chosen over all ",
+                    vm.toString(moves),
+                    " pool moves min / max ",
+                    vm.toString(mMin),
+                    " / ",
+                    vm.toString(mMax)
+                )
+            );
         }
         line = "  status share of turns, bps (live mon / an active):";
         for (uint256 st = 1; st < 7; st++) {

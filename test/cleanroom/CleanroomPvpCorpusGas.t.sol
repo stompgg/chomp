@@ -92,9 +92,7 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         Totals memory c;
         uint256 turns;
         for (uint256 g; g < games; g++) {
-            uint256 seed = _rand(0xC0FFEE, g);
-            _randomTeam(seed, 0, p0);
-            _randomTeam(seed, 1, p1);
+            uint256 seed = _corpusGame(0xC0FFEE, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             (uint256[] memory e,) = _generateSingles(seed);
             uint256 legacyWinner = legacy.getBattleContext(gameKey).winnerIndex;
@@ -196,9 +194,7 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         Signed memory c;
         for (uint256 g; g <= games; g++) {
             // Game index `games` first, unmeasured: it recycles the legacy key and the region.
-            uint256 seed = _rand(0xC0FFEE, g == 0 ? 0xFFFF : g - 1);
-            _randomTeam(seed, 0, p0);
-            _randomTeam(seed, 1, p1);
+            uint256 seed = _corpusGame(0xC0FFEE, g == 0 ? 0xFFFF : g - 1);
             vm.warp(vm.getBlockTimestamp() + 1);
             (uint256[] memory e,) = _generateSingles(seed);
             Signed memory lt;

@@ -8,8 +8,10 @@ import {PackedEncoder} from "./PackedEncoder.sol";
 import {console} from "forge-std/console.sol";
 
 /// @notice Gas over a corpus of games rather than one replay: CORPUS_GAMES seeded games (default 24),
-///         each with random teams drawn from all 16 species (each mon a random facet and four random
-///         pool moves in a random order: _randomTeam) and legal random moves, generated on the legacy Engine
+///         each with random teams over all 16 species (species dealt from a shuffled deck so each gets an
+///         equal share of team slots; each mon a random facet and four random pool moves in a random
+///         order: _corpusGame) and legal random moves (status moves weighted up, unaffordable moves
+///         skipped: _weightedSlot), generated on the legacy Engine
 ///         until game over (60-turn cap, then a forfeit). Each game is then measured in the PvE shape on
 ///         both engines: legacy start tx + one executeBatchedTurns tx on a recycled key, against the
 ///         clean-room stateless tx. Reports totals, per-game and per-turn averages, and the spread, and
@@ -30,9 +32,7 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
         uint256 best = type(uint256).max;
         uint256 worst;
         for (uint256 g; g < games; g++) {
-            uint256 seed = _rand(0xC0FFEE, g);
-            _randomTeam(seed, 0, p0);
-            _randomTeam(seed, 1, p1);
+            uint256 seed = _corpusGame(0xC0FFEE, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             // Seeded salts (p1 salt 0) so legacy's keccak(p0Salt, p1Salt) equals the CPU shell's
             // keccak(p0Salt, 0): both engines play the same game. Random p1 salts made them diverge.
@@ -162,9 +162,7 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
         uint256 prefixNoPayloadBits;
         uint256 fixedBits;
         for (uint256 g; g < games; g++) {
-            uint256 seed = _rand(0xC0FFEE, g);
-            _randomTeam(seed, 0, p0);
-            _randomTeam(seed, 1, p1);
+            uint256 seed = _corpusGame(0xC0FFEE, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             saltSeed = uint64(_rand(seed, 0x5EED));
             (uint256[] memory e,) = _generateSingles(seed);

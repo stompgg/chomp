@@ -46,12 +46,18 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
         return _set(address(catalog), address(legacyRegistry));
     }
 
-    /// @dev One slot's random limb (move 8 | extra 16) from the current legacy state.
-    function _limb(uint256 r, ReplaySnapshot memory st, uint256[4] memory act, uint256 slot, bool mustSwitch)
-        internal
-        pure
-        returns (uint256)
-    {
+    /// @dev One slot's random limb (move 8 | extra 16) from the current legacy state: a switch below
+    ///      DOUBLES_SWITCH_PCT% (or when forced), a rest below DOUBLES_REST_PCT%, else a move at a live
+    ///      opposing slot, the move weighted by _weightedSlot against that target. `st` needs the actives'
+    ///      stamina and status.
+    function _limb(
+        uint256 r,
+        ReplaySnapshot memory st,
+        uint256[4] memory act,
+        uint256 slot,
+        bool mustSwitch,
+        uint256 match_
+    ) internal pure returns (uint256) {
         uint256 side = slot >> 1;
         if (mustSwitch || r % 100 < DOUBLES_SWITCH_PCT) {
             uint256 target = (r >> 8) % 4;
@@ -72,7 +78,13 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
         if (act[opp] == 0xFF || st.ko[(side ^ 1) * 4 + act[opp]]) {
             opp ^= 1;
         }
-        return ((r >> 16) % 4) | ((((r >> 24) % 4) | ((uint256(1) << opp) << 12)) << 8);
+        if (act[slot] == 0xFF) {
+            return NO_OP_MOVE_INDEX; // an empty slot acts only on a send-in
+        }
+        uint256 lane = side * 4 + act[slot];
+        uint256 targetStatus = act[opp] == 0xFF ? 0 : st.status[(side ^ 1) * 4 + act[opp]];
+        uint256 move = _weightedSlot(r >> 16, match_, lane, st.stamina[lane], targetStatus);
+        return move | ((((r >> 24) % 4) | ((uint256(1) << opp) << 12)) << 8);
     }
 
     /// @dev Plays a legal random doubles game on the legacy Engine (one turn per call, until game over
@@ -87,6 +99,7 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
         uint256[] memory buf = new uint256[](DOUBLES_MAX_TURNS * 2);
         uint256 n;
         ReplaySnapshot memory st = _legacyPickState(key);
+        (, uint256 match_) = catalog.getMatchDesc(p0, 0, p1, 0);
         if (covOn) {
             _covStartDoubles();
         }
@@ -94,9 +107,18 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
             uint256[4] memory act = legacy.getActiveSlots(key);
             uint256 r = _rand(seed, saltBase + t);
             uint256[] memory pair = new uint256[](2);
+            if (st.flag == 2 && st.turnId != 0) {
+                uint256 lanes;
+                for (uint256 s; s < 4; s++) {
+                    if (act[s] != 0xFF) {
+                        lanes |= uint256(1) << ((s >> 1) * 4 + act[s]);
+                    }
+                }
+                _withLanes(key, st, lanes);
+            }
             for (uint256 s; s < 4; s++) {
                 bool forced = st.flag != 2 && (st.flag & (1 << s)) != 0;
-                pair[s >> 1] |= _limb(_rand(r, s), st, act, s, forced || st.turnId == 0) << ((s & 1) * 24);
+                pair[s >> 1] |= _limb(_rand(r, s), st, act, s, forced || st.turnId == 0, match_) << ((s & 1) * 24);
             }
             if (saltSeed == 0) {
                 pair[0] |= uint256(uint80(r >> 48)) << 48;

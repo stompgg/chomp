@@ -13,6 +13,7 @@ import {ParityKitBundle} from "./ParityKitBundle.sol";
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {defaultBattle} from "../abstract/SlotWire.sol";
 import {CleanroomHarness} from "./CleanroomHarness.sol";
+import {CorpusMoveTags} from "./CorpusMoveTags.sol";
 import {LegacyReplayBase, ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {ReplayData} from "./ReplayData.sol";
 
@@ -23,6 +24,8 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
     ///      replay's own roster (its eight mons exactly as played on mainnet: rows 0-3 p0, 4-7 p1).
     uint256 constant V_CSV = 1;
     uint256 constant V_REPLAY = 2;
+    /// @dev A move record's 3-bit stamina cost (processing/cleanroom/generateRoster.py record()).
+    uint256 constant REC_STAMINA_SHIFT = 26;
 
     CleanroomCatalog catalog;
     CleanroomHarness cr;
@@ -131,14 +134,17 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
 
     /// @dev One singles side's random move (move 8 | extra 8) for the coming turn, from the current
     ///      legacy state: a switch below `switchPct`% (or when forced), a rest below `restPct`%, else a
-    ///      move slot with a small payload (party index or mode).
+    ///      move slot with a small payload (party index or mode), weighted by _weightedSlot against the
+    ///      opposing active. `st` needs the actives' stamina and status.
+    /// @param match_ The battle's match descriptor (TeamDescLib: lane l's mon at 32l).
     function _pick(
         uint256 r,
         ReplaySnapshot memory st,
         uint256 side,
         bool mustSwitch,
         uint256 switchPct,
-        uint256 restPct
+        uint256 restPct,
+        uint256 match_
     ) internal pure returns (uint256) {
         uint256 roll = r % 100;
         if (mustSwitch || roll < switchPct) {
@@ -156,7 +162,52 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         if (roll < restPct) {
             return NO_OP_MOVE_INDEX;
         }
-        return ((r >> 16) % 4) | (((r >> 24) % 4) << 8);
+        uint256 lane = side * 4 + st.actives[side];
+        uint256 opp = (side ^ 1) * 4 + st.actives[side ^ 1];
+        return _weightedSlot(r >> 16, match_, lane, st.stamina[lane], st.status[opp]) | (((r >> 24) % 4) << 8);
+    }
+
+    /// @dev The corpus move-slot choice for the mon in `lane`: the slots it can afford (`stamina` against
+    ///      the pool record's cost; a dynamic cost counts as affordable), each with weight 1, or 2 for a
+    ///      status move (CorpusMoveTags, generated from moves.csv) when its target has no status
+    ///      (`targetStatus` 0). Draws from `r`. If no slot is affordable, falls back to the unweighted
+    ///      `r % 4` (the move then fails on both engines, as before the weighting).
+    function _weightedSlot(uint256 r, uint256 match_, uint256 lane, int256 stamina, uint256 targetStatus)
+        internal
+        pure
+        returns (uint256)
+    {
+        uint256 mon = TeamDescLib.monAt(match_, lane);
+        uint256 row = mon & TeamDescLib.ROW_MASK;
+        uint256[] memory pool = RosterData.pool(row);
+        uint256 tags = targetStatus == 0 ? CorpusMoveTags.statusMoves(row) : 0;
+        uint256 weights; // 2 bits per slot
+        uint256 total;
+        for (uint256 k; k < 4; k++) {
+            uint256 pos = (mon >> (TeamDescLib.PICKS_SHIFT + (k << 2))) & 0xF;
+            if (pos == TeamDescLib.PICK_EMPTY) {
+                continue;
+            }
+            uint256 cost = (pool[pos] >> REC_STAMINA_SHIFT) & 7;
+            if (cost != FrameLib.DYNAMIC_STAMINA && int256(cost) > stamina) {
+                continue;
+            }
+            uint256 w = (tags >> pos) & 1 != 0 ? 2 : 1;
+            weights |= w << (k << 1);
+            total += w;
+        }
+        if (total == 0) {
+            return r % 4;
+        }
+        uint256 x = r % total;
+        for (uint256 k; k < 4; k++) {
+            uint256 w = (weights >> (k << 1)) & 3;
+            if (x < w) {
+                return k;
+            }
+            x -= w;
+        }
+        return 0; // unreachable
     }
 
     /// @dev A doubles Battle on the legacy Engine with this contract as matchmaker and move manager.

@@ -108,9 +108,9 @@ contract CleanroomDoublesPvpCorpusGasTest is CleanroomDoublesBase {
         return dce.winnerOf(handle) - 1;
     }
 
-    function _game(uint256 seed, Totals memory l, Totals memory c) internal returns (uint256 turns) {
-        _randomTeam(seed, 0, p0);
-        _randomTeam(seed, 1, p1);
+    /// @dev Doubles corpus game `g` (the doubles CPU corpus's).
+    function _game(uint256 g, Totals memory l, Totals memory c) internal returns (uint256 turns) {
+        uint256 seed = _corpusGame(0xD0B1E5, g);
         vm.warp(vm.getBlockTimestamp() + 1);
         (uint256[] memory e,) = _generateDoubles(seed, 1000);
         uint256 lw = _legacyGame(e, l);
@@ -123,13 +123,13 @@ contract CleanroomDoublesPvpCorpusGasTest is CleanroomDoublesBase {
         _approveMatchmaker(address(legacyMaker));
         // Recycle the storage both engines measure on: one unmeasured game first.
         Totals memory warm;
-        _game(_rand(0xD0B1E5, 0xFFFF), warm, warm);
+        _game(0xFFFF, warm, warm);
 
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         Totals memory l;
         Totals memory c;
         for (uint256 g; g < games; g++) {
-            uint256 n = _game(_rand(0xD0B1E5, g), l, c);
+            uint256 n = _game(g, l, c);
             if (vm.envOr("CORPUS_LOG", false)) {
                 console.log("game / turns", g, n);
             }

@@ -24,9 +24,7 @@ contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
         uint256 best = type(uint256).max;
         uint256 worst;
         for (uint256 g; g < games; g++) {
-            uint256 seed = _rand(0xD0B1E5, g);
-            _randomTeam(seed, 0, p0);
-            _randomTeam(seed, 1, p1);
+            uint256 seed = _corpusGame(0xD0B1E5, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             (uint256[] memory e, bool finished) = _generateDoubles(seed, 1000);
 
@@ -99,9 +97,7 @@ contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
         uint256 turns;
         uint256 packedBytes;
         for (uint256 g; g < games; g++) {
-            uint256 seed = _rand(0xD0B1E5, g);
-            _randomTeam(seed, 0, p0);
-            _randomTeam(seed, 1, p1);
+            uint256 seed = _corpusGame(0xD0B1E5, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             saltSeed = uint64(_rand(seed, 0x5EED));
             (uint256[] memory e, bool finished) = _generateDoubles(seed, 1000);
