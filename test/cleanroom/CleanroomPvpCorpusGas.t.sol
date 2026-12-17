@@ -124,4 +124,105 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
             10000 - c.turnsMega * 10000 / l.turnsMega
         );
     }
+
+    // ---- production-signed variant: the same games, signed turns on both engines ----
+
+    struct Signed {
+        uint256 start;
+        uint256 startMega;
+        uint256 turns;
+        uint256 turnsMega;
+        uint256 n;
+    }
+
+    function _signedTurn(string memory name, address target, bytes32 key, uint256 turnId, uint256 entry)
+        internal
+        view
+        returns (uint256 packedMoves, bytes32 r, bytes32 vs)
+    {
+        return
+            _buildTurnSubmissionForDomain(_domainSeparatorFor(name, target), key, uint64(turnId), entry, P0_PK, P1_PK);
+    }
+
+    function _legacySignedGame(uint256[] memory e, Signed memory t) internal returns (uint256) {
+        (bytes32 key,) = legacy.computeBattleKey(p0, p1);
+        bytes memory cd = _legacyStartCd(BUILTIN_DUAL_SIGNED_MANAGER, new IEngineHook[](0), BATTLE_MODE_SINGLES);
+        t.start += _tx(p1, address(legacyMaker), cd);
+        t.startMega += lastMega;
+        for (uint256 i; i < e.length && legacy.getWinner(key) == address(0); i++) {
+            (uint256 packed, bytes32 r, bytes32 vs) = _signedTurn("ChompEngine", address(legacy), key, i, e[i]);
+            t.turns += _tx(
+                i % 2 == 0 ? p0 : p1,
+                address(legacy),
+                abi.encodeCall(legacy.submitTurnMovesAndExecute, (key, packed, r, vs))
+            );
+            t.turnsMega += lastMega;
+            t.n++;
+        }
+        if (legacy.getWinner(key) == address(0)) {
+            vm.prank(p0);
+            legacy.forfeit(key);
+        }
+        return legacy.getBattleContext(key).winnerIndex;
+    }
+
+    function _crSignedGame(uint256[] memory e, Signed memory t) internal returns (uint256) {
+        t.start += _tx(p1, address(cr), _crPvpStartCd(PVP_REGION, address(0)));
+        t.startMega += lastMega;
+        uint256 h = _handle();
+        for (uint256 i; i < e.length && cr.results(h) == 0; i++) {
+            (uint256 packed, bytes32 r, bytes32 vs) = _signedTurn("CleanroomEngine", address(cr), bytes32(h), i, e[i]);
+            t.turns +=
+                _tx(i % 2 == 0 ? p0 : p1, address(cr), abi.encodeCall(cr.submitTurnAndExecute, (h, packed, r, vs)));
+            t.turnsMega += lastMega;
+            t.n++;
+        }
+        if (cr.results(h) == 0) {
+            vm.prank(p0);
+            cr.forfeitPvp(h);
+        }
+        return (cr.results(h) & 0xFF) - 1;
+    }
+
+    /// @notice The same corpus games as production PvP on both engines: signed start, then one signed
+    ///         submit-and-execute per turn (legacy built-in dual-signed manager), so calldata, the turn event
+    ///         and signature recovery are in the measure.
+    function test_pvpCorpusGasSigned() public {
+        _approveMatchmaker(address(legacyMaker));
+        uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
+        Signed memory l;
+        Signed memory c;
+        for (uint256 g; g <= games; g++) {
+            // Game index `games` first, unmeasured: it recycles the legacy key and the region.
+            uint256 seed = _rand(0xC0FFEE, g == 0 ? 0xFFFF : g - 1);
+            _randomTeam(seed, 0, p0);
+            _randomTeam(seed, 1, p1);
+            vm.warp(vm.getBlockTimestamp() + 1);
+            (uint256[] memory e,) = _generateSingles(seed);
+            Signed memory lt;
+            Signed memory ct;
+            uint256 lw = _legacySignedGame(e, lt);
+            assertEq(_crSignedGame(e, ct), lw, string.concat("game ", vm.toString(g), " winner"));
+            if (g != 0) {
+                (l.start, l.startMega, l.turns, l.turnsMega, l.n) =
+                    (l.start + lt.start, l.startMega + lt.startMega, l.turns + lt.turns, l.turnsMega + lt.turnsMega, l.n + lt.n);
+                (c.start, c.startMega, c.turns, c.turnsMega, c.n) =
+                    (c.start + ct.start, c.startMega + ct.startMega, c.turns + ct.turns, c.turnsMega + ct.turnsMega, c.n + ct.n);
+            }
+        }
+        console.log("=== PvP corpus, production-signed: signed start, one signed submit-and-execute per turn ===");
+        console.log("  games / turns legacy / clean-room      :", games, l.n, c.n);
+        console.log("  per turn  legacy / clean-room std      :", l.turns / l.n, c.turns / c.n);
+        console.log("  per turn  legacy / clean-room mega     :", l.turnsMega / l.n, c.turnsMega / c.n);
+        console.log("  start tx  legacy / clean-room std      :", l.start / games, c.start / games);
+        console.log("  start tx  legacy / clean-room mega     :", l.startMega / games, c.startMega / games);
+        console.log(
+            "  per game  legacy / clean-room std      :", (l.start + l.turns) / games, (c.start + c.turns) / games
+        );
+        console.log(
+            "  per game  legacy / clean-room mega     :",
+            (l.startMega + l.turnsMega) / games,
+            (c.startMega + c.turnsMega) / games
+        );
+    }
 }
