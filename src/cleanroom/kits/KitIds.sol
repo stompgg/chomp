@@ -69,8 +69,9 @@ library KitIds {
     uint256 internal constant NINE_NINE_NINE = (EKINEKI << 6) | 3;
     uint256 internal constant OVERFLOW = (EKINEKI << 6) | 4;
     uint256 internal constant SAVIOR_COMPLEX = (EKINEKI << 6) | 5;
-    uint256 internal constant NINE_NINE_NINE_MARKER = (EKINEKI << 6) | 6;
-    uint256 internal constant SAVIOR_COMPLEX_MARKER = (EKINEKI << 6) | 7;
+    /// @dev One side marker for both per-side KVs: Nine Nine Nine's turn + 1 (bits 0-15) and Savior
+    ///      Complex's triggered flag (bit 16), so Ekineki costs one global-bucket slot per side.
+    uint256 internal constant EKINEKI_SIDE_MARKER = (EKINEKI << 6) | 6;
     // Nirvamma
     uint256 internal constant HARD_RESET = (NIRVAMMA << 6) | 1;
     uint256 internal constant CHRONOFFENSE = (NIRVAMMA << 6) | 3;

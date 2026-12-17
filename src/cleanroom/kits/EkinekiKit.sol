@@ -11,12 +11,13 @@ import {KitIds} from "./KitIds.sol";
 /// @notice Ekineki: Bubble Bop (two hits, the second on keccak(rng, "SECOND_HIT")), Sneak Attack
 ///         (self-computed damage on any opposing party member, once per switch-in; move and its
 ///         switch-out effect share one id as in the legacy contract), Nine Nine Nine (the per-side
-///         crit-turn KV as a side marker), Overflow, and Savior Complex (once-per-game side marker).
+///         crit-turn KV), Overflow, and Savior Complex (once-per-game side marker).
 contract EkinekiKit is KitBase {
     uint256 private constant CRIT_DEFAULT = 5;
     uint256 private constant CRIT_999 = 90;
     uint256 private constant SNEAK_STAMINA = 2;
     uint256 private constant TYPE_NONE = 14;
+    uint256 private constant SAVIOR_BIT = 1 << 16;
 
     function _resolve(uint256 c) internal pure override returns (Out memory o) {
         unchecked {
@@ -65,7 +66,9 @@ contract EkinekiKit is KitBase {
                 }
                 if (id == KitIds.NINE_NINE_NINE) {
                     uint256 turn = FrameLib.turnIdOf(_core());
-                    _push(o, Cmd.effectUpsert(KitIds.NINE_NINE_NINE_MARKER, 0, FrameLib.TARGET_SIDE0 + side, turn + 1));
+                    uint256 marker = FrameLib.TARGET_SIDE0 + side;
+                    (, uint256 d) = _findEffect(KitIds.EKINEKI_SIDE_MARKER, marker);
+                    _push(o, Cmd.effectUpsert(KitIds.EKINEKI_SIDE_MARKER, 0, marker, (d & SAVIOR_BIT) | (turn + 1)));
                     return o;
                 }
                 if (id == KitIds.SNEAK_ATTACK) {
@@ -93,8 +96,8 @@ contract EkinekiKit is KitBase {
                     return o;
                 }
             } else if (id == KitIds.SAVIOR_COMPLEX && hook == Cmd.HOOK_ABILITY) {
-                (, uint256 triggered) = _findEffect(KitIds.SAVIOR_COMPLEX_MARKER, FrameLib.TARGET_SIDE0 + side);
-                if (triggered == 1) {
+                (, uint256 d) = _findEffect(KitIds.EKINEKI_SIDE_MARKER, FrameLib.TARGET_SIDE0 + side);
+                if (d & SAVIOR_BIT != 0) {
                     return o;
                 }
                 uint256 kos;
@@ -108,7 +111,7 @@ contract EkinekiKit is KitBase {
                 }
                 uint256 pct = kos >= 3 ? 30 : (kos == 2 ? 25 : 15);
                 _push(o, Cmd.boostAdd(self, false, Cmd.boostLane(pct, true) << 32));
-                _push(o, Cmd.effectUpsert(KitIds.SAVIOR_COMPLEX_MARKER, 0, FrameLib.TARGET_SIDE0 + side, 1));
+                _push(o, Cmd.effectUpsert(KitIds.EKINEKI_SIDE_MARKER, 0, FrameLib.TARGET_SIDE0 + side, d | SAVIOR_BIT));
                 return o;
             }
             revert UnknownMechanic(id, hook);
@@ -118,7 +121,8 @@ contract EkinekiKit is KitBase {
     /// @dev NineNineNineLib._getEffectiveCritRate: 90 on the turn the side's marker names.
     function _critRate(uint256 side) private pure returns (uint256) {
         unchecked {
-            (, uint256 boostTurn) = _findEffect(KitIds.NINE_NINE_NINE_MARKER, FrameLib.TARGET_SIDE0 + side);
+            (, uint256 d) = _findEffect(KitIds.EKINEKI_SIDE_MARKER, FrameLib.TARGET_SIDE0 + side);
+            uint256 boostTurn = d & 0xFFFF;
             return boostTurn > 0 && boostTurn == FrameLib.turnIdOf(_core()) ? CRIT_999 : CRIT_DEFAULT;
         }
     }

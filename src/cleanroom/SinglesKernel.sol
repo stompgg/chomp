@@ -31,10 +31,14 @@ library SinglesKernel {
 
     // TMP word: bit 0 KO occurred | lane step unions 8 x 12 @16 | global union 12 @112
     //           | bucket lengths 9 x 4 @128 (memory only; the stored word counts are in P1)
+    //           | effect-pass depth 8 @164
     uint256 internal constant UNION_SHIFT = 16;
     uint256 internal constant GLOBAL_UNION_SHIFT = 112;
     uint256 internal constant LEN_SHIFT = 128;
     uint256 internal constant INFLIGHT_SHIFT = 192; // TMP: in-flight PreDamage value (int32)
+    /// @dev TMP: effect passes (and OnRemove dispatches) in progress. They hold bucket indices, so a
+    ///      full bucket is compacted only at depth 0.
+    uint256 internal constant DEPTH_SHIFT = 164;
 
     error GameAlreadyOver();
     error KitCallFailed();
@@ -613,10 +617,14 @@ library SinglesKernel {
             uint256 base = b * FrameLib.BUCKET_SLOTS;
             uint256 end = base + _len(f, b);
             uint256 i = _scan(f, base, end, mask, bit);
-            while (i < end) {
-                _dispatchEffect(f, i, f.effectAt(i), step, subject, prior);
-                end = base + _len(f, b);
-                i = _scan(f, i + 1, end, mask, bit);
+            if (i < end) {
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) + (uint256(1) << DEPTH_SHIFT));
+                while (i < end) {
+                    _dispatchEffect(f, i, f.effectAt(i), step, subject, prior);
+                    end = base + _len(f, b);
+                    i = _scan(f, i + 1, end, mask, bit);
+                }
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) - (uint256(1) << DEPTH_SHIFT));
             }
         }
     }
@@ -766,12 +774,40 @@ library SinglesKernel {
             uint256 b = FrameLib.bucketOf((inst >> 28) & 0x1F);
             ensureBucket(f, b);
             uint256 len = _len(f, b);
+            if (len >= FrameLib.BUCKET_SLOTS && (f.word(FrameLib.W_TMP) >> DEPTH_SHIFT) & 0xFF == 0) {
+                len = _compact(f, b);
+            }
             if (len >= FrameLib.BUCKET_SLOTS) {
                 revert TooManyEffects();
             }
             f.setEffectAt(b * FrameLib.BUCKET_SLOTS + len, inst);
             _setLen(f, b, len + 1);
             f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | _unionBits(b, inst));
+        }
+    }
+
+    /// @dev Drops a full bucket's tombstones, keeping the live instances in order (legacy iteration
+    ///      order skips tombstones, so this is invisible to it). Vacated slots become tombstones, so
+    ///      stored words stay nonzero. Only at pass depth 0: no caller holds an index into the bucket.
+    /// @return len The bucket's new live length.
+    function _compact(uint256 f, uint256 b) internal pure returns (uint256 len) {
+        unchecked {
+            uint256 base = b * FrameLib.BUCKET_SLOTS;
+            uint256 n = _len(f, b);
+            for (uint256 i; i < n; ++i) {
+                uint256 inst = f.effectAt(base + i);
+                if (FrameLib.instId(inst) == 0) {
+                    continue;
+                }
+                if (len != i) {
+                    f.setEffectAt(base + len, inst);
+                    f.setEffectAt(base + i, (inst & ~uint256(0xFFFF)) | (uint256(1) << 27));
+                }
+                ++len;
+            }
+            if (len != n) {
+                _setLen(f, b, len);
+            }
         }
     }
 
@@ -881,7 +917,9 @@ library SinglesKernel {
                 _refreshIfActive(f, target);
             }
             if ((FrameLib.instSteps(inst) >> Cmd.STEP_ON_REMOVE) & 1 != 0) {
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) + (uint256(1) << DEPTH_SHIFT));
                 _dispatchEffect(f, i, inst, Cmd.STEP_ON_REMOVE, target < 16 ? target : NO_SUBJECT, 0);
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) - (uint256(1) << DEPTH_SHIFT));
             }
             // Tombstone: clear only the id and set the spare step bit, so a stored EFFECT word never
             // returns to zero (the PvP shell keeps its writes nonzero-to-nonzero).
