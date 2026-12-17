@@ -161,19 +161,21 @@ Re-measured with `scripts/persona_metrics.py` over `bench --events`, replacing t
   of own moves), significant and at least 1pp.
 - *Caps*: games ending on the 300-turn cap out of 3,000 (the base: 6 on random drafts).
 - *Cost*: decision Ir against the shipped search's in the same games (callgrind, 8 games vs the base;
-  the set personas on their sets).
+  the set personas on their sets), after the idle skip (Cost, below).
+- *Payoff swing* is read in trajlab's units here (`payoff swing (mons)`, the family's original
+  definition; the script's share-unit row is about 4x stricter under the same 0.02 minimum).
 
 | Persona | Win [95% CI] | vs shipped / greedy / heuristic | Distinct families | Early boards / combos | Other (sig.) | Caps | Cost |
 |---|---|---|---|---|---|---|---|
-| Brawler | +0.9 [-0.5, +2.4] | +1.9 / +0.7 / +0.3 | boards +0.050, combos +0.170, combo breadth +0.41 | +0.043 / +0.235 | rest -6.2pp, support -5.9pp, switch -2.6pp, 2.1 turns shorter | 3 | 1.30x |
-| Countdown | +0.2 [-0.9, +1.3] | -0.9 / +0.4 / +1.2 | boards +0.087, combos +0.062, board breadth +0.61, combo breadth +0.69, payoff hits +0.32 | +0.081 / +0.117 | Other moves +1.9pp | 3 | 1.35x |
+| Brawler | +0.9 [-0.5, +2.4] | +1.9 / +0.7 / +0.3 | boards +0.050, combos +0.170, combo breadth +0.41, payoff swing +0.041 | +0.043 / +0.235 | rest -6.2pp, support -5.9pp, switch -2.6pp, 2.1 turns shorter | 3 | 1.30x |
+| Countdown | +0.2 [-0.9, +1.3] | -0.9 / +0.4 / +1.2 | boards +0.087, combos +0.062, board breadth +0.61, combo breadth +0.69, payoff hits +0.32, payoff swing +0.043 | +0.081 / +0.117 | Other moves +1.9pp | 3 | 1.09x |
 | Clockwork (random) | -0.6 [-1.4, +0.1] | -0.9 / -0.2 / -0.7 | boards +0.034, combo breadth +0.39 | +0.022 / +0.077 | | 5 | |
 | Stormcaller (random) | -1.4 [-2.4, -0.5] | -3.2 / -0.9 / -0.2 | boards +0.078, combos +0.048, board breadth +0.81, combo breadth +0.60 | +0.087 / +0.156 | boosted -3.8pp | 8 | |
-| Sweeper | -1.7 [-2.8, -0.6] | -4.7 / -0.4 / -0.1 | boards +0.036, combos +0.052, payoff hits +0.64 | +0.041 / +0.113 | support +5.1pp, boosted +2.3pp | 11 | 1.25x |
+| Sweeper | -1.7 [-2.8, -0.6] | -4.7 / -0.4 / -0.1 | boards +0.036, combos +0.052, payoff hits +0.64 | +0.041 / +0.113 | support +5.1pp, boosted +2.3pp | 11 | 1.05x |
 | Ramp | -2.1 [-3.5, -0.7] | -3.6 / -2.9 / +0.1 | boards +0.103, combos +0.143, board breadth +0.60, combo breadth +0.99 | +0.140 / +0.372 | support -3.9pp, rest -3.2pp, opp statused -4.1pp | 3 | 1.32x |
-| Field Lord | -2.9 [-4.2, -1.8] | -6.3 / -2.1 / -0.4 | boards +0.100, combos +0.074, board breadth +0.52, combo breadth +0.78, payoff hits +0.35 | +0.083 / +0.101 | Other moves +5.2pp, support +3.9pp, switch +1.4pp | 15 | 1.51x |
-| Fortress | -3.2 [-4.3, -2.1] | -7.1 / -2.6 / +0.1 | boards +0.042, combos +0.070, payoff hits +0.38 | +0.058 / +0.084 | Other moves +5.4pp, support +4.8pp, opp statused +3.4pp | 5 | 1.43x |
-| Hexer | -4.5 [-5.9, -3.1] | -8.0 / -2.7 / -2.8 | boards +0.123, combos +0.168, combo breadth +0.86 | +0.105 / +0.302 | opp statused +7.8pp, Other moves +4.7pp | 10 | 1.48x |
+| Field Lord | -2.9 [-4.2, -1.8] | -6.3 / -2.1 / -0.4 | boards +0.100, combos +0.074, board breadth +0.52, combo breadth +0.78, payoff hits +0.35 | +0.083 / +0.101 | Other moves +5.2pp, support +3.9pp, switch +1.4pp | 15 | 1.31x |
+| Fortress | -3.2 [-4.3, -2.1] | -7.1 / -2.6 / +0.1 | boards +0.042, combos +0.070, payoff hits +0.38 | +0.058 / +0.084 | Other moves +5.4pp, support +4.8pp, opp statused +3.4pp | 5 | 1.17x |
+| Hexer | -4.5 [-5.9, -3.1] | -8.0 / -2.7 / -2.8 | boards +0.123, combos +0.168, combo breadth +0.86 | +0.105 / +0.302 | opp statused +7.8pp, Other moves +4.7pp | 10 | 1.31x |
 | Trickster (random) | +0.0 | | none (plays Hell exactly) | | | 6 | |
 | Trickster (set) | -1.7 [-2.7, -0.7] | -3.6 / -1.2 / -0.3 | combos +0.046, combo breadth +1.14 | +0.000 / +0.019 | support +2.0pp | 2 (base 1) | 1.09x |
 | Clockwork (set) | -1.4 [-3.0, +0.3] | +2.6 / -4.2 / -2.6 | boards +0.157, combos +0.134, board breadth +0.49, combo breadth +1.85 | +0.106 / +0.360 | boosted +4.1pp, switch +2.3pp | 3 (base 8) | 1.12x |
@@ -185,9 +187,13 @@ What changed against the trajlab table:
   (-3.2) and Stormcaller on its set (-3.5) now sit below the -3.0 bar chosen for doubles, Field Lord
   (-2.9) at it. The costly personas lose most against search-shipped itself (Hexer -8.0, Fortress
   -7.1, Field Lord -6.3).
-- **No persona passes payoff swing.** Brawler (+0.017) and Countdown (+0.016) are significant but
-  under the 0.02 minimum; Ramp's +0.008 is far under it. The old "Ramp, Countdown and Brawler move the
-  swing" no longer holds.
+- **Payoff swing: Brawler and Countdown, not Ramp.** In trajlab's units (`payoff swing (mons)`):
+  Brawler +0.041 [+0.024, +0.058] and Countdown +0.043 [+0.030, +0.058] are distinct; Ramp +0.002 is
+  not significant; Fortress -0.034, Sweeper -0.030, Field Lord -0.028 and Hexer -0.023 are
+  significantly negative. The old "Ramp, Countdown and Brawler move the swing" holds for Brawler and
+  Countdown and was wrong only for Ramp. (An earlier version of this section read the share-unit row,
+  where Brawler +0.017 and Countdown +0.016 sit under the minimum, and wrongly concluded that no
+  persona passes.)
 - Payoff hits: Sweeper (+0.64), Fortress (+0.38), Field Lord (+0.35), Countdown (+0.32).
 - Stormcaller and Clockwork are distinct on random drafts too (their pieces turn up in drafts), and
   far more so on their sets.
@@ -236,7 +242,7 @@ their sets: Clockwork +0.046 / +0.112, Stormcaller +0.044 / +0.117 (boards / com
   status lines; Brawler and Ramp are the aggressive pair, far from everyone else.
 
 **Gaps.** Families and behaviours no persona moves (or moves only weakly):
-- Payoff swing: none (above).
+- Payoff swing: only Brawler and Countdown (above); every other ordering lowers it.
 - Switching: every persona switches less than Hell (-1.5 to -2.6pp) except Field Lord (+1.4pp) and
   the set personas (+1.7 / +2.3pp). Hell switches on 20% of its free decisions.
 - Rests: only Field Lord rests more (+1.0pp).
@@ -272,9 +278,9 @@ set, the personas that also play Time Flip or KO first).
 | Persona | Win [95% CI] | vs shipped / greedy / heuristic | Distinct families | Early boards / combos | Other (sig.) | Nearest (boards / combos) | Caps | Cost | Verdict |
 |---|---|---|---|---|---|---|---|---|---|
 | Anchor | -0.1 [-1.5, +1.2] | +1.1 / -1.5 / +0.2 | combos +0.047 (boards +0.027) | +0.05 / +0.11 | lead differs +29pp, switch -3.7pp, rest +1.9pp | Sweeper +0.012 / +0.083 | 7 | 1.08x | passes |
-| Pacer (set) | -1.3 [-2.5, +0.1] | -2.5 / -0.9 / -0.5 | boards +0.074, combos +0.087, combo breadth +0.61, payoff hits +0.47 | +0.10 / +0.18 | Other moves +3.2pp, support +2.3pp | Countdown +0.057 / +0.085 | 6 (base 6) | 1.26x | passes (its set) |
+| Pacer (set) | -1.3 [-2.5, +0.1] | -2.5 / -0.9 / -0.5 | boards +0.074, combos +0.087, combo breadth +0.61, payoff hits +0.47 | +0.10 / +0.18 | Other moves +3.2pp, support +2.3pp | Countdown +0.057 / +0.085 | 6 (base 6) | 1.10x | passes (its set) |
 | Wildcard | -1.8 [-3.3, -0.4] | -3.6 / -0.8 / -0.9 | combos +0.093, payoff hits +0.43 | +0.02 / +0.13 | lead differs +21pp, repeats -4.2pp, switch +2.6pp | Pivot +0.039 / +0.109 | 0 | 1.23x | passes |
-| Pivot | -2.3 [-3.7, -0.9] | -6.1 / -0.1 / -0.7 | boards +0.039, combos +0.106 | +0.03 / +0.12 | switch +11.5pp, rest -3.8pp, boosted -6.0pp, 1.9 turns longer | Wildcard +0.039 / +0.109 | 9 | 1.28x | passes |
+| Pivot | -2.3 [-3.7, -0.9] | -6.1 / -0.1 / -0.7 | boards +0.039, combos +0.106 | +0.03 / +0.12 | switch +11.5pp, rest -3.8pp, boosted -6.0pp, 1.9 turns longer | Wildcard +0.039 / +0.109 | 9 | 1.14x | passes |
 | Converter | -2.8 [-4.1, -1.5] | -5.0 / -2.1 / -1.3 | boards +0.053, combos +0.124, combo breadth +0.58, payoff hits +0.43 | +0.01 / +0.13 | switch -5.0pp, rest -4.9pp, payoff swing -0.023 | Brawler +0.053 / +0.169 (Wildcard +0.033 / +0.171) | 3 | 1.22x | passes (misses its target) |
 
 Every pair among the 14 random-draft personas is distinct (91 pairs; leaving out the Trickster, which
@@ -290,8 +296,9 @@ What each gap got:
 - Turn order: the Pacer, on its set.
 - The lead: the Anchor (29% of leads differ from Hell's) and the Wildcard (21%).
 - Mixing: the Wildcard. Its random order also breaks every loop: no turn caps in 3,000 games.
-- Payoff swing: still open. The Converter follows its investments with attacks, yet its swing falls
-  (-0.023): staying in after a set-up hands the opponent the next hits as often as it lands its own.
+- Payoff swing: not reached by a new rule. The Converter follows its investments with attacks, yet its
+  swing falls (-0.065 in trajlab's units): staying in after a set-up hands the opponent the next hits
+  as often as it lands its own.
   It passes on boards, combos, combo breadth and payoff hits. The Opportunist (below) moved it further
   the wrong way.
 - The arc: still open. The Anchor keeps the ace back (+29% of leads) without trailing early or
@@ -328,15 +335,51 @@ What each gap got:
   and the Sweeper (+0.07 / +0.14); it does not raise the payoff swing it was aimed at.
 - Cost: the Anchor and the Converter return the shipped search's pick without the band on turns
   their rule cannot apply (no ace held back or the ace in front; outside the three turns after an
-  investment): the band's wider guidance pass is what costs, not the rule.
+  investment): the band's wider guidance pass is what costs, not the rule. Every singles persona now
+  does the same (Cost, below).
 
 ## Cost
 
 Decision Ir against the shipped search's in the same games (callgrind, 8 games against
-search-shipped, the set personas on their sets): the orderings 1.25-1.51x (Sweeper 1.25, Brawler
-1.30, Countdown 1.35, Fortress 1.43, Hexer 1.48, Field Lord 1.51), the plan personas 1.09-1.39x
-(Trickster 1.09, Clockwork 1.12, Stormcaller 1.26, Ramp 1.32 random / 1.39 on its set), the
-singles-native ones 1.08-1.28x (Anchor 1.08, Converter 1.22, Wildcard 1.23, Pacer 1.26, Pivot 1.28).
+search-shipped, the set personas on their sets).
+
+**The idle skip.** A persona's band asks the search for a wider guidance pass (rows exact within
+`delta` of the best), and that pass, not the rule, is most of a persona's extra cost. Every singles
+persona now decides before the search whether its rule can move the pick, and on turns it cannot it
+plays the plain search: `band_pick` would return the shipped pick there, so the pick is the same for
+less work.
+- Orderings (`archetypes::can_apply`): the rule is read over a superset of the root rows (each
+  equipped lane, a rest, a switch). It can apply when the tools are present and some candidate is
+  forbidden or ranks apart from another; the Brawler's ranks attacks by damage, so it applies
+  whenever an attack is equipped.
+- Singles-native: the Anchor (an ace held back and not in front), the Converter (the three turns
+  after an investment), the Pivot (a bench mon gaining >= 0.25 of matchup; the gains are computed
+  once, before the search), the Pacer (Time Flip to play, or a damaging lane off the default
+  priority on the right side).
+- Plan personas already play the plain search outside plan steps; only the Ramp's late Brawler
+  phase goes through an ordering.
+- Every singles persona's 1,000 x 3 event log (random drafts, the team sets, the Ramp on the
+  specialists' sets) is byte-identical before and after, and so are the gate's outputs.
+
+| Persona | Before | After |
+|---|---|---|
+| Sweeper | 1.25x | 1.05x |
+| Countdown | 1.35x | 1.09x |
+| Fortress | 1.43x | 1.17x |
+| Hexer | 1.48x | 1.31x |
+| Field Lord | 1.51x | 1.31x |
+| Brawler | 1.30x | 1.30x |
+| Pivot | 1.28x | 1.14x |
+| Pacer (set) | 1.26x | 1.10x |
+| Anchor / Converter / Wildcard | 1.08x / 1.22x / 1.23x | unchanged |
+| Trickster / Clockwork / Stormcaller (sets) | 1.09x / 1.12x / 1.26x | unchanged |
+| Ramp (random / set) | 1.32x / 1.39x | unchanged |
+
+Doubles: the doubles root has no guidance band (the orderings and duo rules get the search's own
+root), so there is no wider pass to skip. On turns a doubles rule leaves alone it only reads its
+slots' options: in 10-game profiles that read is 0.2% of a Fortress (doubles) decision and under 1%
+of a Bodyguard decision. The doubles personas' extra cost is the rows they add and deepen when the
+rule applies (`add_row`, `deepen`), so nothing changed there.
 Throughput (300 games against the three opponents, 4 threads, a shared machine, so approximate):
 search-shipped about 132 games/s; the personas 100-140 (Pivot the slowest at about 102, Field Lord
 about 108).
@@ -407,12 +450,12 @@ Duo rules (`duo.rs`):
 | Rotation | switches and pivots into mons that improve the lane's matchup by >= 0.25 (best damage share dealt minus taken); both slots at once first | 40 / 120 |
 | Tempo | Time Flip when its side is slower (flips back when faster); a KO landing first under priority and the flip; priority (anti-priority under a flip) attacks | 20 / 120 |
 | Opener | a lead pair drawn uniformly among those within 30 of the best lead's maximin value, then on turns 1-3 a KO first, then attacks by damage | 20 / 120 |
-| Cycler (exploration) | each slot plays the lane after the one it last played; any fresh action next; a repeat last | 15 / 120 |
-| Stacker (exploration) | the slot that can stack a boost stacks three while its partner hits, debuffs or shields that slot's biggest threat, then it sweeps; a team set | 70 / 120 |
-| Late Bloomer (exploration) | until turn 6: guard when hurt, status the unstatused, rest when spent, attacks last; then a boost and a sweep | 40 / 120 |
+| Stacker | the slot that can stack a boost stacks two while its partner hits, debuffs or shields that slot's biggest threat, then it sweeps; a team set | 40 / 120 |
+| Late Bloomer | until turn 6: guard when hurt, status the unstatused, rest when spent, attacks last; then a boost and a sweep | 40 / 120 |
 
 Pack Hunter (both slots on one target, combined-damage KOs first) and Hex Duo (one slot statuses,
-its partner cashes in) were measured and removed (below). Field Synergy (a setter and its partner as the user) was not built. The field users (Cloud Strike,
+its partner cashes in) were measured and removed (below). The Cycler (each slot plays the lane after
+the one it last played) was measured and dropped: too predictable (the owner's call; below). Field Synergy (a setter and its partner as the user) was not built. The field users (Cloud Strike,
 Mega Star Blast) belong to the setters themselves, so the rule reduces to Field Lord's.
 
 ### Doubles results
@@ -516,27 +559,32 @@ signatures from stat boosts, the arc, and the payoff swing.
 - Setup: 1,000 random drafts x 3 opponents per variant, against the same base and floor runs as the
   table above.
 - Rules live in `duo.rs`. The exploration commit registers every variant tried, the next one keeps
-  the chosen three.
+  three. Since then the Cycler was dropped (too predictable, the owner's call) and the Stacker
+  switched to its stronger variant (target 2, band 40).
 
 | Prototype | Win [95% CI] | vs sparse / d1 / hard | Distinct (default definitions) | Other signatures | Nearest shipped neighbour (boards, combos) | Cost | Caps / 3,000 | Bar A |
 |---|---|---|---|---|---|---|---|---|
-| Cycler | -0.4 [-1.8, +0.9] | +1.8 / -1.9 / -1.1 | combos +0.085, payoff hits +0.27 | combo breadth +0.42 under `--combos slot` | Opener (+0.030, +0.047) | 1.11x | 1 | pass |
-| Stacker | +0.1 [-1.4, +1.7] | +1.0 / +0.8 / -1.4 | boards +0.033, combos +0.050 | payoff hits +0.19, arc late-early +0.017 | Sweeper (+0.028, +0.065) | 1.09x | 3 | pass |
-| Stacker (its set) | +1.0 [-0.5, +2.6] | +2.5 / +1.2 / -0.7 | combos +0.056, payoff hits +0.30 | | | | 4 | pass |
+| Stacker | +1.7 [+0.3, +3.1] | +2.0 / +1.8 / +1.3 | combos +0.040 (boards +0.024, not distinct) | payoff hits +0.14, payoff swing +0.012 (share), arc late-early +0.020 | Opener (+0.035, +0.010) | 1.10x | 3 | pass |
+| Stacker (its set) | +0.6 [-1.0, +2.1] | +1.5 / +1.0 / -0.6 | combos +0.046 | payoff hits +0.24 | | | 2 | pass |
 | Late Bloomer | -0.5 [-2.3, +1.3] | -0.1 / -0.1 / -1.2 | boards +0.063, combos +0.102, payoff hits +0.82 | board breadth +0.091; arc 3-7 -0.024, 11-15 -0.007, late-early +0.017; combo breadth +1.20 under `--combos slot` | Fortress (+0.027, +0.103) | 1.29x | 2 | pass |
 
 Notes on the table:
-- Every pair among the three prototypes and the 11 shipped personas is distinct.
-- Each prototype's nearest shipped neighbour is distinct on combos, and the Cycler's and Stacker's on
-  boards as well.
+- Every pair among the two kept prototypes and the 11 shipped personas is distinct. The Stacker's
+  nearest, the Opener, is distinct on boards only (+0.035; combos +0.010); the Late Bloomer's,
+  Fortress, on combos.
+- The Stacker's boards distance (+0.024) misses the minimum because the board abstraction records
+  "boosted" as one bit: stacking past the first boost does not show.
+- Measured and dropped: the Cycler, -0.4 [-1.8, +0.9] (+1.8 / -1.9 / -1.1), combos +0.085 and
+  payoff hits +0.27, nearest the Opener (+0.030, +0.047), 1.11x: too predictable (the owner's call).
 - Cost is decision Ir against the shipped search's in the same games.
 - The base itself caps 9 times in 3,000 games.
 
-**1. Combo breadth: Improviser, then Cycler.**
+**1. Combo breadth: Improviser, then Cycler (both dropped).**
 - *Improviser*: a slot is penalised for repeating any of its last n actions (n = 1, 2, 4; band 30).
   - Distinct on combos (+0.10) at -1.4 to -2.1, but its default combo breadth is 0.
 - *Cycler*: each slot prefers the lane after the one it last played, so the sequences it adds repeat
-  across games. Band 30 cost -2.5; band 15 costs -0.4 and keeps combos and payoff hits.
+  across games. Band 30 cost -2.5; band 15 costs -0.4 and keeps combos and payoff hits. It passed
+  the bar but was dropped as too predictable (the owner's call).
 - **The family is out of reach as defined.**
   - A doubles combo is a pair of consecutive *joint* actions. On random drafts hardly any recurs in
     the 20 games a signature needs: even Hexer, distinct everywhere else, scores 0.
@@ -558,15 +606,18 @@ Notes on the table:
 
 | Variant | Win | Distinct |
 |---|---|---|
-| target 2, band 40 | +1.7 [+0.3, +3.1] (the best win of any doubles persona) | combos only (+0.040); boards +0.024 |
+| **target 2, band 40 (ships)** | +1.7 [+0.3, +3.1] (the best win of any doubles persona) | combos only (+0.040); boards +0.024 |
 | target 3, band 40 | +1.5 | combos only |
 | sweep joined by the partner | +1.4 | combos only |
-| **target 3, band 70 (kept)** | +0.1 | boards +0.033 and combos |
+| target 3, band 70 | +0.1 | boards +0.033 and combos |
 
 - The board abstraction records "boosted" as one bit, so stacking beyond the first boost does not
-  show. The kept variant is distinct because it boosts in more positions.
-- On its set it gains (+1.0) but drops back to combos and payoff hits.
-- The stronger target-2 variant is not distinct from it (boards +0.003, combos +0.016).
+  show. The band-70 variant reaches boards because it boosts in more positions; the two variants are
+  not distinct from each other (boards +0.003, combos +0.016).
+- The exploration kept the band-70 variant for its boards distance; the owner chose the stronger
+  target-2 variant, distinct on combos only.
+- On its set the target-2 Stacker reads +0.6 [-1.0, +2.1], combos +0.046 (the band-70 variant: +1.0,
+  combos and payoff hits).
 
 **3. Late Bloomer (arc).**
 - The rule: attrition until turn 6 (guard when hurt, status the unstatused opposing slot, rest when
@@ -590,7 +641,8 @@ Notes on the table:
   - Both kept 0.02 as the minimum, so the script's minimum is about 4x stricter.
 - **In singles the old results reproduce under trajlab's units.** The added family is
   `payoff swing (mons)`. On 300 drafts x 3: Brawler +0.049 [+0.019, +0.080] and Countdown +0.040,
-  both distinct (Ramp +0.016, n.s.). The same runs under the script's units read +0.012 to +0.019,
+  both distinct (Ramp +0.016, n.s.). On the singles re-measure (1,000 drafts x 3): Brawler +0.041 and
+  Countdown +0.043, distinct; Ramp +0.002, n.s. (Singles results). The same runs under the script's units read +0.012 to +0.019,
   under its minimum. The earlier `persona_metrics.py` singles validation that passed them (+0.049 /
   +0.035) counted overkill: the log's per-turn HP loss runs past 0 (a hit can take 1,177 HP off a
   mon; about 800 entries per singles run exceed the mon's max HP). The script now caps each loss at
