@@ -5,12 +5,14 @@ import {MonStats} from "../../src/Structs.sol";
 import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {Cmd} from "../../src/cleanroom/Cmd.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
+import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
 import {GorillaxKit} from "../../src/cleanroom/kits/GorillaxKit.sol";
 import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
 import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
 import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
 import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
+import {IEffect} from "../../src/effects/IEffect.sol";
 import {CleanroomHarness} from "./CleanroomHarness.sol";
 import {LegacyReplayBase, ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {ReplayData} from "./ReplayData.sol";
@@ -52,107 +54,50 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         catalog.setTeam(p1, 0, _members(ReplayData.p1Ids(), ReplayData.p1Stats()));
     }
 
-    function _mv(
-        uint256 kind,
-        uint256 id,
-        uint256 power,
-        uint256 stamina,
-        uint256 t,
-        uint256 cls,
-        uint256 pri,
-        uint256 eff
-    ) internal pure returns (uint256) {
-        return FrameLib.packRecord(kind, id, power, stamina, t, cls, pri, 100, eff, 0);
+    /// @dev Catalog pool word for a species: the generated records of its first four pool positions
+    ///      (the legacy engine stores the first four registry moves).
+    function _poolWord(uint256 monId) internal pure returns (uint256 w) {
+        uint256[] memory r = RosterData.pool(monId);
+        for (uint256 i; i < 4 && i < r.length; i++) {
+            w |= r[i] << (i << 6);
+        }
     }
 
-    /// @dev The generator's output for the five species in the replay (moves.csv / the deployed
-    ///      words): kind 0 in-lane attacks, kind 1 kit mechanics, priority 7 = dynamic.
     function _setPools() internal {
-        // Inutia (1)
-        catalog.setPool(
-            1,
-            _pack4(
-                _mv(1, KitIds.CHAIN_EXPANSION, 0, 1, FAITH, OTHER, 3, 0),
-                _mv(1, KitIds.INITIALIZE, 0, 2, FAITH, SELF, 3, 0),
-                _mv(0, 0, 80, 2, FAITH, PHYSICAL, 3, 0),
-                _mv(1, KitIds.HIT_AND_DIP, 60, 2, FAITH, SPECIAL, 3, 100)
-            )
-        );
-        // Sofabbi (5); Guest Feature reads party STATIC words (capability bit).
-        catalog.setPool(
-            5,
-            _pack4(
-                _mv(1, KitIds.GACHACHACHA, 0, 3, CYBER, PHYSICAL, 3, 0),
-                FrameLib.packRecord(
-                    1, KitIds.GUEST_FEATURE, 75, 3, CYBER, PHYSICAL, 3, 100, 0, FrameLib.CAP_ALL_STATICS
-                ),
-                _mv(0, 0, 120, 4, NATURE, PHYSICAL, 3, 0),
-                _mv(1, KitIds.SNACK_BREAK, 0, 1, NATURE, SELF, 3, 0)
-            )
-        );
-        // Embursa (7)
-        catalog.setPool(
-            7,
-            _pack4(
-                _mv(1, KitIds.HONEY_BRIBE, 0, 2, NATURE, SELF, 7, 0),
-                _mv(1, KitIds.SET_ABLAZE, 90, 3, FIRE, SPECIAL, 7, 30),
-                _mv(1, KitIds.HEAT_BEACON, 0, 0, FIRE, SELF, 7, 0),
-                _mv(1, KitIds.Q5, 150, 2, FIRE, SPECIAL, 7, 0)
-            )
-        );
-        // Pengym (6): Chill Out is an in-lane status move carrying the Frostbite built-in.
-        catalog.setPool(
-            6,
-            _pack4(
-                _mv(0, Cmd.FROSTBITE, 0, 0, ICE, OTHER, 3, 100),
-                _mv(1, KitIds.DEADLIFT, 0, 2, METAL, SELF, 3, 0),
-                _mv(1, KitIds.DEEP_FREEZE, 90, 3, ICE, PHYSICAL, 3, 0),
-                _mv(1, KitIds.PISTOL_SQUAT, 80, 2, METAL, PHYSICAL, 2, 0)
-            )
-        );
-        // Gorillax (4)
-        catalog.setPool(
-            4,
-            _pack4(
-                _mv(1, KitIds.ROCK_PULL, 0, 3, EARTH, PHYSICAL, 7, 0),
-                _mv(0, 0, 95, 3, EARTH, PHYSICAL, 3, 0),
-                _mv(0, 0, 70, 2, AIR, PHYSICAL, 3, 0),
-                _mv(0, 0, 40, 1, EARTH, PHYSICAL, 3, 0)
-            )
-        );
-    }
-
-    function _pack4(uint256 a, uint256 b, uint256 c, uint256 d) internal pure returns (uint256) {
-        return a | (b << 64) | (c << 128) | (d << 192);
-    }
-
-    function _ability(uint256 monId) internal pure returns (uint256) {
-        if (monId == 1) {
-            return _mv(1, KitIds.INTERWEAVING, 0, 0, 0, 0, 0, 0);
+        uint256[5] memory ids = [uint256(1), 4, 5, 6, 7];
+        for (uint256 i; i < ids.length; i++) {
+            catalog.setPool(ids[i], _poolWord(ids[i]));
         }
-        uint256 id;
-        uint256 steps;
-        if (monId == 5) {
-            (id, steps) = (KitIds.CARROT_HARVEST, 1 << Cmd.STEP_ROUND_END);
-        } else if (monId == 7) {
-            (id, steps) = (KitIds.TINDERCLAWS, (1 << Cmd.STEP_AFTER_MOVE) | (1 << Cmd.STEP_ROUND_END));
-        } else if (monId == 6) {
-            (id, steps) = (KitIds.POST_WORKOUT, 1 << Cmd.STEP_SWITCH_OUT);
-        } else if (monId == 4) {
-            (id, steps) = (KitIds.ANGERY, (1 << Cmd.STEP_ROUND_END) | (1 << Cmd.STEP_AFTER_DAMAGE));
-        }
-        // Kind 0 ability: self-registering mon-local effect, steps in params.
-        return FrameLib.packRecord(0, id, 0, 0, 0, 0, 0, 0, 0, steps);
     }
 
-    function _members(uint256[4] memory ids, MonStats[4] memory st) internal pure returns (uint256[4] memory w) {
+    /// @dev Ability record derived from the legacy registry word: an inline singleton ability (tag 1)
+    ///      becomes a kind-0 self-registering effect with the legacy steps; anything else a kind-1 kit
+    ///      call at switch-in.
+    function _ability(uint256 monId) internal view returns (uint256) {
+        (,, uint256[] memory abilities) = gachaReg.getMonData(monId);
+        if (abilities.length == 0) {
+            return FrameLib.packRecord(2, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+        uint256 id = (RosterData.kitOf(monId) << 6) | (RosterData.pool(monId).length + 1);
+        uint256 word = abilities[0];
+        if (word >> 248 == 1) {
+            uint256 steps = IEffect(address(uint160(word))).getStepsBitmap() & 0x3FF;
+            return FrameLib.packRecord(0, id, 0, 0, 0, 0, 0, 0, 0, steps);
+        }
+        return FrameLib.packRecord(1, id, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+
+    function _members(uint256[4] memory ids, MonStats[4] memory st) internal view returns (uint256[4] memory w) {
         for (uint256 i; i < 4; i++) {
-            MonStats memory s = st[i];
-            w[i] = uint256(s.hp) | (uint256(s.attack) << 14) | (uint256(s.defense) << 26)
-                | (uint256(s.specialAttack) << 38) | (uint256(s.specialDefense) << 50) | (uint256(s.speed) << 64)
-                | (uint256(s.stamina) << 76) | (uint256(uint8(s.type1)) << 80) | (uint256(uint8(s.type2)) << 84)
-                | (ids[i] << 88) | (_ability(ids[i]) << 128);
+            w[i] = _staticS(ids[i], st[i]);
         }
+    }
+
+    function _staticS(uint256 monId, MonStats memory s) internal view returns (uint256) {
+        return uint256(s.hp) | (uint256(s.attack) << 14) | (uint256(s.defense) << 26) | (uint256(s.specialAttack) << 38)
+            | (uint256(s.specialDefense) << 50) | (uint256(s.speed) << 64) | (uint256(s.stamina) << 76)
+            | (uint256(uint8(s.type1)) << 80) | (uint256(uint8(s.type2)) << 84) | (monId << 88)
+            | (_ability(monId) << 128);
     }
 
     /// @dev Legacy wire words -> 19-byte raw CPU entries.
@@ -168,7 +113,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         int256[5][8] memory d = cr.statDeltas(fr);
         for (uint256 l; l < 8; l++) {
             uint256 ln = FrameLib.laneOf(c, l);
-            s.hpDelta[l] = -int256(FrameLib.hpLost(ln));
+            s.hpDelta[l] = FrameLib.hpDeltaOf(ln);
             s.stamina[l] = int256(FrameLib.staminaOf(ln));
             s.ko[l] = FrameLib.isKo(ln);
             s.status[l] = FrameLib.statusOf(ln);
@@ -190,7 +135,11 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         string memory at = string.concat(tag, " entry ", vm.toString(entry));
         for (uint256 l; l < 8; l++) {
             string memory ln = string.concat(at, " lane ", vm.toString(l));
-            assertEq(b.hpDelta[l], a.hpDelta[l], string.concat(ln, " hp"));
+            // The clean-room lane saturates at 15 signed bits (only overkill on a KO'd mon reaches it).
+            int256 hp = a.hpDelta[l] < FrameLib.HP_MIN
+                ? FrameLib.HP_MIN
+                : (a.hpDelta[l] > FrameLib.HP_MAX ? FrameLib.HP_MAX : a.hpDelta[l]);
+            assertEq(b.hpDelta[l], hp, string.concat(ln, " hp"));
             assertEq(b.stamina[l], a.stamina[l], string.concat(ln, " stamina"));
             assertEq(b.ko[l], a.ko[l], string.concat(ln, " ko"));
             assertEq(b.status[l], a.status[l], string.concat(ln, " status"));

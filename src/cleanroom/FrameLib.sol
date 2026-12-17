@@ -49,11 +49,15 @@ library FrameLib {
     uint256 internal constant MAX_BOOSTS = 15;
 
     // ---- CORE ----
-    // Mon lane (24 bits): hpLost 14 | stamina 4 | status 4 | ko 1 | skip 1.
+    // Mon lane (24 bits): hpDelta 15 (signed: damage negative, overheal positive) | stamina 4
+    //                     | status 3 | ko 1 | skip 1.
     uint256 internal constant LANE_MASK = 0xFFFFFF;
-    uint256 internal constant HP_MASK = 0x3FFF;
-    uint256 internal constant STAMINA_SHIFT = 14;
-    uint256 internal constant STATUS_SHIFT = 18;
+    uint256 internal constant HP_MASK = 0x7FFF;
+    int256 internal constant HP_MIN = -16384;
+    int256 internal constant HP_MAX = 16383;
+    uint256 internal constant STAMINA_SHIFT = 15;
+    uint256 internal constant STATUS_SHIFT = 19;
+    uint256 internal constant STATUS_MASK = 0x7;
     uint256 internal constant KO_BIT = 1 << 22;
     uint256 internal constant SKIP_BIT = 1 << 23;
     uint256 internal constant TURN_SHIFT = 48; // limb 0
@@ -120,10 +124,26 @@ library FrameLib {
         }
     }
 
+    /// @notice Signed HP delta from base (legacy MonState.hpDelta), saturated to 15 bits.
     /// @custom:solar-inline always
-    function hpLost(uint256 ln) internal pure returns (uint256) {
+    function hpDeltaOf(uint256 ln) internal pure returns (int256 d) {
         unchecked {
-            return ln & HP_MASK;
+            d = int256(ln & HP_MASK);
+            if (d > HP_MAX) {
+                d -= 0x8000;
+            }
+        }
+    }
+
+    /// @custom:solar-inline always
+    function withHpDelta(uint256 ln, int256 d) internal pure returns (uint256) {
+        unchecked {
+            if (d < HP_MIN) {
+                d = HP_MIN;
+            } else if (d > HP_MAX) {
+                d = HP_MAX;
+            }
+            return (ln & ~HP_MASK) | (uint256(d) & HP_MASK);
         }
     }
 
@@ -137,7 +157,7 @@ library FrameLib {
     /// @custom:solar-inline always
     function statusOf(uint256 ln) internal pure returns (uint256) {
         unchecked {
-            return (ln >> STATUS_SHIFT) & 0xF;
+            return (ln >> STATUS_SHIFT) & STATUS_MASK;
         }
     }
 

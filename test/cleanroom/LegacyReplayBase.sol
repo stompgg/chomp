@@ -7,13 +7,18 @@ import "../../src/Structs.sol";
 import {Test} from "forge-std/Test.sol";
 
 import {AuroxDeploy} from "../../script/mons/SetupAurox.s.sol";
+import {EkinekiDeploy} from "../../script/mons/SetupEkineki.s.sol";
 import {EmbursaDeploy} from "../../script/mons/SetupEmbursa.s.sol";
 import {GhouliathDeploy} from "../../script/mons/SetupGhouliath.s.sol";
+import {GlobDeploy} from "../../script/mons/SetupGlob.s.sol";
 import {GorillaxDeploy} from "../../script/mons/SetupGorillax.s.sol";
 import {IblivionDeploy} from "../../script/mons/SetupIblivion.s.sol";
 import {InutiaDeploy} from "../../script/mons/SetupInutia.s.sol";
 import {MalalienDeploy} from "../../script/mons/SetupMalalien.s.sol";
+import {MulongDeploy} from "../../script/mons/SetupMulong.s.sol";
+import {NirvammaDeploy} from "../../script/mons/SetupNirvamma.s.sol";
 import {PengymDeploy} from "../../script/mons/SetupPengym.s.sol";
+import {RubikidDeploy} from "../../script/mons/SetupRubikid.s.sol";
 import {SofabbiDeploy} from "../../script/mons/SetupSofabbi.s.sol";
 import {VolthareDeploy} from "../../script/mons/SetupVolthare.s.sol";
 import {XmonDeploy} from "../../script/mons/SetupXmon.s.sol";
@@ -23,6 +28,7 @@ import {IEngineHook} from "../../src/IEngineHook.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
 import {SignedCommitManager} from "../../src/commit-manager/SignedCommitManager.sol";
 import {Overclock} from "../../src/effects/battlefield/Overclock.sol";
+import {Storm} from "../../src/effects/battlefield/Storm.sol";
 import {BlessedStatus} from "../../src/effects/status/BlessedStatus.sol";
 import {BurnStatus} from "../../src/effects/status/BurnStatus.sol";
 import {FrostbiteStatus} from "../../src/effects/status/FrostbiteStatus.sol";
@@ -66,7 +72,12 @@ abstract contract LegacyReplayBase is
     EmbursaDeploy,
     VolthareDeploy,
     AuroxDeploy,
-    XmonDeploy
+    XmonDeploy,
+    EkinekiDeploy,
+    NirvammaDeploy,
+    GlobDeploy,
+    MulongDeploy,
+    RubikidDeploy
 {
     uint256 constant P0_PK = 0xA11CE;
     uint256 constant P1_PK = 0xB0B;
@@ -88,6 +99,7 @@ abstract contract LegacyReplayBase is
             new GachaTeamRegistry(4, 4, IEngine(address(legacy)), IGachaRNG(address(0)), GachaTeamRegistry(address(0)));
         vm.setEnv("TYPE_CALCULATOR", vm.toString(address(tc)));
         vm.setEnv("OVERCLOCK", vm.toString(address(new Overclock())));
+        vm.setEnv("STORM", vm.toString(address(new Storm())));
         vm.setEnv("SLEEP_STATUS", vm.toString(address(new SleepStatus())));
         vm.setEnv("PANIC_STATUS", vm.toString(address(new PanicStatus())));
         vm.setEnv("FROSTBITE_STATUS", vm.toString(address(new FrostbiteStatus())));
@@ -106,6 +118,11 @@ abstract contract LegacyReplayBase is
         deployVolthare(gachaReg);
         deployAurox(gachaReg);
         deployXmon(gachaReg);
+        deployEkineki(gachaReg);
+        deployNirvamma(gachaReg);
+        deployGlob(gachaReg);
+        deployMulong(gachaReg);
+        deployRubikid(gachaReg);
         (,, uint256[] memory embursaAbilities) = gachaReg.getMonData(ReplayData.EMBURSA_ID);
         vm.etch(ReplayData.MAINNET_TINDERCLAWS, address(uint160(embursaAbilities[0])).code);
         legacyMgr = new SignedCommitManager(IEngine(address(legacy)));

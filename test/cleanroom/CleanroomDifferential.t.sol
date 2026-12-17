@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: AGPL-3.0
+pragma solidity ^0.8.0;
+
+import "../../src/Structs.sol";
+import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
+import {RosterData} from "../../src/cleanroom/RosterData.sol";
+import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
+import {ReplaySnapshot} from "./LegacyReplayBase.sol";
+import {ReplayData} from "./ReplayData.sol";
+
+/// @notice Two-engine differential: random teams (from the species whose ported pool positions are
+///         listed in `_allowed`), random move selections, and random legal-ish turns, played on the
+///         legacy Engine (one batched entry per turn) and the clean-room PvP shell, with the full
+///         snapshot compared after every turn. A failing seed reproduces with
+///         `forge test --match-test testFuzz_differential --fuzz-seed`; set CLEANROOM_DIFF_SEED to replay one.
+contract CleanroomDifferentialTest is CleanroomReplayBase {
+    uint256 constant MAX_TURNS = 60;
+    uint256[] species;
+
+    function setUp() public {
+        _setUpLegacy();
+        _setUpCleanroom();
+        for (uint256 id; id < 16; id++) {
+            if (_allowed(id) != 0) {
+                species.push(id);
+            }
+        }
+    }
+
+    /// @dev Pool positions with a ported implementation, per species. Grows as kits land.
+    function _allowed(uint256 monId) internal pure returns (uint256) {
+        if (monId == 1) {
+            return 0x0E; // Inutia: Initialize, Big Bite, Hit And Dip
+        }
+        if (monId == 4) {
+            return 0x0E; // Gorillax: Pound Ground, Blow, Throw Pebble
+        }
+        if (monId == 5) {
+            return 0x0F; // Sofabbi: Gachachacha, Guest Feature, Unexpected Carrot, Snack Break
+        }
+        if (monId == 6) {
+            return 0x06; // Pengym: Deadlift, Deep Freeze
+        }
+        if (monId == 7) {
+            return 0x06; // Embursa: Set Ablaze, Heat Beacon
+        }
+        return 0;
+    }
+
+    function _rand(uint256 seed, uint256 salt) internal pure returns (uint256) {
+        return uint256(keccak256(abi.encode(seed, salt)));
+    }
+
+    struct Side {
+        Mon[] legacy;
+        uint256[4] s;
+        uint256[4] m;
+    }
+
+    function _side(uint256 seed, uint256 side) internal view returns (Side memory out) {
+        out.legacy = new Mon[](4);
+        for (uint256 i; i < 4; i++) {
+            uint256 r = _rand(seed, 100 + side * 10 + i);
+            uint256 monId = species[r % species.length];
+            (MonStats memory stats, uint256[] memory words, uint256[] memory abilities) = gachaReg.getMonData(monId);
+            uint256[] memory pool = RosterData.pool(monId);
+            // Up to four distinct allowed positions, in a random order.
+            uint256 allowed = _allowed(monId);
+            uint256[] memory sel = new uint256[](4);
+            uint256 n;
+            uint256 m;
+            for (uint256 k; k < 16 && n < 4; k++) {
+                uint256 pos = (r >> (8 + 4 * k)) % pool.length;
+                if ((allowed >> pos) & 1 != 0) {
+                    allowed &= ~(uint256(1) << pos);
+                    sel[n] = words[pos];
+                    m |= pool[pos] << (n << 6);
+                    n++;
+                }
+            }
+            for (uint256 k = n; k < 4; k++) {
+                m |= uint256(FrameLib.KIND_EMPTY) << (k << 6);
+            }
+            uint256[] memory moves = new uint256[](n);
+            for (uint256 k; k < n; k++) {
+                moves[k] = sel[k];
+            }
+            uint256 ability = abilities.length > 0 ? abilities[0] : 0;
+            if (monId == ReplayData.EMBURSA_ID) {
+                // The Embursa kit's rng domain is the replay's Tinderclaws address (etched in setup).
+                ability = ((ability >> 160) << 160) | uint256(uint160(ReplayData.MAINNET_TINDERCLAWS));
+            }
+            out.legacy[i] = Mon({stats: stats, ability: ability, moves: moves});
+            out.s[i] = _staticS(monId, stats);
+            out.m[i] = m;
+        }
+    }
+
+    /// @dev One side's move for the coming turn, from the current legacy state.
+    function _pick(uint256 r, ReplaySnapshot memory st, uint256 side, bool mustSwitch) internal pure returns (uint256) {
+        uint256 roll = r % 100;
+        if (mustSwitch || roll < 12) {
+            // Switch to a random live, non-active mon (an invalid target is a no-op on both engines).
+            uint256 target = (r >> 8) % 4;
+            for (uint256 k; k < 4; k++) {
+                uint256 t = (target + k) % 4;
+                if (!st.ko[side * 4 + t] && (t != st.actives[side] || st.turnId == 0)) {
+                    target = t;
+                    break;
+                }
+            }
+            return 125 | (target << 8);
+        }
+        if (roll < 22) {
+            return 126;
+        }
+        // A move slot with a small payload (party index or mode).
+        return ((r >> 16) % 4) | (((r >> 24) % 4) << 8);
+    }
+
+    function testFuzz_differential(uint256 seed) public {
+        seed = vm.envOr("CLEANROOM_DIFF_SEED", seed);
+        Side memory a = _side(seed, 0);
+        Side memory b = _side(seed, 1);
+        legacyRegistry.setTeam(p0, a.legacy);
+        legacyRegistry.setTeam(p1, b.legacy);
+        vm.warp(vm.getBlockTimestamp() + 1);
+        bytes32 key = _legacyStart();
+        uint256[16] memory w;
+        for (uint256 i; i < 4; i++) {
+            w[i] = a.s[i];
+            w[4 + i] = a.m[i];
+            w[8 + i] = b.s[i];
+            w[12 + i] = b.m[i];
+        }
+        vm.prank(p0);
+        uint256 handle = cr.startPvpWords(9, p1, w);
+
+        ReplaySnapshot memory st = _legacySnapshot(key);
+        for (uint256 t; t < MAX_TURNS && st.winner == 2; t++) {
+            uint256 r = _rand(seed, 1000 + t);
+            bool turn0 = st.turnId == 0;
+            uint256 m0 = _pick(r, st, 0, turn0 || st.flag == 0);
+            uint256 m1 = _pick(r >> 128, st, 1, turn0 || st.flag == 1);
+            uint256 entry = m0 | ((uint256(uint104(r >> 40))) << 24) | (m1 << 128) | (uint256(uint104(r >> 144)) << 152);
+            _legacyStep(key, entry);
+            vm.prank(p0);
+            cr.executePvpTurn(handle, entry);
+            st = _legacySnapshot(key);
+            _assertSame(st, _frameSnapshot(cr.pvpFrame(handle)), t, "diff");
+        }
+    }
+}

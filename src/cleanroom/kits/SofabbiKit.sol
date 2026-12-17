@@ -48,12 +48,13 @@ contract SofabbiKit is KitBase {
                 if (id == KitIds.SNACK_BREAK) {
                     (, uint256 level) = _findEffect(KitIds.SNACK_LEVEL, self);
                     uint256 maxHp = FrameLib.maxHpOf(_staticS(self));
-                    uint256 lost = FrameLib.hpLost(_lane(self));
-                    uint256 heal = maxHp / (2 * (2 ** level));
-                    if (heal > lost) {
-                        heal = lost;
+                    // Legacy: heal max HP / 2^(level+1), capped so the delta does not go above zero.
+                    int256 delta = FrameLib.hpDeltaOf(_lane(self));
+                    int256 heal = int256(maxHp / (2 * (2 ** level)));
+                    if (delta + heal > 0) {
+                        heal = -delta;
                     }
-                    _push(o, Cmd.hpDelta(self, int256(heal)));
+                    _push(o, Cmd.hpDelta(self, heal));
                     if (level < 3) {
                         _push(o, Cmd.effectUpsert(KitIds.SNACK_LEVEL, 0, self, level + 1));
                     }

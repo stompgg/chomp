@@ -640,7 +640,7 @@ library SinglesKernel {
             // exactly as the legacy per-source boost it replaces: added on apply, gone on removal.
             _append(f, FrameLib.packInstance(Cmd.BURN, 1 << Cmd.STEP_ROUND_END, l, 1));
             ln = f.lane(l);
-            f.setLane(l, (ln & ~(uint256(0xF) << FrameLib.STATUS_SHIFT)) | (cls << FrameLib.STATUS_SHIFT));
+            f.setLane(l, (ln & ~(FrameLib.STATUS_MASK << FrameLib.STATUS_SHIFT)) | (cls << FrameLib.STATUS_SHIFT));
             _refreshIfActive(f, l);
         }
     }
@@ -655,7 +655,7 @@ library SinglesKernel {
             uint256 target = FrameLib.instTarget(inst);
             if (id < 16 && target < 16) {
                 uint256 ln = f.lane(target);
-                f.setLane(target, ln & ~(uint256(0xF) << FrameLib.STATUS_SHIFT));
+                f.setLane(target, ln & ~(FrameLib.STATUS_MASK << FrameLib.STATUS_SHIFT));
                 _refreshIfActive(f, target);
             }
             if ((FrameLib.instSteps(inst) >> Cmd.STEP_ON_REMOVE) & 1 != 0) {
@@ -929,13 +929,10 @@ library SinglesKernel {
             if (dmg == 0) {
                 return;
             }
-            uint256 lost = FrameLib.hpLost(ln) + dmg;
-            if (lost > FrameLib.HP_MASK) {
-                lost = FrameLib.HP_MASK;
-            }
-            ln = (ln & ~FrameLib.HP_MASK) | lost;
+            int256 d = FrameLib.hpDeltaOf(ln) - int256(dmg);
+            ln = FrameLib.withHpDelta(ln, d);
             uint256 side = l >> 2;
-            if (lost >= FrameLib.maxHpOf(f.staticS(l))) {
+            if (d + int256(FrameLib.maxHpOf(f.staticS(l))) <= 0) {
                 f.setLane(l, ln | FrameLib.KO_BIT);
                 f.setKoOccurred(true);
                 _checkWinner(f, side);
@@ -949,18 +946,13 @@ library SinglesKernel {
         }
     }
 
-    /// @dev Heal / drain without KO logic (legacy updateMonState(Hp)). Overheal clamps at full HP:
-    ///      divergence 2 of ARCHITECTURE.md section 14.
+    /// @dev Heal / drain without KO logic (legacy updateMonState(Hp)).
     function _hpDelta(uint256 f, uint256 l, int256 amount) private {
         unchecked {
             uint256 ln = f.lane(l);
-            int256 lost = int256(FrameLib.hpLost(ln)) - amount;
-            if (lost < 0) {
-                lost = 0;
-            } else if (lost > int256(FrameLib.HP_MASK)) {
-                lost = int256(FrameLib.HP_MASK);
-            }
-            f.setLane(l, (ln & ~FrameLib.HP_MASK) | uint256(lost));
+            // Heals and drains carry no KO logic and do not clamp (legacy updateMonState(Hp)):
+            // overheal is a positive delta.
+            f.setLane(l, FrameLib.withHpDelta(ln, FrameLib.hpDeltaOf(ln) + amount));
             _updateStateHook(f, l);
         }
     }

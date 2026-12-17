@@ -4,11 +4,12 @@ pragma solidity ^0.8.0;
 /// @notice Mechanic ids for the milestone-1 kits: kit id 10 bits | local id 6 bits. Kit 0 is the
 ///         kernel's built-in set (statuses, whose id equals their status class).
 library KitIds {
-    uint256 internal constant EMBURSA = 1;
-    uint256 internal constant SOFABBI = 2;
-    uint256 internal constant INUTIA = 3;
-    uint256 internal constant PENGYM = 4;
+    // Kit id = mon id + 1 (RosterData.kitOf); local ids follow moves.csv order, the ability next.
+    uint256 internal constant INUTIA = 2;
     uint256 internal constant GORILLAX = 5;
+    uint256 internal constant SOFABBI = 6;
+    uint256 internal constant PENGYM = 7;
+    uint256 internal constant EMBURSA = 8;
 
     // Embursa
     uint256 internal constant HONEY_BRIBE = (EMBURSA << 6) | 1;
