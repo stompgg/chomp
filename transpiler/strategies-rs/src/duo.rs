@@ -12,11 +12,12 @@
 //! * Tempo: plays the turn order: Time Flip when its side is slower, priority (or, under a flip,
 //!   anti-priority) moves, and KOs that land before the target acts.
 //! * Opener: mixes its lead pair among the near-best, then hits hardest on turns 1-3.
-//! * Improviser: avoids what each slot played in its last few turns, within the band.
+//! * Cycler: each slot plays its next move lane after the last one it played, never a repeat
+//!   where the band allows.
 //! * Stacker: one slot stacks stat boosts while its partner hits or debuffs that slot's biggest
 //!   threat, then the stacked slot sweeps.
 //! * Late Bloomer: attrition first (guard when hurt, status the unstatused, rest when spent), then
-//!   from a set turn a boost and a sweep.
+//!   from its sixth turn a boost and a sweep.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -40,17 +41,9 @@ pub enum Duo {
     Rotation,
     Tempo,
     Opener,
-    /// Penalises a slot repeating any of its last `n` actions.
-    Improviser(u8),
-    /// Prefers each slot's next move lane after its last one (cyclic), then any fresh action, within
-    /// a band of this width.
-    Cycler(u8),
-    /// Stacks this many boosts before sweeping; with `true`, the partner joins the sweep's target;
-    /// within a band of this width.
-    Stacker(u8, bool, u8),
-    /// Switches from attrition to cash-out at this turn; with `true`, the cash-out finishes the
-    /// weakest opponent first.
-    LateBloomer(u8, bool),
+    Cycler,
+    Stacker,
+    LateBloomer,
 }
 
 impl Duo {
@@ -72,7 +65,7 @@ impl Duo {
             Duo::Tempo => Some(Box::new(move |t| if count(t, &|n| n == "Time Flip") > 0 { 1 + count(t, &|n| PRIORITY_MOVES.contains(&n)) } else { 0 })),
             Duo::Bodyguard => Some(Box::new(move |t| count(t, &|n| ["Sanctify", "Gilded Recovery", "Big Bellow"].contains(&n)))),
             // A repeatable stat boost, plus as many guards and debuffs as fit.
-            Duo::Stacker(..) => Some(Box::new(move |t| {
+            Duo::Stacker => Some(Box::new(move |t| {
                 if count(t, &|n| STACK_MOVES.contains(&n)) > 0 { 1 + count(t, &|n| roles_of(n).any(|r| matches!(r, Role::Guard | Role::Debuff))) } else { 0 }
             })),
             _ => None,
@@ -84,8 +77,9 @@ impl Duo {
     fn band(self) -> (f64, f64) {
         match self {
             Duo::Splitter | Duo::Tempo | Duo::Opener => (20.0, 120.0),
-            Duo::Improviser(_) => (30.0, 120.0),
-            Duo::Cycler(w) | Duo::Stacker(_, _, w) => (w as f64, 120.0),
+            Duo::Cycler => (15.0, 120.0),
+            // Wide: stacking three boosts gives up more than the orderings' 40 allows.
+            Duo::Stacker => (70.0, 120.0),
             _ => (40.0, 120.0),
         }
     }
@@ -114,6 +108,10 @@ const EXTRA_JOINTS: usize = 4;
 const STACK_MOVES: [&str; 5] = ["Triple Think", "Deadlift", "Get Slippery", "Loop", "Initialize"];
 /// Below this HP share the Stacker stops stacking and sweeps.
 const STACK_HP: f64 = 0.5;
+/// Boosts the Stacker stacks before sweeping.
+const STACK_TARGET: u8 = 3;
+/// The Late Bloomer's first cash-out turn.
+const LATE_TURN: u64 = 6;
 /// What a slot played: (its mon, move lane / switch / rest).
 type Key = (u32, u8);
 const NEUTRAL: Pref = (9, Reverse(0));
@@ -271,7 +269,7 @@ struct Facts {
     best_gain: [f64; 2],
     /// Tempo: own actives slower than the opposing ones (summed speed).
     slower: bool,
-    /// Improviser: each own slot's recent actions, most recent last.
+    /// Cycler: each own slot's recent actions, most recent last.
     recent: [Vec<Key>; 2],
     /// Stacker: the stacking slot, its boosts this stint, and the opposing slot threatening it most.
     stacker: Option<(usize, u8, Option<usize>)>,
@@ -284,13 +282,13 @@ fn facts(sim: &mut Sim, bk: B256, b: &Board, duo: Duo, opts: &[Vec<Mv>; 2], mem:
         ward: None, gains: [HashMap::new(), HashMap::new()], best_gain: [0.0; 2], slower: false,
         recent: mem.recent.clone(), stacker: None, next_lane: [u8::MAX; 2],
     };
-    if matches!(duo, Duo::Cycler(_)) {
-        for s in 0..2 {
+    if duo == Duo::Cycler {
+        for (s, opt) in opts.iter().enumerate() {
             let (Some(me), Some(&last)) = (b.mine[s], mem.recent[s].last()) else { continue };
             if last.0 != me as u32 || last.1 >= 4 {
                 continue;
             }
-            let lanes: Vec<u8> = opts[s].iter().filter(|m| m.move_index < 4).map(|m| m.move_index).collect();
+            let lanes: Vec<u8> = opt.iter().filter(|m| m.move_index < 4).map(|m| m.move_index).collect();
             f.next_lane[s] = (1..=4).map(|d| (last.1 + d) % 4).find(|l| lanes.contains(l)).unwrap_or(u8::MAX);
         }
     }
@@ -319,7 +317,7 @@ fn facts(sim: &mut Sim, bk: B256, b: &Board, duo: Duo, opts: &[Vec<Mv>; 2], mem:
             let opp: i64 = b.theirs.iter().flatten().map(|&(_, o)| b.opp(o).speed()).sum();
             f.slower = b.mine.iter().flatten().count() == 2 && b.theirs.iter().flatten().count() == 2 && own < opp;
         }
-        Duo::Stacker(..) => {
+        Duo::Stacker => {
             // The slot whose mon can stack (an affordable boost among its options), the healthier
             // one when both can.
             let obs = Seat { cpu: 1 };
@@ -358,10 +356,10 @@ fn slot_pref(duo: Duo, b: &Board, f: &Facts, s: usize, r: &Read) -> Pref {
                 _ => NEUTRAL,
             }
         }
-        Duo::LateBloomer(turn, finish) => {
+        Duo::LateBloomer => {
             let mine = b.own(me);
             let hurt = frac(mine.hp, mine.max_hp) < 0.7;
-            if b.turn < turn as u64 {
+            if b.turn < LATE_TURN {
                 // Attrition: guard when hurt, status the unstatused, rest when spent; attack last.
                 let fresh_target = r.target.is_some_and(|t| !b.opp_statused(t));
                 if r.guard && hurt {
@@ -376,19 +374,12 @@ fn slot_pref(duo: Duo, b: &Board, f: &Facts, s: usize, r: &Read) -> Pref {
                     (1, Reverse(0))
                 }
             } else {
-                // Cash-out: a boost first while unboosted, then KOs and damage (with `finish`, on the
-                // opponent with the least HP share left first).
-                let weakest = b.theirs.iter().flatten().min_by(|x, y| {
-                    let f = |m: usize| frac(b.opp(m).hp, b.opp(m).max_hp);
-                    f(x.1).total_cmp(&f(y.1))
-                });
-                let on_weakest = r.target.is_some() && r.target == weakest.map(|w| w.0);
+                // Cash-out: a boost first while unboosted, then KOs and damage.
                 match r.base {
                     _ if (r.stack || r.setup) && mine.stat_sat_score() <= 0.05 => (0, Reverse(0)),
                     RowBase { attack: Some(dmg), ko: true, .. } => (0, Reverse(dmg)),
-                    RowBase { attack: Some(dmg), .. } if finish && on_weakest => (1, Reverse(dmg)),
-                    RowBase { attack: Some(dmg), .. } => (if finish { 2 } else { 1 }, Reverse(dmg)),
-                    _ => (3, Reverse(0)),
+                    RowBase { attack: Some(dmg), .. } => (1, Reverse(dmg)),
+                    _ => (2, Reverse(0)),
                 }
             }
         }
@@ -445,8 +436,8 @@ fn rate(duo: Duo, b: &Board, f: &Facts, a: &Read, c: &Read) -> (bool, Pref) {
                 _ => (false, NEUTRAL),
             }
         }
-        Duo::Tempo | Duo::Opener | Duo::LateBloomer(..) => (false, pair(slot_pref(duo, b, f, 0, a), slot_pref(duo, b, f, 1, c))),
-        Duo::Cycler(_) => {
+        Duo::Tempo | Duo::Opener | Duo::LateBloomer => (false, pair(slot_pref(duo, b, f, 0, a), slot_pref(duo, b, f, 1, c))),
+        Duo::Cycler => {
             // Rank per slot: 0 its next lane after the last one it played (moves only, same mon),
             // 1 anything it did not just play, 2 a repeat.
             let rank = |s: usize, r: &Read| -> u8 {
@@ -461,16 +452,11 @@ fn rate(duo: Duo, b: &Board, f: &Facts, a: &Read, c: &Read) -> (bool, Pref) {
             };
             (false, (rank(0, a) + rank(1, c), Reverse(0)))
         }
-        Duo::Improviser(n) => {
-            // How many of its last `n` actions each slot would repeat.
-            let seen = |s: usize, r: &Read| f.recent[s].iter().rev().take(n as usize).filter(|k| **k == r.key).count() as u8;
-            (false, (seen(0, a) + seen(1, c), Reverse(0)))
-        }
-        Duo::Stacker(target, focus, _) => {
+        Duo::Stacker => {
             let Some((s, stacks, threat)) = f.stacker else { return (false, NEUTRAL) };
             let (st, partner) = if s == 0 { (a, c) } else { (c, a) };
             let hp = b.mine[s].map_or(0.0, |m| frac(b.own(m).hp, b.own(m).max_hp));
-            if stacks < target && hp >= STACK_HP {
+            if stacks < STACK_TARGET && hp >= STACK_HP {
                 let shields = (partner.base.attack.is_some() || partner.debuff) && partner.target.is_some() && partner.target == threat
                     || partner.guard && partner.names_own == b.mine[s];
                 match (st.stack, shields) {
@@ -479,11 +465,9 @@ fn rate(duo: Duo, b: &Board, f: &Facts, a: &Read, c: &Read) -> (bool, Pref) {
                     _ => (false, NEUTRAL),
                 }
             } else {
-                let joined = !focus || (partner.base.attack.is_some() && partner.target.is_some() && partner.target == st.target);
                 match st.base {
                     RowBase { attack: Some(dmg), ko: true, .. } => (false, (0, Reverse(dmg))),
-                    RowBase { attack: Some(dmg), .. } if joined => (false, (1, Reverse(dmg))),
-                    RowBase { attack: Some(dmg), .. } => (false, (2, Reverse(dmg))),
+                    RowBase { attack: Some(dmg), .. } => (false, (1, Reverse(dmg))),
                     _ => (false, NEUTRAL),
                 }
             }
@@ -504,7 +488,7 @@ fn extend_joints(sim: &mut Sim, jv: &mut JointValues, rated: &[Rated], gate: f64
     }
 }
 
-/// What a duo rule remembers across turns: each own slot's recent actions (Improviser) and its
+/// What a duo rule remembers across turns: each own slot's recent actions (Cycler) and its
 /// stint's mon and boosts (Stacker).
 #[derive(Clone, Default)]
 struct Memory {
@@ -512,8 +496,8 @@ struct Memory {
     stint: [(u32, u8); 2],
 }
 
-/// Recent actions kept per slot.
-const RECENT: usize = 4;
+/// Recent actions kept per slot (the Cycler reads the last).
+const RECENT: usize = 1;
 
 /// A doubles-native persona over doubles-sparse-shipped.
 pub struct DuoBot {
@@ -593,7 +577,7 @@ impl Bot for DuoBot {
             if rated.iter().all(|(_, (fb, p))| !fb && *p >= NEUTRAL) {
                 return jv.hell;
             }
-            if !matches!(duo, Duo::Improviser(_) | Duo::Cycler(_)) {
+            if duo != Duo::Cycler {
                 extend_joints(sim, jv, &rated, delta.max(cat));
             }
             let rows = jv.rows.clone();

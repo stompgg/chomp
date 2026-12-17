@@ -71,20 +71,9 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("rotation", DoublesDuo(crate::duo::Duo::Rotation)),
         ("tempo", DoublesDuo(crate::duo::Duo::Tempo)),
         ("opener", DoublesDuo(crate::duo::Duo::Opener)),
-        // Exploration prototypes (notes/PERSONAS.md, Doubles): variants by parameter.
-        ("improviser", DoublesDuo(crate::duo::Duo::Improviser(2))),
-        ("improviser-1", DoublesDuo(crate::duo::Duo::Improviser(1))),
-        ("improviser-4", DoublesDuo(crate::duo::Duo::Improviser(4))),
-        ("cycler", DoublesDuo(crate::duo::Duo::Cycler(30))),
-        ("cycler-15", DoublesDuo(crate::duo::Duo::Cycler(15))),
-        ("stacker", DoublesDuo(crate::duo::Duo::Stacker(2, false, 40))),
-        ("stacker-3", DoublesDuo(crate::duo::Duo::Stacker(3, false, 40))),
-        ("stacker-focus", DoublesDuo(crate::duo::Duo::Stacker(2, true, 40))),
-        ("stacker-wide", DoublesDuo(crate::duo::Duo::Stacker(3, false, 70))),
-        ("latebloomer", DoublesDuo(crate::duo::Duo::LateBloomer(6, false))),
-        ("latebloomer-4", DoublesDuo(crate::duo::Duo::LateBloomer(4, false))),
-        ("latebloomer-9", DoublesDuo(crate::duo::Duo::LateBloomer(9, false))),
-        ("latebloomer-finish", DoublesDuo(crate::duo::Duo::LateBloomer(6, true))),
+        ("cycler", DoublesDuo(crate::duo::Duo::Cycler)),
+        ("stacker", DoublesDuo(crate::duo::Duo::Stacker)),
+        ("latebloomer", DoublesDuo(crate::duo::Duo::LateBloomer)),
     ]
 };
 

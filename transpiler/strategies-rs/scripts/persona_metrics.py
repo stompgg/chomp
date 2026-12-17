@@ -124,7 +124,7 @@ class Game:
             lost, big = [0, 0], any(k["side"] == opp for k in e["kos"])
             for d in e["damage"]:
                 cap = self.max_hp.get((d["side"], d["mon"]), 1 << 40)
-                d["hp"] = max(-cap, min(cap, d["hp"]))  # a mon's HP reads can jump past its max (seen once in 3,000 games)
+                d["hp"] = max(-cap, min(cap, d["hp"]))  # overkill runs past 0 (and one bad read reached 71M HP): cap at the mon's max
                 lost[d["side"]] += d["hp"]
                 big |= d["side"] == opp and d["hp"] >= BIG_HIT * self.max_hp.get((opp, d["mon"]), 1 << 40)
             dmg[e["turn"]] = (lost, big)
