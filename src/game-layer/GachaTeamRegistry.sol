@@ -146,6 +146,13 @@ contract GachaTeamRegistry is
     uint256 internal constant OPP_MOVE_SLOT_MASK = (1 << OPP_MOVE_BITS_PER_SLOT) - 1;
     mapping(address opponent => mapping(uint256 phantomKey => uint256 packedMoves)) public opponentTeamMovesPacked;
 
+    // Clean-room engine catalog (docs/cleanroom-engine/ARCHITECTURE.md 7.2, 13.2): per species, the
+    // packed 64-bit move record of every catalog lane (four per word) and the ability record,
+    // written by the owner alongside the legacy catalog. Declared last in the leaf, so every base's
+    // storage layout is unchanged.
+    mapping(uint256 monId => uint256[2]) internal cleanroomPool;
+    mapping(uint256 monId => uint256) internal cleanroomAbility;
+
     constructor(
         uint256 _MONS_PER_TEAM,
         uint256 _MOVES_PER_MON,
@@ -503,6 +510,94 @@ contract GachaTeamRegistry is
         }
 
         return (p0Team, p1Team);
+    }
+
+    // =============================================================================================
+    // Clean-room engine support
+    // =============================================================================================
+
+    function setCleanroomCatalog(uint256 monId, uint256[] calldata records, uint256 abilityRecord) external onlyOwner {
+        if (records.length > CATALOG_MOVE_LANES) {
+            revert TooManyMoves();
+        }
+        uint256[2] memory words;
+        for (uint256 i; i < records.length; ++i) {
+            words[i >> 2] |= (records[i] & type(uint64).max) << ((i & 3) << 6);
+        }
+        cleanroomPool[monId] = words;
+        cleanroomAbility[monId] = abilityRecord;
+    }
+
+    /// @notice Both sides' clean-room STATIC words [p0 S x4 | p0 M x4 | cpu S x4 | cpu M x4] for a
+    ///         stateless CPU game: p0's live team with facets and move selections folded exactly as
+    ///         getTeams folds them, and the CPU side from `cpuConfig` (mon id 8 bits x4 | facet id
+    ///         4 bits x4 @32 | move selection 8 bits x4 @48) instead of a phantom-slot write.
+    function getPackedMatch(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
+        external
+        view
+        returns (uint256[16] memory w)
+    {
+        if (!isWhitelistedOpponent(cpu)) {
+            revert NotWhitelistedOpponent();
+        }
+        _assertTeamLive(p0, p0TeamIndex, false);
+        uint256 lane = _readTeamLane(p0, p0TeamIndex);
+        FacetBucketCache memory facets;
+        facets.idx = type(uint256).max;
+        MoveBucketCache memory moves;
+        moves.idx = type(uint256).max;
+        uint256 numMons = monIds.length();
+        for (uint256 i; i < MONS_PER_TEAM; ++i) {
+            uint256 id = (lane >> (i * BITS_PER_MON_INDEX)) & ONES_MASK;
+            MonStats memory st = monStats[id];
+            _applyFacetToStats(st, _facetIdForMonCached(p0, id, facets));
+            w[i] = _cleanroomStatic(id, st);
+            w[4 + i] = _cleanroomMoves(id, _moveSelectionForMonCached(p0, id, moves));
+
+            uint256 cid = (cpuConfig >> (i << 3)) & 0xFF;
+            uint8 facetId = uint8((cpuConfig >> (32 + (i << 2))) & 0xF);
+            if (cid >= numMons || facetId > TOTAL_FACETS) {
+                revert InvalidFacetId();
+            }
+            MonStats memory cs = monStats[cid];
+            _applyFacetToStats(cs, facetId);
+            w[8 + i] = _cleanroomStatic(cid, cs);
+            w[12 + i] = _cleanroomMoves(cid, uint8(cpuConfig >> (48 + (i << 3))));
+        }
+    }
+
+    /// @dev STATIC_S: hp 14 | atk 12 @14 | def 12 @26 | spAtk 12 @38 | spDef 12 @50 | speed 12 @64
+    ///      | stamina 4 @76 | type1 4 @80 | type2 4 @84 | mon id 8 @88 | ability record 64 @128.
+    function _cleanroomStatic(uint256 id, MonStats memory st) private view returns (uint256) {
+        return uint256(st.hp) | (uint256(st.attack) << 14) | (uint256(st.defense) << 26)
+            | (uint256(st.specialAttack) << 38) | (uint256(st.specialDefense) << 50) | (uint256(st.speed) << 64)
+            | (uint256(st.stamina) << 76) | (uint256(uint8(st.type1)) << 80) | (uint256(uint8(st.type2)) << 84)
+            | (id << 88) | (cleanroomAbility[id] << 128);
+    }
+
+    /// @dev STATIC_M: the selected lanes' records with _resolveCatalogMoves' rule (bitmap 0 = the
+    ///      first MOVES_PER_MON non-empty lanes); unfilled limbs are empty (kind 2).
+    function _cleanroomMoves(uint256 id, uint8 bitmap) private view returns (uint256 m) {
+        uint256[2] storage pool = cleanroomPool[id];
+        uint256 w0 = pool[0];
+        uint256 w1;
+        uint256 n;
+        for (uint256 l; l < CATALOG_MOVE_LANES && n < MOVES_PER_MON; ++l) {
+            if (bitmap != 0 && (bitmap & uint8(1 << l)) == 0) {
+                continue;
+            }
+            if (l == 4) {
+                w1 = pool[1];
+            }
+            uint256 rec = ((l < 4 ? w0 : w1) >> ((l & 3) << 6)) & type(uint64).max;
+            if (rec != 0) {
+                m |= rec << (n << 6);
+                ++n;
+            }
+        }
+        for (; n < 4; ++n) {
+            m |= uint256(2) << (n << 6);
+        }
     }
 
     struct MoveBucketCache {
