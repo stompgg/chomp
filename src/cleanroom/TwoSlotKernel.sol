@@ -256,6 +256,7 @@ library TwoSlotKernel {
     ///      per-pick jitter); empty lanes are candidates only on turn 0, KO'd actives never act. Speeds
     ///      (64-bit lane per slot) are read for every candidate at pick 0, later only for slots marked
     ///      speed-dirty since.
+    /// @custom:solar-inline always
     function _pickNext(
         uint256 f,
         uint256 locked,
@@ -324,6 +325,7 @@ library TwoSlotKernel {
 
     /// @dev Legacy _handleSlotAction: coercion (turn-0 / KO'd -> switch), slot switch legality, rest,
     ///      or a move with the engine-level fizzle (stamina spent, dead or empty chosen target skips).
+    /// @custom:solar-inline always
     function _slotAction(uint256 f, uint256 s, bool forced) private {
         unchecked {
             uint256 side = s >> 1;
