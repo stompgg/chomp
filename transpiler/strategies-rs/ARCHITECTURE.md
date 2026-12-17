@@ -13,10 +13,12 @@ study    study.rs (Study, bench reducer)  draft.rs (drafts, persona team sets)  
 runner   game.rs (Match, play, Observer, rollout, run_batch)  sim.rs (Sim: engine + forks)  replay.rs
 policy   config.rs (CONFIGS, Policy, Pilot)  bot.rs (Bot, DecisionCtx, BotConfig)  bots.rs
          search.rs greedy.rs heuristic.rs doubles.rs
-persona  persona.rs (Style, the tolerance band)  archetypes.rs (orderings)  plans.rs (plans)
+persona  persona.rs (Style, the tolerance band, the doubles stall guard)  archetypes.rs (orderings,
+         singles and per-slot doubles)  plans.rs (plans)  duo.rs (doubles-native joint rules)
 eval     evaluator.rs shared.rs view.rs (Seat, Mv, MonSnap/Side snapshots) audit.rs native.rs
          turn_order.rs (the Engine's own scheduler, for munch's CPU oracle)
 data     roster.rs (CSV/JSON -> mons, inline move packing)  jsrng.rs (JS-exact rng streams)
+scripts  persona_metrics.py (trajectory families over --events logs; standard library only)
 ```
 
 ## Runner (`game.rs`)
@@ -80,7 +82,7 @@ pub trait Bot: Send {
     fn observe(&mut self, _own: Option<Mv>, _opp: Option<Mv>, _flag: u8) {}
 }
 pub enum Policy { Random, Greedy, Heuristic, Search(Option<Style>),
-                  DoublesGreedy(Difficulty), DoublesSearch, DoublesSparse }
+                  DoublesGreedy(Difficulty), DoublesSearch, DoublesSparse(Option<Style>), DoublesDuo(Duo) }
 pub struct Pilot { pub name: &'static str, pub policy: Policy }
 pub const CONFIGS: &[(&str, Policy)];  // ("search-shipped", Search(None)),
                                         // ("brawler", Search(Some(Style::Arch(Brawler)))), ...
@@ -93,6 +95,14 @@ pub fn parse(name: &str) -> Result<Pilot, String>;
 - A persona is the shipped search played in a `persona::Style`. The style wraps the `SearchBot` as
   either an `ArchBot` (a role ordering) or a `PlanBot` (multi-turn plans). Both go through the
   tolerance band in `persona.rs`.
+- A doubles persona plays doubles-sparse-shipped through `doubles::sparse_styled`, whose policy gets
+  the search's own root (`doubles::JointValues`: candidate joints, d1 guidance, the deepened beam,
+  `deepen` and `add_row`). `band_pick` is generic over the `Band` trait (singles `RootValues`,
+  doubles `JointValues`). An ordering reads each slot (`archetypes::DoublesArchBot`); a duo rule
+  reads both at once (`duo::DuoBot`). Each orders every legal submission (`doubles::slot_options`),
+  adds its preferred joints the candidate generator does not offer, and carries a loop breaker
+  (`persona::StallGuard`). The root costs exactly the shipped search's; the rule pays only for the
+  rows it asks about.
 
 ## Engine access (`sim.rs`, `view.rs`)
 

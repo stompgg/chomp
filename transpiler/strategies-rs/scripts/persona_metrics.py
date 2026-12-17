@@ -9,7 +9,7 @@ A run is a persona and its base search playing the same drafts, plus the base ag
     bench --bot search-shipped --vs ... --seed-base 20000 --events floor.jsonl
 
     persona_metrics.py cand.jsonl base.jsonl floor.jsonl              # a persona vs its base
-    persona_metrics.py --pair a.jsonl b.jsonl                        # two personas: redundant?
+    persona_metrics.py --pair a.jsonl b.jsonl [b_floor.jsonl]        # two personas: redundant?
 
 Doubles logs (`--mode doubles`, base `doubles-sparse-shipped`) are recognised from the log and add
 the doubles families. Games pair across runs by (opponent, draft): the draft is the game's seed
@@ -44,9 +44,10 @@ Families, each candidate vs base. A free decision is a turn line with turn > 0 a
 Distances get a permutation null (candidate and base games exchanged per draft); means get a paired
 bootstrap over drafts. A family is DISTINCT when significant (one-sided p < 0.05, or a 95% interval
 excluding 0) and at or above its practical minimum (boards / combos 0.03, breadths 0.25 per game,
-swing 0.02, hits 0.25 per game). In pair mode the two persona runs are compared with each other (net of
-the permutation null's mean, since they share game seeds) and a pair failing both boards and combos
-is REDUNDANT.
+swing 0.02, hits 0.25 per game). In pair mode a pair failing both boards and combos is REDUNDANT. Given
+B's floor (B on another --seed-base), A is measured against B exactly as a persona against its base;
+without it, TVD(A, B) net of the permutation null's mean, which compresses the combos distance
+several-fold (a doubles persona distinct from its base on combos can read redundant with it).
 """
 
 import argparse
@@ -112,6 +113,8 @@ class Game:
         for e in self.lines:
             lost, big = [0, 0], any(k["side"] == opp for k in e["kos"])
             for d in e["damage"]:
+                cap = self.max_hp.get((d["side"], d["mon"]), 1 << 40)
+                d["hp"] = max(-cap, min(cap, d["hp"]))  # a mon's HP reads can jump past its max (seen once in 3,000 games)
                 lost[d["side"]] += d["hp"]
                 big |= d["side"] == opp and d["hp"] >= BIG_HIT * self.max_hp.get((opp, d["mon"]), 1 << 40)
             dmg[e["turn"]] = (lost, big)
@@ -350,7 +353,7 @@ def row(name, obs, p=None, ci=None, unit=""):
     floor = f"(min {MIN[name]})" if name in MIN else ""
     mark = "DISTINCT" if distinct else ("sig" if sig else "")
     return {"family": name, "value": obs, "p": p, "ci": ci, "distinct": distinct, "significant": sig,
-            "text": f"  {name:<20} {obs:+.3f}{unit:<6} {tail:<20} {floor:<11} {mark}"}
+            "text": f"  {name:<32} {obs:+.3f}{unit:<6} {tail:<20} {floor:<11} {mark}"}
 
 
 def single(args, classes):
@@ -379,6 +382,10 @@ def single(args, classes):
         rows.append(row(name, obs, ci=ci))
     obs, ci = mean_diff(keys, lambda k: score(C[k]) - score(B[k]), args.boots, rng)
     rows.append(row("win", obs, ci=ci))
+    for opp in sorted({k[0] for k in keys}):
+        sub = [k for k in keys if k[0] == opp]
+        obs, ci = mean_diff(sub, lambda k: score(C[k]) - score(B[k]), args.boots, rng)
+        rows.append(row(f"win vs {opp}", obs, ci=ci))
     if doubles:
         for name, num, den in (("focus fire", "focus", "decisions"), ("double switch", "double switch", "decisions"),
                                ("pivot", "switches", "slot decisions"), ("ally support", "ally", "moves"),
@@ -397,11 +404,19 @@ def single(args, classes):
 def pair(args, classes):
     rng = random.Random(args.seed)
     A, Bp = (load(p, classes) for p in (args.cand, args.base))
-    keys = align(A, Bp)
-    print(f"{A[keys[0]].pilot} vs {Bp[keys[0]].pilot}: {len(keys)} drafts, net of the null's mean")
+    if args.floor:
+        # B's own floor: A is measured against B exactly as a persona against its base.
+        F = load(args.floor, classes)
+        keys = align(A, Bp, F)
+        print(f"{A[keys[0]].pilot} vs {Bp[keys[0]].pilot}: {len(keys)} drafts, from B's floor")
+        dist = lambda name: distance(keys, A, Bp, F, name, args.perms, rng)
+    else:
+        keys = align(A, Bp)
+        print(f"{A[keys[0]].pilot} vs {Bp[keys[0]].pilot}: {len(keys)} drafts, net of the null's mean")
+        dist = lambda name: pair_distance(keys, A, Bp, name, args.perms, rng)
     rows = []
     for name in ("boards", "combos"):
-        obs, p = pair_distance(keys, A, Bp, name, args.perms, rng)
+        obs, p = dist(name)
         rows.append(row(name, obs, p=p))
     print("\n".join(r["text"] for r in rows))
     print("REDUNDANT" if not any(r["distinct"] for r in rows) else "distinct")
@@ -423,7 +438,7 @@ def main():
     classes = move_classes(args.root)
     global RUBIKID
     RUBIKID = mon_id(args.root, "Rubikid")
-    if not args.pair and not args.floor:
+    if not args.pair and not args.floor:  # noqa: the floor is optional only in pair mode
         ap.error("a candidate run takes CAND BASE FLOOR")
     rows = pair(args, classes) if args.pair else single(args, classes)
     if args.json:

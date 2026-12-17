@@ -165,7 +165,9 @@ jq -c 'select(.winner == null and .turns != null)' ev.jsonl
 
 Mon ids are the `Id` column of `drool/mons.csv`. Persona trajectories (board states, move
 combos, set-up payoffs; see `transpiler/strategies-rs/notes/PERSONAS.md`) come from the same log:
-pair a persona's run with a `search-shipped` run on the same `--seed`.
+`transpiler/strategies-rs/scripts/persona_metrics.py CAND BASE FLOOR` compares a persona's run
+with its base search's on the same `--seed` and the base again on another `--seed-base` (singles
+or doubles; `--pair` for two personas).
 
 The per-mon analysis, trace, trajectory, diagnosis, move-value, mock-move and team-search tools
 that used to live here were retired in favour of this log; they are in git history (before
