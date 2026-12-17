@@ -75,7 +75,7 @@ contract CleanroomHarness is CleanroomEngine {
         out[FrameLib.W_P0] = p0Word;
         out[FrameLib.W_P1] = p1Stable | p1Vol;
         uint256 desc = FrameLib.rload(region, FrameLib.R_DESC);
-        address roster = _rosterOf((out[FrameLib.W_P0] >> FrameLib.ROSTER_SHIFT) & TeamDescLib.MAX_VERSION);
+        uint256 roster = _rosterOf((out[FrameLib.W_P0] >> FrameLib.ROSTER_SHIFT) & TeamDescLib.MAX_VERSION);
         for (uint256 i; i < 8; ++i) {
             (out[FrameLib.W_STATIC_S + i], out[FrameLib.W_STATIC_M + i]) =
                 TeamDescLib.decode(roster, TeamDescLib.monAt(desc, i));

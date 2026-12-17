@@ -12,16 +12,20 @@ contract DoublesHarness is CleanroomDoublesEngine {
     using FrameLib for uint256;
 
     uint256[69] internal saved;
+    uint256 internal savedRoster;
 
     constructor(CleanroomCatalog c) CleanroomDoublesEngine(c) {}
 
-    function startWords(address p0, address p1, uint256[16] calldata w) external {
-        uint256 f = _statelessFrame(p0, p1, w);
+    /// @param version The roster version `w` was decoded from: its kit bundle serves the game.
+    function startWords(address p0, address p1, uint256 version, uint256[16] calldata w) external {
+        savedRoster = _rosterOf(version);
+        uint256 f = _statelessFrame(p0, p1, savedRoster, w);
         _save(f);
     }
 
     function step(uint256 side0, uint256 side1) external returns (uint256 winnerPlusOne) {
         uint256 f = _newFrame();
+        f.setRoster(savedRoster);
         for (uint256 i; i < FrameLib.FRAME_WORDS; ++i) {
             f.setWordRaw(i, saved[i]);
         }
@@ -39,7 +43,7 @@ contract DoublesHarness is CleanroomDoublesEngine {
         external
         returns (uint256 winnerPlusOne, uint256 n, uint256[69] memory out)
     {
-        uint256 f = _statelessFrame(p0, cpu, catalog.getMatchWords(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16));
+        uint256 f = _catalogFrame(p0, cpu, teamIndices);
         (winnerPlusOne, n) = _run(f, entries);
         for (uint256 i; i < FrameLib.FRAME_WORDS; ++i) {
             out[i] = f.word(i);
@@ -51,7 +55,7 @@ contract DoublesHarness is CleanroomDoublesEngine {
         external
         returns (uint256 winnerPlusOne, uint256 n, uint256[69] memory out)
     {
-        uint256 f = _statelessFrame(p0, cpu, catalog.getMatchWords(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16));
+        uint256 f = _catalogFrame(p0, cpu, teamIndices);
         (winnerPlusOne, n) = _runPacked(f, packed);
         for (uint256 i; i < FrameLib.FRAME_WORDS; ++i) {
             out[i] = f.word(i);

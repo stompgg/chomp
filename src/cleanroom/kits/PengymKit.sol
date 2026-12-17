@@ -10,8 +10,9 @@ import {KitIds} from "./KitIds.sol";
 
 /// @notice Pengym: Deadlift, Deep Freeze, Pistol Squat (attack, then a continuation that forces the
 ///         target out unless it was KO'd) and Post-Workout. Chill Out is in-lane (Frostbite rider).
-contract PengymKit is KitBase {
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+abstract contract PengymKit is KitBase {
+    /// @custom:solar-inline always
+    function _resolvePengym(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.PENGYM << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -19,15 +20,16 @@ contract PengymKit is KitBase {
             if (hook == Cmd.HOOK_MOVE) {
                 if (id == KitIds.DEADLIFT) {
                     _push(o, Cmd.boostAdd(self, false, Cmd.boostLane(50, true) | (Cmd.boostLane(50, true) << 16)));
-                    return o;
+                    return;
                 }
                 if (id == KitIds.PISTOL_SQUAT) {
-                    return _pistolSquat(o, c, self);
+                    _pistolSquat(o, c, self);
+                    return;
                 }
                 if (id == KitIds.DEEP_FREEZE) {
                     uint256 opp = _oppLane(self);
                     if (opp == NO_LANE) {
-                        return o; // legacy: no target slot, no move
+                        return; // legacy: no target slot, no move
                     }
                     uint256 power = FrameLib.recPower(Cmd.callRecord(c));
                     if (FrameLib.statusOf(_lane(opp)) == Cmd.FROSTBITE) {
@@ -49,7 +51,7 @@ contract PengymKit is KitBase {
                             0
                         )
                     );
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.POST_WORKOUT && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT) {
                 if (FrameLib.statusOf(_lane(self)) != 0) {
@@ -57,7 +59,7 @@ contract PengymKit is KitBase {
                     _push(o, Cmd.stamina(self, 1));
                 }
                 _setData(o, 0);
-                return o;
+                return;
             }
             revert UnknownMechanic(id, hook);
         }
@@ -66,11 +68,11 @@ contract PengymKit is KitBase {
     /// @dev Legacy SwitchTargetLib.findRandomNonKOed over the target side (_randomNonKo, skipping the
     ///      target and its ally). The bench's KO bits cannot change during the hit, so a side with no
     ///      candidate skips the continuation.
-    function _pistolSquat(Out memory o, uint256 c, uint256 self) private pure returns (Out memory) {
+    function _pistolSquat(Out memory o, uint256 c, uint256 self) private pure {
         unchecked {
             uint256 tSlot = _oppSlot(self);
             if (tSlot == FrameLib.NO_SLOT) {
-                return o; // legacy: no chosen target, no move
+                return; // legacy: no chosen target, no move
             }
             uint256 oppSide = tSlot >> 1;
             uint256 oppMon = _activeAt(tSlot);
@@ -80,12 +82,11 @@ contract PengymKit is KitBase {
                 if (found) {
                     _setContinuation(o, 1);
                 }
-                return o;
+                return;
             }
             if (found && !FrameLib.isKo(_lane((oppSide << 2) | oppMon))) {
                 _push(o, Cmd.switchMon(oppSide, tSlot & 1, target));
             }
-            return o;
         }
     }
 }

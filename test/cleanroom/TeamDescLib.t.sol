@@ -6,6 +6,7 @@ import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
+import {ParityKitBundle} from "./ParityKitBundle.sol";
 import {LegacyReplayBase} from "./LegacyReplayBase.sol";
 
 /// @notice Compact team descriptors against the registry they replace: for every row of the current
@@ -17,13 +18,15 @@ contract TeamDescLibTest is LegacyReplayBase {
     address constant OPP = address(0x0FF0);
     address constant USER = address(0xBEEF);
     CleanroomCatalog catalog;
-    address roster;
+    /// @dev The published roster's handle (TeamDescLib.open).
+    uint256 roster;
 
     function setUp() public {
         _setUpLegacy();
         catalog = new CleanroomCatalog();
-        roster = catalog.publishRoster(1, RosterData.roster());
-        gachaReg.setCleanroomRoster(roster);
+        address r = catalog.publishRoster(1, type(ParityKitBundle).runtimeCode, RosterData.roster());
+        roster = TeamDescLib.open(r);
+        gachaReg.setCleanroomRoster(r);
         address[] memory w = new address[](1);
         w[0] = OPP;
         gachaReg.setWhitelistedOpponents(w, new address[](0));
@@ -76,7 +79,8 @@ contract TeamDescLibTest is LegacyReplayBase {
         vm.prank(USER);
         gachaReg.setOpponentTeam(OPP, ids, facets, sels);
         (, Mon[] memory legacyTeam) = gachaReg.getTeams(p0, 0, OPP, uint16(uint160(USER)));
-        uint256[16] memory w = gachaReg.getPackedMatch(p0, 0, OPP, cfg);
+        (uint256[16] memory w, address r) = gachaReg.getPackedMatch(p0, 0, OPP, cfg);
+        assertEq(r, TeamDescLib.addressOf(roster), "pinned roster");
         for (uint256 i; i < 4; i++) {
             Mon memory mon = legacyTeam[i];
             assertEq(w[8 + i], _staticS(ids[i], mon.stats), "STATIC_S = legacy folded stats");
@@ -102,7 +106,7 @@ contract TeamDescLibTest is LegacyReplayBase {
     }
 
     function test_descriptorValidation() public view {
-        address r = roster;
+        uint256 r = roster;
         assertTrue(TeamDescLib.isValidMon(r, TeamDescLib.packMon(15, 12, TeamDescLib.DEFAULT_PICKS)));
         assertTrue(TeamDescLib.isValidMon(r, TeamDescLib.packMon(0, 0, 0xFFF4)));
         assertFalse(TeamDescLib.isValidMon(r, TeamDescLib.packMon(16, 0, TeamDescLib.DEFAULT_PICKS)), "row");
@@ -111,7 +115,9 @@ contract TeamDescLibTest is LegacyReplayBase {
         assertFalse(TeamDescLib.isValidMon(r, TeamDescLib.packMon(0, 0, 0xFFFE)), "slot 14");
         assertFalse(TeamDescLib.isValidMon(r, TeamDescLib.packMon(0, 0, 0x0010)), "repeated position");
         assertFalse(TeamDescLib.isValidMon(r, TeamDescLib.packMon(0, 0, 0x3210) | (1 << 32)), "high bits");
-        assertFalse(TeamDescLib.isValidMon(address(0xdead), TeamDescLib.packMon(0, 0, 0x3210)), "no roster");
+        assertFalse(
+            TeamDescLib.isValidMon(TeamDescLib.open(address(0xdead)), TeamDescLib.packMon(0, 0, 0x3210)), "no roster"
+        );
     }
 
     /// @notice A published version is immutable: republishing it reverts, and a new version is a new
@@ -119,10 +125,20 @@ contract TeamDescLibTest is LegacyReplayBase {
     function test_rosterVersionsAreImmutable() public {
         bytes memory data = RosterData.roster();
         vm.expectRevert();
-        catalog.publishRoster{gas: 5_000_000}(1, data);
-        address r2 = catalog.publishRoster(2, RosterData.roster());
-        assertTrue(r2 != roster, "new version, new address");
+        catalog.publishRoster{gas: 5_000_000}(1, "", data);
+        address r2 = catalog.publishRoster(2, "", RosterData.roster());
+        assertTrue(r2 != TeamDescLib.addressOf(roster), "new version, new address");
         assertEq(r2, catalog.rosterAddress(2));
+        // A data-only roster (no kit code) decodes the same rows as the bundle roster.
+        uint256 h2 = TeamDescLib.open(r2);
+        assertEq(TeamDescLib.rowCount(h2), 16);
+        for (uint256 id; id < 16; id++) {
+            uint256 d = TeamDescLib.packMon(id, id % 13, TeamDescLib.DEFAULT_PICKS);
+            (uint256 s1, uint256 m1) = TeamDescLib.decode(roster, d);
+            (uint256 s2, uint256 m2) = TeamDescLib.decode(h2, d);
+            assertEq(s1, s2);
+            assertEq(m1, m2);
+        }
     }
 
     function _staticS(uint256 monId, MonStats memory s) internal pure returns (uint256) {

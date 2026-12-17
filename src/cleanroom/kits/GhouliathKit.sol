@@ -12,10 +12,11 @@ import {KitIds} from "./KitIds.sol";
 ///      (a lane marker), the mon-local AfterDamage watcher (the ability id) and the global revival
 ///      countdown (data: max HP << 5 | turns left << 3 | lane). The countdown carries the mon's max
 ///      HP because the revived mon is benched by then, and a benched STATIC word is not loaded.
-contract GhouliathKit is KitBase {
+abstract contract GhouliathKit is KitBase {
     uint256 private constant REVIVAL_DELAY = 3;
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveGhouliath(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.GHOULIATH << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -24,14 +25,14 @@ contract GhouliathKit is KitBase {
                 uint256 rec = Cmd.callRecord(c);
                 uint256 opp = _oppLane(self);
                 if ((id == KitIds.ETERNAL_GRUDGE || id == KitIds.GRAVE_AFFLICTION) && opp == NO_LANE) {
-                    return o; // legacy: no target slot, no move
+                    return; // legacy: no target slot, no move
                 }
                 if (id == KitIds.ETERNAL_GRUDGE) {
                     // Temp /50% attack and special attack on the target, then KO self with exactly
                     // its current HP (max HP + signed delta).
                     _push(o, Cmd.boostAdd(opp, false, Cmd.boostLane(50, false) | (Cmd.boostLane(50, false) << 32)));
                     _push(o, Cmd.damage(self, _currentHp(self)));
-                    return o;
+                    return;
                 }
                 if (id == KitIds.INFERNAL_FLAME || id == KitIds.WITHER_AWAY) {
                     bool wither = id == KitIds.WITHER_AWAY;
@@ -48,18 +49,18 @@ contract GhouliathKit is KitBase {
                     if (wither) {
                         _push(o, Cmd.effectAdd(Cmd.PANIC, 0, self, 0));
                     }
-                    return o;
+                    return;
                 }
                 if (id == KitIds.GRAVE_AFFLICTION) {
                     if (FrameLib.statusOf(_lane(opp)) == 0) {
-                        return o;
+                        return;
                     }
                     // Both current HPs are read before either hit lands.
                     uint256 a = _currentHp(self) / 2;
                     uint256 d = _currentHp(opp) / 2;
                     _push(o, Cmd.damage(self, a));
                     _push(o, Cmd.damage(opp, d));
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.RISE_FROM_THE_GRAVE) {
                 if (hook == Cmd.HOOK_ABILITY) {
@@ -76,7 +77,7 @@ contract GhouliathKit is KitBase {
                             )
                         );
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
                     // `self` is the damaged side's active mon (the legacy singles pipeline).
@@ -92,10 +93,10 @@ contract GhouliathKit is KitBase {
                         );
                         _removeSelf(o);
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
-                    return o; // the mon-local role does nothing at round end
+                    return; // the mon-local role does nothing at round end
                 }
             } else if (id == KitIds.RISE_FROM_THE_GRAVE_REVIVE && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                 uint256 data = Cmd.callData(c);
@@ -110,7 +111,7 @@ contract GhouliathKit is KitBase {
                 } else {
                     _setData(o, data - (1 << 3));
                 }
-                return o;
+                return;
             }
             revert UnknownMechanic(id, hook);
         }

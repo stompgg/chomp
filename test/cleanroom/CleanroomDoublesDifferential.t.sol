@@ -4,7 +4,6 @@ pragma solidity ^0.8.0;
 import "../../src/Constants.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
-import {IKitPublisher} from "./CleanroomReplayBase.sol";
 import {DifferentialBase} from "./DifferentialBase.sol";
 import {DoublesHarness} from "./DoublesHarness.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
@@ -24,7 +23,6 @@ contract CleanroomDoublesDifferentialTest is DifferentialBase, IMatchmaker {
     function setUp() public override {
         super.setUp();
         dh = new DoublesHarness(catalog);
-        _publishKits(IKitPublisher(address(dh)));
     }
 
     function _startLegacyDoubles() internal returns (bytes32 key) {
@@ -93,7 +91,7 @@ contract CleanroomDoublesDifferentialTest is DifferentialBase, IMatchmaker {
         uint256[16] memory w = _teams(_side(seed, 0), _side(seed, 1));
         vm.warp(vm.getBlockTimestamp() + 1);
         bytes32 key = _startLegacyDoubles();
-        dh.startWords(p0, p1, w);
+        dh.startWords(p0, p1, V_CSV, w);
 
         ReplaySnapshot memory st = _legacySnapshot(key);
         Slots memory sl = _legacySlots(key);

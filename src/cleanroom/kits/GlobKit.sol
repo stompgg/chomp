@@ -7,11 +7,12 @@ import {KitIds} from "./KitIds.sol";
 
 /// @notice Glob: Holy Molt (dynamic stamina from its per-mon cast counter), Get Slippery and Chosen One
 ///         (a once-per-battle bless at switch-in). Water Claw and Holy Water Claw are in-lane attacks.
-contract GlobKit is KitBase {
+abstract contract GlobKit is KitBase {
     uint256 private constant MAX_STAMINA_COST = 3;
-    uint256 private constant HP_DENOM = 2;
+    uint256 private constant MOLT_HP_DENOM = 2;
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveGlob(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.GLOB << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -21,28 +22,28 @@ contract GlobKit is KitBase {
                 if (hook == Cmd.HOOK_MOVE_STAMINA) {
                     // Read before the deduction: the count of prior casts.
                     _setInflight(o, casts);
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_MOVE) {
                     // HP loss (updateMonState), not damage, so the blessing cannot absorb it.
-                    _push(o, Cmd.hpDelta(self, -int256(_currentHp(self) / HP_DENOM)));
+                    _push(o, Cmd.hpDelta(self, -int256(_currentHp(self) / MOLT_HP_DENOM)));
                     _push(o, Cmd.effectAdd(Cmd.BLESSED, 0, self, 0));
                     if (casts < MAX_STAMINA_COST) {
                         _push(o, Cmd.effectUpsert(KitIds.MOLT_COUNT, 0, self, casts + 1));
                     }
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.GET_SLIPPERY && hook == Cmd.HOOK_MOVE) {
                 // Temp x1.5 attack and speed.
                 _push(o, Cmd.boostAdd(self, false, Cmd.boostLane(50, true) | (Cmd.boostLane(50, true) << 64)));
-                return o;
+                return;
             } else if (id == KitIds.CHOSEN_ONE && hook == Cmd.HOOK_ABILITY) {
                 (bool done,) = _findEffect(KitIds.CHOSEN_ONE_MARKER, self);
                 if (!done) {
                     _push(o, Cmd.effectAdd(Cmd.BLESSED, 0, self, 0));
                     _push(o, Cmd.effectUpsert(KitIds.CHOSEN_ONE_MARKER, 0, self, 1));
                 }
-                return o;
+                return;
             }
             revert UnknownMechanic(id, hook);
         }

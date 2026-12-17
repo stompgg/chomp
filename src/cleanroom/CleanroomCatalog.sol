@@ -6,13 +6,16 @@ import {TeamDescLib} from "./TeamDescLib.sol";
 
 /// @title CleanroomCatalog
 /// @notice Stand-in for the packed registry catalog (ARCHITECTURE.md 7.2 / 13.2), and the roster
-///         publisher. Rosters are versioned data contracts (TeamDescLib layout) at CREATE3 addresses
-///         derived from (this catalog, version): the engines derive them with no storage read, and a
-///         battle pins the version it started under. A team is one storage slot: four 32-bit mon
-///         descriptors (row, facet, move picks) and the roster version they name rows of.
+///         publisher. A roster version is one contract holding the kit code of every kit its records
+///         name (a KitBundle) and its rows (TeamDescLib layout), at a CREATE3 address derived from
+///         (this catalog, version): the engines derive it with no storage read, and a battle pins the
+///         version it started under, so one cold account serves every kit call and every STATIC
+///         decode of a turn. A team is one storage slot: four 32-bit mon descriptors (row, facet, move
+///         picks) and the roster version they name rows of.
 /// @dev Publishing never replaces a version (the CREATE2 salt is the version), so a battle in flight,
-///      or a replay of an old one, always decodes the rows it started with. A rebalance or a kit
-///      upgrade (records naming a new kit id) is a new version.
+///      or a replay of an old one, always runs the kit code and decodes the rows it started with. A
+///      rebalance is a new version with new rows; a kit upgrade is a new version whose bundle holds the
+///      new kit code under a new kit id and whose records name that id.
 contract CleanroomCatalog {
     uint256 internal constant TEAM_MASK = (uint256(1) << 128) - 1;
     uint256 internal constant VERSION_SHIFT = 128;
@@ -42,13 +45,18 @@ contract CleanroomCatalog {
         _;
     }
 
-    /// @notice Deploys roster `version` (RosterLib.encode output) at rosterAddress(version). A version
-    ///         is published once.
-    function publishRoster(uint256 version, bytes calldata data) external onlyOwner returns (address roster) {
+    /// @notice Deploys roster `version` at rosterAddress(version): `kitCode` (the runtime code of the
+    ///         version's KitBundle, or empty for a data-only roster) followed by `rows`
+    ///         (RosterLib.encode). A version is published once.
+    function publishRoster(uint256 version, bytes calldata kitCode, bytes calldata rows)
+        external
+        onlyOwner
+        returns (address roster)
+    {
         if (version > TeamDescLib.MAX_VERSION) {
             revert UnknownRoster();
         }
-        bytes memory code = RosterLib.initcode(data);
+        bytes memory code = RosterLib.initcode(RosterLib.code(kitCode, rows));
         bool ok;
         assembly ("memory-safe") {
             mstore(0x00, 0x67363d3d37363d34f03d5260086018f3)
@@ -79,8 +87,8 @@ contract CleanroomCatalog {
         if (msg.sender != owner && (msg.sender != player || version != currentRoster)) {
             revert NotOwner();
         }
-        address roster = rosterAddress(version);
-        if (roster.code.length == 0) {
+        uint256 roster = TeamDescLib.open(rosterAddress(version));
+        if (roster == 0) {
             revert UnknownRoster();
         }
         if (team >> 128 != 0) {
@@ -121,6 +129,6 @@ contract CleanroomCatalog {
         returns (uint256[16] memory)
     {
         (uint256 version, uint256 desc) = getMatchDesc(p0, p0Team, p1, p1Team);
-        return TeamDescLib.decodeMatch(rosterAddress(version), desc);
+        return TeamDescLib.decodeMatch(TeamDescLib.open(rosterAddress(version)), desc);
     }
 }

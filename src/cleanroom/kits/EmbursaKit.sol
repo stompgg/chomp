@@ -16,41 +16,44 @@ import {KitIds} from "./KitIds.sol";
 
 /// @notice Embursa: Honey Bribe, Set Ablaze, Heat Beacon and Q5 (all four honour the Heat Beacon side
 ///         marker through the MoveOrder hook), Q5's global delayed blast, and Tinderclaws.
-contract EmbursaKit is KitBase {
+abstract contract EmbursaKit is KitBase {
     uint256 private constant Q5_DELAY = 5;
     /// @dev Q5 data bit holding the caster's side (the side bit of the caster lane @3, see _q5Data).
     uint256 private constant Q5_SIDE_BIT = 1 << 5;
     uint256 private constant MAX_BRIBE_LEVEL = 3;
 
     /// @dev Tinderclaws' self-burn roll hashes this where the legacy contract hashed address(this)
-    ///      (ARCHITECTURE.md 15.1). The parity anchor sets it to the legacy deployment's address.
-    address public immutable RNG_DOMAIN;
-
-    constructor(address rngDomain) {
-        RNG_DOMAIN = rngDomain;
+    ///      (ARCHITECTURE.md 15.1): the mechanic id in production. A bundle parameter, not an
+    ///      immutable, so a bundle's runtime code is fixed by its source and a roster version is
+    ///      published from `type(Bundle).runtimeCode`; the parity anchor's bundle overrides it with the
+    ///      legacy contract's address (test/cleanroom/ParityKitBundle.sol).
+    function _tinderclawsRngDomain() internal pure virtual returns (uint256) {
+        return KitIds.TINDERCLAWS;
     }
 
-    function _resolve(uint256 c) internal view override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveEmbursa(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.EMBURSA << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
             uint256 self = Cmd.callSelfLane(c);
             if (id == KitIds.Q5 && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_START) {
-                return _q5Tick(o, Cmd.callData(c));
+                _q5Tick(o, Cmd.callData(c));
+                return;
             }
             if (id == KitIds.SET_ABLAZE || id == KitIds.HEAT_BEACON || id == KitIds.HONEY_BRIBE || id == KitIds.Q5) {
                 uint256 sideTarget = FrameLib.TARGET_SIDE0 + (self >> 2);
                 (bool beacon,) = _findEffect(KitIds.HEAT_BEACON_MARKER, sideTarget);
                 if (hook == Cmd.HOOK_MOVE_ORDER) {
                     _setInflight(o, beacon ? DEFAULT_PRIORITY + 1 : DEFAULT_PRIORITY);
-                    return o;
+                    return;
                 }
                 if (hook != Cmd.HOOK_MOVE) {
                     revert UnknownMechanic(id, hook);
                 }
                 uint256 rec = Cmd.callRecord(c);
                 if ((id == KitIds.HONEY_BRIBE || id == KitIds.Q5) && _oppSlot(self) == FrameLib.NO_SLOT) {
-                    return o; // legacy: no chosen target, no move (the beacon stays)
+                    return; // legacy: no chosen target, no move (the beacon stays)
                 }
                 if (id == KitIds.HONEY_BRIBE) {
                     _honeyBribe(o, self);
@@ -60,7 +63,7 @@ contract EmbursaKit is KitBase {
                 } else if (id == KitIds.Q5) {
                     // One live bomb per side (the instance is its own guard); a blocked cast keeps the beacon.
                     if (_hasGlobalWhere(KitIds.Q5, Q5_SIDE_BIT, (self >> 2) * Q5_SIDE_BIT)) {
-                        return o;
+                        return;
                     }
                     _push(
                         o,
@@ -86,24 +89,24 @@ contract EmbursaKit is KitBase {
                     }
                     _push(o, Cmd.effectUpsert(KitIds.HEAT_BEACON_MARKER, 0, sideTarget, 1));
                 }
-                return o;
+                return;
             }
             if (id == KitIds.TINDERCLAWS) {
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
                     uint256 slot = _ownSlot(self);
                     if (slot == FrameLib.NO_SLOT) {
-                        return o;
+                        return;
                     }
                     uint256 idx = _moveIndex(slot);
                     if (idx == NO_OP_MOVE_INDEX) {
                         _push(o, Cmd.statusClear(self, Cmd.BURN));
                     } else if (idx != SWITCH_MOVE_INDEX) {
-                        uint256 r = _hash4(_rng(), self >> 2, self & 3, uint256(uint160(RNG_DOMAIN)));
+                        uint256 r = _hash4(_rng(), self >> 2, self & 3, _tinderclawsRngDomain());
                         if (r % 3 == 2) {
                             _push(o, Cmd.effectAdd(Cmd.BURN, 0, self, 0));
                         }
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                     bool burned = FrameLib.statusOf(_lane(self)) == Cmd.BURN;
@@ -115,7 +118,7 @@ contract EmbursaKit is KitBase {
                         _push(o, Cmd.boostRemove(self, true));
                         _setData(o, 0);
                     }
-                    return o;
+                    return;
                 }
             }
             revert UnknownMechanic(id, hook);
@@ -152,12 +155,12 @@ contract EmbursaKit is KitBase {
 
     /// @dev RoundStart: count up to the delay, then blast the stored slot with the caster's stats (the
     ///      caster may be benched or KO'd by now) and drop the instance, freeing the side's guard.
-    function _q5Tick(Out memory o, uint256 data) private pure returns (Out memory) {
+    function _q5Tick(Out memory o, uint256 data) private pure {
         unchecked {
             uint256 turn = data & 7;
             if (turn != Q5_DELAY) {
                 _setData(o, (data & ~uint256(7)) | (turn + 1));
-                return o;
+                return;
             }
             _push(
                 o,
@@ -175,7 +178,6 @@ contract EmbursaKit is KitBase {
                 )
             );
             _removeSelf(o);
-            return o;
         }
     }
 }

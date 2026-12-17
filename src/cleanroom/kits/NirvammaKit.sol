@@ -13,14 +13,15 @@ import {KitIds} from "./KitIds.sol";
 ///         (their per-mon KVs as lane markers), Equilibrium, and Adaptor (the inline singleton
 ///         ability, kind 0: PreDamage halves damage from the latched source, AfterDamage latches the
 ///         first damaging source). Scary Numbers is in-lane.
-contract NirvammaKit is KitBase {
+abstract contract NirvammaKit is KitBase {
     // Hard Reset instance data: caster side 1 | own team fired 1 | opposing team fired 1.
     uint256 private constant CASTER_BIT = 0x1;
     uint256 private constant OWN_FIRED_BIT = 0x2;
     uint256 private constant OPP_FIRED_BIT = 0x4;
     int256 private constant HP_DENOM = 8;
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveNirvamma(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.NIRVAMMA << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -34,7 +35,7 @@ contract NirvammaKit is KitBase {
                             o, Cmd.effectAdd(KitIds.HARD_RESET, 1 << Cmd.STEP_AFTER_MOVE, FrameLib.TARGET_GLOBAL, side)
                         );
                     }
-                    return o;
+                    return;
                 }
                 if (id == KitIds.CHRONOFFENSE) {
                     (, uint256 stored) = _findEffect(KitIds.CHRONOFFENSE_MARKER, self);
@@ -45,7 +46,7 @@ contract NirvammaKit is KitBase {
                             o,
                             Cmd.boostAdd(self, false, (Cmd.boostLane(25, true) << 48) | (Cmd.boostLane(25, true) << 16))
                         );
-                        return o;
+                        return;
                     }
                     uint256 elapsed = turn - (stored - 1);
                     uint256 bp = elapsed * elapsed * 20;
@@ -68,7 +69,7 @@ contract NirvammaKit is KitBase {
                         )
                     );
                     _push(o, Cmd.effectRemove(KitIds.CHRONOFFENSE_MARKER, self));
-                    return o;
+                    return;
                 }
                 if (id == KitIds.MODAL_BOLT) {
                     (, uint256 used) = _findEffect(KitIds.MODAL_BOLT_MARKER, self);
@@ -82,7 +83,7 @@ contract NirvammaKit is KitBase {
                             }
                         }
                         if (mode == 3) {
-                            return o;
+                            return;
                         }
                     }
                     Type moveType = mode == 0 ? Type.Fire : (mode == 1 ? Type.Ice : Type.Lightning);
@@ -103,12 +104,12 @@ contract NirvammaKit is KitBase {
                         )
                     );
                     _push(o, Cmd.effectUpsert(KitIds.MODAL_BOLT_MARKER, 0, self, used | (uint256(1) << mode)));
-                    return o;
+                    return;
                 }
                 if (id == KitIds.EQUILIBRIUM) {
                     uint256 opp = _oppLane(self);
                     if (opp == NO_LANE) {
-                        return o; // legacy: no chosen target, no move
+                        return; // legacy: no chosen target, no move
                     }
                     int256 aMax = int256(_maxHp(self));
                     int256 aDelta = _hpDelta(self);
@@ -117,10 +118,11 @@ contract NirvammaKit is KitBase {
                     int256 avg = ((aMax + aDelta) * 1000 / aMax + (dMax + dDelta) * 1000 / dMax) / 2;
                     _setPermille(o, self, aMax, aDelta, avg);
                     _setPermille(o, opp, dMax, dDelta, avg);
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.HARD_RESET && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
-                return _hardResetAfterMove(o, c, self, Cmd.callData(c));
+                _hardResetAfterMove(o, c, self, Cmd.callData(c));
+                return;
             } else if (id == KitIds.ADAPTOR) {
                 uint256 data = Cmd.callData(c);
                 uint256 source = _compactSource(Cmd.callSource(c));
@@ -128,13 +130,13 @@ contract NirvammaKit is KitBase {
                     if (data == source) {
                         _setInflight(o, uint256(_prior(c) / 2) & 0xFFFFFFFF);
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
                     if (_prior(c) > 0 && data == 0) {
                         _setData(o, source);
                     }
-                    return o;
+                    return;
                 }
             }
             revert UnknownMechanic(id, hook);
@@ -142,18 +144,18 @@ contract NirvammaKit is KitBase {
     }
 
     /// @dev Legacy HardReset.onAfterMove, for the acting side's active at the start of the pass.
-    function _hardResetAfterMove(Out memory o, uint256 c, uint256 self, uint256 ed) private pure returns (Out memory) {
+    function _hardResetAfterMove(Out memory o, uint256 c, uint256 self, uint256 ed) private pure {
         unchecked {
             uint256 side = self >> 2;
             uint256 mon = self & 3;
             if (self > 7) {
-                return o; // no subject
+                return; // no subject
             }
             // The subject is the acting mon when the pass began; like the legacy hook context its slot
             // stays fixed for the whole pass, even after an earlier instance switched that mon out.
             uint256 restSlot = Cmd.callSelfSlot(c);
             if (_moveLimb(restSlot) & 0x7F != NO_OP_MOVE_INDEX) {
-                return o;
+                return;
             }
             bool isOwnTeam = side == (ed & CASTER_BIT);
             uint256 s = _staticS(self);
@@ -166,7 +168,7 @@ contract NirvammaKit is KitBase {
                         // The heal reads HP after the stamina change (an OnUpdateMonState listener such
                         // as Dreamcatcher may heal in between).
                         _setContinuation(o, 1);
-                        return o;
+                        return;
                     }
                 }
                 int256 heal = _capHeal(FrameLib.hpDeltaOf(ln), int256(FrameLib.maxHpOf(s)) / HP_DENOM);
@@ -186,14 +188,13 @@ contract NirvammaKit is KitBase {
                 _forceSwap(o, side, mon, restSlot);
                 ed |= OPP_FIRED_BIT;
             } else {
-                return o;
+                return;
             }
             if (ed & (OWN_FIRED_BIT | OPP_FIRED_BIT) == OWN_FIRED_BIT | OPP_FIRED_BIT) {
                 _removeSelf(o);
             } else {
                 _setData(o, ed);
             }
-            return o;
         }
     }
 

@@ -5,7 +5,6 @@ import {BATTLE_MODE_DOUBLES, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX} from "../../sr
 import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {CleanroomGasBase} from "./CleanroomGasBase.sol";
-import {IKitPublisher} from "./CleanroomReplayBase.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
 
 /// @notice Shared plumbing of the doubles gas suites: both engines with every kit, this contract as the
@@ -21,7 +20,6 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
     function setUp() public virtual override {
         super.setUp();
         dce = new CleanroomDoublesEngine(catalog);
-        _publishKits(IKitPublisher(address(dce)));
         _approveMatchmaker(address(this));
     }
 

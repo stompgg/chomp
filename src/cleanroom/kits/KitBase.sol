@@ -6,10 +6,14 @@ import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 
 /// @title KitBase
-/// @notice Base for a mon kit: one contract per mon holding its moves, ability and private effects
-///         behind a local-id dispatcher (ARCHITECTURE.md 3.1-3.2). Reached only by the kernel's
-///         STATICCALL with raw calldata [CALL word | 69 frame words]; returns [header | commands].
-/// @dev Resolvers are pure functions of the frame. They never call the engine.
+/// @notice Base for a mon kit: one abstract contract per mon holding its moves, ability and private
+///         effects behind a local-id dispatcher (`_resolve<Mon>`; ARCHITECTURE.md 3.1-3.2). Kits are
+///         composed into a roster version's bundle (KitBundle, generated), which overrides `_resolve`
+///         to dispatch on the CALL word's kit id. Reached only by the kernel's STATICCALL to the
+///         battle's roster with raw calldata [CALL word | 69 frame words]; returns [header | commands].
+/// @dev Resolvers are pure functions of the frame. They never call the engine. Names a kit declares
+///      share one namespace with every other kit in a bundle: keep private constants and helpers
+///      distinct (prefix them with the mon where a generic name would collide).
 abstract contract KitBase {
     error UnknownMechanic(uint256 localId, uint256 hook);
 
@@ -18,20 +22,25 @@ abstract contract KitBase {
         uint256[8] w;
     }
 
-    fallback() external {
+    /// @dev Payable only to drop the compiler's CALLVALUE check (15 gas a call): the kernel reaches a
+    ///      bundle by STATICCALL, which carries no value.
+    fallback() external payable {
         uint256 c;
         assembly ("memory-safe") {
             c := calldataload(0)
         }
-        Out memory o = _resolve(c);
+        Out memory o;
+        _resolve(c, o);
         uint256[8] memory w = o.w;
         assembly ("memory-safe") {
             return(w, shl(5, add(1, and(mload(w), 7))))
         }
     }
 
-    /// @dev Implemented by each kit: dispatch on Cmd.callLocalId(c) and Cmd.callHook(c).
-    function _resolve(uint256 c) internal view virtual returns (Out memory o);
+    /// @dev Implemented by the bundle: dispatch on Cmd.callKit(c) to a kit's `_resolve<Mon>(c, o)`, which
+    ///      dispatches on Cmd.callLocalId(c) and Cmd.callHook(c) and writes its header and commands into
+    ///      `o` (allocated once, here: a resolver allocates no output of its own).
+    function _resolve(uint256 c, Out memory o) internal view virtual;
 
     // ---- output helpers ----
 

@@ -58,9 +58,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         external
         returns (uint256 winnerPlusOne)
     {
-        uint256 f = _statelessFrame(
-            msg.sender, cpu, catalog.getMatchWords(msg.sender, teamIndices & 0xFFFF, cpu, teamIndices >> 16)
-        );
+        uint256 f = _catalogFrame(msg.sender, cpu, teamIndices);
         uint256 n;
         (winnerPlusOne, n) = _run(f, entries);
         uint256 c = f.core();
@@ -78,9 +76,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         external
         returns (uint256 winnerPlusOne)
     {
-        uint256 f = _statelessFrame(
-            msg.sender, cpu, catalog.getMatchWords(msg.sender, teamIndices & 0xFFFF, cpu, teamIndices >> 16)
-        );
+        uint256 f = _catalogFrame(msg.sender, cpu, teamIndices);
         uint256 n;
         (winnerPlusOne, n) = _runPacked(f, packed);
         uint256 c = f.core();

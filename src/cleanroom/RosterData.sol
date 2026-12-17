@@ -249,8 +249,9 @@ library RosterData {
         return 0;
     }
 
-    /// @notice The current roster's code (RosterLib layout): row id = mon id, every species' base row
-    ///         and full pool. Publish it as a roster version; the registry maps mon ids onto it.
+    /// @notice The current roster's rows section (RosterLib.encode): row id = mon id, every species'
+    ///         base row and full pool. Publish it with the KitBundle runtime as a roster version
+    ///         (CleanroomCatalog.publishRoster); the registry maps mon ids onto it.
     function roster() internal pure returns (bytes memory) {
         uint256[] memory baseS = new uint256[](SPECIES);
         uint256[][] memory pools = new uint256[][](SPECIES);

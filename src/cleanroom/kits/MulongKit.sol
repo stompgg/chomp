@@ -11,7 +11,7 @@ import {KitIds} from "./KitIds.sol";
 /// @notice Mulong: Summon Storm and the Storm battlefield effect (its own id, as the legacy Storm is its
 ///         own contract), Grand Respite (move plus its AfterMove strike, one id as in the legacy
 ///         contract), Cloud Strike and King's Leisure. Thunderclap is an in-lane attack.
-contract MulongKit is KitBase {
+abstract contract MulongKit is KitBase {
     uint256 private constant STORM_DURATION = 5;
     uint256 private constant STORM_POWER = 50;
     uint256 private constant GRAND_RESPITE_POWER = 120;
@@ -21,7 +21,8 @@ contract MulongKit is KitBase {
     uint256 private constant CLOUD_STORM_CHANCE = 30;
     uint256 private constant LEISURE_DURATION = 3;
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveMulong(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.MULONG << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -34,7 +35,7 @@ contract MulongKit is KitBase {
                         KitIds.STORM, 1 << Cmd.STEP_ROUND_END, FrameLib.TARGET_GLOBAL, STORM_DURATION | (self << 3)
                     )
                 );
-                return o;
+                return;
             }
             if (id == KitIds.STORM && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                 // dispatchCustomAttackMulti over every slot from the latched caster (active or not):
@@ -71,22 +72,22 @@ contract MulongKit is KitBase {
                 } else {
                     _setData(o, (duration - 1) | (caster << 3));
                 }
-                return o;
+                return;
             }
             if (id == KitIds.GRAND_RESPITE) {
                 if (hook == Cmd.HOOK_MOVE) {
                     uint256 bits = Cmd.callTargetBits(c);
                     if (bits == 0) {
-                        return o;
+                        return;
                     }
                     // Slot-bound: arm (or re-aim) the strike at the lowest targeted slot.
                     _push(o, Cmd.effectUpsert(KitIds.GRAND_RESPITE, 1 << Cmd.STEP_AFTER_MOVE, self, _lowestSlot(bits)));
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
                     uint256 restSlot = _ownSlot(self);
                     if (restSlot == FrameLib.NO_SLOT || _moveIndex(restSlot) != NO_OP_MOVE_INDEX) {
-                        return o;
+                        return;
                     }
                     _push(
                         o,
@@ -104,7 +105,7 @@ contract MulongKit is KitBase {
                         )
                     );
                     _removeSelf(o);
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.CLOUD_STRIKE && hook == Cmd.HOOK_MOVE) {
                 (bool storm,) = _findEffect(KitIds.STORM, FrameLib.TARGET_GLOBAL);
@@ -123,7 +124,7 @@ contract MulongKit is KitBase {
                         storm ? CLOUD_STORM_CHANCE : CLOUD_CHANCE
                     )
                 );
-                return o;
+                return;
             } else if (id == KitIds.KINGS_LEISURE) {
                 if (hook == Cmd.HOOK_ABILITY) {
                     (bool armed,) = _findEffect(KitIds.KINGS_LEISURE_ARMED, self);
@@ -140,11 +141,11 @@ contract MulongKit is KitBase {
                             )
                         );
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_PRE_DAMAGE) {
                     _setInflight(o, uint256(_prior(c) / 2) & 0xFFFFFFFF);
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                     uint256 turnsLeft = Cmd.callData(c);
@@ -153,11 +154,11 @@ contract MulongKit is KitBase {
                     } else {
                         _setData(o, turnsLeft - 1);
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_REMOVE) {
                     _push(o, Cmd.boostRemove(self, true));
-                    return o;
+                    return;
                 }
             }
             revert UnknownMechanic(id, hook);

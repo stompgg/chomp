@@ -60,19 +60,17 @@ library FrameLib {
     //   f + 2208  EXTRA word: a hook's extra calldata word (OnComputeOrder's order word); a call
     //             that sends it is CALL_LEN_EXTRA bytes
     //   f + 2240  step index: one word per bucket (IDX_OFFSET)
-    //   f + 2528  kit address cache: one word per kit id (KIT_CACHE_OFFSET)
-    //   f + 3552  match descriptor (PvP shell: the region's R_DESC word; DESC_OFFSET)
-    //   f + 3584  roster address (PvP shell: the battle's roster version; ROSTER_OFFSET)
-    //   f + 3616  the region's STATE and P1 words as loaded (PvP shell; LOADED_HDR_OFFSET), so the
+    //   f + 2528  match descriptor (PvP shell: the region's R_DESC word; DESC_OFFSET)
+    //   f + 2560  roster handle (TeamDescLib.open of the battle's roster version: the bundle every kit
+    //             call goes to, and the rows the PvP shell decodes; ROSTER_OFFSET)
+    //   f + 2592  the region's STATE and HDR words as loaded (PvP shell; LOADED_HDR_OFFSET), so the
     //             commit writes only what changed
-    //   f + 3680  end of the frame allocation (FRAME_ALLOC)
+    //   f + 2656  end of the frame allocation (FRAME_ALLOC)
     uint256 internal constant CALL_LEN = 32 + FRAME_BYTES;
     uint256 internal constant EXTRA_OFFSET = FRAME_BYTES;
     uint256 internal constant CALL_LEN_EXTRA = CALL_LEN + 32;
     uint256 internal constant IDX_OFFSET = EXTRA_OFFSET + 32;
-    uint256 internal constant KIT_CACHE_OFFSET = IDX_OFFSET + BUCKETS * 32;
-    uint256 internal constant KIT_CACHE_WORDS = 32;
-    uint256 internal constant DESC_OFFSET = KIT_CACHE_OFFSET + KIT_CACHE_WORDS * 32;
+    uint256 internal constant DESC_OFFSET = IDX_OFFSET + BUCKETS * 32;
     uint256 internal constant ROSTER_OFFSET = DESC_OFFSET + 32;
     uint256 internal constant LOADED_HDR_OFFSET = ROSTER_OFFSET + 32;
     uint256 internal constant FRAME_ALLOC = LOADED_HDR_OFFSET + 64;
@@ -769,7 +767,7 @@ library FrameLib {
             return;
         }
         uint256 mon = TeamDescLib.monAt(_desc(f), l);
-        address roster = _roster(f);
+        uint256 roster = rosterHandle(f);
         if ((d >> (LOADED_S_ONLY_SHIFT + l)) & 1 == 0) {
             setWordRaw(f, W_STATIC_S + l, TeamDescLib.decodeS(roster, mon));
         }
@@ -785,7 +783,7 @@ library FrameLib {
         if ((d >> (LOADED_S_SHIFT + l)) & 0x101 != 0) {
             return;
         }
-        setWordRaw(f, W_STATIC_S + l, TeamDescLib.decodeS(_roster(f), TeamDescLib.monAt(_desc(f), l)));
+        setWordRaw(f, W_STATIC_S + l, TeamDescLib.decodeS(rosterHandle(f), TeamDescLib.monAt(_desc(f), l)));
         setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_ONLY_SHIFT + l)));
     }
 
@@ -803,17 +801,18 @@ library FrameLib {
         }
     }
 
+    /// @notice The battle's roster handle (TeamDescLib.open): kit calls and STATIC decodes both use it.
     /// @custom:solar-inline always
-    function _roster(uint256 f) private pure returns (address a) {
+    function rosterHandle(uint256 f) internal pure returns (uint256 h) {
         assembly ("memory-safe") {
-            a := mload(add(f, ROSTER_OFFSET))
+            h := mload(add(f, ROSTER_OFFSET))
         }
     }
 
     /// @custom:solar-inline always
-    function setRoster(uint256 f, address a) internal pure {
+    function setRoster(uint256 f, uint256 handle) internal pure {
         assembly ("memory-safe") {
-            mstore(add(f, ROSTER_OFFSET), a)
+            mstore(add(f, ROSTER_OFFSET), handle)
         }
     }
 
