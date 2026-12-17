@@ -68,20 +68,13 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
     `shouldApply` false);
   - `_setInflight(o, v)` sets the PreDamage value, priority or stamina;
   - `_setContinuation(o, k)` makes the kernel apply the commands, then call the same hook again
-<<<<<<< HEAD
     with continuation k and the prior result (the last ATTACK's damage). Use it when legacy code
     reads the result of its own attack, or reads state after a write that can fire other hooks (Hard
     Reset reads HP after its stamina change, which Dreamcatcher may have healed). It works for
-    `HOOK_MOVE` and for effect step hooks; an effect's data and removal come from the last header;
-=======
-    with continuation k (`Cmd.callContinuation`). For `HOOK_MOVE` the prior result becomes the last
-    ATTACK's damage (use it when legacy code reads the result of its own attack). Effect hooks keep
-    their own prior result and instance data, and only the final call's data / remove / in-flight
-    take effect. Use a continuation whenever legacy code **reads state after one of its own writes
-    could have changed it**: a write fires hooks (a stamina gain fires Somniphobia's punisher, a heal
-    fires Dreamcatcher), so a value computed from the frame before the write is stale. Hard Reset
-    (Nirvamma kit) is the model: stamina, then HP, then the swap, one phase each;
->>>>>>> worktree-agent-ad50facb61835834a
+    `HOOK_MOVE` and for effect step hooks; an effect's data and removal come from the last header.
+    Use one whenever legacy code reads state after one of its own writes could have changed it (a
+    stamina gain fires Somniphobia's punisher, a heal fires Dreamcatcher): a value computed from the
+    frame before the write is stale. Hard Reset (Nirvamma kit) is the model;
   - `_returnWord(o, w)` returns the transformed order word, for OnComputeOrder.
 - **Commands** (`Cmd.*`). Each fires the hooks the legacy call fired:
   - `attack`: legacy `dispatchStandardAttack` / `dispatchCustomAttack`. Explicit attacker lane and
@@ -119,7 +112,6 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
   `address(this)`, give the kit an immutable `RNG_DOMAIN` set in tests to the legacy contract's
   address (see `EmbursaKit`, and pass it in `CleanroomReplayBase._setUpCleanroom`).
 
-<<<<<<< HEAD
 ## Doubles (2-slot)
 
 `TwoSlotKernel` drives doubles turns over the same applier, effects and damage code. A kit serves
@@ -169,7 +161,7 @@ CLEANROOM_DIFF_FOCUS=<monId+1> FOUNDRY_PROFILE=fast forge test --match-path test
 
 `CLEANROOM_DIFF_LOG=true` with `-vv` prints each turn's per-slot active, move, extra and record and
 both engines' HP, stamina, status and stat deltas after it.
-=======
+
 ## Representational limits
 
 The frame is narrower than legacy storage in a few places. These are the known non-equivalences.
@@ -196,7 +188,6 @@ Each one is out of reach of normal play, and none is worth widening a CORE lane 
   at base), Gilded Recovery and Post Workout (+1 with a status clear). And every move spends stamina.
   CORE has no spare bits (eight 24-bit lanes plus turn, elapsed, flag, winner and boost count fill
   all four limbs), so a wider lane means a new frame word and a second read on every stamina access.
->>>>>>> worktree-agent-ad50facb61835834a
 
 ## Procedure
 
