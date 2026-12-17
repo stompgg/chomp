@@ -1536,7 +1536,11 @@ library SinglesKernel {
                 mstore(base, callWord)
                 out := mload(0x40)
                 mstore(0x40, add(out, 0x100))
+                // A kit always returns at least its header: a call to an address without code
+                // "succeeds" with no data, so an unpublished kit must fail here, not read stale memory.
+                // (Two statements: Yul evaluates arguments right to left.)
                 ok := staticcall(gas(), kit, base, len, out, 0x100)
+                ok := and(ok, gt(returndatasize(), 31))
                 hdr := mload(out)
             }
             if (!ok) {
