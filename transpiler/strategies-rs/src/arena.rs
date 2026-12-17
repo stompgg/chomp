@@ -3,10 +3,9 @@
 //! aggregates win rates. No bun, no chomp_run_games.
 
 use chomp_engine::Structs::Mon;
-use crate::doubles::{run_doubles_games, Difficulty, DoublesEvalW, DoublesSpec};
+use crate::doubles::{run_doubles_games, Difficulty, DoublesSideCfg, DoublesSpec};
 use crate::bot::InfoMode;
-use crate::evaluator::DEFAULT_WEIGHTS;
-use crate::game::{run_games, GameSpec, BotName};
+use crate::game::{run_games, BotName, GameSpec, SeatSpec};
 use crate::sim::Field;
 use crate::roster::{self, Roster, RosterMon};
 
@@ -122,9 +121,42 @@ pub fn loadouts(m: &RosterMon) -> Vec<Mon> {
         .collect()
 }
 
-/// Per-mon loadout tables for a rotated draft. Indexed by mon id.
-fn loadout_table(roster: &Roster) -> std::collections::HashMap<u32, Vec<Mon>> {
-    roster.mons.iter().map(|m| (m.id, loadouts(m))).collect()
+/// One drafted matchup: each side's mon ids and equipped mons.
+#[derive(Clone)]
+pub struct Draft {
+    pub p0_ids: Vec<u32>,
+    pub p1_ids: Vec<u32>,
+    pub p0_team: Vec<Mon>,
+    pub p1_team: Vec<Mon>,
+}
+
+/// `n` matched drafts from `wseed` (port of workload.ts's draw order: p0's team, then p1's). With
+/// `rotate`, each drafted slot equips a uniform loadout from that mon's full 4-subset set instead
+/// of catalog lanes 0-3; the loadout draw runs on its own rng stream, so the team draws stay
+/// bit-identical to an unrotated run at the same seed.
+pub fn draw_drafts(roster: &Roster, n: usize, wseed: u32, rotate: bool) -> Vec<Draft> {
+    // Build each mon's loadout set once, then clone per draft.
+    let table: std::collections::HashMap<u32, Vec<Mon>> = roster.mons.iter().map(|m| (m.id, loadouts(m))).collect();
+    let mut rng = Wrand::new(wseed);
+    let mut lrng = Wrand::new(wseed ^ 0x9e37_79b9);
+    let equip = |ids: &[u32], lrng: &mut Wrand| -> Vec<Mon> {
+        ids.iter()
+            .map(|id| {
+                let opts = &table[id];
+                let k = if rotate && opts.len() > 1 { (lrng.next() * opts.len() as f64) as usize } else { 0 };
+                opts[k.min(opts.len() - 1)].clone()
+            })
+            .collect()
+    };
+    (0..n)
+        .map(|_| {
+            let p0_ids = draw_team(roster, &mut rng);
+            let p1_ids = draw_team(roster, &mut rng);
+            let p0_team = equip(&p0_ids, &mut lrng);
+            let p1_team = equip(&p1_ids, &mut lrng);
+            Draft { p0_ids, p1_ids, p0_team, p1_team }
+        })
+        .collect()
 }
 
 /// Like `build_specs` but with an explicit [p1, p0] strategy rotation (e.g. a single no-peek-vs-peek
@@ -139,9 +171,7 @@ pub fn build_specs_with(
     build_specs_full(roster, games, wseed, seed_base, pairs, false, Field::None)
 }
 
-/// `build_specs_with` plus a `rotate` switch: when set, each drafted slot draws a uniform loadout
-/// from that mon's full 4-subset set instead of always equipping catalog lanes 0-3. The loadout draw
-/// runs on its own rng stream so team drafts stay bit-identical to an unrotated run at the same seed.
+/// `build_specs_with` plus a `rotate` switch (see [`draw_drafts`]) and a battlefield `field`.
 ///
 /// Callers that map an equipped lane index back to a move name (trace narration via
 /// `Roster::move_name`) must leave this off — with rotation the lane→catalog mapping is per-game.
@@ -154,30 +184,11 @@ pub fn build_specs_full(
     rotate: bool,
     field: Field,
 ) -> (Vec<GameSpec>, Vec<usize>) {
-    // Build each mon's loadout set once (13 mons), then clone per draft — avoids an O(n) find
-    // and a fresh build_team_mon on every drafted slot across tens of thousands of games.
-    let table = loadout_table(roster);
-    let mut rng = Wrand::new(wseed);
-    let mut lrng = Wrand::new(wseed ^ 0x9e37_79b9);
-    let equip = |ids: &[u32], lrng: &mut Wrand| -> Vec<Mon> {
-        ids.iter()
-            .map(|id| {
-                let opts = &table[id];
-                let k = if rotate && opts.len() > 1 { (lrng.next() * opts.len() as f64) as usize } else { 0 };
-                opts[k.min(opts.len() - 1)].clone()
-            })
-            .collect()
-    };
     let mut specs = Vec::with_capacity(games);
     let mut pair_of = Vec::with_capacity(games);
-    for i in 0..games {
+    for (i, Draft { p0_ids, p1_ids, p0_team, p1_team }) in draw_drafts(roster, games, wseed, rotate).into_iter().enumerate() {
         let pi = i % pairs.len();
         let (p1s, p0s) = pairs[pi];
-        // workload draw order: teams[0] (→ p0) first, teams[1] (→ p1) second.
-        let p0_ids = draw_team(roster, &mut rng);
-        let p1_ids = draw_team(roster, &mut rng);
-        let p0_team = equip(&p0_ids, &mut lrng);
-        let p1_team = equip(&p1_ids, &mut lrng);
         specs.push(GameSpec {
             seed: seed_base.wrapping_add(i as u32),
             max_turns: MAX_TURNS,
@@ -187,19 +198,9 @@ pub fn build_specs_full(
             p0_ids,
             p1_ids,
             field,
-            p0_strategy: p0s,
-            p1_strategy: p1s,
+            p0: SeatSpec::new(p0s),
+            p1: SeatSpec::new(p1s),
             peek_seat: None,
-            p0_weights: DEFAULT_WEIGHTS,
-            p1_weights: DEFAULT_WEIGHTS,
-            p0_search_depth: 0,
-            p1_search_depth: 0,
-            p0_search_peek: false,
-            p1_search_peek: false,
-            p0_search_mixed: false,
-            p1_search_mixed: false,
-                p0_search_opts: Default::default(),
-                p1_search_opts: Default::default(),
         });
         pair_of.push(pi);
     }
@@ -281,34 +282,15 @@ pub fn build_doubles_specs(
     rotate: bool,
     search_depth: u32,
 ) -> (Vec<DoublesSpec>, Vec<usize>) {
-    let table = loadout_table(roster);
-    let mut rng = Wrand::new(wseed);
-    let mut lrng = Wrand::new(wseed ^ 0x9e37_79b9);
-    let equip = |ids: &[u32], lrng: &mut Wrand| -> Vec<Mon> {
-        ids.iter()
-            .map(|id| {
-                let opts = &table[id];
-                let k = if rotate && opts.len() > 1 { (lrng.next() * opts.len() as f64) as usize } else { 0 };
-                opts[k.min(opts.len() - 1)].clone()
-            })
-            .collect()
-    };
     let mut specs = Vec::with_capacity(games);
     let mut pair_of = Vec::with_capacity(games);
-    for i in 0..games {
+    for (i, d) in draw_drafts(roster, games, wseed, rotate).into_iter().enumerate() {
         let pi = i % DIFF_PAIRS.len();
         let (p1d, p0d) = DIFF_PAIRS[pi];
-        let p0_ids = draw_team(roster, &mut rng);
-        let p1_ids = draw_team(roster, &mut rng);
-        let p0_team = equip(&p0_ids, &mut lrng);
-        let p1_team = equip(&p1_ids, &mut lrng);
         specs.push(doubles_spec(
             seed_base.wrapping_add(i as u32),
-            p0_team,
-            p0_ids,
+            d,
             DoublesSideCfg { difficulty: p0d, depth: search_depth, ..Default::default() },
-            p1_team,
-            p1_ids,
             DoublesSideCfg { difficulty: p1d, depth: search_depth, ..Default::default() },
         ));
         pair_of.push(pi);
@@ -338,39 +320,9 @@ pub fn run_doubles_arena(roster: &Roster, games: usize, wseed: u32, seed_base: u
     stats
 }
 
-/// One side's doubles driver config: pilot difficulty (used at depth 0), search depth, eval weights.
-#[derive(Clone, Copy)]
-pub struct DoublesSideCfg {
-    /// Registered doubles bot; empty falls back to `difficulty`/`depth`.
-    pub bot: &'static str,
-    pub difficulty: Difficulty,
-    pub depth: u32,
-    pub eval: DoublesEvalW,
-}
-impl Default for DoublesSideCfg {
-    fn default() -> Self {
-        Self { bot: "", difficulty: Difficulty::Hard, depth: 0, eval: DoublesEvalW::default() }
-    }
-}
-
-/// Draw a team and materialize its default-loadout mons.
-fn draw_built_team(roster: &Roster, rng: &mut Wrand) -> (Vec<Mon>, Vec<u32>) {
-    let ids = draw_team(roster, rng);
-    let team = ids.iter().map(|&id| build_team_mon(roster.mon_by_id(id).expect("drawn mon id in roster"))).collect();
-    (team, ids)
-}
-
-/// Fill a DoublesSpec from per-side configs — the one place the spec's field mapping lives.
-#[allow(clippy::too_many_arguments)]
-fn doubles_spec(
-    seed: u32,
-    p0_team: Vec<Mon>,
-    p0_ids: Vec<u32>,
-    p0: DoublesSideCfg,
-    p1_team: Vec<Mon>,
-    p1_ids: Vec<u32>,
-    p1: DoublesSideCfg,
-) -> DoublesSpec {
+/// A DoublesSpec for one draft and its two side configs.
+fn doubles_spec(seed: u32, d: Draft, p0: DoublesSideCfg, p1: DoublesSideCfg) -> DoublesSpec {
+    let Draft { p0_ids, p1_ids, p0_team, p1_team } = d;
     DoublesSpec {
         seed,
         max_turns: MAX_TURNS,
@@ -379,14 +331,8 @@ fn doubles_spec(
         p1_team,
         p0_ids,
         p1_ids,
-        p0_difficulty: p0.difficulty,
-        p1_difficulty: p1.difficulty,
-        p0_bot: p0.bot,
-        p1_bot: p1.bot,
-        p0_search_depth: p0.depth,
-        p1_search_depth: p1.depth,
-        p0_eval: p0.eval,
-        p1_eval: p1.eval,
+        p0,
+        p1,
     }
 }
 
@@ -446,19 +392,9 @@ pub fn mon_draft_spec(roster: &Roster, d: &MonDraft, pilot: BotName, kit: Option
         p0_ids: d.p0_ids.clone(),
         p1_ids: d.p1_ids.clone(),
         field: Field::None,
-        p0_strategy: pilot,
-        p1_strategy: pilot,
+        p0: SeatSpec::new(pilot),
+        p1: SeatSpec::new(pilot),
         peek_seat: None,
-        p0_weights: DEFAULT_WEIGHTS,
-        p1_weights: DEFAULT_WEIGHTS,
-        p0_search_depth: 0,
-        p1_search_depth: 0,
-        p0_search_peek: false,
-        p1_search_peek: false,
-        p0_search_mixed: false,
-        p1_search_mixed: false,
-        p0_search_opts: Default::default(),
-        p1_search_opts: Default::default(),
     }
 }
 
@@ -627,14 +563,12 @@ pub fn bench_doubles(
     threads: usize,
 ) -> Vec<BenchRow> {
     let book = roster::address_book();
+    let drafts = draw_drafts(roster, games, wseed, false);
     ladder
         .iter()
         .map(|&opponent| {
-            let mut rng = Wrand::new(wseed);
             let mut specs = Vec::with_capacity(games);
-            for i in 0..games {
-                let (p0_team, p0_ids) = draw_built_team(roster, &mut rng);
-                let (p1_team, p1_ids) = draw_built_team(roster, &mut rng);
+            for (i, d) in drafts.iter().enumerate() {
                 // Alternate which seat the candidate pilots, one fresh draft each.
                 let (c0, c1) = if i % 2 == 0 {
                     (DoublesSideCfg { bot: opponent, ..Default::default() },
@@ -643,11 +577,7 @@ pub fn bench_doubles(
                     (DoublesSideCfg { bot: cand, ..Default::default() },
                      DoublesSideCfg { bot: opponent, ..Default::default() })
                 };
-                specs.push(doubles_spec(
-                    seed_base.wrapping_add(i as u32),
-                    p0_team, p0_ids, c0,
-                    p1_team, p1_ids, c1,
-                ));
+                specs.push(doubles_spec(seed_base.wrapping_add(i as u32), d.clone(), c0, c1));
             }
             let outcomes = run_doubles_games(&specs, &book, threads);
             let mut row = BenchRow { opponent, games: 0, drafts: 0, wins: 0, losses: 0, draws: 0 };
@@ -679,15 +609,12 @@ pub fn doubles_paired_ab(
     threads: usize,
 ) -> crate::study::Paired {
     let book = roster::address_book();
-    let mut rng = Wrand::new(wseed);
     let mut specs = Vec::with_capacity(drafts * 4);
-    for i in 0..drafts {
-        let (t0, i0) = draw_built_team(roster, &mut rng);
-        let (t1, i1) = draw_built_team(roster, &mut rng);
+    for (i, d) in draw_drafts(roster, drafts, wseed, false).into_iter().enumerate() {
         for cfg in [cand, base] {
             // Config under test on side 1, then on side 0; teams stay on their sides.
-            specs.push(doubles_spec(seed_base.wrapping_add(i as u32), t0.clone(), i0.clone(), opp, t1.clone(), i1.clone(), cfg));
-            specs.push(doubles_spec(seed_base.wrapping_add(i as u32), t0.clone(), i0.clone(), cfg, t1.clone(), i1.clone(), opp));
+            specs.push(doubles_spec(seed_base.wrapping_add(i as u32), d.clone(), opp, cfg));
+            specs.push(doubles_spec(seed_base.wrapping_add(i as u32), d.clone(), cfg, opp));
         }
     }
     let out = run_doubles_games(&specs, &book, threads);
@@ -735,13 +662,10 @@ pub fn doubles_h2h(
     threads: usize,
 ) -> crate::study::Paired {
     let book = roster::address_book();
-    let mut rng = Wrand::new(wseed);
     let mut specs = Vec::with_capacity(drafts * 2);
-    for i in 0..drafts {
-        let (t0, i0) = draw_built_team(roster, &mut rng);
-        let (t1, i1) = draw_built_team(roster, &mut rng);
-        specs.push(doubles_spec(seed_base.wrapping_add(i as u32), t0.clone(), i0.clone(), base, t1.clone(), i1.clone(), cand));
-        specs.push(doubles_spec(seed_base.wrapping_add(i as u32), t0, i0, cand, t1, i1, base));
+    for (i, d) in draw_drafts(roster, drafts, wseed, false).into_iter().enumerate() {
+        specs.push(doubles_spec(seed_base.wrapping_add(i as u32), d.clone(), base, cand));
+        specs.push(doubles_spec(seed_base.wrapping_add(i as u32), d, cand, base));
     }
     let out = run_doubles_games(&specs, &book, threads);
     let mut r = crate::study::Paired { drafts, ..Default::default() };

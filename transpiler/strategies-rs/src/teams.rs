@@ -7,9 +7,8 @@
 use std::collections::HashMap;
 
 use crate::arena::{build_team_mon, draw_team, Wrand};
-use crate::evaluator::DEFAULT_WEIGHTS;
 use crate::bots;
-use crate::game::{run_games, GameSpec};
+use crate::game::{run_games, GameSpec, SeatSpec};
 use crate::sim::Field;
 use crate::roster::{self, Roster};
 
@@ -101,19 +100,9 @@ pub fn run_team_search(
                 p0_ids: opp,
                 field: Field::None,
                 p1_ids: team_ids.clone(),
-                p0_strategy: bots::GREEDY,
-                p1_strategy: bots::GREEDY,
+                p0: SeatSpec::new(bots::GREEDY),
+                p1: SeatSpec::new(bots::GREEDY),
                 peek_seat: None,
-                p0_weights: DEFAULT_WEIGHTS,
-                p1_weights: DEFAULT_WEIGHTS,
-                p0_search_depth: 0,
-                p1_search_depth: 0,
-                p0_search_peek: false,
-                p1_search_peek: false,
-                p0_search_mixed: false,
-                p1_search_mixed: false,
-                p0_search_opts: Default::default(),
-                p1_search_opts: Default::default(),
             });
             team_of.push(ti);
             counter = counter.wrapping_add(1);

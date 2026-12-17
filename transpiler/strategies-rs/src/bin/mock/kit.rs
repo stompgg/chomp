@@ -31,6 +31,7 @@ use chomp_strategies::cli::arg;
 use chomp_strategies::game::{play_game_prehooked, run_batch, BotName, GameSpec};
 use chomp_strategies::mock2::write_word;
 use chomp_strategies::roster::{self, inline_word, Roster};
+use chomp_strategies::study::mean_se;
 use chomp_strategies::view::{active_mon_indices, effect_level, Seat};
 use std::collections::HashMap;
 
@@ -129,10 +130,8 @@ fn paired(a: &Tally, base: &Tally) -> (f64, f64, usize) {
         .filter(|(x, y)| !x.is_nan() && !y.is_nan())
         .map(|(x, y)| x - y)
         .collect();
-    let n = diffs.len().max(1) as f64;
-    let m = diffs.iter().sum::<f64>() / n;
-    let var = diffs.iter().map(|d| (d - m) * (d - m)).sum::<f64>() / (n - 1.0).max(1.0);
-    (m, (var / n).sqrt(), diffs.len())
+    let (m, se) = mean_se(&diffs);
+    (m, se, diffs.len())
 }
 
 /// Level-scaled power: `base + per * level(effect)`, capped.

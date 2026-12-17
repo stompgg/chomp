@@ -735,7 +735,7 @@ mod tests {
     use crate::arena::build_team_mon;
     use crate::game::{play_game_hooked, GameSpec};
     use crate::roster::{address_book, load_roster};
-    use crate::study::HellCfg;
+    use crate::study::{HellCfg, Pilot};
     use crate::view::active_mon_indices;
     use std::path::PathBuf;
 
@@ -750,6 +750,7 @@ mod tests {
         let roster = load_roster(&root);
         let book = address_book();
         let cfg = HellCfg::parse("settle=5");
+        let seat = Pilot::Hell(cfg).seat();
         let team = |ids: &[u32]| ids.iter().map(|&i| build_team_mon(roster.mon_by_id(i).unwrap())).collect::<Vec<_>>();
         let (p0_ids, p1_ids) = (vec![11, 0, 4, 8], vec![7, 2, 8, 14]);
         let spec = GameSpec {
@@ -761,19 +762,9 @@ mod tests {
             p0_ids,
             p1_ids,
             field: crate::sim::Field::None,
-            p0_strategy: crate::bots::SEARCH,
-            p1_strategy: crate::bots::SEARCH,
+            p0: seat,
+            p1: seat,
             peek_seat: None,
-            p0_weights: cfg.weights,
-            p1_weights: cfg.weights,
-            p0_search_depth: cfg.depth,
-            p1_search_depth: cfg.depth,
-            p0_search_peek: cfg.peek,
-            p1_search_peek: cfg.peek,
-            p0_search_mixed: false,
-            p1_search_mixed: false,
-            p0_search_opts: cfg.opts,
-            p1_search_opts: cfg.opts,
         };
         let mut reached = false;
         play_game_hooked(&spec, &book, false, |sim, t, moves, _| {

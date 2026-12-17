@@ -42,7 +42,7 @@ fn main() {
         println!("  game seed   {} (arena seed {seed:#x}, seed_base {seed_base})", s.seed);
         println!("  p0 {:?}  [{}]", s.p0_ids, names(&s.p0_ids));
         println!("  p1 {:?}  [{}]", s.p1_ids, names(&s.p1_ids));
-        println!("  pilots      p0={:?} p1={:?}", s.p0_strategy, s.p1_strategy);
+        println!("  pilots      p0={:?} p1={:?}", s.p0.strategy, s.p1.strategy);
         for (side, team) in [("p0", &s.p0_team), ("p1", &s.p1_team)] {
             for (k, mon) in team.iter().enumerate() {
                 let id = if side == "p0" { s.p0_ids[k] } else { s.p1_ids[k] };

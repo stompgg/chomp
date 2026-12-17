@@ -14,7 +14,8 @@
 //! `bot=NAME d=N wboost=X wbench=X wstam=X wstatus=X wskip=X nash=N mean=X gate=0|1 sat`
 //! (`d=N` pilots the full-width doubles search at depth N).
 
-use chomp_strategies::arena::{doubles_h2h, doubles_paired_ab, DoublesSideCfg};
+use chomp_strategies::arena::{doubles_h2h, doubles_paired_ab};
+use chomp_strategies::doubles::DoublesSideCfg;
 use chomp_strategies::bots;
 use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use chomp_strategies::doubles::DoublesEvalW;

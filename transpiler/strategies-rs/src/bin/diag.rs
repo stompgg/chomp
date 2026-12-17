@@ -538,7 +538,7 @@ fn narrate(roster: &Roster, spec: &GameSpec, hseat: u8, from: u32, to: u32) {
     let book = roster::address_book();
     let ids = [spec.p0_ids.clone(), spec.p1_ids.clone()];
     let names = |v: &[u32]| v.iter().map(|&i| roster.mon_name(i)).collect::<Vec<_>>().join(",");
-    println!("hell seat {hseat}  p0=[{}] ({})  p1=[{}] ({})", names(&ids[0]), spec.p0_strategy, names(&ids[1]), spec.p1_strategy);
+    println!("hell seat {hseat}  p0=[{}] ({})  p1=[{}] ({})", names(&ids[0]), spec.p0.strategy, names(&ids[1]), spec.p1.strategy);
     let out = play_game_hooked(spec, &book, false, |sim, t, mv, _| {
         if t < from || t > to {
             return;

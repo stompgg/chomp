@@ -7,7 +7,8 @@
 use crate::arena::build_specs_full;
 use crate::bots;
 use crate::evaluator::{Weights, DEFAULT_WEIGHTS, HELL_WEIGHTS, N_FEATURES};
-use crate::game::{run_games, GameSpec};
+use crate::bot::BotConfig;
+use crate::game::{run_games, GameSpec, SeatSpec};
 use crate::roster::{self, Roster};
 use crate::search::{SearchOpts, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
 use crate::sim::Field;
@@ -89,26 +90,32 @@ impl Pilot {
             n => Pilot::Bot(bots::parse(n).unwrap_or_else(|| panic!("unknown opponent {n}"))),
         }
     }
+
+    /// The seat this pilot plays as (the game's peek seat is the caller's to set).
+    pub fn seat(&self) -> SeatSpec {
+        match self {
+            Pilot::Bot(n) => SeatSpec::new(*n),
+            Pilot::Hell(h) => SeatSpec {
+                strategy: bots::SEARCH,
+                cfg: BotConfig {
+                    weights: h.weights,
+                    search_depth: h.depth,
+                    search_peek: h.peek,
+                    search_opts: h.opts,
+                    ..BotConfig::default()
+                },
+            },
+        }
+    }
 }
 
 /// Install `p` on `seat` of `spec` (peek flags are set by the caller).
 pub fn seat_pilot(spec: &mut GameSpec, seat: u8, p: &Pilot) {
-    let (strategy, weights, depth, opts, peek) = match p {
-        Pilot::Bot(n) => (*n, DEFAULT_WEIGHTS, 0, SearchOpts::default(), false),
-        Pilot::Hell(h) => (bots::SEARCH, h.weights, h.depth, h.opts, h.peek),
-    };
+    let pilot = p.seat();
     if seat == 0 {
-        spec.p0_strategy = strategy;
-        spec.p0_weights = weights;
-        spec.p0_search_depth = depth;
-        spec.p0_search_opts = opts;
-        spec.p0_search_peek = peek;
+        spec.p0 = pilot;
     } else {
-        spec.p1_strategy = strategy;
-        spec.p1_weights = weights;
-        spec.p1_search_depth = depth;
-        spec.p1_search_opts = opts;
-        spec.p1_search_peek = peek;
+        spec.p1 = pilot;
     }
 }
 
@@ -149,27 +156,30 @@ impl Paired {
         Self::rate_ci(self.base_rate(), self.games_per_side())
     }
     pub fn diff(&self) -> f64 {
-        self.diffs.iter().sum::<f64>() / self.diffs.len().max(1) as f64
+        mean_se(&self.diffs).0
     }
     /// 95% half-width of the paired mean difference.
     pub fn diff_ci(&self) -> f64 {
-        Self::ci_of(&self.diffs)
+        1.96 * mean_se(&self.diffs).1
     }
     pub fn diff_dl(&self) -> f64 {
-        self.diffs_dl.iter().sum::<f64>() / self.diffs_dl.len().max(1) as f64
+        mean_se(&self.diffs_dl).0
     }
     pub fn diff_dl_ci(&self) -> f64 {
-        Self::ci_of(&self.diffs_dl)
+        1.96 * mean_se(&self.diffs_dl).1
     }
-    fn ci_of(d: &[f64]) -> f64 {
-        let n = d.len() as f64;
-        if n < 2.0 {
-            return 0.0;
-        }
-        let m = d.iter().sum::<f64>() / n;
-        let var = d.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n - 1.0);
-        1.96 * (var / n).sqrt()
+}
+
+/// Mean and standard error of the mean of `d` (sample variance). Empty gives (0, 0); a single
+/// value has no spread estimate, so its error is 0.
+pub fn mean_se(d: &[f64]) -> (f64, f64) {
+    let m = d.iter().sum::<f64>() / d.len().max(1) as f64;
+    if d.len() < 2 {
+        return (m, 0.0);
     }
+    let n = d.len() as f64;
+    let var = d.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n - 1.0);
+    (m, (var / n).sqrt())
 }
 
 /// Seat score for one finished game: 1 win, 0 loss, 0.5 draw or engine error.

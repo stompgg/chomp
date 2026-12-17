@@ -20,7 +20,7 @@ use crate::native::ForkCache;
 
 use crate::bot::{Bot, BotConfig, DecisionCtx};
 use crate::bots;
-use crate::evaluator::{Weights, DEFAULT_WEIGHTS};
+use crate::evaluator::DEFAULT_WEIGHTS;
 use crate::greedy;
 use crate::jsrng::{derive, random_salt, JsRng, STREAM_P0, STREAM_P1, STREAM_SALT};
 use crate::nopeek;
@@ -44,8 +44,9 @@ pub struct GameSpec {
     /// look up per-mon config by identity. Empty to disable (config stays inert).
     pub p0_ids: Vec<u32>,
     pub p1_ids: Vec<u32>,
-    pub p0_strategy: BotName,
-    pub p1_strategy: BotName,
+    /// Per-seat pilot: the bot and its config (weights, search depth / peek / mix / shape).
+    pub p0: SeatSpec,
+    pub p1: SeatSpec,
     /// Battlefield field installed by the battle's ruleset (daily-challenge shape);
     /// `Field::None` is the plain inline-regen ruleset every other game uses.
     pub field: Field,
@@ -54,24 +55,24 @@ pub struct GameSpec {
     /// without the reveal always decides first, so the peeker sees a real move
     /// rather than a stale one.
     pub peek_seat: Option<u8>,
-    /// Per-seat evaluator weights (default [`DEFAULT_WEIGHTS`]); lets a candidate
-    /// weight vector face a baseline opponent in the same game.
-    pub p0_weights: Weights,
-    pub p1_weights: Weights,
-    /// Per-seat search depth: 0 = the seat plays its `BotName`; ≥1 = maximin
-    /// search at that depth over the seat's evaluator (ignores the strategy).
-    pub p0_search_depth: u32,
-    pub p1_search_depth: u32,
-    /// Peek-at-root: best-respond to the revealed opponent move at the root, maximin deeper.
-    pub p0_search_peek: bool,
-    pub p1_search_peek: bool,
-    /// Mixed play: sample from the root matrix game's Nash mix (regret matching) instead of
-    /// pure maximin — mind-games at yomi points, seeded (deterministic per game seed).
-    pub p0_search_mixed: bool,
-    pub p1_search_mixed: bool,
-    /// Per-seat singles-search shape; the default is the full-width search, not the shipped one.
-    pub p0_search_opts: crate::search::SearchOpts,
-    pub p1_search_opts: crate::search::SearchOpts,
+}
+
+/// One seat's pilot. `cfg` carries the evaluator weights (a candidate weight vector can face a
+/// baseline in the same game) and the search overrides: a nonzero `search_depth` turns any
+/// non-pinned bot into maximin search at that depth, `search_peek` best-responds to the reveal at
+/// the root, `search_mixed` samples the root Nash mix, and `search_opts` is the search shape (its
+/// default is the full-width search, not the shipped one).
+#[derive(Clone, Copy, Debug)]
+pub struct SeatSpec {
+    pub strategy: BotName,
+    pub cfg: BotConfig,
+}
+
+impl SeatSpec {
+    /// `strategy` with the default config.
+    pub fn new(strategy: BotName) -> Self {
+        SeatSpec { strategy, cfg: BotConfig::default() }
+    }
 }
 
 /// One game's generators: one per seat plus the engine's salt stream.
@@ -136,24 +137,7 @@ fn build_seats(pilots: [(BotName, BotConfig); 2]) -> [SeatState; 2] {
 
 /// The two seats for a spec — the one place per-seat bot config gets wired in.
 fn init_seats(spec: &GameSpec) -> [SeatState; 2] {
-    let cfg = |weights, search_depth, search_peek, search_mixed, search_opts| BotConfig {
-        doubles_eval: Default::default(),
-        weights,
-        search_depth,
-        search_peek,
-        search_mixed,
-        search_opts,
-    };
-    build_seats([
-        (
-            spec.p0_strategy,
-            cfg(spec.p0_weights, spec.p0_search_depth, spec.p0_search_peek, spec.p0_search_mixed, spec.p0_search_opts),
-        ),
-        (
-            spec.p1_strategy,
-            cfg(spec.p1_weights, spec.p1_search_depth, spec.p1_search_peek, spec.p1_search_mixed, spec.p1_search_opts),
-        ),
-    ])
+    build_seats([(spec.p0.strategy, spec.p0.cfg), (spec.p1.strategy, spec.p1.cfg)])
 }
 
 fn decide_one(sim: &mut Sim, s: &mut SeatState, peek: Option<Mv>, rng: &mut JsRng) -> Mv {
@@ -385,7 +369,7 @@ pub fn narrate_game(
     let team_str = |ids: &[u32]| ids.iter().map(|&id| name_mon(id)).collect::<Vec<_>>().join(", ");
     println!(
         "seed {:#x}  p0({:?})=[{}]  vs  p1({:?})=[{}]",
-        spec.seed, spec.p0_strategy, team_str(&spec.p0_ids), spec.p1_strategy, team_str(&spec.p1_ids)
+        spec.seed, spec.p0.strategy, team_str(&spec.p0_ids), spec.p1.strategy, team_str(&spec.p1_ids)
     );
     let mut n = Narrator { spec, name_mon: &name_mon, name_move: &name_move, pre: Default::default(), greedy_cf: None, deviations: 0 };
     let out = play_game_with(spec, book, false, &mut n);
@@ -458,7 +442,7 @@ impl<N: Fn(u32) -> String, M: Fn(u32, u8) -> String> TurnHooks for Narrator<'_, 
             let cf_view = capture_view(sim, seat.seat, sim.battle_key);
             let mut cf_rng = *rng;
             let saved_fc = sim.fork_counter();
-            self.greedy_cf = Some(greedy::decide(sim, seat.seat, &cf_view, peek, &mut cf_rng, &self.spec.p1_weights));
+            self.greedy_cf = Some(greedy::decide(sim, seat.seat, &cf_view, peek, &mut cf_rng, &self.spec.p1.cfg.weights));
             sim.set_fork_counter(saved_fc);
         }
         decide_one(sim, seat, peek, rng)

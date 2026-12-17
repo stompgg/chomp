@@ -402,7 +402,7 @@ pub fn parse(name: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::arena::build_team_mon;
-    use crate::game::{play_game, GameSpec};
+    use crate::game::{play_game, GameSpec, SeatSpec};
     use crate::roster::{address_book, load_roster};
     use std::path::PathBuf;
 
@@ -428,19 +428,9 @@ mod tests {
                 p0_ids: ids.clone(),
                 p1_ids: ids.clone(),
                 field: crate::sim::Field::None,
-                p0_strategy: name,
-                p1_strategy: GREEDY,
+                p0: SeatSpec::new(name),
+                p1: SeatSpec::new(GREEDY),
                 peek_seat: None,
-                p0_weights: crate::evaluator::DEFAULT_WEIGHTS,
-                p1_weights: crate::evaluator::DEFAULT_WEIGHTS,
-                p0_search_depth: 0,
-                p1_search_depth: 0,
-                p0_search_peek: false,
-                p1_search_peek: false,
-                p0_search_mixed: false,
-                p1_search_mixed: false,
-                p0_search_opts: Default::default(),
-                p1_search_opts: Default::default(),
             };
             let out = play_game(&spec, &book, false);
             assert!(out.turns > 0, "{name} produced no turns");
@@ -450,7 +440,7 @@ mod tests {
     /// Every registered doubles bot can pilot a full doubles game.
     #[test]
     fn every_registered_doubles_bot_plays() {
-        use crate::doubles::{play_doubles_game, DoublesEvalW, DoublesSpec, Difficulty};
+        use crate::doubles::{play_doubles_game, DoublesSideCfg, DoublesSpec};
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
         let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
         let roster = load_roster(&root);
@@ -468,14 +458,8 @@ mod tests {
                 p1_team: team.clone(),
                 p0_ids: ids.clone(),
                 p1_ids: ids.clone(),
-                p0_difficulty: Difficulty::Hard,
-                p1_difficulty: Difficulty::Hard,
-                p0_bot: name,
-                p1_bot: DOUBLES_HARD,
-                p0_search_depth: 0,
-                p1_search_depth: 0,
-                p0_eval: DoublesEvalW::default(),
-                p1_eval: DoublesEvalW::default(),
+                p0: DoublesSideCfg { bot: name, ..Default::default() },
+                p1: DoublesSideCfg { bot: DOUBLES_HARD, ..Default::default() },
             };
             let out = play_doubles_game(&spec, &book);
             assert!(out.turns > 0, "{name} produced no turns");

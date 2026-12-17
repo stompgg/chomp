@@ -25,6 +25,7 @@ use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use chomp_strategies::game::{play_game_hooked, rollout_from, run_batch, BotName};
 use chomp_strategies::roster::{self, input_type_of, load_roster, InputType};
 use chomp_strategies::sim::{HypoMove, Sim};
+use chomp_strategies::study::mean_se;
 use chomp_strategies::view::{
     active_mon_indices, effect_level, ko_bitmap, mon_current_hp, mon_current_stamina, move_slot, team_size, Seat,
     VCPU, VOPP,
@@ -224,13 +225,12 @@ fn main() {
     let stats = |sel: &[&Ev]| {
         let n = sel.len() as f64;
         let d: Vec<f64> = sel.iter().map(|e| e.forced - e.chosen).collect();
-        let md = d.iter().sum::<f64>() / n;
-        let var = d.iter().map(|x| (x - md) * (x - md)).sum::<f64>() / (n - 1.0).max(1.0);
+        let (md, se) = mean_se(&d);
         (
             100.0 * sel.iter().map(|e| e.chosen).sum::<f64>() / n,
             100.0 * sel.iter().map(|e| e.forced).sum::<f64>() / n,
             100.0 * md,
-            100.0 * (var / n).sqrt(),
+            100.0 * se,
         )
     };
     println!(

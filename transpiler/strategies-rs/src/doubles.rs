@@ -1097,19 +1097,25 @@ pub struct DoublesSpec {
     pub p1_team: Vec<Mon>,
     pub p0_ids: Vec<u32>,
     pub p1_ids: Vec<u32>,
-    pub p0_difficulty: Difficulty,
-    pub p1_difficulty: Difficulty,
-    /// Registered bot per side. Empty falls back to the difficulty/search
-    /// fields above, which is how the existing sweeps configure a side.
-    pub p0_bot: &'static str,
-    pub p1_bot: &'static str,
-    /// Per-side search depth: 0 = epsilon-greedy at the difficulty; ≥1 = joint maximin search.
-    pub p0_search_depth: u32,
-    pub p1_search_depth: u32,
-    /// Per-side eval weights for the search tiers (ignored at depth 0).
-    pub p0_eval: DoublesEvalW,
-    pub p1_eval: DoublesEvalW,
+    pub p0: DoublesSideCfg,
+    pub p1: DoublesSideCfg,
 }
+
+/// One side's doubles driver config: pilot difficulty (used at depth 0), search depth, eval weights.
+#[derive(Clone, Copy)]
+pub struct DoublesSideCfg {
+    /// Registered doubles bot; empty falls back to `difficulty`/`depth`.
+    pub bot: &'static str,
+    pub difficulty: Difficulty,
+    pub depth: u32,
+    pub eval: DoublesEvalW,
+}
+impl Default for DoublesSideCfg {
+    fn default() -> Self {
+        Self { bot: "", difficulty: Difficulty::Hard, depth: 0, eval: DoublesEvalW::default() }
+    }
+}
+
 
 pub struct DoublesOutcome {
     /// Winning side (0 or 1), or None on a turn-cap stalemate.
@@ -1119,11 +1125,7 @@ pub struct DoublesOutcome {
 
 /// The registered bot a side plays, or the one its difficulty/search config names.
 fn doubles_bot(spec: &DoublesSpec, side: usize) -> Box<dyn Bot> {
-    let (name, depth, diff, eval) = if side == 0 {
-        (spec.p0_bot, spec.p0_search_depth, spec.p0_difficulty, spec.p0_eval)
-    } else {
-        (spec.p1_bot, spec.p1_search_depth, spec.p1_difficulty, spec.p1_eval)
-    };
+    let DoublesSideCfg { bot: name, depth, difficulty: diff, eval } = if side == 0 { spec.p0 } else { spec.p1 };
     let name = if !name.is_empty() {
         name
     } else if depth > 0 {

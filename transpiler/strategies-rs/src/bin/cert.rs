@@ -6,9 +6,8 @@
 
 use chomp_strategies::cli::chomp_root;
 use chomp_strategies::arena::{build_specs, build_team_mon};
-use chomp_strategies::evaluator::DEFAULT_WEIGHTS;
 use chomp_strategies::bots;
-use chomp_strategies::game::{play_game, run_games, GameSpec};
+use chomp_strategies::game::{play_game, run_games, GameSpec, SeatSpec};
 use chomp_strategies::matrix::compute_static_matrix;
 use chomp_strategies::roster::{self, load_roster};
 
@@ -56,19 +55,9 @@ fn main() {
                     p0_ids: vec![m.ids[j]],
                     p1_ids: vec![m.ids[i]],
                     field: chomp_strategies::sim::Field::None,
-                    p0_strategy: bots::GREEDY,
-                    p1_strategy: bots::GREEDY,
+                    p0: SeatSpec::new(bots::GREEDY),
+                    p1: SeatSpec::new(bots::GREEDY),
                     peek_seat: None,
-                    p0_weights: DEFAULT_WEIGHTS,
-                    p1_weights: DEFAULT_WEIGHTS,
-                    p0_search_depth: 0,
-                    p1_search_depth: 0,
-                    p0_search_peek: false,
-                    p1_search_peek: false,
-                    p0_search_mixed: false,
-                    p1_search_mixed: false,
-                p0_search_opts: Default::default(),
-                p1_search_opts: Default::default(),
                 };
                 let o = play_game(&spec, &book, false);
                 checked += 1;
