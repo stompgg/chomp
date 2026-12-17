@@ -5,8 +5,7 @@ use crate::bot::{Action, Bot, DecisionCtx};
 use crate::doubles::{self, Difficulty, DoublesEvalW, SparseCfg};
 use crate::evaluator::Weights;
 use crate::heuristic::{self, HeuristicState};
-use crate::nopeek;
-use crate::override_cpu::{self, OverrideState};
+use crate::greedy;
 use crate::search;
 use crate::view::{calculate_valid_moves, pick_uniform, Mv};
 
@@ -71,7 +70,7 @@ pub struct GreedyBot {
 
 impl Bot for GreedyBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        Action::Single(nopeek::decide_greedy(ctx.sim, ctx.seat, ctx.singles_view(), ctx.peek, ctx.rng, &self.weights))
+        Action::Single(greedy::decide_greedy(ctx.sim, ctx.seat, ctx.singles_view(), ctx.peek, ctx.rng, &self.weights))
     }
 }
 
@@ -85,37 +84,6 @@ impl Bot for HeuristicBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let v = ctx.singles_view();
         Action::Single(heuristic::decide(ctx.sim, ctx.seat, v, ctx.peek, ctx.rng, &mut self.state, &self.weights))
-    }
-}
-
-/// Scripted per-mon overrides, falling back to the heuristic.
-pub struct OverrideBot {
-    pub weights: Weights,
-    pub state: OverrideState,
-}
-
-impl Bot for OverrideBot {
-    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let v = ctx.singles_view();
-        Action::Single(override_cpu::decide(ctx.sim, ctx.seat, v, ctx.peek, ctx.rng, &mut self.state, &self.weights))
-    }
-}
-
-/// Greedy that never reads the reveal, aggregating over the opponent's replies (mean, or the
-/// worst case).
-pub struct NoPeekBot {
-    pub weights: Weights,
-    pub worst_case: bool,
-}
-
-impl Bot for NoPeekBot {
-    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let v = ctx.singles_view();
-        Action::Single(if self.worst_case {
-            nopeek::decide_worst(ctx.sim, ctx.seat, v, ctx.rng, &self.weights)
-        } else {
-            nopeek::decide_expect(ctx.sim, ctx.seat, v, ctx.rng, &self.weights)
-        })
     }
 }
 

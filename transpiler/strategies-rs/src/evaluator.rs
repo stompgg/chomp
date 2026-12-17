@@ -15,8 +15,8 @@ use crate::sim::Sim;
 use crate::view::{decode_meta, BattleView, MonSnap, Seat, VCPU, VOPP};
 
 /// Feature-vector lanes (indices into [`features_ext`] / [`Weights`]). Every built-in
-/// singles pilot that scores positions uses this linear evaluator: greedy, nopeek,
-/// the heuristic/override eval veto and the search tiers (the shipped Hell with
+/// singles pilot that scores positions uses this linear evaluator: greedy,
+/// the heuristic's eval veto and the search tiers (the shipped Hell with
 /// [`HELL_WEIGHTS`]).
 pub const F_HP: usize = 0;
 pub const F_KO: usize = 1;

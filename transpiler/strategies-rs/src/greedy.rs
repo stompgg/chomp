@@ -1,12 +1,9 @@
-//! One-ply pilots over the my-action × their-action grid: greedy and the no-peek family.
+//! Greedy: the one-ply pilot over the my-action × their-action grid.
 //!
-//! Each pilot scores its actions on the forward model + evaluator against the opponent's replies:
-//! the revealed one when it has it (greedy), else every legal reply, aggregated by expectation
-//! (mean: `nopeek`, and blind `greedy`) or worst case (min: `nopeek-wc`). With one reply the mean
-//! is that reply's score exactly, so greedy is the same pilot handed the reveal. The grid is also
-//! the yomi substrate: yomi tension is the value of knowing the reply (EVPI over it).
-//!
-//! GREEDY keeps the arena's shape: one fixed salt (0), default weights, ties broken uniformly.
+//! It scores each own action on the forward model + evaluator against the opponent's replies: the
+//! revealed one when it has it, else the mean over every legal reply (blind). With one reply the
+//! mean is that reply's score exactly. One fixed salt (0), default weights, ties broken uniformly.
+//! The grid is also the yomi substrate: yomi tension is the value of knowing the reply.
 
 use crate::evaluator::Weights;
 use crate::jsrng::JsRng;
@@ -58,61 +55,30 @@ pub fn action_grid(
     (my, opp_options, grid)
 }
 
-/// Each candidate's aggregate score over the opponent's replies (mean, or min when `worst_case`)
-/// and the pick: the best aggregate, ties broken uniformly on `rng`.
-fn scored_agg(
-    sim: &mut Sim, seat: Seat, view: &BattleView, reveal: Option<Mv>, rng: &mut JsRng, w: &Weights, worst_case: bool,
-) -> (Mv, Vec<(Mv, f64)>) {
+/// Greedy: the best mean score over the opponent's replies (the revealed one, or every legal reply
+/// when blind), ties broken uniformly on `rng`.
+pub fn decide_greedy(sim: &mut Sim, seat: Seat, view: &BattleView, reveal: Option<Mv>, rng: &mut JsRng, w: &Weights) -> Mv {
     let mut fc = ForkCache::new(*w);
     let (my, _opp, grid) = action_grid(sim, seat, view, reveal, rng, &mut fc);
     fc.dispose_all(sim);
     if my.is_empty() {
-        return (Mv { move_index: NO_OP_INDEX, extra_data: 0 }, Vec::new());
+        return Mv::NO_OP;
     }
-    let scored: Vec<(Mv, f64)> = my
-        .iter()
-        .zip(&grid)
-        .map(|(a, row)| {
-            let agg = if worst_case {
-                row.iter().copied().fold(f64::INFINITY, f64::min)
-            } else {
-                row.iter().sum::<f64>() / row.len().max(1) as f64
-            };
-            (*a, agg)
-        })
-        .collect();
     let mut best: Vec<Mv> = Vec::new();
     let mut best_score = f64::NEG_INFINITY;
-    for &(a, agg) in &scored {
-        if agg > best_score {
-            best_score = agg;
+    for (&a, row) in my.iter().zip(&grid) {
+        let mean = row.iter().sum::<f64>() / row.len().max(1) as f64;
+        if mean > best_score {
+            best_score = mean;
             best = vec![a];
-        } else if agg == best_score {
+        } else if mean == best_score {
             best.push(a);
         }
     }
-    let pick = pick_uniform(best.len(), rng).map(|i| best[i]).unwrap_or(best[0]);
-    (pick, scored)
+    pick_uniform(best.len(), rng).map(|i| best[i]).unwrap_or(best[0])
 }
 
-/// Greedy: the best 1-ply response to the revealed move, or blind (no reveal) the best mean over the
-/// opponent's replies.
-pub fn decide_greedy(sim: &mut Sim, seat: Seat, view: &BattleView, reveal: Option<Mv>, rng: &mut JsRng, w: &Weights) -> Mv {
-    scored_agg(sim, seat, view, reveal, rng, w, false).0
-}
-
-/// No-peek greedy, expectation variant: maximize the mean score over the opponent's replies.
-pub fn decide_expect(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights) -> Mv {
-    scored_agg(sim, seat, view, None, rng, w, false).0
-}
-
-/// No-peek greedy, worst-case variant: maximin over the opponent's replies (a counter-play pilot).
-pub fn decide_worst(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights) -> Mv {
-    scored_agg(sim, seat, view, None, rng, w, true).0
-}
-
-/// Blind stand-in for a revealed move, for pilots whose logic branches on one (heuristic,
-/// override): the opponent's legal reply that leaves THIS seat worst off if it rests — the most
+/// Blind stand-in for a revealed move, for the heuristic (whose ladder branches on one): the opponent's legal reply that leaves THIS seat worst off if it rests — the most
 /// threatening thing they can do, rather than an arbitrary placeholder. Enumerates on a fixed-seed
 /// local rng so the seat's own stream is untouched; ties keep the first reply. Off a two-sided
 /// turn (a forced switch) the reveal is never read, and rest is returned.

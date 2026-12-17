@@ -77,12 +77,6 @@ pub fn switch_flag(sim: &mut Sim, seat: Seat, bk: B256) -> u8 {
     }
 }
 
-/// Whether a Time Flip is up, so the next full turn runs with the turn order reversed.
-pub fn time_flip_active(sim: &mut Sim, bk: B256) -> bool {
-    let flip = crate::roster::addr_of("TimeFlip");
-    Engine::getEffectData(&mut sim.world, bk, U256::from(2u64), U256::from(2u64), flip).0
-}
-
 /// Preordain calls (its extraData payload).
 pub const CALL_MOVE: u16 = 0;
 pub const CALL_SWAP: u16 = 1;

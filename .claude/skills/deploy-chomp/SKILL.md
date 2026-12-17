@@ -41,8 +41,8 @@ CHOMP_ROOT=$(pwd)/../.. ./target/release/bench --bot heuristic     # a bot again
 CHOMP_ROOT=$(pwd)/../.. ./target/release/bench --bot heuristic --events ev.jsonl   # + a JSON line per turn for analysis scripts
 ```
 
-The full engine, all mons/effects, and the three CPU strategies (hard,
-greedy, override) are transpiled/ported. The arena is now a **standalone,
+The full engine, all mons/effects, and the CPU strategies (heuristic,
+greedy, the search and its personas, the doubles tiers) are transpiled/ported. The arena is now a **standalone,
 pure-Rust crate** (`chomp-strategies`' `bench`/`replay` bins): it loads the
 roster from `drool/*.csv` + `src/mons/*.json` at runtime and runs whole games
 natively (~2,000 games/s at 8 threads, deterministic across thread counts).

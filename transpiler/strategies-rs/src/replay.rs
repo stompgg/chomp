@@ -294,7 +294,7 @@ pub fn replay_singles(
     // move-used bitmap follows ITS OWN picks, not the logged line — a small
     // infidelity that only affects configured-setup availability.
     let edits = std::env::var("REPLAY_EDITS").unwrap_or_default();
-    let mut policies = policies(&[("heuristic", "heuristic"), ("search-d1", "search-d1 peek"), ("search-d2", "search-d2 peek"), ("search-d3", "search d=3 peek")], &edits, 100);
+    let mut policies = policies(&[("heuristic", "heuristic"), ("search-shipped", "search-shipped")], &edits, 100);
     let mut compared = vec![(0u32, 0u32); policies.len()];
     let mut fidelity_ok = true;
 
@@ -413,7 +413,7 @@ pub fn replay_doubles(
     let cpu_seat = Seat { cpu: 1 };
 
     // The greedy pilot's stream is derive(0xbeef, 200); the searches draw nothing.
-    let mut policies = policies(&[("slot-greedy", "doubles-hard"), ("search-d1", "doubles-search-d1"), ("search-d2", "doubles-search-d2")], "", 200);
+    let mut policies = policies(&[("slot-greedy", "doubles-hard"), ("search-d1", "doubles-search-d1"), ("sparse", "doubles-sparse-shipped")], "", 200);
     let mut compared = vec![(0u32, 0u32); policies.len()];
     let mut fidelity_ok = true;
 

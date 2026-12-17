@@ -310,8 +310,8 @@ pub fn decide(
     w: &Weights,
 ) -> Mv {
     // The ladder branches on the revealed move. Blind, it plays against the opponent's most
-    // threatening reply instead of a placeholder (see `nopeek::worst_reply`).
-    let pm = pm.unwrap_or_else(|| crate::nopeek::worst_reply(sim, seat, view, w));
+    // threatening reply instead of a placeholder (see `greedy::worst_reply`).
+    let pm = pm.unwrap_or_else(|| crate::greedy::worst_reply(sim, seat, view, w));
     let mut fc = ForkCache::new(*w);
     let (mv, bitmap) = decide_inner(sim, seat, view, pm, rng, st.move_used_bitmap, &mut fc);
     fc.dispose_all(sim);

@@ -12,7 +12,7 @@ bins     bench (ladder; --events turn log; --team persona sets)   replay (munch 
 study    study.rs (Study, bench reducer)  draft.rs (drafts, persona team sets)  events.rs  cli.rs
 runner   game.rs (Match, play, Observer, rollout, run_batch)  sim.rs (Sim: engine + forks)  replay.rs
 policy   config.rs (CONFIGS, Policy, Pilot)  bot.rs (Bot, DecisionCtx, BotConfig)  bots.rs
-         search.rs nopeek.rs (greedy, nopeek) override_cpu.rs heuristic.rs example_bot.rs doubles.rs
+         search.rs greedy.rs heuristic.rs doubles.rs
 persona  persona.rs (Style, the tolerance band)  archetypes.rs (orderings)  plans.rs (plans)
 eval     evaluator.rs shared.rs view.rs (Seat, Mv, MonSnap/Side snapshots) audit.rs native.rs
          turn_order.rs (the Engine's own scheduler, for munch's CPU oracle)

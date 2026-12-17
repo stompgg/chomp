@@ -23,7 +23,6 @@ use crate::bot::{BattleMode, Bot, BotConfig};
 use crate::bots::*;
 use crate::doubles::{Difficulty, SPARSE_DEFAULT, SPARSE_LEAN, SPARSE_SHIPPED};
 use crate::evaluator::{DEFAULT_WEIGHTS, HELL_WEIGHTS, N_FEATURES};
-use crate::example_bot::ExampleBot;
 use crate::persona::Style;
 use crate::search::{SearchOpts, MUNCH_SINGLES};
 
@@ -31,15 +30,8 @@ use crate::search::{SearchOpts, MUNCH_SINGLES};
 /// existing policy can express is one line here.
 pub const CONFIGS: &[(&str, &str)] = &[
     ("random", "random"),
-    ("example", "example"),
     ("greedy", "greedy"),
     ("heuristic", "heuristic"),
-    ("override", "override"),
-    ("nopeek", "nopeek"),
-    ("nopeek-wc", "nopeek-wc"),
-    ("search", "search d=1"),
-    ("search-d1", "search d=1"),
-    ("search-d2", "search d=2"),
     // The singles Hell CPU exactly as munch ships it: pinned depth AND beam shape, peeking.
     ("search-shipped", "search d=3 w=hell shape=munch peek"),
     // Personas (`persona.rs`): a style played over the peeking shipped search. Role orderings
@@ -57,13 +49,9 @@ pub const CONFIGS: &[(&str, &str)] = &[
     ("doubles-easy", "doubles-greedy tier=easy"),
     ("doubles-medium", "doubles-greedy tier=medium"),
     ("doubles-hard", "doubles-greedy tier=hard"),
-    ("doubles-search", "doubles-search d=1"),
     ("doubles-search-d1", "doubles-search d=1"),
-    ("doubles-search-d2", "doubles-search d=2"),
     // The narrower sparse beam munch ships for doubles Hell.
     ("doubles-sparse-shipped", "doubles-sparse sparse=shipped"),
-    ("doubles-sparse", "doubles-sparse sparse=default"),
-    ("doubles-sparse-lean", "doubles-sparse sparse=lean"),
 ];
 
 /// The policy table: variant, spec name, mode.
@@ -85,12 +73,8 @@ macro_rules! policies {
 
 policies! {
     Random = "random", Singles;
-    Example = "example", Singles;
     Greedy = "greedy", Singles;
     Heuristic = "heuristic", Singles;
-    Override = "override", Singles;
-    NoPeek = "nopeek", Singles;
-    NoPeekWorst = "nopeek-wc", Singles;
     Search = "search", Singles;
     DoublesGreedy = "doubles-greedy", Doubles;
     DoublesSearch = "doubles-search", Doubles;
@@ -103,11 +87,8 @@ impl Policy {
         let w = c.weights;
         match self {
             Policy::Random => Box::new(RandomBot),
-            Policy::Example => Box::new(ExampleBot::new(w)),
             Policy::Greedy => Box::new(GreedyBot { weights: w }),
             Policy::Heuristic => Box::new(HeuristicBot { weights: w, state: Default::default() }),
-            Policy::Override => Box::new(OverrideBot { weights: w, state: Default::default() }),
-            Policy::NoPeek | Policy::NoPeekWorst => Box::new(NoPeekBot { weights: w, worst_case: self == Policy::NoPeekWorst }),
             Policy::Search => {
                 let inner = SearchBot::new(w, c.search_depth.max(1), c.search_peek, c.search_opts);
                 match c.style {

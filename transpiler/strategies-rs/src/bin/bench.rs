@@ -21,7 +21,7 @@ use chomp_strategies::config::{self, names, Pilot};
 use chomp_strategies::study::{bench, Study};
 
 /// The published singles ladder, weakest first.
-const SINGLES_LADDER: &[&str] = &["random", "greedy", "heuristic", "override", "nopeek", "search-d1"];
+const SINGLES_LADDER: &[&str] = &["random", "greedy", "heuristic", "search-shipped"];
 
 /// The published doubles ladder, weakest first.
 const DOUBLES_LADDER: &[&str] = &["doubles-easy", "doubles-medium", "doubles-hard", "doubles-search-d1"];

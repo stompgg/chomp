@@ -24,7 +24,6 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub mod bot;
-pub mod example_bot;
 pub mod bots;
 pub mod roster;
 pub mod archetypes;
@@ -39,8 +38,7 @@ pub mod game;
 pub mod heuristic;
 pub mod jsrng;
 pub mod native;
-pub mod nopeek;
-pub mod override_cpu;
+pub mod greedy;
 pub mod persona;
 pub mod plans;
 pub mod replay;
