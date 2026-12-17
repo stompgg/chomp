@@ -6,7 +6,7 @@ discovery); emits a cargo workspace instead of a TS module tree.
 
 ```bash
 python3 -m transpiler src/ --target rust        # emit transpiler/rs-output
-cd transpiler/rs-output && cargo build --release   # engine + runtime + strategies (+ arena/trace bins)
+cd transpiler/rs-output && cargo build --release   # engine + runtime + strategies (+ its bins)
 cd transpiler/rs-output && cargo test           # chomp-rt + strategies unit tests
 ```
 
@@ -29,10 +29,9 @@ transpiler/
   sol2rs.py              driver: parse-all discovery, allowlisted emission, workspace scaffold
   transpiler-config-rust.json   includeFiles allowlist + world/dispatch config
   runtime-rs/            hand-written chomp-rt crate (source of truth; synced to rs-output/runtime)
-  strategies-rs/         native CPU strategies + game loop + the standalone arena
-                         (bins: `arena` win-rate table, `trace` behavioural analysis + counterfactual,
-                          `analyze` per-mon win%/KO matrix, `monprofile` / `movevalue` one mon's diagnosis,
-                          `teams` exhaustive team search + main effect; see BENCH.md)
+  strategies-rs/         native CPU strategies + match runner + studies (see its ARCHITECTURE.md)
+                         (bins: `bench` ladder, with `--events` turn logs for analysis scripts;
+                          `replay` mainnet logs; see BENCH.md)
   rs-output/             GENERATED cargo workspace (gitignored, like ts-output)
 ```
 
@@ -63,15 +62,15 @@ DECOUPLED once trusted: all of that machinery is retired (git history
 has it), and the Rust side may now diverge freely as the prototyping
 substrate. What still runs:
 
-- `cargo run --release -p chomp-strategies --bin arena -- --games 6000`
-  — whole-game batches on the native stack, win-rate table + games/s.
+- `cargo run --release -p chomp-strategies --bin bench -- --bot heuristic`
+  — whole-game batches on the native stack, a bot against the ladder.
 - The roster loads from `$CHOMP_ROOT`'s `drool/*.csv` + `src/mons/*.json` at
   run time, so data edits need no rebuild. A move or ability whose name
   doesn't resolve to a contract is reported on stderr rather than silently
   dropped — a dropped lane shortens the catalog and `build_team_mon` pads it
   by repeating the last move, quietly changing the mon being measured.
-- `analyze` / `teams` take `--progress` to stream partial standings to stderr;
-  results are byte-identical with and without it.
+- `bench --events FILE` writes a JSON line per turn (schema in
+  `strategies-rs/src/events.rs`); per-mon and behavioural analyses are scripts over it.
 - `chomp-rt` / `chomp-strategies` unit tests pin ABI/keccak/shift/pow
   and the mulberry32 golden stream standalone (`cargo test`).
 - `python3 -m unittest transpiler.test_transpiler` — TS target unaffected.
@@ -126,7 +125,7 @@ substrate. What still runs:
 - **Decoupling (current state):** the stacks are fully separate — the
   bun↔Rust FFI seam (`chomp_run_games`, the `ffi` crate,
   `scripts/batch_benchmark.ts`/`workload.ts`) has been REMOVED. The arena
-  is now a standalone Rust binary (`chomp-strategies`' `arena`/`trace`
+  is now a standalone Rust crate (`chomp-strategies`' `bench`/`replay`
   bins) that loads the roster from `drool/*.csv` + `src/mons/*.json` at
   runtime. The Rust side may diverge from TS freely (rng stream and CPU
   decisions included); port-backs to the game's CPU mode carry no

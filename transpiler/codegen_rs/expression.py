@@ -990,6 +990,15 @@ class RustExpressionGenerator:
                 lines.append(f'let {tmp} = {key_code};')
                 arg_names.append(tmp)
                 continue
+            if i in sig.ro_bytes:
+                # Read-only `bytes` param: lend the caller's bytes instead of cloning them.
+                if isinstance(arg, Identifier) and arg.name in self._ctx.ro_bytes_params:
+                    arg_names.append(rust_ident(arg.name))
+                    continue
+                tmp = self._ctx.fresh_temp('a')
+                lines.append(f'let {tmp} = {self.emit(arg, ptype)};')
+                arg_names.append(f'&{tmp}')
+                continue
             tmp = self._ctx.fresh_temp('a')
             if ptype.is_memory_ref:
                 code = self._value_of(arg, ptype)
@@ -1237,8 +1246,15 @@ class RustExpressionGenerator:
     def _emit_args(self, sig, arguments: List[Expression],
                    hoists: Optional[List[str]] = None) -> str:
         parts = []
+        ro = getattr(sig, 'ro_bytes', set())
         for i, arg in enumerate(arguments):
             ptype = sig.param_types[i] if i < len(sig.param_types) else UNKNOWN
+            if i in ro:
+                if isinstance(arg, Identifier) and arg.name in self._ctx.ro_bytes_params:
+                    parts.append(rust_ident(arg.name))
+                else:
+                    parts.append(f'&({self.emit(arg, ptype)})')
+                continue
             parts.append(self.emit_arg(arg, ptype, hoists))
         return ', '.join(parts)
 

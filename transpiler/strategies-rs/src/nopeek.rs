@@ -92,11 +92,6 @@ fn decide_agg(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: 
     scored_agg(sim, seat, view, rng, w, worst_case).0
 }
 
-/// [`decide_expect`] that also returns every candidate's expected score.
-pub fn decide_expect_scored(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights) -> (Mv, Vec<(Mv, f64)>) {
-    scored_agg(sim, seat, view, rng, w, false)
-}
-
 /// No-peek greedy, expectation variant: maximize the mean score over the opponent's replies.
 pub fn decide_expect(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights) -> Mv {
     decide_agg(sim, seat, view, rng, w, false)
@@ -135,29 +130,4 @@ pub fn worst_reply(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) ->
     }
     fc.dispose_all(sim);
     best
-}
-
-/// Yomi tension = EVPI over the grid: mean_o[max_a grid[a][o]] − max_a[mean_o grid[a][o]]. Zero iff
-/// one action is best against every reply (a dominant action → no tension). None when there is no
-/// genuine two-sided decision (fewer than 2 of my actions or 2 opponent replies).
-pub fn yomi_tension(grid: &[Vec<f64>]) -> Option<f64> {
-    if grid.len() < 2 || grid[0].len() < 2 {
-        return None;
-    }
-    let n_opp = grid[0].len();
-    let mut sum_best = 0.0f64;
-    for o in 0..n_opp {
-        let mut best = f64::NEG_INFINITY;
-        for row in grid {
-            best = best.max(row[o]);
-        }
-        sum_best += best;
-    }
-    let read_right = sum_best / n_opp as f64;
-    let mut commit = f64::NEG_INFINITY;
-    for row in grid {
-        let m = row.iter().sum::<f64>() / n_opp as f64;
-        commit = commit.max(m);
-    }
-    Some((read_right - commit).max(0.0))
 }

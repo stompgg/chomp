@@ -10,12 +10,9 @@ use chomp_rt::U256;
 
 use chomp_engine::Enums::MoveClass;
 
-use crate::shared::{build_damage_calc_context, estimate_damage_meta, offensive_matchup_score, popcount8};
+use crate::shared::{estimate_damage_meta, offensive_matchup_score, popcount8};
 use crate::sim::Sim;
-use crate::view::{
-    decode_meta, mon_current_stamina, mon_skip_turn, mon_types, move_slot,
-    stat_delta_score, BattleView, MonSnap, Seat, VCPU, VOPP,
-};
+use crate::view::{decode_meta, BattleView, MonSnap, Seat, VCPU, VOPP};
 
 /// Feature-vector lanes (indices into [`features_ext`] / [`Weights`]). Every built-in
 /// singles pilot that scores positions uses this linear evaluator: greedy, nopeek,
@@ -116,17 +113,16 @@ fn hp_percent(mon: &MonSnap) -> f64 {
     (mon.hp.max(0) * 100) as f64 / mon.max_hp as f64
 }
 
-/// Raw feature vector, CPU-perspective: the six original terms (see the `F_*` indices), in their
-/// original computation order. Skips the stamina and stat-delta reads when their lanes are
-/// unweighted (the Hell weights zero both; `stat_sat_score` reads the same deltas again).
-fn features_gated(sim: &mut Sim, seat: Seat, view: &BattleView, stamina_lane: bool, stat_delta_lane: bool) -> [f64; N_FEATURES] {
+/// The six original feature lanes (their computation order is unchanged), skipping the stamina and stat-delta reads when their lanes are unweighted (the
+/// Hell weights zero both; `stat_sat_score` reads the same deltas again).
+fn features_gated(view: &BattleView, stamina_lane: bool, stat_delta_lane: bool) -> [f64; N_FEATURES] {
     // 1. HP swing: Σ cpu hp% − Σ opp hp% over all roster slots.
     let mut cpu_hp_pct = 0.0f64;
-    for m in &view.p1 {
+    for m in view.p1.iter() {
         cpu_hp_pct += hp_percent(m);
     }
     let mut opp_hp_pct = 0.0f64;
-    for m in &view.p0 {
+    for m in view.p0.iter() {
         opp_hp_pct += hp_percent(m);
     }
     let hp = cpu_hp_pct - opp_hp_pct;
@@ -134,28 +130,23 @@ fn features_gated(sim: &mut Sim, seat: Seat, view: &BattleView, stamina_lane: bo
     // 2. KO differential.
     let ko = (popcount8(view.opp_ko) - popcount8(view.cpu_ko)) as f64;
 
-    // 3-6. Active-mon terms.
+    // 3-6. Active-mon terms, from the view's snapshots.
     let mut matchup = 0.0f64;
     let mut stamina = 0.0f64;
     let mut stat_delta = 0.0f64;
     let mut skip = 0.0f64;
     if view.cpu_active < view.p1.len() && view.opp_active < view.p0.len() {
-        let bk = view.bk;
-        let (c1, c2) = mon_types(sim, seat, bk, VCPU, view.cpu_active);
-        let (o1, o2) = mon_types(sim, seat, bk, VOPP, view.opp_active);
+        let (cpu, opp) = (&view.p1[view.cpu_active], &view.p0[view.opp_active]);
+        let ((c1, c2), (o1, o2)) = (cpu.types, opp.types);
         matchup = (offensive_matchup_score(c1, c2, o1, o2)
             - offensive_matchup_score(o1, o2, c1, c2)) as f64;
         if stamina_lane {
-            stamina = (mon_current_stamina(sim, seat, bk, VCPU, view.cpu_active)
-                - mon_current_stamina(sim, seat, bk, VOPP, view.opp_active)) as f64;
+            stamina = (cpu.stamina() - opp.stamina()) as f64;
         }
         if stat_delta_lane {
-            stat_delta = stat_delta_score(sim, seat, bk, VCPU, view.cpu_active)
-                - stat_delta_score(sim, seat, bk, VOPP, view.opp_active);
+            stat_delta = cpu.stat_delta_score() - opp.stat_delta_score();
         }
-        let opp_skips = mon_skip_turn(sim, seat, bk, VOPP, view.opp_active);
-        let cpu_skips = mon_skip_turn(sim, seat, bk, VCPU, view.cpu_active);
-        skip = ((opp_skips as i64) - (cpu_skips as i64)) as f64;
+        skip = ((opp.skip as i64) - (cpu.skip as i64)) as f64;
     }
 
     let mut f = [0.0f64; N_FEATURES];
@@ -172,7 +163,7 @@ fn features_gated(sim: &mut Sim, seat: Seat, view: &BattleView, stamina_lane: bo
 /// runs only when its weight is nonzero, so the default path costs what it
 /// always did.
 pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -> [f64; N_FEATURES] {
-    let mut f = features_gated(sim, seat, view, w[F_STAMINA] != 0.0, w[F_STAT_DELTA] != 0.0);
+    let mut f = features_gated(view, w[F_STAMINA] != 0.0, w[F_STAT_DELTA] != 0.0);
     if view.cpu_active < view.p1.len() && view.opp_active < view.p0.len() {
         let bk = view.bk;
         if w[F_STATUS] != 0.0 {
@@ -184,19 +175,15 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
             ) != U256::ZERO;
             f[F_STATUS] = (opp as i64 - cpu as i64) as f64;
         }
+        let (cpu, opp) = (&view.p1[view.cpu_active], &view.p0[view.opp_active]);
         if w[F_STARVED] != 0.0 {
-            let cpu_starved = mon_current_stamina(sim, seat, bk, VCPU, view.cpu_active) <= 1;
-            let opp_starved = mon_current_stamina(sim, seat, bk, VOPP, view.opp_active) <= 1;
-            f[F_STARVED] = (opp_starved as i64 - cpu_starved as i64) as f64;
+            f[F_STARVED] = ((opp.stamina() <= 1) as i64 - (cpu.stamina() <= 1) as i64) as f64;
         }
         if w[F_STAT_SAT] != 0.0 {
-            f[F_STAT_SAT] = stat_sat_score(sim, seat, bk, VCPU, view.cpu_active)
-                - stat_sat_score(sim, seat, bk, VOPP, view.opp_active);
+            f[F_STAT_SAT] = cpu.stat_sat_score() - opp.stat_sat_score();
         }
         if w[F_STAM_SAT] != 0.0 {
-            let c = mon_current_stamina(sim, seat, bk, VCPU, view.cpu_active).clamp(0, 5);
-            let o = mon_current_stamina(sim, seat, bk, VOPP, view.opp_active).clamp(0, 5);
-            f[F_STAM_SAT] = (c - o) as f64;
+            f[F_STAM_SAT] = (cpu.stamina().clamp(0, 5) - opp.stamina().clamp(0, 5)) as f64;
         }
         if w[F_SPEED] != 0.0 {
             f[F_SPEED] = match crate::turn_order::first_at_equal_priority(sim, seat, bk) {
@@ -233,14 +220,10 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
         f[F_KO_RATIO] = (cl - ol) / (cl + ol);
     }
     if w[F_BENCH_STAM] != 0.0 || w[F_STAM_CONCAVE] != 0.0 {
-        let bk = view.bk;
-        let mut side_sum = |vp: u8, mons: &[MonSnap], active: usize| -> (f64, f64) {
+        let side_sum = |mons: &[MonSnap], active: usize| -> (f64, f64) {
             let (mut bench, mut concave) = (0.0f64, 0.0f64);
-            for (i, m) in mons.iter().enumerate() {
-                if m.ko {
-                    continue;
-                }
-                let st = mon_current_stamina(sim, seat, bk, vp, i).clamp(0, 5);
+            for (i, m) in mons.iter().enumerate().filter(|(_, m)| !m.ko) {
+                let st = m.stamina().clamp(0, 5);
                 concave += st.min(3) as f64;
                 if i != active {
                     bench += st as f64;
@@ -248,47 +231,28 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
             }
             (bench, concave)
         };
-        let (cb, cc) = side_sum(VCPU, &view.p1, view.cpu_active);
-        let (ob, oc) = side_sum(VOPP, &view.p0, view.opp_active);
+        let (cb, cc) = side_sum(&view.p1, view.cpu_active);
+        let (ob, oc) = side_sum(&view.p0, view.opp_active);
         f[F_BENCH_STAM] = cb - ob;
         f[F_STAM_CONCAVE] = cc - oc;
     }
     f
 }
 
-/// Σ clamp(ln(1 + delta/base), ±ln 4) over the five combat stats of one mon.
-pub fn stat_sat_score(sim: &mut Sim, seat: Seat, bk: chomp_rt::B256, vp: u8, mon: usize) -> f64 {
-    use chomp_engine::Enums::MonStateIndexName as I;
-    let stats = crate::view::mon_stats(sim, seat, bk, vp, mon);
-    let cap = 4.0f64.ln();
-    let mut score = 0.0f64;
-    for (base, idx) in [
-        (stats.attack, I::Attack),
-        (stats.defense, I::Defense),
-        (stats.specialAttack, I::SpecialAttack),
-        (stats.specialDefense, I::SpecialDefense),
-        (stats.speed, I::Speed),
-    ] {
-        if base == 0 {
-            continue;
-        }
-        let ratio = 1.0 + crate::view::mon_state(sim, seat, bk, vp, mon, idx) as f64 / base as f64;
-        score += ratio.max(1e-3).ln().clamp(-cap, cap);
-    }
-    score
-}
-
 /// Best deterministic damage `vp`'s active can deal the other active this turn with a move
 /// it can afford (physical/special only).
 fn best_affordable_damage(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) -> i64 {
     let bk = view.bk;
-    let (atk, def, def_vp) =
-        if vp == VCPU { (view.cpu_active, view.opp_active, VOPP) } else { (view.opp_active, view.cpu_active, VCPU) };
-    let stamina = mon_current_stamina(sim, seat, bk, vp, atk);
-    let mut ctx = build_damage_calc_context(sim, seat, bk, vp, atk, def_vp, def);
+    let (atk, def) = if vp == VCPU { (view.cpu_active, view.opp_active) } else { (view.opp_active, view.cpu_active) };
+    let (side, d) = if vp == VCPU { (&view.p1, &view.p0[def]) } else { (&view.p0, &view.p1[def]) };
+    let a = &side[atk];
+    let stamina = a.stamina();
+    let mut ctx = a.damage_ctx(atk, d, def);
     let mut best = 0i64;
-    for mi in 0..4usize {
-        let Some(slot) = move_slot(sim, seat, bk, vp, atk, mi) else { break };
+    for &slot in &side.active_moves {
+        if slot == U256::ZERO {
+            break;
+        }
         let meta = decode_meta(sim, seat, bk, vp, atk, slot);
         if meta.stamina as i64 > stamina {
             continue;

@@ -29,7 +29,47 @@ use crate::search::{decide_styled, RootValues};
 use crate::shared::{build_damage_calc_context, estimate_damage_meta};
 use crate::sim::Sim;
 use crate::turn_order::{singles_first, First};
-use crate::view::{decode_meta, mon_current_hp, move_slot, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP};
+use crate::view::{decode_meta, move_slot, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP};
+
+/// A persona: a role ordering (`archetypes.rs`) or a set of multi-turn plans (`plans.rs`), played
+/// over the search a config names (the persona rows in `config.rs` use the shipped one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    Arch(crate::archetypes::Arch),
+    Plan(crate::plans::Persona),
+}
+
+impl Style {
+    /// Every named style (the persona config rows and the `style=` token).
+    pub const ALL: [(&'static str, Style); 10] = {
+        use crate::archetypes::Arch::*;
+        use crate::plans::Persona::*;
+        [
+            ("sweeper", Style::Arch(Sweeper)),
+            ("brawler", Style::Arch(Brawler)),
+            ("hexer", Style::Arch(Hexer)),
+            ("fortress", Style::Arch(Fortress)),
+            ("countdown", Style::Arch(Countdown)),
+            ("fieldlord", Style::Arch(FieldLord)),
+            ("trickster", Style::Plan(Trickster)),
+            ("stormcaller", Style::Plan(Stormcaller)),
+            ("clockwork", Style::Plan(Clockwork)),
+            ("ramp", Style::Plan(Ramp)),
+        ]
+    };
+
+    pub fn parse(name: &str) -> Option<Style> {
+        Self::ALL.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+    }
+
+    /// `inner` played in this style.
+    pub fn build(self, inner: SearchBot) -> Box<dyn crate::bot::Bot> {
+        match self {
+            Style::Arch(a) => Box::new(crate::archetypes::ArchBot::new(inner, a)),
+            Style::Plan(p) => Box::new(crate::plans::PlanBot::new(inner, p)),
+        }
+    }
+}
 
 /// Allowed rows deepened to find the best allowed value when the shipped pick is forbidden.
 const ALLOWED_PROBES: usize = 2;
@@ -54,7 +94,7 @@ pub(crate) struct RowBase {
 pub(crate) fn row_bases(sim: &mut Sim, seat: Seat, view: &BattleView, front: usize, opp: Mv, rows: &[Mv]) -> Vec<RowBase> {
     let bk = view.bk;
     let me = view.cpu_active;
-    let def_hp = mon_current_hp(sim, seat, bk, VOPP, front);
+    let def_hp = view.p0[front].hp;
     let mut dctx = None;
     rows.iter()
         .map(|m| {

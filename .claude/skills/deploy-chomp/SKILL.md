@@ -37,13 +37,13 @@ backend (`codegen_rs/`, native ints instead of bigint — see
 ```bash
 python3 -m transpiler src/ --target rust                 # emit transpiler/rs-output (cargo workspace)
 cd transpiler/rs-output && cargo build --release          # engine + runtime + strategies (+ its bins)
-CHOMP_ROOT=$(pwd)/../.. ./target/release/arena --games 6000        # whole-game batches, win-rate table
-CHOMP_ROOT=$(pwd)/../.. ./target/release/trace --games 6000 --narrate 0   # trace analysis + greedy counterfactual
+CHOMP_ROOT=$(pwd)/../.. ./target/release/bench --bot heuristic     # a bot against the ladder (whole-game batches)
+CHOMP_ROOT=$(pwd)/../.. ./target/release/bench --bot heuristic --events ev.jsonl   # + a JSON line per turn for analysis scripts
 ```
 
 The full engine, all mons/effects, and the three CPU strategies (hard,
 greedy, override) are transpiled/ported. The arena is now a **standalone,
-pure-Rust binary** (`chomp-strategies`' `arena`/`trace` bins): it loads the
+pure-Rust crate** (`chomp-strategies`' `bench`/`replay` bins): it loads the
 roster from `drool/*.csv` + `src/mons/*.json` at runtime and runs whole games
 natively (~2,000 games/s at 8 threads, deterministic across thread counts).
 The stacks are DECOUPLED — the Rust side was ported move-for-move against TS

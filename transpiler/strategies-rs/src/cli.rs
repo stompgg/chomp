@@ -17,6 +17,17 @@ pub fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
     }
 }
 
+/// Whether the bare `flag` is present.
+pub fn has(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+/// `--threads`, defaulting to every core.
+pub fn threads(args: &[String]) -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    arg_u(args, "--threads", cores as u64) as usize
+}
+
 /// The repo root the game data (drool/*.csv, src/mons/*.json) is read from: `CHOMP_ROOT`, else
 /// the root inferred from this crate's location.
 pub fn chomp_root() -> PathBuf {
@@ -24,3 +35,4 @@ pub fn chomp_root() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".."))
 }
+

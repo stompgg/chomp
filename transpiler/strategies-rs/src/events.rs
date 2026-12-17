@@ -1,0 +1,286 @@
+//! The turn-by-turn event log behind `bench --events`: an [`Observer`] that writes one JSON line per
+//! turn. Per-mon win rates, KO attribution, switch / rest mix, stalls and persona trajectories are
+//! all computed from it afterwards (BENCH.md has example one-liners).
+//!
+//! Schema: one JSON object per line, in game order then turn order. A turn line is written after
+//! the turn executes; `side` is the physical seat (0 = p0) and `slot` the active lane (always 0 in
+//! singles):
+//!
+//! ```json
+//! {"game":0,"seed":10000,"mode":"singles","turn":2,"pilots":["greedy","heuristic"],
+//!  "before":[{"side":0,"slot":0,"mon":0,"hp":207,"stamina":4,"status":0,"boosted":false}, ...],
+//!  "actions":[{"side":0,"slot":0,"move":1,"name":"Infernal Flame"}, {"side":1,"slot":0,"switch":11},
+//!             {"side":1,"slot":1,"rest":true}],
+//!  "damage":[{"side":1,"mon":10,"hp":78}], "kos":[{"side":1,"mon":10}],
+//!  "switches":[{"side":1,"slot":0,"from":10,"to":11}], "fields":["Overclock"]}
+//! ```
+//!
+//! - `before`: the actives before the turn (global mon id, HP, stamina, status class as
+//!   `Engine::getMonStatusClass` reports it, and whether its stat boosts are net positive). On
+//!   turn 0 (the lead pick) the actives are team slot 0.
+//! - `actions`: each acting slot's choice: a move lane (and the move's name), a switch target (mon
+//!   id) or a rest. A side missing here did not act (a forced-switch turn).
+//! - `damage`: every mon whose HP fell during the turn, and by how much (negative = healed).
+//! - `kos`: the mons knocked out this turn. `switches`: the actives that changed.
+//! - `fields`: the battlefield effects up before the turn, by contract name.
+//!
+//! Each game ends with a result line, carrying both teams (mon id and max HP per team slot):
+//! `{"game":0,"seed":10000,"teams":[[{"mon":10,"max_hp":311},...],[...]],"winner":1,"turns":37}`.
+//! `winner` is null on the turn cap. A game that panicked has a single line instead,
+//! `{"game":0,"seed":10000,"error":"..."}`.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use chomp_engine::Engine;
+use chomp_rt::{Address, U256};
+
+use crate::bot::{Action, BattleMode};
+use crate::doubles::{active_slots, side_ko_bitmap, EMPTY_LANE};
+use crate::game::{play, run_batch, Match, Observer, Outcome, Turn};
+use crate::sim::Sim;
+use crate::view::{mon_status_class, read_team, MonSnap, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX};
+
+/// Per physical side: each mon's (HP, stamina), the KO bitmap and the active roster index per lane.
+struct Board {
+    mons: [Vec<MonSnap>; 2],
+    ko: [u32; 2],
+    actives: [[u32; 2]; 2],
+}
+
+fn board(sim: &mut Sim) -> Board {
+    let bk = sim.battle_key;
+    let ko = [side_ko_bitmap(sim, bk, 0), side_ko_bitmap(sim, bk, 1)];
+    let mons = [0u8, 1].map(|s| read_team(sim, bk, U256::from(s), ko[s as usize], 0).to_vec());
+    let lanes = active_slots(sim, bk);
+    Board { mons, ko, actives: [[lanes[0], lanes[1]], [lanes[2], lanes[3]]] }
+}
+
+/// The battlefield effects up, by contract name.
+fn fields(sim: &mut Sim, names: &HashMap<Address, String>) -> Vec<String> {
+    let (effs, _) = Engine::getEffects(&mut sim.world, sim.battle_key, U256::from(2u64), U256::from(2u64));
+    effs.iter().map(|e| names.get(&e.effect).cloned().unwrap_or_else(|| format!("{}", e.effect))).collect()
+}
+
+/// The game's event lines (see the module docs), one per turn plus the result line.
+pub struct EventLog<'m> {
+    m: &'m Match,
+    game: usize,
+    /// Contract address -> name, for the field names.
+    names: &'m HashMap<Address, String>,
+    pre: Option<(Board, Vec<String>)>,
+    /// Each side's max HP per team slot (read at the first turn).
+    max_hp: Option<[Vec<i64>; 2]>,
+    out: String,
+}
+
+impl<'m> EventLog<'m> {
+    pub fn new(m: &'m Match, game: usize, names: &'m HashMap<Address, String>) -> Self {
+        EventLog { m, game, names, pre: None, max_hp: None, out: String::new() }
+    }
+
+    fn lanes(&self) -> usize {
+        if self.m.mode == BattleMode::Singles { 1 } else { 2 }
+    }
+
+    fn mon(&self, side: usize, idx: u32) -> u32 {
+        self.m.ids[side].get(idx as usize).copied().unwrap_or(u32::MAX)
+    }
+}
+
+impl Observer for EventLog<'_> {
+    fn before_execute(&mut self, sim: &mut Sim, _turn: &Turn) {
+        let b = board(sim);
+        self.max_hp.get_or_insert_with(|| b.mons.clone().map(|side| side.iter().map(|m| m.max_hp).collect()));
+        self.pre = Some((b, fields(sim, self.names)));
+    }
+
+    fn after_execute(&mut self, sim: &mut Sim, turn: &Turn) {
+        let ((pre, fields), post) = (self.pre.take().expect("before_execute ran"), board(sim));
+        let obs = Seat { cpu: 1 }; // virtual index == physical side
+        let mode = if self.m.mode == BattleMode::Singles { "singles" } else { "doubles" };
+        let [p0, p1] = self.m.pilots.map(|p| p.name);
+        let o = &mut String::new();
+        let _ = write!(o, r#"{{"game":{},"seed":{},"mode":"{mode}","turn":{},"pilots":[{},{}],"before":["#, self.game, self.m.seed, turn.t, json_str(p0), json_str(p1));
+        let mut sep = "";
+        for side in 0..2 {
+            for slot in 0..self.lanes() {
+                let i = pre.actives[side][slot];
+                if i == EMPTY_LANE {
+                    continue;
+                }
+                let Some(m) = pre.mons[side].get(i as usize) else { continue };
+                let status = mon_status_class(sim, obs, sim.battle_key, side as u8, i as usize);
+                let boosted = m.stat_sat_score() > 0.05;
+                let _ = write!(
+                    o,
+                    r#"{sep}{{"side":{side},"slot":{slot},"mon":{},"hp":{},"stamina":{},"status":{status},"boosted":{boosted}}}"#,
+                    self.mon(side, i),
+                    m.hp,
+                    m.stamina()
+                );
+                sep = ",";
+            }
+        }
+        o.push_str(r#"],"actions":["#);
+        sep = "";
+        for side in 0..2 {
+            let Some(a) = turn.moves[side] else { continue };
+            let mvs = match a {
+                Action::Single(m) => vec![m],
+                Action::Slots(s) => s.to_vec(),
+            };
+            for (slot, mv) in mvs.into_iter().enumerate().take(self.lanes()) {
+                let what = match mv.move_index {
+                    SWITCH_MOVE_INDEX => format!(r#""switch":{}"#, self.mon(side, mv.extra_data as u32)),
+                    NO_OP_INDEX => r#""rest":true"#.to_string(),
+                    lane => {
+                        let i = pre.actives[side][slot] as usize;
+                        let word = self.m.teams[side].get(i).and_then(|mon| mon.moves.get(lane as usize)).copied();
+                        let name = word.and_then(crate::roster::move_name_of).unwrap_or("?");
+                        format!(r#""move":{lane},"name":{}"#, json_str(name))
+                    }
+                };
+                let _ = write!(o, r#"{sep}{{"side":{side},"slot":{slot},{what}}}"#);
+                sep = ",";
+            }
+        }
+        o.push_str(r#"],"damage":["#);
+        sep = "";
+        for side in 0..2 {
+            for (i, (a, b)) in pre.mons[side].iter().zip(&post.mons[side]).map(|(a, b)| (a.hp, b.hp)).enumerate() {
+                if a != b {
+                    let _ = write!(o, r#"{sep}{{"side":{side},"mon":{},"hp":{}}}"#, self.mon(side, i as u32), a - b);
+                    sep = ",";
+                }
+            }
+        }
+        o.push_str(r#"],"kos":["#);
+        sep = "";
+        for side in 0..2 {
+            let fresh = post.ko[side] & !pre.ko[side];
+            for i in (0..32).filter(|i| fresh & (1 << i) != 0) {
+                let _ = write!(o, r#"{sep}{{"side":{side},"mon":{}}}"#, self.mon(side, i));
+                sep = ",";
+            }
+        }
+        o.push_str(r#"],"switches":["#);
+        sep = "";
+        for side in 0..2 {
+            for slot in 0..self.lanes() {
+                let (a, b) = (pre.actives[side][slot], post.actives[side][slot]);
+                if a != b && b != EMPTY_LANE {
+                    let from = if a == EMPTY_LANE { "null".to_string() } else { self.mon(side, a).to_string() };
+                    let _ = write!(o, r#"{sep}{{"side":{side},"slot":{slot},"from":{from},"to":{}}}"#, self.mon(side, b));
+                    sep = ",";
+                }
+            }
+        }
+        o.push_str(r#"],"fields":["#);
+        for (k, f) in fields.iter().enumerate() {
+            let _ = write!(o, "{}{}", if k == 0 { "" } else { "," }, json_str(f));
+        }
+        o.push_str("]}\n");
+        self.out.push_str(o);
+    }
+}
+
+impl EventLog<'_> {
+    /// The game's lines, closed by its result line.
+    pub fn finish(mut self, out: &Outcome) -> String {
+        let winner = out.winner.map_or("null".to_string(), |w| w.to_string());
+        let hp = self.max_hp.take().unwrap_or_default();
+        let team = |s: usize| {
+            let mons: Vec<String> = self.m.ids[s].iter().enumerate().map(|(i, id)| format!(r#"{{"mon":{id},"max_hp":{}}}"#, hp[s].get(i).copied().unwrap_or(0))).collect();
+            format!("[{}]", mons.join(","))
+        };
+        let _ = writeln!(
+            self.out,
+            r#"{{"game":{},"seed":{},"teams":[{},{}],"winner":{winner},"turns":{}}}"#,
+            self.game,
+            self.m.seed,
+            team(0),
+            team(1),
+            out.turns
+        );
+        self.out
+    }
+}
+
+/// Play `matches` (game ids from `first_id`) with an event log each: the outcomes in match order
+/// (a panicking game is `Err`) and the log text, in game order.
+pub fn play_logged(matches: &[Match], first_id: usize, book: &HashMap<String, Address>, threads: usize) -> (Vec<Result<Outcome, String>>, String) {
+    let names: HashMap<Address, String> = crate::roster::address_book().into_iter().map(|(n, a)| (a, n)).collect();
+    let items: Vec<(usize, &Match)> = matches.iter().enumerate().map(|(i, m)| (first_id + i, m)).collect();
+    let recs = run_batch(&items, threads, |&(id, m)| {
+        let mut log = EventLog::new(m, id, &names);
+        let out = play(m, book, &mut log);
+        (out, log.finish(&out))
+    });
+    let mut text = String::new();
+    let outcomes = recs
+        .into_iter()
+        .zip(&items)
+        .map(|(r, &(id, m))| match r {
+            Ok((out, lines)) => {
+                text.push_str(&lines);
+                Ok(out)
+            }
+            Err(e) => {
+                let _ = writeln!(text, r#"{{"game":{id},"seed":{},"error":{}}}"#, m.seed, json_str(&e));
+                Err(e)
+            }
+        })
+        .collect();
+    (outcomes, text)
+}
+
+/// `s` as a JSON string literal.
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Pilot;
+
+    /// The log adds up: per game, one turn line per turn played, every line valid JSON, and the
+    /// losing side's KOs cover its team.
+    #[test]
+    fn event_log_is_consistent() {
+        let roster = crate::roster::load_roster(&crate::cli::chomp_root());
+        let book = crate::roster::address_book();
+        for (mode, pilot) in [(BattleMode::Singles, "heuristic"), (BattleMode::Doubles, "doubles-hard")] {
+            let p = Pilot::named(pilot);
+            let matches = crate::draft::basket(&roster, mode, 6, 0xbeefcafe, 10_000, &[[p; 2]], false);
+            let (outcomes, text) = play_logged(&matches, 0, &book, 2);
+            let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).expect("valid JSON")).collect();
+            for (g, out) in outcomes.iter().enumerate() {
+                let out = out.as_ref().expect("no panics");
+                let game: Vec<&serde_json::Value> = lines.iter().filter(|e| e["game"] == g).collect();
+                let turns = game.iter().filter(|e| e.get("turn").is_some()).count();
+                assert_eq!(turns as u32, out.turns, "{pilot} game {g}: turn lines");
+                let Some(w) = out.winner else { continue };
+                // Distinct mons: one that revives (Rise From The Grave) can go down twice.
+                let mut kos: Vec<u64> = game.iter().flat_map(|e| e["kos"].as_array().cloned().unwrap_or_default()).filter(|k| k["side"] == 1 - w).map(|k| k["mon"].as_u64().unwrap()).collect();
+                kos.sort_unstable();
+                kos.dedup();
+                assert_eq!(kos.len(), matches[g].ids[1 - w as usize].len(), "{pilot} game {g}: loser's KOs");
+            }
+        }
+    }
+}

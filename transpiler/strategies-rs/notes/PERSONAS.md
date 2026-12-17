@@ -12,7 +12,7 @@ they were folded into the orderings.
 Hard (`heuristic`) and Hell (`search-shipped`) differ in strength, not in character. A persona is a CPU
 that stays competitive with Hell but steers games into boards and lines Hell does not reach: the player
 should feel "it was setting up for THIS" or "I haven't seen that combo". A persona ships when
-`bin/trajlab.rs` finds it distinct from Hell (below) at a small win-rate cost; one that is not distinct
+its trajectory metrics (below) find it distinct from Hell at a small win-rate cost; one that is not distinct
 is vetoed, and of two personas that are not distinct from each other the weaker leaves.
 
 Every persona plays exactly like Hell wherever its rule does not apply (forced replacements, the lead
@@ -82,17 +82,32 @@ can run it), `enable` (instances bound to pieces), `step` (this turn's preferred
 
 ## Team sets
 
-A persona ships with a team SET, not one team: `arena::persona_team_set` draws a random team of distinct
+A persona ships with a team SET, not one team: `draft::persona_team_set` draws a random team of distinct
 mons and picks each mon's loadout (any 4 catalog moves) to maximise how many of the persona's plans it
 supports, fewest moves off the default loadout on ties. Each mechanic lives on one mon today, so every
 set is anchored on it (Xmon for Invoke Taboo, Nirvamma, Volthare or Inutia). The orderings need
 no set: they read roles found on most drafted teams. In production a persona ports with the same set
 builder, falling back to plain Hell on teams outside every set.
 
-## Measuring (`bin/trajlab.rs`)
+## Measuring
 
-Each candidate, Hell (`base`), and Hell on other game salts (`floor`) play the same drafts in both seats,
-pilots peeking, every run on its own salts. Families, each against Hell:
+The metrics were computed by `bin/trajlab.rs`, since retired (git history has it, before "Arena:
+retire analyze, trace and trajlab"). They are now a script over `bench --events` logs. The log's
+turn lines carry everything a family reads: actives with status and boost, actions with move names,
+per-mon HP loss, KOs and fields, plus each game's teams with max HP. A run is a persona and Hell
+playing the same drafts, pilots peeking (`--info cand`), with Hell again on another `--seed-base` as
+the floor:
+
+    bench --bot clockwork --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --team set:clockwork --games 300 --events cand.jsonl
+    bench --bot search-shipped --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --team set:clockwork --games 300 --events base.jsonl
+    bench --bot search-shipped --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --team set:clockwork --games 300 --seed-base 20000 --events floor.jsonl
+
+`--team set:PERSONA` seats the candidate on the persona's team set (one role-filling team per game,
+`draft::persona_team_set`, the same teams for every pilot at a seed) against the drafted opponent;
+leave it off for the orderings, which need no set.
+
+Families, each against Hell (a persona's free decisions are its seat's turn lines with turn > 0
+and both sides acting):
 
 * **boards**: total-variation distance between the abstract board states at the pilot's free decisions
   (fields up, own / opposing boost, active statuses, statused opposing mons, own active's acquired
@@ -104,15 +119,12 @@ pilots peeking, every run on its own salts. Families, each against Hell:
 * **arc**: HP advantage vs Hell at turns 3-15 (a ramping CPU trails early, leads late);
 * **win**: paired per draft against Hell replaying the candidate's own salts.
 
-Distances get a permutation null (candidate and floor games exchanged per unit), means a paired
+Distances get a permutation null (candidate and floor games exchanged per draft), means a paired
 bootstrap. A persona is **distinct** when a family is significant AND above its practical minimum
-(boards / combos 0.03, breadths 0.25 per game, swing 0.02, hits 0.25 per game). `--matrix a,b,c` tests
-pairs the same way; a pair failing both boards and combos is **redundant**. Games are cached per (build, pilot,
-team, opponent, drafts, seed), so Hell's runs are shared and a new candidate costs two runs; the build
-key hashes the trajlab binary and the roster data, so a code or data change replays everything.
-
-    trajlab --cand clockwork --team set:clockwork --games 150
-    trajlab --matrix countdown,fieldlord,stormcaller --games 150
+(boards / combos 0.03, breadths 0.25 per game, swing 0.02, hits 0.25 per game). Pairs of personas are
+tested the same way; a pair failing both boards and combos is **redundant**. The results below were
+measured with trajlab, which played every draft from both seats on salted game seeds; bench plays each
+draft once, alternating the candidate's seat, so its numbers are comparable but not identical.
 
 ## Results
 

@@ -11,30 +11,26 @@
 //! throws away most of its optimization and hard always plays the max. The stacks are decoupled from
 //! TS, so this need not match `pickCpuSlotMoves` decision-for-decision.
 
-use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use chomp_engine::moves::MoveSlotLib;
 use chomp_engine::Enums::{MonStateIndexName, MoveClass};
 use chomp_engine::Engine;
-use chomp_engine::Structs::{Mon, MoveMeta};
-use chomp_rt::{Address, B256, U256};
+use chomp_engine::Structs::MoveMeta;
+use chomp_rt::{B256, U256};
 
-use crate::bot::{Action, Bot, BotConfig, DecisionCtx};
-use crate::bots;
-use crate::game::run_batch;
-use crate::jsrng::{derive, random_salt, JsRng, STREAM_P0, STREAM_P1, STREAM_SALT};
+use crate::jsrng::JsRng;
 use crate::heuristic::better_cpu_config;
 use crate::roster::{input_type_of, target_spec_of, InputType, TargetSpec};
-use crate::shared::{build_damage_calc_context, estimate_damage_meta, CONFIG_SETUP_MOVE};
+use crate::shared::{estimate_damage_meta, CONFIG_SETUP_MOVE};
 use crate::sim::{pack_side, Sim};
 use crate::view::{
-    decode_meta, mon_current_stamina, mon_max_hp, mon_skip_turn, mon_state, move_slot, stat_delta_score, turn_id, Seat,
+    decode_meta, mon_current_stamina, mon_max_hp, mon_state, move_slot, read_team, turn_id, MonSnap, Mv, Seat,
 };
 
 const SWITCH: u8 = 125;
 const NO_OP: u8 = 126;
-const EMPTY_LANE: u32 = 0xFF; // Constants::EMPTY_ACTIVE_LANE
+pub const EMPTY_LANE: u32 = 0xFF; // Constants::EMPTY_ACTIVE_LANE
 const NO_OP_MOVE: SlotMove = SlotMove { move_index: NO_OP, extra_data: 0 };
 
 /// Non-flipped observer seat: the view helpers' `vp` argument then maps directly to the physical
@@ -57,23 +53,13 @@ impl Difficulty {
             Difficulty::Hard => 1.0,
         }
     }
-    pub fn label(self) -> &'static str {
-        match self {
-            Difficulty::Easy => "easy",
-            Difficulty::Medium => "medium",
-            Difficulty::Hard => "hard",
-        }
-    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct SlotMove {
-    pub move_index: u8,
-    pub extra_data: u16,
-}
+/// One slot's submission — the singles [`Mv`], aimed by extraData's target nibble.
+pub type SlotMove = Mv;
 
 /// The two absolute slots owned by a side (0 → [0,1], 1 → [2,3]).
-fn side_slots(side: u8) -> [usize; 2] {
+pub fn side_slots(side: u8) -> [usize; 2] {
     if side == 0 { [0, 1] } else { [2, 3] }
 }
 
@@ -84,12 +70,12 @@ fn target_bits(abs_slot: usize) -> u16 {
 }
 
 /// Active mon index per absolute slot (0-3), or EMPTY_LANE for an empty lane.
-fn active_slots(sim: &mut Sim, bk: B256) -> [u32; 4] {
+pub fn active_slots(sim: &mut Sim, bk: B256) -> [u32; 4] {
     let raw = Engine::getActiveSlots(&mut sim.world, bk);
     core::array::from_fn(|i| u64::try_from(raw[i]).unwrap_or(0xFF) as u32)
 }
 
-fn ko_bitmap(sim: &mut Sim, bk: B256, side: u8) -> u32 {
+pub fn side_ko_bitmap(sim: &mut Sim, bk: B256, side: u8) -> u32 {
     u64::try_from(Engine::getKOBitmap(&mut sim.world, bk, U256::from(side))).unwrap_or(0) as u32
 }
 
@@ -116,7 +102,7 @@ fn damaging_options(sim: &mut Sim, bk: B256, cpu_side: u8, my_mon: u32) -> Vec<(
     let opp_side = 1 - cpu_side;
     let opp_abs = side_slots(opp_side);
     let slots = active_slots(sim, bk);
-    let opp_ko = ko_bitmap(sim, bk, opp_side);
+    let opp_ko = side_ko_bitmap(sim, bk, opp_side);
 
     // Live opponent slots (non-empty, non-KO): (absolute slot, mon index).
     let targets: Vec<(usize, usize)> = opp_abs
@@ -134,18 +120,18 @@ fn damaging_options(sim: &mut Sim, bk: B256, cpu_side: u8, my_mon: u32) -> Vec<(
         return Vec::new();
     }
 
-    let stamina = mon_current_stamina(sim, OBS, bk, cpu_side, my_mon as usize);
+    let me = read_team(sim, bk, U256::from(cpu_side), 0, my_mon as usize);
+    let them = read_team(sim, bk, U256::from(opp_side), 0, 8);
+    let stamina = me[my_mon as usize].stamina();
     // Decode my active mon's up-to-4 move metas once.
     let metas: Vec<(u8, MoveMeta)> = (0..4)
-        .filter_map(|mi| {
-            let slot = move_slot(sim, OBS, bk, cpu_side, my_mon as usize, mi)?;
-            Some((mi as u8, decode_meta(sim, OBS, bk, cpu_side, my_mon as usize, slot)))
-        })
+        .filter(|&mi| me.active_moves[mi] != U256::ZERO)
+        .map(|mi| (mi as u8, decode_meta(sim, OBS, bk, cpu_side, my_mon as usize, me.active_moves[mi])))
         .collect();
 
     let mut options: Vec<(SlotMove, i64)> = Vec::new();
     for &(t_abs, t_mon) in &targets {
-        let mut ctx = build_damage_calc_context(sim, OBS, bk, cpu_side, my_mon as usize, opp_side, t_mon);
+        let mut ctx = me[my_mon as usize].damage_ctx(my_mon as usize, &them[t_mon], t_mon);
         for (mi, meta) in &metas {
             if meta.stamina as i64 > stamina {
                 continue; // unaffordable
@@ -245,47 +231,17 @@ pub fn pick_side_moves(
         );
     }
 
+    // A forced-switch turn (flag != 2) sends the first legal bench into each masked slot.
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
-    let is_forced = flag != 2; // 2 == both slots take a normal action
-    let mask = flag & 0x0f; // which absolute slots must forced-switch
     let slots = active_slots(sim, bk);
-    let team_size = sim.team_size_phys(U256::from(cpu_side));
-
-    let m0 = decide_slot(sim, bk, cpu_side, difficulty, is_forced, mask, &slots, team_size, a0, rng);
-    let m1 = decide_slot(sim, bk, cpu_side, difficulty, is_forced, mask, &slots, team_size, a1, rng);
-    (m0, m1)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn decide_slot(
-    sim: &mut Sim,
-    bk: B256,
-    cpu_side: u8,
-    difficulty: Difficulty,
-    is_forced: bool,
-    mask: u32,
-    slots: &[u32; 4],
-    team_size: usize,
-    abs_slot: usize,
-    rng: &mut JsRng,
-) -> SlotMove {
-    if is_forced {
-        if mask & (1 << abs_slot) == 0 {
-            return NO_OP_MOVE; // this slot isn't being forced this turn
-        }
-        let cpu_ko = ko_bitmap(sim, bk, cpu_side);
-        let bench = first_legal_bench(team_size, cpu_ko, slots, abs_slot);
-        return if bench >= 0 {
-            SlotMove { move_index: SWITCH, extra_data: bench as u16 }
-        } else {
-            NO_OP_MOVE
-        };
+    if flag != 2 {
+        return forced_joint_model(sim, bk, cpu_side, flag & 0x0f, &slots);
     }
-    let my_mon = slots[abs_slot];
-    if my_mon == EMPTY_LANE {
-        return NO_OP_MOVE;
-    }
-    greedy_attack(sim, bk, cpu_side, my_mon, difficulty, rng).unwrap_or(NO_OP_MOVE)
+    let mut attack = |abs: usize| match slots[abs] {
+        EMPTY_LANE => NO_OP_MOVE,
+        my_mon => greedy_attack(sim, bk, cpu_side, my_mon, difficulty, rng).unwrap_or(NO_OP_MOVE),
+    };
+    (attack(a0), attack(a1))
 }
 
 // ── Doubles maximin search (Phase 3 substrate) ──────────────────────────────
@@ -358,47 +314,39 @@ impl DoublesEvalW {
     }
 }
 
-fn team_size_of(sim: &mut Sim, _bk: B256, side: u8) -> usize {
+fn team_size_of(sim: &Sim, side: u8) -> usize {
     sim.team_size_phys(U256::from(side))
 }
 
 /// Σ hp% over a side's whole roster.
-fn side_roster_hp(sim: &mut Sim, bk: B256, side: u8, team_size: usize) -> f64 {
+fn side_roster_hp(team: &[MonSnap]) -> f64 {
     let mut sum = 0.0f64;
-    for i in 0..team_size {
-        let mhp = mon_max_hp(sim, OBS, bk, side, i);
-        if mhp <= 0 {
-            continue;
-        }
-        let hp = mhp + mon_state(sim, OBS, bk, side, i, MonStateIndexName::Hp);
-        sum += (hp.max(0) * 100) as f64 / mhp as f64;
+    for m in team.iter().filter(|m| m.max_hp > 0) {
+        sum += (m.hp.max(0) * 100) as f64 / m.max_hp as f64;
     }
     sum
 }
 
-/// Per-active term sums (stamina, boost, status, skip) over a side's two active slots. Feature
-/// reads are skipped while their weight is 0 so the default eval costs what it always did.
-fn side_active_terms(sim: &mut Sim, bk: B256, side: u8, slots: &[u32; 4], w: &DoublesEvalW, ko: u32) -> (f64, f64, f64, f64) {
+/// Per-active term sums (stamina, boost, status, skip) over a side's two active slots. The status
+/// read is an engine call, skipped while its weight is 0.
+fn side_active_terms(sim: &mut Sim, bk: B256, side: u8, team: &[MonSnap], slots: &[u32; 4], w: &DoublesEvalW, ko: u32) -> (f64, f64, f64, f64) {
     let (mut stam, mut boost, mut status, mut skip) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for &abs in &side_slots(side) {
         let mon = slots[abs];
         if mon == EMPTY_LANE || (w.gate_ko && ko & (1 << mon) != 0) {
             continue;
         }
-        stam += mon_current_stamina(sim, OBS, bk, side, mon as usize) as f64;
+        let m = &team[mon as usize];
+        stam += m.stamina() as f64;
         if w.w_boost != 0.0 {
-            boost += if w.boost_sat {
-                crate::evaluator::stat_sat_score(sim, OBS, bk, side, mon as usize)
-            } else {
-                stat_delta_score(sim, OBS, bk, side, mon as usize)
-            };
+            boost += if w.boost_sat { m.stat_sat_score() } else { m.stat_delta_score() };
         }
         if w.w_status != 0.0
             && Engine::getMonStatusClass(&mut sim.world, bk, U256::from(side), U256::from(mon)) != U256::from(0u64)
         {
             status += 1.0;
         }
-        if w.w_skip != 0.0 && mon_skip_turn(sim, OBS, bk, side, mon as usize) {
+        if w.w_skip != 0.0 && m.skip {
             skip += 1.0;
         }
     }
@@ -408,24 +356,23 @@ fn side_active_terms(sim: &mut Sim, bk: B256, side: u8, slots: &[u32; 4], w: &Do
 /// Linear 2-slot position value, `cpu_side`-perspective (higher = better).
 fn doubles_eval(sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW) -> f64 {
     let opp_side = 1 - cpu_side;
-    let cpu_ts = team_size_of(sim, bk, cpu_side);
-    let opp_ts = team_size_of(sim, bk, opp_side);
-    let hp = side_roster_hp(sim, bk, cpu_side, cpu_ts) - side_roster_hp(sim, bk, opp_side, opp_ts);
-    let my_ko = ko_bitmap(sim, bk, cpu_side);
-    let op_ko = ko_bitmap(sim, bk, opp_side);
+    let my_ko = side_ko_bitmap(sim, bk, cpu_side);
+    let op_ko = side_ko_bitmap(sim, bk, opp_side);
+    let (mine, theirs) = (read_team(sim, bk, U256::from(cpu_side), my_ko, 8), read_team(sim, bk, U256::from(opp_side), op_ko, 8));
+    let hp = side_roster_hp(&mine) - side_roster_hp(&theirs);
     let ko = (op_ko.count_ones() as i64 - my_ko.count_ones() as i64) as f64;
     let slots = active_slots(sim, bk);
-    let (my_stam, my_boost, my_status, my_skip) = side_active_terms(sim, bk, cpu_side, &slots, w, my_ko);
-    let (op_stam, op_boost, op_status, op_skip) = side_active_terms(sim, bk, opp_side, &slots, w, op_ko);
+    let (my_stam, my_boost, my_status, my_skip) = side_active_terms(sim, bk, cpu_side, &mine, &slots, w, my_ko);
+    let (op_stam, op_boost, op_status, op_skip) = side_active_terms(sim, bk, opp_side, &theirs, &slots, w, op_ko);
     let bench_stam = if w.w_bench_stam != 0.0 {
-        let mut side_bench = |side: u8, ts: usize, ko: u32| -> f64 {
+        let side_bench = |side: u8, team: &[MonSnap], ko: u32| -> f64 {
             let [a0, a1] = side_slots(side);
-            (0..ts)
+            (0..team.len())
                 .filter(|&i| ko & (1 << i) == 0 && slots[a0] != i as u32 && slots[a1] != i as u32)
-                .map(|i| mon_current_stamina(sim, OBS, bk, side, i).max(0) as f64)
+                .map(|i| team[i].stamina().max(0) as f64)
                 .sum()
         };
-        side_bench(cpu_side, cpu_ts, my_ko) - side_bench(opp_side, opp_ts, op_ko)
+        side_bench(cpu_side, &mine, my_ko) - side_bench(opp_side, &theirs, op_ko)
     } else {
         0.0
     };
@@ -477,12 +424,12 @@ fn nash_value(g: &[Vec<f64>], iters: u32) -> f64 {
 /// more remaining depth = reached sooner, so faster wins / later losses score better.
 fn terminal(sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32) -> Option<f64> {
     let opp_side = 1 - cpu_side;
-    let cpu_ts = team_size_of(sim, bk, cpu_side) as u32;
-    let opp_ts = team_size_of(sim, bk, opp_side) as u32;
-    if ko_bitmap(sim, bk, opp_side).count_ones() >= opp_ts {
+    let cpu_ts = team_size_of(sim, cpu_side) as u32;
+    let opp_ts = team_size_of(sim, opp_side) as u32;
+    if side_ko_bitmap(sim, bk, opp_side).count_ones() >= opp_ts {
         return Some(WIN + depth as f64);
     }
-    if ko_bitmap(sim, bk, cpu_side).count_ones() >= cpu_ts {
+    if side_ko_bitmap(sim, bk, cpu_side).count_ones() >= cpu_ts {
         return Some(LOSS - depth as f64);
     }
     None
@@ -592,7 +539,7 @@ fn slot_candidates_capped(
         }
     }
 
-    let bench = first_legal_bench(team_size, ko_bitmap(sim, bk, side), slots, abs_slot);
+    let bench = first_legal_bench(team_size, side_ko_bitmap(sim, bk, side), slots, abs_slot);
     if bench >= 0 {
         out.push(SlotMove { move_index: SWITCH, extra_data: bench as u16 });
     }
@@ -611,7 +558,7 @@ fn side_joint_capped(
 ) -> Vec<(SlotMove, SlotMove)> {
     let [a0, a1] = side_slots(side);
     let slots = active_slots(sim, bk);
-    let ts = team_size_of(sim, bk, side);
+    let ts = team_size_of(sim, side);
     let c0 = slot_candidates_capped(sim, bk, side, a0, &slots, ts, max_dmg, max_status, move_used_bitmap);
     let c1 = slot_candidates_capped(sim, bk, side, a1, &slots, ts, max_dmg, max_status, move_used_bitmap);
     let cap = (max_dmg + max_status + 2).pow(2);
@@ -636,8 +583,8 @@ fn fork_joint(sim: &mut Sim, bk: B256, cpu_side: u8, mine: (SlotMove, SlotMove),
 /// A side's deterministic forced-switch resolution (first-legal bench per masked slot) — the
 /// interior-node opponent/self model for forced half-turns (matches the epsilon-greedy baseline).
 fn forced_joint_model(sim: &mut Sim, bk: B256, side: u8, mask: u32, slots: &[u32; 4]) -> (SlotMove, SlotMove) {
-    let ts = team_size_of(sim, bk, side);
-    let ko = ko_bitmap(sim, bk, side);
+    let ts = team_size_of(sim, side);
+    let ko = side_ko_bitmap(sim, bk, side);
     let [a0, a1] = side_slots(side);
     let pick = |abs: usize| -> SlotMove {
         if mask & (1 << abs) == 0 {
@@ -826,9 +773,17 @@ fn search_value_capped(
 pub fn search_side_moves(
     sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, w: &DoublesEvalW, bitmap: &mut u32,
 ) -> (SlotMove, SlotMove) {
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| search_side_moves_inner(sim, bk, cpu_side, depth, w, bm))
+}
+
+/// Run one search decision with a reverting hypothetical contained to it (rest both slots), and
+/// book the pick into the side's move-used bitmap.
+fn guarded(
+    sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32, inner: impl FnOnce(&mut Sim, u32) -> (SlotMove, SlotMove),
+) -> (SlotMove, SlotMove) {
     let saved_fc = sim.fork_counter();
     let bm = *bitmap;
-    match catch_unwind(AssertUnwindSafe(|| search_side_moves_inner(sim, bk, cpu_side, depth, w, bm))) {
+    match catch_unwind(AssertUnwindSafe(|| inner(sim, bm))) {
         Ok(m) => {
             *bitmap = update_used_bitmap(sim, bk, cpu_side, bm, m);
             m
@@ -884,8 +839,8 @@ fn search_side_moves_inner(
             }
             v
         };
-        let my = lead_pairs(team_size_of(sim, bk, cpu_side));
-        let mut opp = lead_pairs(team_size_of(sim, bk, 1 - cpu_side));
+        let my = lead_pairs(team_size_of(sim, cpu_side));
+        let mut opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
         let mut k = NO_KILLERS;
         let mut best = (sw(0), sw(1));
         let mut best_val = f64::NEG_INFINITY;
@@ -919,8 +874,8 @@ fn search_side_moves_inner(
         // by search; opponent's forced slots modeled first-legal. Doesn't consume depth.
         let mask = flag & 0x0f;
         let slots = active_slots(sim, bk);
-        let ts = team_size_of(sim, bk, cpu_side);
-        let cpu_ko = ko_bitmap(sim, bk, cpu_side);
+        let ts = team_size_of(sim, cpu_side);
+        let cpu_ko = side_ko_bitmap(sim, bk, cpu_side);
         let (m0, m1) = (mask & (1 << a0) != 0, mask & (1 << a1) != 0);
         if !m0 && !m1 {
             return (NO_OP_MOVE, NO_OP_MOVE); // only the opponent is forced
@@ -1022,25 +977,9 @@ pub const SPARSE_LEAN: SparseCfg = SparseCfg { k_my: 6, k_opp: 4, int_dmg: 2, in
 pub const SPARSE_SHIPPED: SparseCfg = SparseCfg { k_my: 4, k_opp: 2, int_dmg: 1, int_status: 0 };
 
 pub fn search_side_moves_sparse(
-    sim: &mut Sim,
-    bk: B256,
-    cpu_side: u8,
-    w: &DoublesEvalW,
-    cfg: SparseCfg,
-    bitmap: &mut u32,
+    sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW, cfg: SparseCfg, bitmap: &mut u32,
 ) -> (SlotMove, SlotMove) {
-    let saved_fc = sim.fork_counter();
-    let bm = *bitmap;
-    match catch_unwind(AssertUnwindSafe(|| sparse_inner(sim, bk, cpu_side, w, cfg, bm))) {
-        Ok(m) => {
-            *bitmap = update_used_bitmap(sim, bk, cpu_side, bm, m);
-            m
-        }
-        Err(_) => {
-            sim.set_fork_counter(saved_fc);
-            (NO_OP_MOVE, NO_OP_MOVE)
-        }
-    }
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| sparse_inner(sim, bk, cpu_side, w, cfg, bm))
 }
 
 fn sparse_inner(
@@ -1087,376 +1026,38 @@ fn sparse_inner(
     best
 }
 
-// ── Doubles game driver + arena ──────────────────────────────────────────────
-
-pub struct DoublesSpec {
-    pub seed: u32,
-    pub max_turns: u32,
-    pub mons_per_team: u64,
-    pub p0_team: Vec<Mon>,
-    pub p1_team: Vec<Mon>,
-    pub p0_ids: Vec<u32>,
-    pub p1_ids: Vec<u32>,
-    pub p0: DoublesSideCfg,
-    pub p1: DoublesSideCfg,
-}
-
-/// One side's doubles driver config: pilot difficulty (used at depth 0), search depth, eval weights.
-#[derive(Clone, Copy)]
-pub struct DoublesSideCfg {
-    /// Registered doubles bot; empty falls back to `difficulty`/`depth`.
-    pub bot: &'static str,
-    pub difficulty: Difficulty,
-    pub depth: u32,
-    pub eval: DoublesEvalW,
-}
-impl Default for DoublesSideCfg {
-    fn default() -> Self {
-        Self { bot: "", difficulty: Difficulty::Hard, depth: 0, eval: DoublesEvalW::default() }
-    }
-}
-
-
-pub struct DoublesOutcome {
-    /// Winning side (0 or 1), or None on a turn-cap stalemate.
-    pub winner_side: Option<u8>,
-    pub turns: u32,
-}
-
-/// The registered bot a side plays, or the one its difficulty/search config names.
-fn doubles_bot(spec: &DoublesSpec, side: usize) -> Box<dyn Bot> {
-    let DoublesSideCfg { bot: name, depth, difficulty: diff, eval } = if side == 0 { spec.p0 } else { spec.p1 };
-    let name = if !name.is_empty() {
-        name
-    } else if depth > 0 {
-        bots::DOUBLES_SEARCH
-    } else {
-        match diff {
-            Difficulty::Easy => bots::DOUBLES_EASY,
-            Difficulty::Medium => bots::DOUBLES_MEDIUM,
-            Difficulty::Hard => bots::DOUBLES_HARD,
-        }
-    };
-    let cfg = BotConfig { search_depth: depth, doubles_eval: eval, ..BotConfig::default() };
-    bots::build(name, cfg).unwrap_or_else(|| panic!("unknown doubles bot {name:?}"))
-}
-
-/// One side's two slot moves for this turn.
-fn decide_side(sim: &mut Sim, bot: &mut dyn Bot, side: u8, rng: &mut JsRng) -> [SlotMove; 2] {
-    let mut ctx = DecisionCtx {
-        sim,
-        seat: Seat { cpu: side },
-        view: None,
-        peek: None,
-        rng,
-    };
-    match bot.decide(&mut ctx) {
-        Action::Slots([a, b]) => [
-            SlotMove { move_index: a.move_index, extra_data: a.extra_data },
-            SlotMove { move_index: b.move_index, extra_data: b.extra_data },
-        ],
-        Action::Single(a) => {
-            [SlotMove { move_index: a.move_index, extra_data: a.extra_data }, NO_OP_MOVE]
-        }
-    }
-}
-
-/// Play one doubles game: each turn both sides pick their two slot moves (greedy CPU at the spec's
-/// difficulty), the moves are packed per side, and the turn executes via `execute_slot_turn`.
-pub fn play_doubles_game(spec: &DoublesSpec, book: &HashMap<String, Address>) -> DoublesOutcome {
-    play_doubles_game_hooked(spec, book, |_, _| {})
-}
-
-/// [`play_doubles_game`] with a callback before each turn executes: `(sim, turn)`.
-pub fn play_doubles_game_hooked(
-    spec: &DoublesSpec,
-    book: &HashMap<String, Address>,
-    mut hook: impl FnMut(&mut Sim, u32),
-) -> DoublesOutcome {
-    let (mut rng0, mut rng1, mut salt_rng) = (
-        derive(spec.seed, STREAM_P0),
-        derive(spec.seed, STREAM_P1),
-        derive(spec.seed, STREAM_SALT),
-    );
-    let mut sim = Sim::new_doubles(
-        spec.mons_per_team,
-        spec.p0_team.clone(),
-        spec.p1_team.clone(),
-        spec.p0_ids.clone(),
-        spec.p1_ids.clone(),
-        book,
-    );
-    let mut bots_pair = [doubles_bot(spec, 0), doubles_bot(spec, 1)];
-
-    for t in 0..spec.max_turns {
-        let w = sim.winner_index();
-        if w != 2 {
-            return DoublesOutcome { winner_side: Some(w), turns: t };
-        }
-        let [p0a, p0b] = decide_side(&mut sim, &mut *bots_pair[0], 0, &mut rng0);
-        let [p1a, p1b] = decide_side(&mut sim, &mut *bots_pair[1], 1, &mut rng1);
-        let salt0 = random_salt(&mut salt_rng);
-        let salt1 = random_salt(&mut salt_rng);
-        let side0 = pack_side(p0a.move_index, p0a.extra_data, p0b.move_index, p0b.extra_data, salt0);
-        let side1 = pack_side(p1a.move_index, p1a.extra_data, p1b.move_index, p1b.extra_data, salt1);
-        hook(&mut sim, t);
-        sim.execute_slot_turn(side0, side1);
-    }
-
-    let fw = sim.winner_index();
-    DoublesOutcome { winner_side: if fw != 2 { Some(fw) } else { None }, turns: spec.max_turns }
-}
-
-/// Run a batch of independent doubles games, optionally across threads (each game owns its whole
-/// world). Results come back in spec order; an engine panic counts as a draw.
-pub fn run_doubles_games(
-    specs: &[DoublesSpec],
-    book: &HashMap<String, Address>,
-    threads: usize,
-) -> Vec<DoublesOutcome> {
-    run_batch(specs, threads, |s| play_doubles_game(s, book))
-        .into_iter()
-        .map(|r| r.unwrap_or(DoublesOutcome { winner_side: None, turns: 0 }))
-        .collect()
-}
-
-// ── Diagnostic: per-turn trace of one mon's doubles game ────────────────────
-
-/// What a tracked mon did / had on one doubles turn.
-pub struct MonTurnTrace {
-    pub active: bool,
-    pub move_index: u8,
-    pub hp_pct: f64,
-    /// Attack stat delta — non-zero once Loop's boost lands (the setup payoff).
-    pub atk_delta: i64,
-}
-
-/// A KO credited to one attacker. Doubles can't reuse singles' "opposing active" proxy — there are
-/// two of them — so credit comes from the target nibble the killer's side actually aimed.
-pub struct DoublesKoEvent {
-    pub killer_seat: u8,
-    pub killer_id: u32,
-    pub victim_id: u32,
-}
-
-pub struct DoublesInstr {
-    pub winner_side: Option<u8>,
-    pub turns: u32,
-    pub p0_ids: Vec<u32>,
-    pub p1_ids: Vec<u32>,
-    /// Active-turn count per team slot (parallel to p0_ids / p1_ids).
-    pub active_turns_p0: Vec<u32>,
-    pub active_turns_p1: Vec<u32>,
-    pub kos: Vec<DoublesKoEvent>,
-    /// KOs both opposing slots aimed at — a genuine co-kill, so no single attacker earns the credit.
-    pub kos_shared: u32,
-    /// KOs no opposing move aimed at (status, recoil, ally damage).
-    pub kos_incidental: u32,
-    /// Per-turn rows for the `track`ed mon, if any.
-    pub rows: Vec<MonTurnTrace>,
-    pub tracked_active_turns: u32,
-}
-
-/// Was `mv` a real attack aimed at absolute slot `abs`? Switch / rest carry no target nibble.
-fn aimed_at(mv: SlotMove, abs: usize) -> bool {
-    mv.move_index != SWITCH && mv.move_index != NO_OP && (mv.extra_data >> 12) & (1u16 << abs) != 0
-}
-
-/// Counterfactual: replayed from `snap` with only `mv` on `atk_side`'s slot `atk_i` and everything
-/// else resting, does `victim` still go down? Lets a KO both opposing slots aimed at be credited to
-/// whichever one was actually lethal — usually only one is, the other being redundant overkill.
-///
-/// The real turn's salts are reused so accuracy/crit land as close to the observed turn as a
-/// one-sided replay can; it is still a counterfactual, not a replay of what happened.
-fn would_ko_alone(
-    sim: &mut Sim,
-    snap: B256,
-    atk_side: u8,
-    atk_i: usize,
-    mv: SlotMove,
-    victim_side: u8,
-    victim_mon: usize,
-    salts: (u128, u128),
-) -> bool {
-    let (m0, m1) = if atk_i == 0 { (mv, NO_OP_MOVE) } else { (NO_OP_MOVE, mv) };
-    let mine = pack_side(m0.move_index, m0.extra_data, m1.move_index, m1.extra_data, if atk_side == 0 { salts.0 } else { salts.1 });
-    let theirs = pack_side(NO_OP, 0, NO_OP, 0, if atk_side == 0 { salts.1 } else { salts.0 });
-    let (side0, side1) = if atk_side == 0 { (mine, theirs) } else { (theirs, mine) };
-    let fork = sim.apply_hypothetical_slot(snap, side0, side1);
-    let down = ko_bitmap(sim, fork, victim_side) & (1u32 << victim_mon) != 0;
-    sim.dispose_fork(fork);
-    down
-}
-
-/// Replay `spec` recording per-mon active turns and attributed KOs, plus optional per-turn rows for
-/// one tracked `(side, mon)`. Mirrors `play_doubles_game`; the hot path stays uninstrumented.
-pub fn play_doubles_game_instrumented(
-    spec: &DoublesSpec,
-    book: &HashMap<String, Address>,
-    track: Option<(u8, usize)>,
-) -> DoublesInstr {
-    let (mut rng0, mut rng1, mut salt_rng) = (
-        derive(spec.seed, STREAM_P0),
-        derive(spec.seed, STREAM_P1),
-        derive(spec.seed, STREAM_SALT),
-    );
-    let mut sim = Sim::new_doubles(
-        spec.mons_per_team,
-        spec.p0_team.clone(),
-        spec.p1_team.clone(),
-        spec.p0_ids.clone(),
-        spec.p1_ids.clone(),
-        book,
-    );
-    let mut out = DoublesInstr {
-        winner_side: None,
-        turns: spec.max_turns,
-        p0_ids: spec.p0_ids.clone(),
-        p1_ids: spec.p1_ids.clone(),
-        active_turns_p0: vec![0; spec.p0_ids.len()],
-        active_turns_p1: vec![0; spec.p1_ids.len()],
-        kos: Vec::new(),
-        kos_shared: 0,
-        kos_incidental: 0,
-        rows: Vec::new(),
-        tracked_active_turns: 0,
-    };
-
-    let mut bots_pair = [doubles_bot(spec, 0), doubles_bot(spec, 1)];
-    for t in 0..spec.max_turns {
-        let w = sim.winner_index();
-        if w != 2 {
-            out.winner_side = Some(w);
-            out.turns = t;
-            return out;
-        }
-        let bk = sim.battle_key;
-        let [p0a, p0b] = decide_side(&mut sim, &mut *bots_pair[0], 0, &mut rng0);
-        let [p1a, p1b] = decide_side(&mut sim, &mut *bots_pair[1], 1, &mut rng1);
-
-        // Slot occupancy + KO state before the turn — the victim's slot must be read pre-execute,
-        // since a KO'd slot may already have been vacated by the time we look.
-        let slots = active_slots(&mut sim, bk);
-        for side in 0u8..2 {
-            for abs in side_slots(side) {
-                let mon = slots[abs];
-                if mon == EMPTY_LANE {
-                    continue;
-                }
-                let counts = if side == 0 { &mut out.active_turns_p0 } else { &mut out.active_turns_p1 };
-                if let Some(c) = counts.get_mut(mon as usize) {
-                    *c += 1;
-                }
-            }
-        }
-        let ko_before = [ko_bitmap(&mut sim, bk, 0), ko_bitmap(&mut sim, bk, 1)];
-
-        if let Some((side, mon)) = track {
-            let [s0, s1] = side_slots(side);
-            let picked = if side == 0 { (p0a, p0b) } else { (p1a, p1b) };
-            let (active, move_index) = if slots[s0] == mon as u32 {
-                (true, picked.0.move_index)
-            } else if slots[s1] == mon as u32 {
-                (true, picked.1.move_index)
-            } else {
-                (false, NO_OP)
-            };
-            if active {
-                out.tracked_active_turns += 1;
-            }
-            let mhp = mon_max_hp(&mut sim, OBS, bk, side, mon).max(1);
-            let hp = mhp + mon_state(&mut sim, OBS, bk, side, mon, MonStateIndexName::Hp);
-            out.rows.push(MonTurnTrace {
-                active,
-                move_index,
-                hp_pct: (hp.max(0) * 100) as f64 / mhp as f64,
-                atk_delta: mon_state(&mut sim, OBS, bk, side, mon, MonStateIndexName::Attack),
-            });
-        }
-
-        let salt0 = random_salt(&mut salt_rng);
-        let salt1 = random_salt(&mut salt_rng);
-        let side0 = pack_side(p0a.move_index, p0a.extra_data, p0b.move_index, p0b.extra_data, salt0);
-        let side1 = pack_side(p1a.move_index, p1a.extra_data, p1b.move_index, p1b.extra_data, salt1);
-        // Rollback point for the co-kill counterfactuals below — the real turn is about to advance
-        // the battle past the state they need to be posed from.
-        let snap = sim.snapshot(bk);
-        sim.execute_slot_turn(side0, side1);
-
-        // Fresh KOs → credit whichever opposing slot aimed at the victim's slot. Exactly one aimer
-        // is a clean attribution; two gets resolved by replaying each alone; none means it wasn't a
-        // targeted move that did it.
-        let bk2 = sim.battle_key;
-        for side in 0u8..2 {
-            let fresh = ko_bitmap(&mut sim, bk2, side) & !ko_before[side as usize];
-            if fresh == 0 {
-                continue;
-            }
-            let opp = 1 - side;
-            let opp_moves = if opp == 0 { [p0a, p0b] } else { [p1a, p1b] };
-            let (victim_ids, killer_ids) = if side == 0 {
-                (&spec.p0_ids, &spec.p1_ids)
-            } else {
-                (&spec.p1_ids, &spec.p0_ids)
-            };
-            for v in 0..victim_ids.len() {
-                if fresh & (1u32 << v) == 0 {
-                    continue;
-                }
-                let Some(v_abs) = side_slots(side).into_iter().find(|&a| slots[a] == v as u32) else {
-                    out.kos_incidental += 1; // victim wasn't an active slot this turn
-                    continue;
-                };
-                let aimers: Vec<usize> = (0..2).filter(|&i| aimed_at(opp_moves[i], v_abs)).collect();
-                if aimers.is_empty() {
-                    out.kos_incidental += 1; // nothing targeted it — status, recoil, or ally damage
-                    continue;
-                }
-                // Both aimed → replay each alone; the one lethal by itself earns the credit. If
-                // neither or both are, the KO is genuinely shared and stays out of the matrix.
-                let lethal: Vec<usize> = if aimers.len() == 2 {
-                    aimers
-                        .iter()
-                        .copied()
-                        .filter(|&i| {
-                            would_ko_alone(&mut sim, snap, opp, i, opp_moves[i], side, v, (salt0, salt1))
-                        })
-                        .collect()
-                } else {
-                    aimers
-                };
-                let [i] = lethal.as_slice() else {
-                    out.kos_shared += 1;
-                    continue;
-                };
-                let k_abs = side_slots(opp)[*i];
-                match killer_ids.get(slots[k_abs] as usize) {
-                    Some(&killer_id) => out.kos.push(DoublesKoEvent {
-                        killer_seat: opp,
-                        killer_id,
-                        victim_id: victim_ids[v],
-                    }),
-                    None => out.kos_incidental += 1,
-                }
-            }
-        }
-        sim.dispose_fork(snap);
-    }
-    let fw = sim.winner_index();
-    out.winner_side = if fw != 2 { Some(fw) } else { None };
-    out
-}
-
 #[cfg(test)]
 mod pilot_tests {
     use super::*;
-    use crate::arena::build_doubles_specs;
+    use crate::bot::BattleMode;
+    use crate::config::Pilot;
+    use crate::draft::basket;
+    use crate::bot::Action;
+    use crate::game::{play, Observer, Turn};
     use crate::roster::{self, load_roster};
 
-    fn chomp_root() -> std::path::PathBuf {
-        std::env::var("CHOMP_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|_| {
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..")
-        })
+    fn field(n: usize) -> (crate::roster::Roster, Vec<crate::game::Match>) {
+        let roster = load_roster(&crate::cli::chomp_root());
+        // The difficulty tiers, physical [p0, p1].
+        let tiers = [["hard", "hard"], ["medium", "hard"], ["easy", "hard"], ["medium", "medium"], ["easy", "medium"], ["easy", "easy"]];
+        let pairs: Vec<[Pilot; 2]> = tiers.iter().map(|p| p.map(|t| Pilot::named(&format!("doubles-{t}")))).collect();
+        let m = basket(&roster, BattleMode::Doubles, n, 0xbeefcafe, 10_000, &pairs, true);
+        (roster, m)
+    }
+
+    /// Moves a tracked `(side, team slot)` submits on the turns it holds a lane.
+    struct Track(u8, usize, Vec<u8>);
+
+    impl Observer for Track {
+        fn before_execute(&mut self, sim: &mut Sim, turn: &Turn) {
+            let slots = active_slots(sim, sim.battle_key);
+            let picked = turn.moves[self.0 as usize].map(Action::slots).unwrap_or([NO_OP_MOVE; 2]);
+            for (i, abs) in side_slots(self.0).into_iter().enumerate() {
+                if slots[abs] == self.1 as u32 {
+                    self.2.push(picked[i].move_index);
+                }
+            }
+        }
     }
 
     /// Every mon must be able to take a real action in doubles. A move whose hand-written
@@ -1464,137 +1065,37 @@ mod pilot_tests {
     /// with an all-custom kit (Iblivion) with nothing to pick and resting every turn of every game.
     #[test]
     fn every_mon_can_act_in_doubles() {
-        let roster = load_roster(&chomp_root());
+        let (roster, matches) = field(240);
         let book = roster::address_book();
-        let (specs, _) = build_doubles_specs(&roster, 240, 0xbeefcafe, 10_000, true, 0);
-
-        for m in &roster.mons {
-            let mut appearances = 0;
-            let mut acted = false;
-            for spec in &specs {
-                for side in 0u8..2 {
-                    let ids = if side == 0 { &spec.p0_ids } else { &spec.p1_ids };
-                    let Some(mon) = ids.iter().position(|&x| x == m.id) else { continue };
-                    appearances += 1;
-                    let tr = play_doubles_game_instrumented(spec, &book, Some((side, mon)));
-                    if tr.rows.iter().any(|r| r.active && r.move_index != NO_OP && r.move_index != SWITCH) {
-                        acted = true;
-                        break;
-                    }
-                }
-                if acted {
-                    break;
-                }
-            }
-            assert!(appearances > 0, "{} never drafted — widen the sample", m.name);
-            assert!(acted, "{} never used a move in {appearances} doubles appearances", m.name);
+        for mon in &roster.mons {
+            let appearances: Vec<(&crate::game::Match, usize)> =
+                matches.iter().filter_map(|m| m.side_of(mon.id).map(|s| (m, s))).collect();
+            assert!(!appearances.is_empty(), "{} never drafted — widen the sample", mon.name);
+            let acted = appearances.iter().any(|&(m, side)| {
+                let pos = m.ids[side].iter().position(|&x| x == mon.id).unwrap();
+                let mut t = Track(side as u8, pos, Vec::new());
+                play(m, &book, &mut t);
+                t.2.iter().any(|&mi| mi != NO_OP && mi != SWITCH)
+            });
+            assert!(acted, "{} never used a move in {} doubles appearances", mon.name, appearances.len());
         }
     }
 
-    /// KO attribution must stay conservative and well-covered: every KO lands in exactly one of
-    /// credited / co-kill / incidental (no double-counting), and the co-kill replay must recover the
-    /// bulk of the turns where both slots aimed at the same victim — without it, coverage sits near
-    /// half and focus-fired mons are systematically under-counted as victims.
-    #[test]
-    fn ko_attribution_is_covered_and_conserved() {
-        let roster = load_roster(&chomp_root());
-        let book = roster::address_book();
-        let (specs, _) = build_doubles_specs(&roster, 300, 0xbeefcafe, 10_000, true, 0);
-        let recs = run_doubles_games_instrumented(&specs, &book, 1);
-
-        let credited: usize = recs.iter().map(|r| r.kos.len()).sum();
-        let shared: u32 = recs.iter().map(|r| r.kos_shared).sum();
-        let incidental: u32 = recs.iter().map(|r| r.kos_incidental).sum();
-        let total = credited as u32 + shared + incidental;
-        assert!(total > 0, "no KOs observed — widen the sample");
-
-        // A credited KO names a killer on the crediting side and a victim on the other. (killer_id
-        // == victim_id is legal: the two teams are drawn independently, so mirrors happen.)
-        for r in &recs {
-            for ko in &r.kos {
-                let (killers, victims) = if ko.killer_seat == 0 {
-                    (&r.p0_ids, &r.p1_ids)
-                } else {
-                    (&r.p1_ids, &r.p0_ids)
-                };
-                assert!(killers.contains(&ko.killer_id), "killer not on the crediting side");
-                assert!(victims.contains(&ko.victim_id), "victim not on the opposing side");
-            }
-        }
-
-        let coverage = credited as f64 / total as f64;
-        assert!(coverage > 0.6, "KO attribution coverage fell to {:.0}% — co-kill replay regressed", coverage * 100.0);
-    }
-
-    /// The probe must actually price a zero-quote move. Iblivion's kit is entirely hand-written
-    /// `IMoveSet`, so every one of its damage options comes from simulation — if the probe silently
-    /// returned 0 the pilot would be picking blind even though it has candidates.
+    /// The probe must actually price a zero-quote move: Iblivion's kit is entirely hand-written
+    /// `IMoveSet`, so every one of its damage options comes from simulation.
     #[test]
     fn probe_prices_a_zero_quote_kit() {
-        let roster = load_roster(&chomp_root());
+        let (roster, matches) = field(240);
         let book = roster::address_book();
-        let iblivion = roster.mons.iter().find(|m| m.name == "Iblivion").expect("Iblivion in roster");
-        let (specs, _) = build_doubles_specs(&roster, 240, 0xbeefcafe, 10_000, true, 0);
-
-        let mut priced = false;
-        'outer: for spec in &specs {
-            for side in 0u8..2 {
-                let ids = if side == 0 { &spec.p0_ids } else { &spec.p1_ids };
-                if !ids.contains(&iblivion.id) {
-                    continue;
-                }
-                let mut sim = Sim::new_doubles(
-                    spec.mons_per_team,
-                    spec.p0_team.clone(),
-                    spec.p1_team.clone(),
-                    spec.p0_ids.clone(),
-                    spec.p1_ids.clone(),
-                    &book,
-                );
-                let bk = sim.battle_key;
-                // Turn 0 is the send-in; step once so both sides have live actives to price against.
-                sim.execute_slot_turn(
-                    pack_side(SWITCH, 0, SWITCH, 1, 0),
-                    pack_side(SWITCH, 0, SWITCH, 1, 0),
-                );
-                let mon = ids.iter().position(|&x| x == iblivion.id).unwrap() as u32;
-                let opts = damaging_options(&mut sim, bk, side, mon);
-                if opts.iter().any(|&(_, d)| d > 0) {
-                    priced = true;
-                    break 'outer;
-                }
-            }
-        }
+        let iblivion = roster.mons.iter().find(|m| m.name == "Iblivion").expect("Iblivion in roster").id;
+        let priced = matches.iter().filter_map(|m| m.side_of(iblivion).map(|s| (m, s))).any(|(m, side)| {
+            let mut sim = Sim::new(BattleMode::Doubles, m.teams.clone(), m.ids.clone(), &book, m.field);
+            let bk = sim.battle_key;
+            // Turn 0 is the send-in; step once so both sides have live actives to price against.
+            sim.execute_slot_turn(pack_side(SWITCH, 0, SWITCH, 1, 0), pack_side(SWITCH, 0, SWITCH, 1, 0));
+            let mon = m.ids[side].iter().position(|&x| x == iblivion).unwrap() as u32;
+            damaging_options(&mut sim, bk, side as u8, mon).iter().any(|&(_, d)| d > 0)
+        });
         assert!(priced, "probe never produced a non-zero damage estimate for Iblivion's all-custom kit");
     }
-}
-
-/// One instrumented doubles game, with the same engine-panic guard as the plain runner (a panic
-/// yields an empty record, counted as a draw, rather than taking down the batch).
-/// Instrumented counterpart of [`run_doubles_games`]; results come back in spec order, and an
-/// engine panic counts as a draw with no recorded activity.
-pub fn run_doubles_games_instrumented(
-    specs: &[DoublesSpec],
-    book: &HashMap<String, Address>,
-    threads: usize,
-) -> Vec<DoublesInstr> {
-    run_batch(specs, threads, |s| play_doubles_game_instrumented(s, book, None))
-        .into_iter()
-        .zip(specs)
-        .map(|(r, spec)| {
-            r.unwrap_or_else(|_| DoublesInstr {
-                winner_side: None,
-                turns: 0,
-                p0_ids: spec.p0_ids.clone(),
-                p1_ids: spec.p1_ids.clone(),
-                active_turns_p0: vec![0; spec.p0_ids.len()],
-                active_turns_p1: vec![0; spec.p1_ids.len()],
-                kos: Vec::new(),
-                kos_shared: 0,
-                kos_incidental: 0,
-                rows: Vec::new(),
-                tracked_active_turns: 0,
-            })
-        })
-        .collect()
 }

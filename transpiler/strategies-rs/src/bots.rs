@@ -1,179 +1,76 @@
-//! The built-in bots and the registry that names them.
-//!
-//! Each one wraps a decision module; the modules keep the logic, the bots own
-//! the per-game state. Adding an entrant means adding a struct here and one
-//! line to [`build`].
+//! The built-in policies' [`Bot`] implementations. Each wraps a decision module: the modules keep
+//! the logic, the bots own the per-game state. [`crate::config::Policy::build`] constructs them.
 
-use crate::bot::{Action, Bot, BotConfig, DecisionCtx};
+use crate::bot::{Action, Bot, DecisionCtx};
+use crate::doubles::{self, Difficulty, DoublesEvalW, SparseCfg};
 use crate::evaluator::Weights;
 use crate::greedy;
 use crate::heuristic::{self, HeuristicState};
 use crate::nopeek;
 use crate::override_cpu::{self, OverrideState};
 use crate::search;
-use crate::doubles::{self, Difficulty, DoublesEvalW, SlotMove};
-use crate::view::{calculate_valid_moves, pick_uniform, Mv, NO_OP_INDEX};
-
-pub const RANDOM: &str = "random";
-pub const GREEDY: &str = "greedy";
-pub const HEURISTIC: &str = "heuristic";
-pub const OVERRIDE: &str = "override";
-pub const NOPEEK: &str = "nopeek";
-pub const NOPEEK_WC: &str = "nopeek-wc";
-pub const SEARCH: &str = "search";
-pub const EXAMPLE: &str = "example";
-/// Search bots at a pinned depth. Depth is the single biggest lever a bot has,
-/// so the ladder names it rather than hiding it in config.
-pub const SEARCH_D1: &str = "search-d1";
-pub const SEARCH_D2: &str = "search-d2";
-/// The singles Hell CPU exactly as munch ships it — pinned depth AND beam shape, so a config
-/// sweep can't quietly turn it back into the full-width ideal that no player ever faces.
-pub const SEARCH_SHIPPED: &str = "search-shipped";
-/// Persona CPUs: a tolerance band over the peeking shipped search (`persona.rs`). Role orderings
-/// (`archetypes.rs`):
-pub const SWEEPER: &str = "sweeper";
-pub const BRAWLER: &str = "brawler";
-pub const HEXER: &str = "hexer";
-pub const FORTRESS: &str = "fortress";
-pub const COUNTDOWN: &str = "countdown";
-pub const FIELDLORD: &str = "fieldlord";
-/// Plan personas (`plans.rs`): multi-turn plans through the same band.
-pub const TRICKSTER: &str = "trickster";
-pub const STORMCALLER: &str = "stormcaller";
-pub const CLOCKWORK: &str = "clockwork";
-/// Weak early, strong late: every plan family with a shrinking opening budget, then the Brawler.
-pub const RAMP: &str = "ramp";
-pub const DOUBLES_SEARCH_D1: &str = "doubles-search-d1";
-pub const DOUBLES_SEARCH_D2: &str = "doubles-search-d2";
-pub const DOUBLES_EASY: &str = "doubles-easy";
-pub const DOUBLES_MEDIUM: &str = "doubles-medium";
-pub const DOUBLES_HARD: &str = "doubles-hard";
-pub const DOUBLES_SEARCH: &str = "doubles-search";
-pub const DOUBLES_SPARSE: &str = "doubles-sparse";
-pub const DOUBLES_SPARSE_LEAN: &str = "doubles-sparse-lean";
-pub const DOUBLES_SPARSE_SHIPPED: &str = "doubles-sparse-shipped";
-
-/// Every registered singles bot: the ladder (weakest first), then the persona CPUs.
-pub const NAMES: &[&str] =
-    &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED,
-      BRAWLER, SWEEPER, TRICKSTER, STORMCALLER, CLOCKWORK, RAMP,
-      HEXER, FORTRESS, COUNTDOWN, FIELDLORD];
-
-/// Registered doubles bots, weakest first.
-pub const DOUBLES_NAMES: &[&str] = &[
-    DOUBLES_EASY,
-    DOUBLES_MEDIUM,
-    DOUBLES_HARD,
-    DOUBLES_SEARCH,
-    DOUBLES_SEARCH_D1,
-    DOUBLES_SEARCH_D2,
-    DOUBLES_SPARSE_SHIPPED,
-    DOUBLES_SPARSE,
-    DOUBLES_SPARSE_LEAN,
-];
-
-fn slot_to_mv(m: SlotMove) -> Mv {
-    Mv { move_index: m.move_index, extra_data: m.extra_data }
-}
+use crate::view::{calculate_valid_moves, pick_uniform, Mv};
 
 /// Epsilon-greedy per slot; the difficulty is how often it takes the best option.
 pub struct DoublesGreedyBot {
-    name: &'static str,
-    difficulty: Difficulty,
+    pub difficulty: Difficulty,
 }
 
 impl Bot for DoublesGreedyBot {
-    fn name(&self) -> &'static str {
-        self.name
-    }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let bk = ctx.sim.battle_key;
         let (a, b) = doubles::pick_side_moves(ctx.sim, bk, ctx.seat.cpu, self.difficulty, ctx.rng);
-        Action::Slots([slot_to_mv(a), slot_to_mv(b)])
+        Action::Slots([a, b])
     }
 }
 
 /// Joint maximin search over both of the side's slots.
 pub struct DoublesSearchBot {
-    depth: u32,
-    eval: DoublesEvalW,
-    move_used_bitmap: u32,
+    pub depth: u32,
+    pub eval: DoublesEvalW,
+    pub move_used_bitmap: u32,
+}
+
+impl Bot for DoublesSearchBot {
+    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
+        let bk = ctx.sim.battle_key;
+        let (a, b) = doubles::search_side_moves(ctx.sim, bk, ctx.seat.cpu, self.depth, &self.eval, &mut self.move_used_bitmap);
+        Action::Slots([a, b])
+    }
 }
 
 /// Sparse depth-2: d1 guidance matrix, then a top-K beam deepened to d2.
 pub struct DoublesSparseBot {
-    name: &'static str,
-    cfg: doubles::SparseCfg,
-    eval: DoublesEvalW,
-    move_used_bitmap: u32,
+    pub cfg: SparseCfg,
+    pub eval: DoublesEvalW,
+    pub move_used_bitmap: u32,
 }
 
 impl Bot for DoublesSparseBot {
-    fn name(&self) -> &'static str {
-        self.name
-    }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let bk = ctx.sim.battle_key;
-        let cfg = self.cfg;
-        let (a, b) = doubles::search_side_moves_sparse(
-            ctx.sim, bk, ctx.seat.cpu, &self.eval, cfg, &mut self.move_used_bitmap,
-        );
-        Action::Slots([slot_to_mv(a), slot_to_mv(b)])
+        let (a, b) = doubles::search_side_moves_sparse(ctx.sim, bk, ctx.seat.cpu, &self.eval, self.cfg, &mut self.move_used_bitmap);
+        Action::Slots([a, b])
     }
-}
-
-impl Bot for DoublesSearchBot {
-    fn name(&self) -> &'static str {
-        match self.depth {
-            1 => DOUBLES_SEARCH_D1,
-            2 => DOUBLES_SEARCH_D2,
-            _ => DOUBLES_SEARCH,
-        }
-    }
-    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let bk = ctx.sim.battle_key;
-        let (a, b) = doubles::search_side_moves(
-            ctx.sim, bk, ctx.seat.cpu, self.depth, &self.eval, &mut self.move_used_bitmap,
-        );
-        Action::Slots([slot_to_mv(a), slot_to_mv(b)])
-    }
-}
-
-/// The move a bot with nothing legal to do submits.
-fn no_op() -> Mv {
-    Mv { move_index: NO_OP_INDEX, extra_data: 0 }
 }
 
 /// Uniform over the legal actions — the floor a real entrant must clear.
 pub struct RandomBot;
 
 impl Bot for RandomBot {
-    fn name(&self) -> &'static str {
-        RANDOM
-    }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let valid = calculate_valid_moves(ctx.sim, ctx.seat, ctx.singles_view().bk, ctx.rng);
-        let all: Vec<Mv> = valid
-            .moves
-            .iter()
-            .chain(valid.switches.iter())
-            .chain(valid.no_op.iter())
-            .copied()
-            .collect();
-        let pick = pick_uniform(all.len(), ctx.rng).map(|i| all[i]).unwrap_or_else(no_op);
-        Action::Single(pick)
+        let all: Vec<Mv> = valid.moves.iter().chain(valid.switches.iter()).chain(valid.no_op.iter()).copied().collect();
+        Action::Single(pick_uniform(all.len(), ctx.rng).map(|i| all[i]).unwrap_or(Mv::NO_OP))
     }
 }
 
 /// 1-ply best response on the forward model + linear evaluator.
 pub struct GreedyBot {
-    weights: Weights,
+    pub weights: Weights,
 }
 
 impl Bot for GreedyBot {
-    fn name(&self) -> &'static str {
-        GREEDY
-    }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         Action::Single(greedy::decide(ctx.sim, ctx.seat, ctx.singles_view(), ctx.peek, ctx.rng, &self.weights))
     }
@@ -181,71 +78,45 @@ impl Bot for GreedyBot {
 
 /// The on-chain heuristic ladder.
 pub struct HeuristicBot {
-    weights: Weights,
-    state: HeuristicState,
+    pub weights: Weights,
+    pub state: HeuristicState,
 }
 
 impl Bot for HeuristicBot {
-    fn name(&self) -> &'static str {
-        HEURISTIC
-    }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        Action::Single(heuristic::decide(
-            ctx.sim,
-            ctx.seat,
-            ctx.singles_view(),
-            ctx.peek,
-            ctx.rng,
-            &mut self.state,
-            &self.weights,
-        ))
+        let v = ctx.singles_view();
+        Action::Single(heuristic::decide(ctx.sim, ctx.seat, v, ctx.peek, ctx.rng, &mut self.state, &self.weights))
     }
 }
 
 /// Scripted per-mon overrides, falling back to the heuristic.
 pub struct OverrideBot {
-    weights: Weights,
-    state: OverrideState,
+    pub weights: Weights,
+    pub state: OverrideState,
 }
 
 impl Bot for OverrideBot {
-    fn name(&self) -> &'static str {
-        OVERRIDE
-    }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        Action::Single(override_cpu::decide(
-            ctx.sim,
-            ctx.seat,
-            ctx.singles_view(),
-            ctx.peek,
-            ctx.rng,
-            &mut self.state,
-            &self.weights,
-        ))
+        let v = ctx.singles_view();
+        Action::Single(override_cpu::decide(ctx.sim, ctx.seat, v, ctx.peek, ctx.rng, &mut self.state, &self.weights))
     }
 }
 
-/// Greedy that never reads the reveal, aggregating over the opponent's replies.
+/// Greedy that never reads the reveal, aggregating over the opponent's replies (mean, or the
+/// worst case).
 pub struct NoPeekBot {
-    weights: Weights,
-    worst_case: bool,
+    pub weights: Weights,
+    pub worst_case: bool,
 }
 
 impl Bot for NoPeekBot {
-    fn name(&self) -> &'static str {
-        if self.worst_case {
-            NOPEEK_WC
-        } else {
-            NOPEEK
-        }
-    }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let mv = if self.worst_case {
-            nopeek::decide_worst(ctx.sim, ctx.seat, ctx.singles_view(), ctx.rng, &self.weights)
+        let v = ctx.singles_view();
+        Action::Single(if self.worst_case {
+            nopeek::decide_worst(ctx.sim, ctx.seat, v, ctx.rng, &self.weights)
         } else {
-            nopeek::decide_expect(ctx.sim, ctx.seat, ctx.singles_view(), ctx.rng, &self.weights)
-        };
-        Action::Single(mv)
+            nopeek::decide_expect(ctx.sim, ctx.seat, v, ctx.rng, &self.weights)
+        })
     }
 }
 
@@ -310,7 +181,7 @@ impl SearchBot {
                     stall_veto = window.iter().rev().find(|(s, _)| *s == sig).map(|(_, m)| *m);
                 }
             }
-            self.history.push((sig, Mv { move_index: NO_OP_INDEX, extra_data: 0 }));
+            self.history.push((sig, Mv::NO_OP));
         }
         let pm = ctx.peek.unwrap_or_else(|| Mv { move_index: 0, extra_data: 0 });
         let active = ctx.singles_view().cpu_active;
@@ -331,183 +202,10 @@ impl SearchBot {
 }
 
 impl Bot for SearchBot {
-    fn name(&self) -> &'static str {
-        match self.depth {
-            1 => SEARCH_D1,
-            2 => SEARCH_D2,
-            _ => SEARCH,
-        }
-    }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let (pm, peek, opts) = self.prepare(ctx);
         let mv = search::decide_with(ctx.sim, ctx.seat, ctx.singles_view(), pm, &self.weights, self.depth, peek, ctx.rng, &opts);
         self.record(mv);
         Action::Single(mv)
     }
-}
-
-/// Build a registered bot, or None if the name is unknown.
-///
-/// A configured search depth outranks the name: the seat searches over that
-/// bot's evaluator instead of playing it. That is the pre-trait behaviour and
-/// it lets a spec turn any named seat into a search over that seat's weights.
-pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
-    let pinned = matches!(
-        name,
-        SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 | SWEEPER | BRAWLER
-            | TRICKSTER | STORMCALLER | CLOCKWORK | RAMP
-            | HEXER | FORTRESS | COUNTDOWN | FIELDLORD
-    );
-    if cfg.search_depth >= 1 && name != RANDOM && !pinned && !DOUBLES_NAMES.contains(&name) {
-        return Some(Box::new(SearchBot {
-            weights: cfg.weights,
-            depth: cfg.search_depth,
-            peek: cfg.search_peek,
-            opts: cfg.search_opts,
-            history: Vec::new(),
-            last_active: None,
-        }));
-    }
-    let w = cfg.weights;
-    match name {
-        RANDOM => Some(Box::new(RandomBot)),
-        EXAMPLE => Some(Box::new(crate::example_bot::ExampleBot::new(w))),
-        GREEDY => Some(Box::new(GreedyBot { weights: w })),
-        HEURISTIC => Some(Box::new(HeuristicBot { weights: w, state: HeuristicState::default() })),
-        OVERRIDE => Some(Box::new(OverrideBot { weights: w, state: OverrideState::default() })),
-        NOPEEK => Some(Box::new(NoPeekBot { weights: w, worst_case: false })),
-        NOPEEK_WC => Some(Box::new(NoPeekBot { weights: w, worst_case: true })),
-        SEARCH_SHIPPED => Some(Box::new(SearchBot {
-            weights: crate::evaluator::HELL_WEIGHTS,
-            depth: crate::search::MUNCH_SINGLES_DEPTH,
-            peek: true,
-            opts: crate::search::MUNCH_SINGLES,
-            history: Vec::new(),
-            last_active: None,
-        })),
-        SWEEPER | BRAWLER | HEXER | FORTRESS | COUNTDOWN | FIELDLORD => {
-            use crate::archetypes::{ArchBot, ARCHES};
-            let a = ARCHES.iter().find(|(_, n)| *n == name).expect("archetype").0;
-            Some(Box::new(ArchBot::new(parse(name).expect("registered"), a)))
-        }
-        TRICKSTER | STORMCALLER | CLOCKWORK | RAMP => {
-            use crate::plans::{persona_by_name, PlanBot};
-            Some(Box::new(PlanBot::new(parse(name).expect("registered"), persona_by_name(name))))
-        }
-        SEARCH_D1 | SEARCH_D2 => Some(Box::new(SearchBot {
-            weights: w,
-            depth: if name == SEARCH_D1 { 1 } else { 2 },
-            peek: cfg.search_peek,
-            opts: cfg.search_opts,
-            history: Vec::new(),
-            last_active: None,
-        })),
-        DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 => Some(Box::new(DoublesSearchBot {
-            depth: if name == DOUBLES_SEARCH_D1 { 1 } else { 2 },
-            eval: cfg.doubles_eval,
-            move_used_bitmap: 0,
-        })),
-        SEARCH => Some(Box::new(SearchBot {
-            weights: w,
-            depth: cfg.search_depth.max(1),
-            peek: cfg.search_peek,
-            opts: cfg.search_opts,
-            history: Vec::new(),
-            last_active: None,
-        })),
-        DOUBLES_EASY => Some(Box::new(DoublesGreedyBot { name: DOUBLES_EASY, difficulty: Difficulty::Easy })),
-        DOUBLES_MEDIUM => {
-            Some(Box::new(DoublesGreedyBot { name: DOUBLES_MEDIUM, difficulty: Difficulty::Medium }))
-        }
-        DOUBLES_HARD => Some(Box::new(DoublesGreedyBot { name: DOUBLES_HARD, difficulty: Difficulty::Hard })),
-        DOUBLES_SEARCH => Some(Box::new(DoublesSearchBot {
-            depth: cfg.search_depth.max(1),
-            eval: cfg.doubles_eval,
-            move_used_bitmap: 0,
-        })),
-        DOUBLES_SPARSE | DOUBLES_SPARSE_LEAN | DOUBLES_SPARSE_SHIPPED => {
-            let (bot_name, shape) = match name {
-                DOUBLES_SPARSE => (DOUBLES_SPARSE, doubles::SPARSE_DEFAULT),
-                DOUBLES_SPARSE_LEAN => (DOUBLES_SPARSE_LEAN, doubles::SPARSE_LEAN),
-                _ => (DOUBLES_SPARSE_SHIPPED, doubles::SPARSE_SHIPPED),
-            };
-            Some(Box::new(DoublesSparseBot { name: bot_name, cfg: shape, eval: cfg.doubles_eval, move_used_bitmap: 0 }))
-        }
-        _ => None,
-    }
-}
-
-/// Resolve a name (e.g. from a CLI flag) to its registry entry.
-pub fn parse(name: &str) -> Option<&'static str> {
-    NAMES.iter().chain(DOUBLES_NAMES.iter()).copied().find(|&n| n == name)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::arena::build_team_mon;
-    use crate::game::{play_game, GameSpec, SeatSpec};
-    use crate::roster::{address_book, load_roster};
-    use std::path::PathBuf;
-
-    /// Every registered bot can pilot a full game. This is the smoke test an
-    /// entrant runs first: if a new bot is in `NAMES`, it plays here.
-    #[test]
-    fn every_registered_bot_plays() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
-        let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
-        let roster = load_roster(&root);
-        let book = address_book();
-        let ids: Vec<u32> = roster.mons.iter().take(4).map(|m| m.id).collect();
-        let team: Vec<_> = roster.mons.iter().take(4).map(build_team_mon).collect();
-
-        for &name in NAMES {
-            assert!(parse(name).is_some(), "{name} missing from the registry");
-            let spec = GameSpec {
-                seed: 7,
-                max_turns: 60,
-                mons_per_team: 4,
-                p0_team: team.clone(),
-                p1_team: team.clone(),
-                p0_ids: ids.clone(),
-                p1_ids: ids.clone(),
-                field: crate::sim::Field::None,
-                p0: SeatSpec::new(name),
-                p1: SeatSpec::new(GREEDY),
-                peek_seat: None,
-            };
-            let out = play_game(&spec, &book, false);
-            assert!(out.turns > 0, "{name} produced no turns");
-        }
-    }
-
-    /// Every registered doubles bot can pilot a full doubles game.
-    #[test]
-    fn every_registered_doubles_bot_plays() {
-        use crate::doubles::{play_doubles_game, DoublesSideCfg, DoublesSpec};
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
-        let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
-        let roster = load_roster(&root);
-        let book = address_book();
-        let ids: Vec<u32> = roster.mons.iter().take(4).map(|m| m.id).collect();
-        let team: Vec<_> = roster.mons.iter().take(4).map(build_team_mon).collect();
-
-        for &name in DOUBLES_NAMES {
-            assert!(parse(name).is_some(), "{name} missing from the registry");
-            let spec = DoublesSpec {
-                seed: 11,
-                max_turns: 60,
-                mons_per_team: 4,
-                p0_team: team.clone(),
-                p1_team: team.clone(),
-                p0_ids: ids.clone(),
-                p1_ids: ids.clone(),
-                p0: DoublesSideCfg { bot: name, ..Default::default() },
-                p1: DoublesSideCfg { bot: DOUBLES_HARD, ..Default::default() },
-            };
-            let out = play_doubles_game(&spec, &book);
-            assert!(out.turns > 0, "{name} produced no turns");
-        }
-    }
-
 }

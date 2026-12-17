@@ -31,8 +31,9 @@ The interface is one method:
 
 ```rust
 pub trait Bot: Send {
-    fn name(&self) -> &'static str;
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
+    // optional: both seats' moves each turn, after both decided
+    fn observe(&mut self, _own: Option<Mv>, _opp: Option<Mv>, _flag: u8) {}
 }
 ```
 
@@ -46,11 +47,18 @@ pub trait Bot: Send {
 | `ctx.peek` | the opponent's move, or `None` in blind mode |
 | `ctx.rng` | your private random stream |
 
-To register: add `pub mod my_bot;` to `src/lib.rs`, then a name constant and one `build` arm
-in `src/bots.rs`. Then `./bench.sh run --bot my-bot`.
+A fresh bot is built for every game, so per-game state lives in the struct. To register: add
+`pub mod my_bot;` to `src/lib.rs`, a `Policy` variant (name and mode in the `policies!` table)
+with its `build` arm in `src/config.rs`, and a `("my-bot", "my-bot")` row in its `CONFIGS`
+table. Then `./bench.sh run --bot my-bot`.
 
-`./bench.sh test` runs a smoke test that plays one game with every registered bot. If your
-bot is in the registry, it is covered.
+A new *configuration* of an existing policy is only a `CONFIGS` row, e.g.
+`("search-deep", "search d=3 w=hell")`; the personas are rows like
+`("brawler", "search-shipped style=brawler")`. Any tool takes the same edits inline:
+`--bot "search-shipped settle=1"`. `src/config.rs` lists the tokens.
+
+`./bench.sh test` runs a smoke test that plays one game with every named config. If your bot
+has a `CONFIGS` row, it is covered.
 
 ### Guidelines
 
@@ -64,6 +72,9 @@ written against the interface cannot accidentally depend on seeing a reveal.
 Beyond that, do what you like. Search deep, cache, hand-tune tables, hard-code matchups.
 
 Every game is an **independent 4v4 draft**, redrawn from the mon roster.
+
+A game that panics the engine is scored as a draw, and `bench` lists it under the table with its
+seed, peek seat, both pilots and both teams, which is enough to rerun that one game.
 
 ## Existing Ladder
 
@@ -106,6 +117,8 @@ decision, so it gets fewer, and `doubles-search-d2` (200 drafts, ±6.8%) is indi
   This is what production play looks like.
 - `--info rotate` — one side sees the opponent's move, alternating each game so both seats
   peek equally often. This is for beating up human players :>
+- `--info cand` — the candidate sees the reveal in every game, which is how munch ships the CPU
+  (the human commits, then the CPU replies). Deliberately asymmetric.
 
 ### Doubles
 
@@ -124,47 +137,47 @@ The same harness answers balance questions. These read `drool/*.csv` and `src/mo
 run time from `$CHOMP_ROOT`, so a stat or move edit takes effect on the next run with no rebuild
 — point `CHOMP_ROOT` at a scratch copy of the repo to run ablations without touching your tree.
 
+`bench --events FILE` writes every game it plays as a turn-by-turn log, one JSON line per turn,
+and the analyses are short scripts over it. The schema is at the top of
+`transpiler/strategies-rs/src/events.rs`. Each turn line holds the actives before the turn (mon
+id, HP, stamina, status, boosted), each slot's action (move lane and name, switch target, or
+rest), the HP each mon lost, the KOs, the switches and the battlefield effects. Each game ends with
+a result line carrying both teams, the winner and the turn count. The table on stdout is the same
+with or without the flag.
+
 ```bash
 cd transpiler/rs-output
-CHOMP_ROOT=../.. ./target/release/analyze    --games 6000 [--mode doubles] [--p0 greedy --p1 greedy]
-CHOMP_ROOT=../.. ./target/release/monprofile --mon Iblivion [--level-effect Baselight --level-cap 3]
-CHOMP_ROOT=../.. ./target/release/monprofile --mon Mulong --mode doubles --games 800
-CHOMP_ROOT=../.. ./target/release/movevalue  --mon Embursa --move Q5 --events 300
-CHOMP_ROOT=../.. ./target/release/mock       --kit --mon Gorillax --inline "Bolt=Lightning/Physical/{50|70}/2/0"
-CHOMP_ROOT=../.. ./target/release/teams      --games-per-team 150
+CHOMP_ROOT=../.. ./target/release/bench --bot heuristic --vs greedy,override --games 3000 --events ev.jsonl
+
+# per-mon win% over the games it was drafted in
+python3 -c '
+import json, sys, collections as C
+w, g = C.Counter(), C.Counter()
+for l in sys.stdin:
+    e = json.loads(l)
+    for s, team in enumerate(e.get("teams", [])):
+        for m in team: g[m["mon"]] += 1; w[m["mon"]] += e["winner"] == s
+for m in sorted(g, key=lambda m: -w[m] / g[m]): print(m, f"{100 * w[m] / g[m]:.1f}%", g[m])' < ev.jsonl
+
+# move / switch / rest mix per pilot
+jq -r 'select(.actions) | .pilots as $p | .actions[]
+  | [$p[.side], (if .rest then "rest" elif .switch != null then "switch" else "move" end)] | @tsv' ev.jsonl | sort | uniq -c
+
+# KOs credited to the opposing active (the singles proxy; in doubles both opposing actives are named)
+jq -r 'select(.kos) | . as $t | .kos[] | . as $k | $t.before[] | select(.side != $k.side)
+  | "\(.mon) KOs \($k.mon)"' ev.jsonl | sort | uniq -c | sort -rn
+
+# stalls: games that hit the turn cap
+jq -c 'select(.winner == null and .turns != null)' ev.jsonl
 ```
 
-- **`analyze`** — per-mon win%, active turns, KOs dealt/taken, and the mon-vs-mon KO matrix.
-  `--p0`/`--p1` pin the pilots; results shift a lot with bot strength, so state which you used.
-- **`monprofile`** — one mon's singles diagnosis, on drafts that always carry it (`--pilot`
-  self-play, default `search-shipped`): win rate by opposing mon and the trade while facing it,
-  what KOs it, and its action mix by HP band, stamina, speed and (`--level-effect`) an effect's
-  stacked level. `--mode doubles` is the doubles diagnostic instead: move usage, survival, and KOs
-  per 100 active turns for its *teammates* and *opponents* against a no-target control. That last
-  one separates "this mon kills things" from "this mon makes its partner's kills happen".
-- **`movevalue`** — is a rarely picked move weak, or does the pilot misjudge it? Where the move was
-  legal and the pilot chose something else, both choices are played out with paired rollouts and
-  the difference is broken down by HP, stamina, turn, what it was passed over for, and the
-  opponent. Positive deltas are pilot blind spots; negative everywhere is a weak move.
-- **`mock`** — move what-ifs on matched drafts: `--mon --lane --power …` overlays an inline move's
-  fields, `--t2` runs the loop-driven mock moves, `--kit` swaps catalog candidates (`--cands`) or
-  parametric inline moves (`--inline`, `{a|b}` grids) into each lane of one mon's kit with a paired
-  delta, and `--list` prints every catalog lane's packed fields.
-- **`teams`** — the exhaustive team search and main effect described above.
+Mon ids are the `Id` column of `drool/mons.csv`. Persona trajectories (board states, move
+combos, set-up payoffs; see `transpiler/strategies-rs/notes/PERSONAS.md`) come from the same log:
+pair a persona's run with a `search-shipped` run on the same `--seed`.
 
-### Watching a long run
-
-`analyze` and `teams` accept `--progress`, which streams the ranked table to **stderr** every 5%
-while stdout stays a single clean result table:
-
-```
-[ 10% 300/3000] Mulong 61.9 · Volthare 56.2 · Malalien 55.4 · Ekineki 54.7 · …
-```
-
-Slicing only moves scheduling boundaries — every game is independently seeded, so output is
-byte-identical with and without the flag. `teams` walks a strided permutation when streaming,
-because its specs are team-major and consecutive slices would otherwise give a badly biased
-partial main effect rather than a merely noisy one.
+The per-mon analysis, trace, trajectory, diagnosis, move-value, mock-move and team-search tools
+that used to live here were retired in favour of this log; they are in git history (before
+"Arena: retire one-off diagnostic tools" and "Arena: retire analyze, trace and trajlab").
 
 ## Research directions
 
@@ -186,30 +199,15 @@ switch-in move, setup move) with a heuristic fallback.
 
 ### Synergy-aware play
 
-`./bench.sh` aside, the tree has an exhaustive team analyser: all C(15,4) = 1365 teams
-evaluated against the random-draft field, with synergy read as the *interaction* beyond each
-mon's main effect (`src/bin/teams.rs`). Overclock lifting slower attackers shows up there.
-
-Read the main effect with its harness in mind: `teams.rs` pilots **both sides with `greedy` at
-depth 0** (blind), so it measures how much a mon lifts a team *against unsophisticated play*, which is
-not the same question as `analyze`'s win rate. A mon can be ordinary in one and dominant in the
-other — Glob's free once-per-battle damage absorb is worth +25 main-effect points against
-`greedy` and ~3 win-rate points against `heuristic`, because only the smarter bot plays around
-it. These main-effect figures were measured before blind `greedy` stopped
-answering a placeholder move, and have not been re-run.
-
 No bot currently reads its own roster and plays to it. A bot that recognises it drafted a
 speed-control core, or a specific two-mon combo, and sequences toward it, is open ground.
 
 ### Wall / check exploitation
 
-`src/bin/matrix.rs` computes the static damage-to-KO matrix — who *checks* whom (2HKO and
-out-damages) and who *walls* whom (needs 3+ and out-damaged). `src/bin/faceoff.rs` finds the
-behavioural version, including walls that never show up as KOs at all: sleep-and-drain and
-stamina denial.
-
-Both are offline analyses. A bot that consults that structure mid-game — pivoting to its
-check instead of clicking damage — doesn't exist yet.
+Who *checks* whom (2HKOs and out-damages) and who *walls* whom is a static damage-to-KO
+matrix, a few lines over `shared::estimate_damage` (the retired `matrix.rs` computed it; git
+history has it). A bot that consults that structure mid-game — pivoting to its check instead of
+clicking damage — doesn't exist yet.
 
 ### Bots humans enjoy losing to
 
@@ -221,5 +219,6 @@ more satisfying to beat than one that flails.
 - **Personality bots.** A pilot that always leads the same mon, always sets up first, or
   always preserves its last mon. Predictable in a way a human can discover and counter,
   which is a better difficulty knob than injecting randomness.
-- **Yomi-aware.** `src/bin/yomi.rs` scores how much a position's outcome hinges on guessing
-  right. Bluff where it matters, play straight where it doesn't.
+- **Yomi-aware.** Score how much a position's outcome hinges on guessing right (the value of
+  knowing the reply, from `nopeek::action_grid`). Bluff where it matters, play straight where it
+  doesn't.

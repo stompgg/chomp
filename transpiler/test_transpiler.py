@@ -703,6 +703,28 @@ class TestRustKeccakOfEncode(unittest.TestCase):
         self.assertIn('rt::keccak256(&rt::abi_encode_packed(', out)
 
 
+class TestRustReadOnlyBytes(unittest.TestCase):
+    """Read-only `bytes memory` params of internal functions are lent as `&[u8]`, not cloned."""
+
+    SRC = """
+    pragma solidity ^0.8.0;
+    contract Toy {
+        uint256 s;
+        function e(uint256 a) external { s = outer(abi.encode(a)); }
+        function outer(bytes memory d) internal returns (uint256) { return inner(d) + writes(d); }
+        function inner(bytes memory d) internal pure returns (uint256) { return abi.decode(d, (uint256)); }
+        function writes(bytes memory d) internal returns (uint256) { d = abi.encode(s); return d.length; }
+    }
+    """
+
+    def test_read_only_bytes_borrow(self):
+        out = _rust(self.SRC)
+        self.assertIn('fn inner(d: &[u8])', out)
+        self.assertRegex(out, r'fn writes\(world: &mut World, mut d: Vec<u8>\)')
+        # `outer` hands `d` to a writer, so it keeps its owned Vec and clones for `writes`.
+        self.assertRegex(out, r'fn outer\(world: &mut World, mut d: Vec<u8>\)')
+
+
 class TestRustValuePositionIncDec(unittest.TestCase):
     """Value-position `++`/`--` on a plain local yields the old (postfix) or new (prefix) value."""
 

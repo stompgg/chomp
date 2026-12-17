@@ -926,10 +926,9 @@ pub fn decide_styled(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arena::build_team_mon;
-    use crate::game::{play_game_hooked, GameSpec};
+    use crate::draft::build_team_mon;
+    use crate::game::{play, Match, OnExecute, Turn};
     use crate::roster::{address_book, load_roster};
-    use crate::study::{HellCfg, Pilot};
     use crate::view::active_mon_indices;
     use std::path::PathBuf;
 
@@ -943,40 +942,31 @@ mod tests {
         let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
         let roster = load_roster(&root);
         let book = address_book();
-        let cfg = HellCfg::parse("settle=5");
-        let seat = Pilot::Hell(cfg).seat();
+        let p = crate::config::edit("search-shipped", "settle=5").unwrap();
+        let cfg = &p.cfg;
         let team = |ids: &[u32]| ids.iter().map(|&i| build_team_mon(roster.mon_by_id(i).unwrap())).collect::<Vec<_>>();
         let (p0_ids, p1_ids) = (vec![11, 0, 4, 8], vec![7, 2, 8, 14]);
-        let spec = GameSpec {
-            seed: 11229,
-            max_turns: 15,
-            mons_per_team: 4,
-            p0_team: team(&p0_ids),
-            p1_team: team(&p1_ids),
-            p0_ids,
-            p1_ids,
-            field: crate::sim::Field::None,
-            p0: seat,
-            p1: seat,
-            peek_seat: None,
-        };
+        let ids = [p0_ids.clone(), p1_ids.clone()];
+        let draft = crate::draft::Draft { teams: [team(&p0_ids), team(&p1_ids)], ids };
+        let mut m = Match::new(11229, crate::bot::BattleMode::Singles, draft, [p; 2]);
+        m.max_turns = 15;
         let mut reached = false;
-        play_game_hooked(&spec, &book, false, |sim, t, moves, _| {
-            if t != 14 {
+        play(&m, &book, &mut OnExecute(|sim: &mut Sim, turn: &Turn| {
+            if turn.t != 14 {
                 return;
             }
             reached = true;
             let bk = sim.battle_key;
             let _ = active_mon_indices(sim, Seat { cpu: 1 }, bk);
             for side in 0..2u8 {
-                if moves[side as usize].is_none() {
+                if turn.moves[side as usize].is_none() {
                     continue;
                 }
                 let seat = Seat { cpu: side };
                 let view = capture_view(sim, seat, bk);
-                decide_inner(sim, seat, &view, Mv { move_index: 0, extra_data: 0 }, &cfg.weights, cfg.depth, false, &cfg.opts);
+                decide_inner(sim, seat, &view, Mv { move_index: 0, extra_data: 0 }, &cfg.weights, cfg.search_depth, false, &cfg.search_opts);
             }
-        });
+        }));
         assert!(reached, "the game ended before turn 14; the regression position moved");
     }
 
@@ -988,13 +978,13 @@ mod tests {
         let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
         let roster = load_roster(&root);
         let book = address_book();
-        let ship = crate::bots::SEARCH_SHIPPED;
-        let (specs, _) = crate::arena::build_specs_with(&roster, 6, 0xbeefcafe, 10_000, &[(ship, ship)]);
+        let ship = crate::config::Pilot::named("search-shipped");
+        let matches = crate::draft::basket(&roster, crate::bot::BattleMode::Singles, 6, 0xbeefcafe, 10_000, &[[ship; 2]], false);
         let w = crate::evaluator::HELL_WEIGHTS;
         let mut checked = 0;
-        for spec in &specs {
-            play_game_hooked(spec, &book, false, |sim, _, moves, _| {
-                let bk = sim.battle_key;
+        for spec in &matches {
+            play(spec, &book, &mut OnExecute(|sim: &mut Sim, turn: &Turn| {
+                let (bk, moves) = (sim.battle_key, [turn.mv(0), turn.mv(1)]);
                 for side in 0..2usize {
                     let (Some(_), Some(pm)) = (moves[side], moves[1 - side]) else { continue };
                     let seat = Seat { cpu: side as u8 };
@@ -1007,7 +997,7 @@ mod tests {
                     }
                     checked += 1;
                 }
-            });
+            }));
         }
         assert!(checked > 100, "too few decisions checked: {checked}");
     }
