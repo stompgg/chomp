@@ -9,7 +9,6 @@ Score it against a ladder of built-in opponents!
 ```bash
 ./bench.sh setup                    # generate the engine + build (~35s on 8 cores)
 ./bench.sh run --bot greedy         # score a built-in bot
-./bench.sh run --bot example        # the worked example you'll copy
 ```
 
 Requires `python3` (3.11+) and a Rust toolchain. The engine is generated from the Solidity
@@ -22,10 +21,10 @@ It needs an `llvm-profdata` matching rustc's LLVM (`rustup component add llvm-to
 
 ## Writing a bot
 
-Copy [`transpiler/strategies-rs/src/example_bot.rs`](transpiler/strategies-rs/src/example_bot.rs).
-It is a complete, registered, working bot in about 60 lines — one-ply search over the
-forward model, averaged over the opponent's possible replies — and it beats `random` 95% and
-plays `greedy` even.
+The smallest real bot is `greedy`: [`GreedyBot`](transpiler/strategies-rs/src/bots.rs) wraps
+[`greedy::decide_greedy`](transpiler/strategies-rs/src/greedy.rs), a one-ply search over the
+forward model (each own action forked against the opponent's revealed move, or averaged over its
+legal replies when blind) scored by the linear evaluator. It beats `random` 95%. Start from it.
 
 The interface is one method:
 
@@ -48,17 +47,13 @@ pub trait Bot: Send {
 | `ctx.rng` | your private random stream |
 
 A fresh bot is built for every game, so per-game state lives in the struct. To register: add
-`pub mod my_bot;` to `src/lib.rs`, a `Policy` variant (name and mode in the `policies!` table)
-with its `build` arm in `src/config.rs`, and a `("my-bot", "my-bot")` row in its `CONFIGS`
-table. Then `./bench.sh run --bot my-bot`.
+`pub mod my_bot;` to `src/lib.rs`, a `Policy` variant with its `mode` and `build` arms in
+`src/config.rs`, and a `("my-bot", Policy::MyBot)` row in its `CONFIGS` table. Then
+`./bench.sh run --bot my-bot`. The personas are rows of the same table, e.g.
+`("brawler", Search(Some(Style::Arch(Brawler))))`.
 
-A new *configuration* of an existing policy is only a `CONFIGS` row, e.g.
-`("search-deep", "search d=3 w=hell")`; the personas are rows like
-`("brawler", "search-shipped style=brawler")`. Any tool takes the same edits inline:
-`--bot "search-shipped settle=1"`. `src/config.rs` lists the tokens.
-
-`./bench.sh test` runs a smoke test that plays one game with every named config. If your bot
-has a `CONFIGS` row, it is covered.
+`./bench.sh test` runs a smoke test that plays one game with every named CPU. If your bot has a
+`CONFIGS` row, it is covered.
 
 ### Guidelines
 
@@ -81,21 +76,16 @@ seed, peek seat, both pilots and both teams, which is enough to rerun that one g
  Your row from `./bench.sh run --bot yours` is directly comparable
 
 **Singles**, blind mode, seed `0xbeefcafe`. Intervals ±0.7% to ±3.0%. With no reveal to read,
-`greedy` maximizes its mean score over the opponent's legal replies (so blind it *is* `nopeek`,
-and their rows and columns match), and `heuristic` / `override` assume the opponent's most
-threatening reply in place of the reveal their rules are written around.
+`greedy` maximizes its mean score over the opponent's legal replies, and `heuristic` assumes the
+opponent's most threatening reply in place of the reveal its rules are written around. The
+ladder's fourth opponent, `search-shipped` (the Hell CPU), is not in this table yet; measure it
+with `--info cand`, which is how munch ships it.
 
-| bot | drafts | vs `random` | vs `greedy` | vs `heuristic` | vs `override` | vs `nopeek` | vs `search-d1` |
-|---|---|---|---|---|---|---|---|
-| `random` | 4000 | 49.1% *(self)* | 5.0% | 6.2% | 5.2% | 5.0% | 7.9% |
-| `example` | 4000 | 94.8% | 49.6% | 40.3% | 43.0% | 49.6% | 41.6% |
-| `greedy` | 4000 | 94.8% | 50.0% *(self)* | 41.2% | 43.2% | 50.0% | 40.2% |
-| `heuristic` | 4000 | 94.6% | 59.0% | 49.6% *(self)* | 49.2% | 59.0% | 50.2% |
-| `override` | 4000 | 95.2% | 55.9% | 50.8% | 49.9% *(self)* | 55.9% | 51.2% |
-| `nopeek` | 4000 | 94.8% | 50.0% | 41.2% | 43.2% | 50.0% *(self)* | 40.2% |
-| `nopeek-wc` | 4000 | 92.8% | 59.3% | 51.4% | 52.1% | 59.3% | 51.3% |
-| `search-d1` | 4000 | 92.3% | 59.1% | 50.0% | 50.4% | 59.1% | 50.0% *(self)* |
-| `search-d2` | 1000 | 97.7% | 75.9% | 66.9% | 63.8% | 75.9% | 69.9% |
+| bot | drafts | vs `random` | vs `greedy` | vs `heuristic` |
+|---|---|---|---|---|
+| `random` | 4000 | 49.1% *(self)* | 5.0% | 6.2% |
+| `greedy` | 4000 | 94.8% | 50.0% *(self)* | 41.2% |
+| `heuristic` | 4000 | 94.6% | 59.0% | 49.6% *(self)* |
 
 **Doubles**, seed `0xbeefcafe`. Intervals ±0.8% to ±6.8%. (Not re-measured: the doubles bots
 do not use the singles pilots above.)
@@ -106,10 +96,9 @@ do not use the singles pilots above.)
 | `doubles-medium` | 4000 | 66.7% | 49.7% *(self)* | 30.6% | 15.6% |
 | `doubles-hard` | 4000 | 83.5% | 69.5% | 49.3% *(self)* | 27.6% |
 | `doubles-search-d1` | 2000 | 93.3% | 84.6% | 69.9% | 50.2% *(self)* |
-| `doubles-search-d2` | 200 | 93.0% | 84.5% | 76.0% | 61.0% |
 
-Check the `drafts` column before comparing rows — `search-d2` costs far more than `greedy` per
-decision, so it gets fewer, and `doubles-search-d2` (200 drafts, ±6.8%) is indicative only.
+Check the `drafts` column before comparing rows: a search costs far more per decision than a
+greedy pilot, so it gets fewer.
 
 ### Information modes
 
@@ -147,7 +136,7 @@ with or without the flag.
 
 ```bash
 cd transpiler/rs-output
-CHOMP_ROOT=../.. ./target/release/bench --bot heuristic --vs greedy,override --games 3000 --events ev.jsonl
+CHOMP_ROOT=../.. ./target/release/bench --bot heuristic --vs greedy,search-shipped --games 3000 --events ev.jsonl
 
 # per-mon win% over the games it was drafted in
 python3 -c '
@@ -194,8 +183,8 @@ plays a **strategy** in the way a human does.
 - **Setup sweep.** Stat boosts are multiplicative per source. Find the turn where a boost
   pays for the tempo it costs, then commit.
 
-`override_cpu.rs` is the substrate — it already runs scripted per-mon rules (preferred move,
-switch-in move, setup move) with a heuristic fallback.
+The personas (`persona.rs`, `archetypes.rs`, `plans.rs`) are the substrate: role orderings and
+multi-turn plans played through a tolerance band over the Hell search.
 
 ### Synergy-aware play
 
@@ -220,5 +209,5 @@ more satisfying to beat than one that flails.
   always preserves its last mon. Predictable in a way a human can discover and counter,
   which is a better difficulty knob than injecting randomness.
 - **Yomi-aware.** Score how much a position's outcome hinges on guessing right (the value of
-  knowing the reply, from `nopeek::action_grid`). Bluff where it matters, play straight where it
+  knowing the reply, from `greedy::action_grid`). Bluff where it matters, play straight where it
   doesn't.

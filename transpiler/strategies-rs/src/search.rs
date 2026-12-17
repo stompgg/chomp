@@ -9,11 +9,11 @@
 //! every fork depth-first (only O(depth) live at once), and breaks ties by the
 //! earliest candidate — so the choice is a pure function of the position.
 //!
-//! Width: the default [`SearchOpts`] is full width — every node offers all moves, switches and
-//! rest. The shipped shape ([`MUNCH_SINGLES`]) is not: a depth-1 guidance pass ranks the root rows
-//! and only the top `beam_k` are deepened, and interior candidate lists are capped
-//! (`int_actions` / `int_actions_deep`), which drops trailing switches and then the weakest moves
-//! while always keeping rest.
+//! Shape (munch's shipped Hell, `DEFAULT_MAXIMIN_BEAM`): a guidance pass values every root row at
+//! depth-1 over full-width interiors, and only the top [`BEAM_K`] rows are deepened to full depth
+//! with capped interiors ([`INT_CAP`], [`INT_CAP_DEEP`] at the last ply), which drop trailing
+//! switches and then the weakest moves by base power while always keeping rest. Root shaping:
+//! one row per valid team-slot target, the dominance veto, the stall veto and rest-first ties.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -29,83 +29,22 @@ use crate::view::{
     VCPU,
 };
 
-/// Search shape: beam, interior caps, leaf settlement and root shaping. Zero-valued = the
-/// full-width search; [`MUNCH_SINGLES`] is the shipped shape.
+/// What a decision passes the search besides the position: set by the bot per decision.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SearchOpts {
-    /// Rest-vs-rest rounds applied at each leaf before scoring, so queued/periodic
-    /// effects (Q5, burn ticks) materialize inside the eval. With a beam, settlement
-    /// runs only in the deepened phase (guidance stays at today's cost).
-    pub settle_rounds: u32,
-    /// Sparse deepening: value every root candidate at depth-1 (the shipped cost), then
-    /// deepen only the top `beam_k` at full depth. 0 = full-width.
-    pub beam_k: usize,
-    /// Interior cap for the depth-1 GUIDANCE pass that ranks root rows. That pass runs over
-    /// every root row, so it — not the deepened beam — is the floor on think time. 0 = full.
-    pub guide_actions: usize,
-    /// Interior-node candidate cap for the deepened phase (rest always kept). 0 = full.
-    pub int_actions: usize,
-    /// Cap for the DEEPEST interior ply (remaining depth 1). 0 = use `int_actions` —
-    /// root-adjacent plies keep the wider list where pivot lines carry the value.
-    pub int_actions_deep: usize,
-    /// Rank a capped candidate list by base power instead of loadout order. Off = the
-    /// shipped truncate, which keeps move slot 0 whatever it does.
-    pub rank_capped: bool,
-    /// Distinct salts the deepened phase averages each row over. 0/1 = today's single
-    /// fixed-salt fork. Only worth >1 under a battlefield field, whose round-end roll is
-    /// derived from the turn rng — with one salt the search plans on a stamina/status/drag
-    /// outcome it does not actually control.
-    pub salt_samples: u32,
-    /// Stall breaker: once the position has repeated this many consecutive decisions with the
-    /// CPU ahead on the static eval, the bot vetoes its last root action. 0 = off.
-    pub stall_break: u32,
-    /// Break loops whatever the static eval says (production: a stall ends on the duration
-    /// timeout, which the human wins).
-    pub stall_any: bool,
-    /// The root action vetoed this decision (set by the bot from its history).
+    /// The root action vetoed this decision (the stall breaker, from the bot's history).
     pub stall_veto: Option<Mv>,
-    /// Root dominance veto: drop a non-damaging root move that, against EVERY opponent reply,
-    /// leaves exactly the position resting would (full-state compare) but with less stamina.
-    /// Such a move is strictly worse than rest whatever the opponent does, so no search shape can
-    /// justify it — this catches what capped interiors misprice (a cleanse with no statused
-    /// teammate, re-casting a non-stacking setup).
-    pub dominance_veto: bool,
-    /// Root target enumeration: a move that takes a team-slot target (self-mon / opponent-mon
-    /// input) is offered once per valid target instead of one arbitrary pick.
-    pub root_targets: bool,
-    /// Root tie-break toward rest over non-damaging actions: rest is valued before any status
-    /// move or switch, so those must beat it STRICTLY to be picked. The fitted eval saturates
-    /// stamina (`F_STAM_SAT` clamps at 5) and regen caps wash a spent point out within a ply or
-    /// two, so a stamina-burning no-op ties rest exactly and the old first-row rule took it.
-    /// Damaging moves keep winning their ties (resting ahead of them too lost h2h). Interior
-    /// nodes only return values, so order can't matter there.
-    pub rest_first: bool,
-    /// The CPU's active just entered (its first decision this stint). Set by the bot per decision;
-    /// feeds Preordain's blind call.
+    /// The CPU's active just entered (its first decision this stint); feeds Preordain's blind call.
     pub fresh_entry: bool,
 }
 
-/// Depth, shape and loop breaker munch ACTUALLY ships as the Hell tier (`DEFAULT_MAXIMIN_BEAM`). The arena's
-/// default `SearchOpts` is full-width with no beam — an idealized search no player ever faces —
-/// so any claim about the live CPU has to be measured against this, not against that.
-/// `dominance_veto` and `root_targets` are ahead of munch here until they are ported there.
+/// The shipped depth. Plan personas' selection rollouts search at depth 2.
 pub const MUNCH_SINGLES_DEPTH: u32 = 3;
-pub const MUNCH_SINGLES: SearchOpts = SearchOpts {
-    settle_rounds: 0,
-    beam_k: 2,
-    guide_actions: 0,
-    int_actions: 4,
-    int_actions_deep: 2,
-    rank_capped: true,
-    salt_samples: 0,
-    stall_break: 3,
-    stall_any: true,
-    stall_veto: None,
-    dominance_veto: true,
-    root_targets: true,
-    rest_first: true,
-    fresh_entry: false,
-};
+/// Root rows deepened to full depth after the guidance pass.
+pub const BEAM_K: usize = 2;
+/// Interior candidate cap in the deepened rows, and at their last ply (rest always kept).
+const INT_CAP: usize = 4;
+const INT_CAP_DEEP: usize = 2;
 
 /// Hard cap on search depth (ruled 2026-07-12).
 pub const MAX_DEPTH: u32 = 3;
@@ -141,7 +80,7 @@ fn move_base_powers(sim: &mut Sim, seat: Seat, key: B256, moves: &[Mv]) -> Vec<i
 /// `cap` (0 = [`MAX_ACTIONS`]). Rest is ALWAYS kept — banking stamina is a real line
 /// (and the opponent model needs it too: greedy/heuristic rest); the cap then trims
 /// trailing switches, and only after those the weakest moves.
-fn candidates(sim: &mut Sim, seat: Seat, key: B256, cap: usize, rank: bool) -> Vec<Mv> {
+fn candidates(sim: &mut Sim, seat: Seat, key: B256, cap: usize) -> Vec<Mv> {
     let cap = if cap == 0 { MAX_ACTIONS } else { cap.min(MAX_ACTIONS) };
     let mut local = JsRng::new(ENUM_SEED);
     let v = calculate_valid_moves(sim, seat, key, &mut local);
@@ -152,7 +91,7 @@ fn candidates(sim: &mut Sim, seat: Seat, key: B256, cap: usize, rank: bool) -> V
     // binds, so full-width nodes stay byte-identical; the stable sort keeps slot order on
     // ties, preserving visit-order independence.
     let mut moves = v.moves;
-    if rank && moves.len() > room {
+    if moves.len() > room {
         let bp = move_base_powers(sim, seat, key, &moves);
         let mut order: Vec<usize> = (0..moves.len()).collect();
         order.sort_by(|&a, &b| bp[b].cmp(&bp[a]));
@@ -167,18 +106,8 @@ fn candidates(sim: &mut Sim, seat: Seat, key: B256, cap: usize, rank: bool) -> V
     out
 }
 
-fn to_hypo_salt(m: Option<Mv>, salt: u128) -> Option<HypoMove> {
-    m.map(|m| HypoMove { move_index: m.move_index, salt, extra_data: m.extra_data })
-}
-
 fn to_hypo(m: Option<Mv>) -> Option<HypoMove> {
-    to_hypo_salt(m, SALT)
-}
-
-/// Salt for sample `i` — spread apart so consecutive samples land on different
-/// field-roll branches rather than neighbouring keccak inputs.
-fn sample_salt(i: u32) -> u128 {
-    (i as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    m.map(|m| HypoMove { move_index: m.move_index, salt: SALT, extra_data: m.extra_data })
 }
 
 /// Fork one ply from `key`: `my` is the CPU (VCPU) submission, `opp` the
@@ -187,24 +116,17 @@ fn step(sim: &mut Sim, seat: Seat, key: B256, my: Option<Mv>, opp: Option<Mv>) -
     apply_hypothetical_from(sim, seat, key, to_hypo(opp), to_hypo(my))
 }
 
-/// `step` with an explicit salt, so a caller can sample the field's round-end roll.
-fn step_salt(sim: &mut Sim, seat: Seat, key: B256, my: Option<Mv>, opp: Option<Mv>, salt: u128) -> B256 {
-    apply_hypothetical_from(sim, seat, key, to_hypo_salt(opp, salt), to_hypo_salt(my, salt))
-}
-
 /// The two sides' action lists at `key` given the (virtual) switch flag:
 /// 0 = opp-only acts, 1 = CPU-only acts, 2 = both. A non-acting side is `[None]`.
-fn action_lists(
-    sim: &mut Sim, seat: Seat, key: B256, flag: u8, cap: usize, rank: bool,
-) -> (Vec<Option<Mv>>, Vec<Option<Mv>>) {
+fn action_lists(sim: &mut Sim, seat: Seat, key: B256, flag: u8, cap: usize) -> (Vec<Option<Mv>>, Vec<Option<Mv>>) {
     let my = if flag != 0 {
-        candidates(sim, seat, key, cap, rank).into_iter().map(Some).collect::<Vec<_>>()
+        candidates(sim, seat, key, cap).into_iter().map(Some).collect::<Vec<_>>()
     } else {
         vec![None]
     };
     let opp = if flag != 1 {
         let opp_seat = Seat { cpu: 1 - seat.cpu };
-        candidates(sim, opp_seat, key, cap, rank).into_iter().map(Some).collect::<Vec<_>>()
+        candidates(sim, opp_seat, key, cap).into_iter().map(Some).collect::<Vec<_>>()
     } else {
         vec![None]
     };
@@ -225,46 +147,13 @@ fn alive(view: &BattleView) -> (i64, i64) {
     )
 }
 
-/// Score a leaf after up to `settle_rounds` rest-vs-rest turns (stops early on a forced-switch
-/// flag or terminal — the settled score's HP/KO terms then carry the payoff). `view` is the
-/// leaf's own view, already captured by the caller.
-fn leaf_score(sim: &mut Sim, seat: Seat, mut view: BattleView, w: &Weights, settle_rounds: u32) -> f64 {
-    let mut owned: Vec<B256> = Vec::new();
-    for _ in 0..settle_rounds {
-        // The KO counts below can lag the engine's verdict, and the engine panics on a battle it
-        // considers finished, so test the winner before every settling step (as `value` does).
-        if winner_index(sim, view.bk, seat) != 2 || view.switch_flag != 2 {
-            break;
-        }
-        let child = step(sim, seat, view.bk, Some(REST_MV), Some(REST_MV));
-        owned.push(child);
-        view = capture_view(sim, seat, child);
-        let (cpu_alive, opp_alive) = alive(&view);
-        if cpu_alive <= 0 || opp_alive <= 0 {
-            break;
-        }
-    }
-    let score = score_state(sim, seat, &view, w);
-    for f in owned.into_iter().rev() {
-        sim.dispose_fork(f);
-    }
-    score
-}
-
-/// Per-search interior-node shape, threaded through the recursion.
+/// Per-search interior-node shape, threaded through the recursion: the evaluator and the interior
+/// candidate cap (0 = full width), with its own cap at the last ply.
 #[derive(Clone, Copy)]
 struct Node<'a> {
     w: &'a Weights,
-    settle_rounds: u32,
     int_cap: usize,
     int_cap_deep: usize,
-    rank: bool,
-}
-
-impl<'a> Node<'a> {
-    fn new(w: &'a Weights, settle_rounds: u32, int_cap: usize, int_cap_deep: usize, opts: &SearchOpts) -> Self {
-        Node { w, settle_rounds, int_cap, int_cap_deep, rank: opts.rank_capped }
-    }
 }
 
 /// Per-remaining-depth move-ordering hints shared by sibling nodes: the CPU row that last won a
@@ -302,11 +191,11 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
         return if winner == VCPU { WIN + depth as f64 } else { LOSS - depth as f64 };
     }
     if depth == 0 {
-        return leaf_score(sim, seat, view, n.w, n.settle_rounds);
+        return score_state(sim, seat, &view, n.w);
     }
 
     let cap = if depth >= 2 || n.int_cap_deep == 0 { n.int_cap } else { n.int_cap_deep };
-    let (mut my, mut opp) = action_lists(sim, seat, key, view.switch_flag, cap, n.rank);
+    let (mut my, mut opp) = action_lists(sim, seat, key, view.switch_flag, cap);
     let d = depth as usize;
     hint_first(&mut my, k[d][0]);
     hint_first(&mut opp, k[d][1]);
@@ -497,12 +386,12 @@ pub fn decide_with(
 /// is the exact prior-weighted mean over its replies instead.
 #[allow(clippy::too_many_arguments)]
 fn guide_row(
-    sim: &mut Sim, seat: Seat, key: B256, w: &Weights, depth: u32, opts: &SearchOpts, a: Option<Mv>,
-    opp: &mut [Option<Mv>], blind: Option<&Blind>, bound: f64, k: &mut Killers,
+    sim: &mut Sim, seat: Seat, key: B256, w: &Weights, depth: u32, a: Option<Mv>, opp: &mut [Option<Mv>],
+    blind: Option<&Blind>, bound: f64, k: &mut Killers,
 ) -> f64 {
-    let node = Node::new(w, 0, opts.guide_actions, 0, opts);
+    let node = Node { w, int_cap: 0, int_cap_deep: 0 };
     if let Some(b) = blind {
-        return b.value(sim, seat, key, a, &node, depth - 2, 1, k);
+        return b.value(sim, seat, key, a, &node, depth - 2, k);
     }
     let mut worst = f64::INFINITY;
     let mut refute = 0usize;
@@ -522,33 +411,24 @@ fn guide_row(
     worst
 }
 
-/// Full-depth value of root row `a` (lean interiors + settlement): exact above `floor`, else only
-/// an upper bound. The reply that refuted the row moves to the front of `opp`. A blind row is the
-/// exact prior-weighted mean over its replies instead.
+/// Full-depth value of root row `a` (capped interiors): exact above `floor`, else only an upper
+/// bound. The reply that refuted the row moves to the front of `opp`. A blind row is the exact
+/// prior-weighted mean over its replies instead.
 #[allow(clippy::too_many_arguments)]
 fn deep_row(
-    sim: &mut Sim, seat: Seat, key: B256, w: &Weights, depth: u32, opts: &SearchOpts, a: Option<Mv>,
-    opp: &mut [Option<Mv>], blind: Option<&Blind>, floor: f64, k: &mut Killers,
+    sim: &mut Sim, seat: Seat, key: B256, w: &Weights, depth: u32, a: Option<Mv>, opp: &mut [Option<Mv>],
+    blind: Option<&Blind>, floor: f64, k: &mut Killers,
 ) -> f64 {
-    let samples = opts.salt_samples.max(1);
-    let node = Node::new(w, opts.settle_rounds, opts.int_actions, opts.int_actions_deep, opts);
+    let node = Node { w, int_cap: INT_CAP, int_cap_deep: INT_CAP_DEEP };
     if let Some(b) = blind {
-        return b.value(sim, seat, key, a, &node, depth - 1, samples, k);
+        return b.value(sim, seat, key, a, &node, depth - 1, k);
     }
     let mut worst = f64::INFINITY;
     let mut refute = 0usize;
     for (j, o) in opp.iter().enumerate() {
-        // Mean over sampled salts: under a field the row's value is a distribution,
-        // and picking one salt is picking the roll rather than pricing it.
-        // A mean of bounds is not a bound, so only a single sample searches windowed.
-        let (lo, hi) = if samples == 1 { (floor, worst) } else { (f64::NEG_INFINITY, f64::INFINITY) };
-        let mut acc = 0.0f64;
-        for s in 0..samples {
-            let child = step_salt(sim, seat, key, a, *o, sample_salt(s));
-            acc += value(sim, seat, child, &node, depth - 1, lo, hi, k);
-            sim.dispose_fork(child);
-        }
-        let v = acc / samples as f64;
+        let child = step(sim, seat, key, a, *o);
+        let v = value(sim, seat, child, &node, depth - 1, floor, worst, k);
+        sim.dispose_fork(child);
         if v < worst {
             worst = v;
             refute = j;
@@ -561,18 +441,16 @@ fn deep_row(
     worst
 }
 
-/// The beam: the top `beam_k` rows by guidance value (stable, so the earlier of equal rows), with
-/// `rest_first`'s status rows that out-guided rest moved behind it.
-fn beam_order(my: &[Option<Mv>], mut guided: Vec<(usize, f64)>, beam_k: usize, rest_first: bool) -> Vec<(usize, f64)> {
+/// The beam: the top [`BEAM_K`] rows by guidance value (stable, so the earlier of equal rows), with
+/// status rows that out-guided rest moved behind it (rest-first ties).
+fn beam_order(my: &[Option<Mv>], mut guided: Vec<(usize, f64)>) -> Vec<(usize, f64)> {
     guided.sort_by(|a, b| b.1.total_cmp(&a.1));
-    guided.truncate(beam_k);
-    if rest_first {
-        // `my` is already in tie order, so a lower index wins a tie. Status rows that out-guided
-        // rest move behind it (damaging rows keep their place), so such a row must beat it strictly.
-        if let Some(p) = guided.iter().position(|&(i, _)| my[i] == Some(REST_MV)) {
-            let rest = guided[p].0;
-            guided[..=p].sort_by_key(|&(i, _)| i > rest);
-        }
+    guided.truncate(BEAM_K);
+    // `my` is already in tie order, so a lower index wins a tie. Status rows that out-guided rest
+    // move behind it (damaging rows keep their place), so such a row must beat it strictly.
+    if let Some(p) = guided.iter().position(|&(i, _)| my[i] == Some(REST_MV)) {
+        let rest = guided[p].0;
+        guided[..=p].sort_by_key(|&(i, _)| i > rest);
     }
     guided
 }
@@ -586,20 +464,16 @@ struct Blind {
 }
 
 impl Blind {
-    /// Exact prior-weighted mean value of row `a` over every reply, each averaged over `samples` salts.
+    /// Exact prior-weighted mean value of row `a` over every reply.
     #[allow(clippy::too_many_arguments)]
-    fn value(
-        &self, sim: &mut Sim, seat: Seat, key: B256, a: Option<Mv>, node: &Node, depth: u32, samples: u32, k: &mut Killers,
-    ) -> f64 {
+    fn value(&self, sim: &mut Sim, seat: Seat, key: B256, a: Option<Mv>, node: &Node, depth: u32, k: &mut Killers) -> f64 {
         let mut acc = 0.0f64;
         for (o, wt) in self.opp.iter().zip(&self.wts) {
-            for s in 0..samples {
-                let child = step_salt(sim, seat, key, a, *o, sample_salt(s));
-                acc += wt * value(sim, seat, child, node, depth, f64::NEG_INFINITY, f64::INFINITY, k);
-                sim.dispose_fork(child);
-            }
+            let child = step(sim, seat, key, a, *o);
+            acc += wt * value(sim, seat, child, node, depth, f64::NEG_INFINITY, f64::INFINITY, k);
+            sim.dispose_fork(child);
         }
-        acc / samples as f64
+        acc
     }
 }
 
@@ -628,12 +502,12 @@ impl Root {
 }
 
 fn root_rows(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, peek: bool, opts: &SearchOpts) -> Root {
-    let (my, opp_full) = action_lists(sim, seat, view.bk, view.switch_flag, 0, opts.rank_capped);
+    let (my, opp_full) = action_lists(sim, seat, view.bk, view.switch_flag, 0);
     let blind_opp = if peek && view.switch_flag == 2 { Some(opp_full.clone()) } else { None };
     // Peek-at-root: the opponent's move IS revealed this turn (`pm`) → best-respond to it (a single
     // opponent action), maximin only deeper. Without peek, the full no-peek grid at the root too.
     let opp = if peek && view.switch_flag != 1 { vec![Some(pm)] } else { opp_full };
-    let my = if opts.root_targets && view.switch_flag == 2 { expand_root_targets(sim, seat, view, my) } else { my };
+    let my = if view.switch_flag == 2 { expand_root_targets(sim, seat, view, my) } else { my };
     let call = |sim: &mut Sim| crate::view::preordain_call(sim, seat, view.bk, opts.fresh_entry);
     let my: Vec<Option<Mv>> = my
         .into_iter()
@@ -644,7 +518,7 @@ fn root_rows(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, peek: bool, o
         .collect();
     // The dominance veto runs BEFORE the stall veto: it needs rest in the list as its reference, and
     // the stall veto may remove rest.
-    let (my, rest_like) = if opts.dominance_veto && view.switch_flag == 2 {
+    let (my, rest_like) = if view.switch_flag == 2 {
         dominance_veto(sim, seat, view, my, &opp)
     } else {
         (my, Vec::new())
@@ -664,16 +538,16 @@ fn root_rows(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, peek: bool, o
         }
         None => my,
     };
-    // Ties go to rest over status moves and switches (see `SearchOpts::rest_first`): rows are
-    // ordered damaging / rest / other, the guidance sort is stable and both argmax loops replace
-    // only on a strictly better row, so the row valued first keeps every tie.
-    let my = if opts.rest_first {
+    // Ties go to rest over status moves and switches: the fitted eval saturates stamina
+    // (`F_STAM_SAT` clamps at 5) and regen caps wash a spent point out within a ply or two, so a
+    // stamina-burning no-op ties rest exactly. Rows are ordered damaging / rest / other, the
+    // guidance sort is stable and both argmax passes replace only on a strictly better row, so the
+    // row valued first keeps every tie (damaging moves keep winning theirs).
+    let my: Vec<Option<Mv>> = {
         let mut keyed: Vec<(u8, Option<Mv>)> =
             my.into_iter().map(|m| (tie_rank(m, is_damaging(sim, seat, view, m)), m)).collect();
         keyed.sort_by_key(|k| k.0); // stable
         keyed.into_iter().map(|k| k.1).collect()
-    } else {
-        my
     };
     let blind_rows: Vec<bool> = my.iter().map(|m| blind_opp.is_some() && is_preordain_row(sim, seat, view, *m)).collect();
     let blind = blind_opp.filter(|_| blind_rows.contains(&true)).map(|opp| {
@@ -694,7 +568,7 @@ fn root_rows(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, peek: bool, o
 fn decide_inner(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, opts: &SearchOpts,
 ) -> Mv {
-    let depth = depth.clamp(1, MAX_DEPTH);
+    let depth = depth.clamp(2, MAX_DEPTH);
     let saved_fc = sim.fork_counter();
     let key = view.bk;
 
@@ -704,63 +578,18 @@ fn decide_inner(
         return REST_MV;
     }
 
-    let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
+    // The beam: guidance-value every root row at depth-1 over full-width interiors, then re-value
+    // only the top `BEAM_K` rows at full depth with capped interiors. The guidance argmax is
+    // always in the beam, and the pick is the argmax among deepened rows only.
     let root = root_rows(sim, seat, view, pm, peek, opts);
-    let my = &root.my;
-
-    // Sparse deepening: guidance-value every root row at depth-1 (interiors capped by
-    // `guide_actions`, no settlement), then re-value only the top `beam_k`
-    // rows at full depth with lean interiors + settlement. The guidance argmax is always
-    // in the beam, and the final pick is the argmax among deepened rows only.
-    if my.len() == 1 {
-        // One legal row: the search can only return it.
-        sim.set_fork_counter(saved_fc);
-        return my[0].unwrap_or(REST_MV);
-    }
-
-    if opts.beam_k > 0 && depth >= 2 {
-        let rv = beam_values(sim, seat, key, w, depth, opts, root, 0.0);
-        sim.set_fork_counter(saved_fc);
-        return rv.rows[rv.hell];
-    }
-
-    // Pure maximin argmax (strict >: ties keep the earliest candidate — deterministic), with the
-    // argmax-invariant row prune (a row whose running min can't beat the best row stops early).
-    let mut best = my[0].unwrap_or(REST_MV);
-    let mut best_val = f64::NEG_INFINITY;
-    let node = Node::new(w, opts.settle_rounds, 0, 0, opts);
-    for (i, a) in my.iter().enumerate() {
-        if let Some(b) = root.blind_for(i) {
-            let v = b.value(sim, seat, key, *a, &node, depth - 1, 1, &mut k);
-            if v > best_val {
-                best_val = v;
-                if let Some(m) = a {
-                    best = *m;
-                }
-            }
-            continue;
-        }
-        let mut worst = f64::INFINITY;
-        for o in &root.opp {
-            let child = step(sim, seat, key, *a, *o);
-            let v = value(sim, seat, child, &node, depth - 1, best_val, worst, &mut k);
-            sim.dispose_fork(child);
-            if v < worst {
-                worst = v;
-            }
-            if worst <= best_val {
-                break; // this action can no longer win the argmax — prune
-            }
-        }
-        if worst > best_val {
-            best_val = worst;
-            if let Some(m) = a {
-                best = *m;
-            }
-        }
-    }
+    let mv = if root.my.len() == 1 {
+        root.my[0].unwrap_or(REST_MV) // one legal row: the search can only return it
+    } else {
+        let rv = beam_values(sim, seat, key, w, depth, root, 0.0);
+        rv.rows[rv.hell]
+    };
     sim.set_fork_counter(saved_fc);
-    best
+    mv
 }
 
 /// Root rows valued by the shipped beam shape, for a policy that picks among near-best rows
@@ -771,7 +600,6 @@ pub struct RootValues<'w> {
     key: B256,
     w: &'w Weights,
     depth: u32,
-    opts: SearchOpts,
     opp: Vec<Option<Mv>>,
     blind: Option<Blind>,
     blind_rows: Vec<bool>,
@@ -810,7 +638,7 @@ impl RootValues<'_> {
             self.extra += 1;
         }
         let blind = self.blind.as_ref().filter(|_| self.blind_rows[i]);
-        let v = deep_row(sim, self.seat, self.key, self.w, self.depth, &self.opts, Some(self.rows[i]), &mut self.opp, blind, floor, &mut self.k);
+        let v = deep_row(sim, self.seat, self.key, self.w, self.depth, Some(self.rows[i]), &mut self.opp, blind, floor, &mut self.k);
         self.deep[i] = Some((v, floor));
         v
     }
@@ -824,25 +652,21 @@ fn root_values<'w>(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &'w Weights, depth: u32, peek: bool,
     opts: &SearchOpts, band: f64,
 ) -> Option<RootValues<'w>> {
-    let depth = depth.clamp(1, MAX_DEPTH);
-    if view.switch_flag != 2 || opts.beam_k == 0 || depth < 2 {
+    if view.switch_flag != 2 {
         return None;
     }
     let root = root_rows(sim, seat, view, pm, peek, opts);
     if root.my.len() < 2 {
         return None; // one legal row: the shipped search returns it without valuing
     }
-    Some(beam_values(sim, seat, view.bk, w, depth, opts, root, band))
+    Some(beam_values(sim, seat, view.bk, w, depth.clamp(2, MAX_DEPTH), root, band))
 }
 
 /// The shipped beam over `root`: every row's guidance value (depth-1 shape; exact above the
-/// `beam_k`-th best minus `band`, else an upper bound), then the beam rows deepened to full depth
+/// [`BEAM_K`]-th best minus `band`, else an upper bound), then the beam rows deepened to full depth
 /// (exact above the running best minus `band`). `hell` is the beam's pick; `band` 0 is exactly the
 /// shipped search.
-#[allow(clippy::too_many_arguments)]
-fn beam_values<'w>(
-    sim: &mut Sim, seat: Seat, key: B256, w: &'w Weights, depth: u32, opts: &SearchOpts, root: Root, band: f64,
-) -> RootValues<'w> {
+fn beam_values<'w>(sim: &mut Sim, seat: Seat, key: B256, w: &'w Weights, depth: u32, root: Root, band: f64) -> RootValues<'w> {
     let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
     let my = &root.my;
     // The reply that refuted a row is tried first against the next (as interior nodes do), so the
@@ -850,12 +674,12 @@ fn beam_values<'w>(
     let mut opp = root.opp.clone();
     // A row at or below the K-th best completed row can never enter the beam (the stable sort
     // keeps the earlier of equal rows), so its guidance value only needs to be a bound.
-    let beam_k = opts.beam_k.max(1);
+    let beam_k = BEAM_K;
     let mut top_vals: Vec<f64> = Vec::with_capacity(beam_k + 1);
     let mut guide = Vec::with_capacity(my.len());
     for (i, a) in my.iter().enumerate() {
         let bound = if top_vals.len() >= beam_k { top_vals[beam_k - 1] - band } else { f64::NEG_INFINITY };
-        let v = guide_row(sim, seat, key, w, depth, opts, *a, &mut opp, root.blind_for(i), bound, &mut k);
+        let v = guide_row(sim, seat, key, w, depth, *a, &mut opp, root.blind_for(i), bound, &mut k);
         if v > bound {
             top_vals.push(v);
             top_vals.sort_by(|a, b| b.total_cmp(a));
@@ -863,12 +687,12 @@ fn beam_values<'w>(
         }
         guide.push(v);
     }
-    let guided = beam_order(my, guide.iter().copied().enumerate().collect(), beam_k, opts.rest_first);
+    let guided = beam_order(my, guide.iter().copied().enumerate().collect());
     let mut deep = vec![None; my.len()];
     let (mut hell, mut best_val) = (guided[0].0, f64::NEG_INFINITY);
     for &(i, _) in &guided {
         let floor = best_val - band;
-        let v = deep_row(sim, seat, key, w, depth, opts, my[i], &mut opp, root.blind_for(i), floor, &mut k);
+        let v = deep_row(sim, seat, key, w, depth, my[i], &mut opp, root.blind_for(i), floor, &mut k);
         deep[i] = Some((v, floor));
         if v > best_val {
             best_val = v;
@@ -877,7 +701,7 @@ fn beam_values<'w>(
     }
     let rows = my.iter().map(|m| m.unwrap_or(REST_MV)).collect();
     let Root { blind, blind_rows, .. } = root;
-    RootValues { seat, key, w, depth, opts: *opts, opp, blind, blind_rows, k, rows, guide, deep, hell, extra: 0 }
+    RootValues { seat, key, w, depth, opp, blind, blind_rows, k, rows, guide, deep, hell, extra: 0 }
 }
 
 /// [`decide_with`], except that on a free beam decision `policy` picks the row from the root
@@ -910,49 +734,9 @@ pub fn decide_styled(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::draft::build_team_mon;
-    use crate::game::{play, Match, OnExecute, Turn};
+    use crate::game::{play, OnExecute, Turn};
     use crate::roster::{address_book, load_roster};
-    use crate::view::active_mon_indices;
     use std::path::PathBuf;
-
-    /// Leaf settlement must not step a battle the engine has already decided. Seed 11229 (an
-    /// Embursa draft) reaches, at its turn-14 decision, a settled leaf whose KO counts lag the
-    /// engine's verdict; settling it used to fork the finished battle and panic with
-    /// GameAlreadyOver. `decide_inner` has no panic fallback, so the bug fails this test.
-    #[test]
-    fn settled_search_does_not_step_a_decided_battle() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
-        let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
-        let roster = load_roster(&root);
-        let book = address_book();
-        let p = crate::config::edit("search-shipped", "settle=5").unwrap();
-        let cfg = &p.cfg;
-        let team = |ids: &[u32]| ids.iter().map(|&i| build_team_mon(roster.mon_by_id(i).unwrap())).collect::<Vec<_>>();
-        let (p0_ids, p1_ids) = (vec![11, 0, 4, 8], vec![7, 2, 8, 14]);
-        let ids = [p0_ids.clone(), p1_ids.clone()];
-        let draft = crate::draft::Draft { teams: [team(&p0_ids), team(&p1_ids)], ids };
-        let mut m = Match::new(11229, crate::bot::BattleMode::Singles, draft, [p; 2]);
-        m.max_turns = 15;
-        let mut reached = false;
-        play(&m, &book, &mut OnExecute(|sim: &mut Sim, turn: &Turn| {
-            if turn.t != 14 {
-                return;
-            }
-            reached = true;
-            let bk = sim.battle_key;
-            let _ = active_mon_indices(sim, Seat { cpu: 1 }, bk);
-            for side in 0..2u8 {
-                if turn.moves[side as usize].is_none() {
-                    continue;
-                }
-                let seat = Seat { cpu: side };
-                let view = capture_view(sim, seat, bk);
-                decide_inner(sim, seat, &view, Mv { move_index: 0, extra_data: 0 }, &cfg.weights, cfg.search_depth, false, &cfg.search_opts);
-            }
-        }));
-        assert!(reached, "the game ended before turn 14; the regression position moved");
-    }
 
     /// `decide_styled`'s root values name the shipped pick as `hell` at any band, so a persona that
     /// keeps `hell` plays exactly the shipped search.
@@ -974,9 +758,9 @@ mod tests {
                     let seat = Seat { cpu: side as u8 };
                     let view = capture_view(sim, seat, bk);
                     let mut rng = JsRng::new(1);
-                    let want = decide_with(sim, seat, &view, pm, &w, MUNCH_SINGLES_DEPTH, true, &mut rng, &MUNCH_SINGLES);
+                    let want = decide_with(sim, seat, &view, pm, &w, MUNCH_SINGLES_DEPTH, true, &mut rng, &SearchOpts::default());
                     for band in [0.0, 40.0, 200.0] {
-                        let got = decide_styled(sim, seat, &view, pm, &w, MUNCH_SINGLES_DEPTH, true, &mut rng, &MUNCH_SINGLES, band, &mut |_, rv| rv.hell);
+                        let got = decide_styled(sim, seat, &view, pm, &w, MUNCH_SINGLES_DEPTH, true, &mut rng, &SearchOpts::default(), band, &mut |_, rv| rv.hell);
                         assert_eq!(got, want, "seed {} band {band}", spec.seed);
                     }
                     checked += 1;

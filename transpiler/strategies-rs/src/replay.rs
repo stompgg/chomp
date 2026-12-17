@@ -293,8 +293,7 @@ pub fn replay_singles(
     // Candidate policies, each on its own rng stream. The heuristic's
     // move-used bitmap follows ITS OWN picks, not the logged line — a small
     // infidelity that only affects configured-setup availability.
-    let edits = std::env::var("REPLAY_EDITS").unwrap_or_default();
-    let mut policies = policies(&[("heuristic", "heuristic"), ("search-d1", "search-d1 peek"), ("search-d2", "search-d2 peek"), ("search-d3", "search d=3 peek")], &edits, 100);
+    let mut policies = policies(&["heuristic", "search-shipped"], 100);
     let mut compared = vec![(0u32, 0u32); policies.len()];
     let mut fidelity_ok = true;
 
@@ -392,12 +391,9 @@ pub fn replay_singles(
     finish(&mut sim, battle, compared, &policies.iter().map(|(n, _, _)| n.to_string()).collect::<Vec<_>>(), fidelity_ok)
 }
 
-/// The policies a replay queries — (label, config) each edited by `edits` and given its own rng
-/// stream `derive(0xbeef, stream0 + i)`. Singles applies `REPLAY_EDITS` (config tokens, e.g.
-/// "settle=1 int=2 w=1,150,…"): the counterfactual side of the loss-replay regression gate.
-fn policies(specs: &[(&'static str, &str)], edits: &str, stream0: u32) -> Vec<(&'static str, Box<dyn Bot>, JsRng)> {
-    let build = |spec: &str| crate::config::edit(spec, edits).unwrap_or_else(|e| panic!("REPLAY_EDITS: {e}")).build();
-    specs.iter().enumerate().map(|(i, &(name, spec))| (name, build(spec), derive(0xbeef, stream0 + i as u32))).collect()
+/// The CPUs a replay queries, each with its own rng stream `derive(0xbeef, stream0 + i)`.
+fn policies(names: &[&'static str], stream0: u32) -> Vec<(&'static str, Box<dyn Bot>, JsRng)> {
+    names.iter().enumerate().map(|(i, &name)| (name, crate::config::Pilot::named(name).build(), derive(0xbeef, stream0 + i as u32))).collect()
 }
 
 /// Replay a DOUBLES battle (CPU = side B = p1, lanes at absolute slots 2/3).
@@ -413,7 +409,7 @@ pub fn replay_doubles(
     let cpu_seat = Seat { cpu: 1 };
 
     // The greedy pilot's stream is derive(0xbeef, 200); the searches draw nothing.
-    let mut policies = policies(&[("slot-greedy", "doubles-hard"), ("search-d1", "doubles-search-d1"), ("search-d2", "doubles-search-d2")], "", 200);
+    let mut policies = policies(&["doubles-hard", "doubles-search-d1", "doubles-sparse-shipped"], 200);
     let mut compared = vec![(0u32, 0u32); policies.len()];
     let mut fidelity_ok = true;
 

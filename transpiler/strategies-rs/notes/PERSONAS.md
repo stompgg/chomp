@@ -98,9 +98,9 @@ per-mon HP loss, KOs and fields, plus each game's teams with max HP. A run is a 
 playing the same drafts, pilots peeking (`--info cand`), with Hell again on another `--seed-base` as
 the floor:
 
-    bench --bot clockwork --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --team set:clockwork --games 300 --events cand.jsonl
-    bench --bot search-shipped --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --team set:clockwork --games 300 --events base.jsonl
-    bench --bot search-shipped --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --team set:clockwork --games 300 --seed-base 20000 --events floor.jsonl
+    bench --bot clockwork --vs search-shipped,greedy,heuristic --info cand --team set:clockwork --games 300 --events cand.jsonl
+    bench --bot search-shipped --vs search-shipped,greedy,heuristic --info cand --team set:clockwork --games 300 --events base.jsonl
+    bench --bot search-shipped --vs search-shipped,greedy,heuristic --info cand --team set:clockwork --games 300 --seed-base 20000 --events floor.jsonl
 
 `--team set:PERSONA` seats the candidate on the persona's team set (one role-filling team per game,
 `draft::persona_team_set`, the same teams for every pilot at a seed) against the drafted opponent;
@@ -128,7 +128,7 @@ draft once, alternating the candidate's seat, so its numbers are comparable but 
 
 ## Results
 
-Random drafts unless noted, 150 drafts x 4 opponents (search-shipped, nopeek-wc, greedy, heuristic);
+Random drafts unless noted, 150 drafts x 4 opponents (search-shipped, nopeek-wc (since retired), greedy, heuristic);
 win diffs from the previous unpaired measure (about ±3):
 
 | Persona | Win diff | Families passed |

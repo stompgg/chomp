@@ -188,7 +188,7 @@ pub(crate) fn band_decide(
             None => rv.hell,
         }
     };
-    let mv = decide_styled(ctx.sim, ctx.seat, view, pm, &inner.weights, inner.depth, peek, ctx.rng, &opts, delta, &mut policy);
+    let mv = decide_styled(ctx.sim, ctx.seat, view, pm, &crate::evaluator::HELL_WEIGHTS, inner.depth, peek, ctx.rng, &opts, delta, &mut policy);
     inner.record(mv);
     mv
 }
