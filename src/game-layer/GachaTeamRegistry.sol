@@ -30,6 +30,7 @@ import {
 import {EngineHookStep, MonStateIndexName} from "../Enums.sol";
 import {IEngine} from "../IEngine.sol";
 import {IEngineHook} from "../IEngineHook.sol";
+import {FrameLib} from "../cleanroom/FrameLib.sol";
 import {EnumerableSetLib} from "../lib/EnumerableSetLib.sol";
 import {IGachaRNG} from "../rng/IGachaRNG.sol";
 
@@ -556,7 +557,10 @@ contract GachaTeamRegistry is
 
             uint256 cid = (cpuConfig >> (i << 3)) & 0xFF;
             uint8 facetId = uint8((cpuConfig >> (32 + (i << 2))) & 0xF);
-            if (cid >= numMons || facetId > TOTAL_FACETS) {
+            if (cid >= numMons) {
+                revert InvalidMonId();
+            }
+            if (facetId > TOTAL_FACETS) {
                 revert InvalidFacetId();
             }
             MonStats memory cs = monStats[cid];
@@ -566,37 +570,45 @@ contract GachaTeamRegistry is
         }
     }
 
-    /// @dev STATIC_S: hp 14 | atk 12 @14 | def 12 @26 | spAtk 12 @38 | spDef 12 @50 | speed 12 @64
-    ///      | stamina 4 @76 | type1 4 @80 | type2 4 @84 | mon id 8 @88 | ability record 64 @128.
+    /// @dev The mon's FrameLib STATIC_S word: its folded stats, types, id and clean-room ability record.
     function _cleanroomStatic(uint256 id, MonStats memory st) private view returns (uint256) {
-        return uint256(st.hp) | (uint256(st.attack) << 14) | (uint256(st.defense) << 26)
-            | (uint256(st.specialAttack) << 38) | (uint256(st.specialDefense) << 50) | (uint256(st.speed) << 64)
-            | (uint256(st.stamina) << 76) | (uint256(uint8(st.type1)) << 80) | (uint256(uint8(st.type2)) << 84)
-            | (id << 88) | (cleanroomAbility[id] << 128);
+        return FrameLib.packStaticS(
+            st.hp,
+            st.attack,
+            st.defense,
+            st.specialAttack,
+            st.specialDefense,
+            st.speed,
+            st.stamina,
+            uint8(st.type1),
+            uint8(st.type2),
+            id,
+            cleanroomAbility[id]
+        );
     }
 
     /// @dev STATIC_M: the selected lanes' records with _resolveCatalogMoves' rule (bitmap 0 = the
     ///      first MOVES_PER_MON non-empty lanes); unfilled limbs are empty (kind 2).
     function _cleanroomMoves(uint256 id, uint8 bitmap) private view returns (uint256 m) {
         uint256[2] storage pool = cleanroomPool[id];
-        uint256 w0 = pool[0];
-        uint256 w1;
+        // Four 64-bit records per pool word; the second word is read only once the scan reaches it.
+        uint256 word = pool[0];
         uint256 n;
         for (uint256 l; l < CATALOG_MOVE_LANES && n < MOVES_PER_MON; ++l) {
+            if (l == 4) {
+                word = pool[1];
+            }
             if (bitmap != 0 && (bitmap & uint8(1 << l)) == 0) {
                 continue;
             }
-            if (l == 4) {
-                w1 = pool[1];
-            }
-            uint256 rec = ((l < 4 ? w0 : w1) >> ((l & 3) << 6)) & type(uint64).max;
+            uint256 rec = (word >> ((l & 3) << 6)) & FrameLib.REC_MASK;
             if (rec != 0) {
                 m |= rec << (n << 6);
                 ++n;
             }
         }
         for (; n < 4; ++n) {
-            m |= uint256(2) << (n << 6);
+            m |= FrameLib.KIND_EMPTY << (n << 6);
         }
     }
 
