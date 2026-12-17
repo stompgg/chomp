@@ -122,7 +122,16 @@ abstract contract CleanroomShellBase is EIP712 {
             let p := mload(0x40)
             f := add(p, 0x20)
             mstore(0x40, add(f, alloc))
-            codecopy(p, codesize(), add(alloc, 0x20)) // zeroed, from the CALL word on
+            // Zeroed, from the CALL word on. Memory past msize is zero already: copy zeros only over
+            // the part an earlier use touched.
+            let len := add(alloc, 0x20)
+            let used := msize()
+            if gt(used, p) {
+                if lt(sub(used, p), len) {
+                    len := sub(used, p)
+                }
+                codecopy(p, codesize(), len)
+            }
         }
     }
 
