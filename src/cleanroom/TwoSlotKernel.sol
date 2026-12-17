@@ -59,6 +59,7 @@ library TwoSlotKernel {
                 }
             }
             f.setKoOccurred(false);
+            K._compactBuckets(f);
             uint256 c = f.core();
             c = (c & ~((uint256(0xFFFF) << FrameLib.TURN_SHIFT) | (uint256(0xFF) << FrameLib.FLAG_SHIFT)))
                 | ((tid + 1) << FrameLib.TURN_SHIFT) | (_endFlag(f) << FrameLib.FLAG_SHIFT);

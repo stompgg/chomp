@@ -42,16 +42,19 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
             return 0x0F; // Iblivion: all four
         }
         if (monId == 4) {
-            return 0x0E; // Gorillax: Pound Ground, Blow, Throw Pebble
+            return 0x0F; // Gorillax: Rock Pull, Pound Ground, Blow, Throw Pebble
         }
         if (monId == 5) {
-            return 0x0F; // Sofabbi: Gachachacha, Guest Feature, Unexpected Carrot, Snack Break
+            return 0x1F; // Sofabbi: Gachachacha, Guest Feature, Unexpected Carrot, Snack Break, All In
         }
         if (monId == 6) {
-            return 0x06; // Pengym: Deadlift, Deep Freeze
+            return 0x0F; // Pengym: Chill Out, Deadlift, Deep Freeze, Pistol Squat
         }
         if (monId == 7) {
-            return 0x06; // Embursa: Set Ablaze, Heat Beacon
+            return 0x0F; // Embursa: Honey Bribe, Set Ablaze, Heat Beacon, Q5
+        }
+        if (monId == 10) {
+            return 0x1F; // Xmon: Contagious Slumber, Vital Siphon, Somniphobia, Old Vengeance, Invoke Taboo
         }
         return 0;
     }

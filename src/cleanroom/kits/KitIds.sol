@@ -13,6 +13,7 @@ library KitIds {
     uint256 internal constant SOFABBI = 6;
     uint256 internal constant PENGYM = 7;
     uint256 internal constant EMBURSA = 8;
+    uint256 internal constant XMON = 11;
 
     // Ghouliath
     uint256 internal constant ETERNAL_GRUDGE = (GHOULIATH << 6) | 1;
@@ -29,6 +30,7 @@ library KitIds {
     uint256 internal constant Q5 = (EMBURSA << 6) | 4;
     uint256 internal constant TINDERCLAWS = (EMBURSA << 6) | 5;
     uint256 internal constant HEAT_BEACON_MARKER = (EMBURSA << 6) | 6;
+    uint256 internal constant BRIBE_LEVEL = (EMBURSA << 6) | 7;
     // Sofabbi
     uint256 internal constant GACHACHACHA = (SOFABBI << 6) | 1;
     uint256 internal constant GUEST_FEATURE = (SOFABBI << 6) | 2;
@@ -61,4 +63,12 @@ library KitIds {
     // Gorillax
     uint256 internal constant ROCK_PULL = (GORILLAX << 6) | 1;
     uint256 internal constant ANGERY = (GORILLAX << 6) | 5;
+    // Xmon
+    uint256 internal constant CONTAGIOUS_SLUMBER = (XMON << 6) | 1;
+    uint256 internal constant VITAL_SIPHON = (XMON << 6) | 2;
+    uint256 internal constant SOMNIPHOBIA = (XMON << 6) | 3;
+    uint256 internal constant OLD_VENGEANCE = (XMON << 6) | 4;
+    uint256 internal constant INVOKE_TABOO = (XMON << 6) | 5;
+    uint256 internal constant DREAMCATCHER = (XMON << 6) | 6;
+    uint256 internal constant SOMNIPHOBIA_PUNISHER = (XMON << 6) | 7;
 }

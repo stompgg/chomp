@@ -253,6 +253,22 @@ library Cmd {
         }
     }
 
+    /// @dev ATTACK flag @88: the kit supplies the damage rolls instead of the kernel deriving them from
+    ///      the turn rng. For a legacy attack whose rng argument is not the turn rng (re-derived per hit).
+    ///      Fields: accuracy roll 7 @96 | crit roll 7 @103 | scaling roll 64 @110. No effect rider.
+    uint256 internal constant ATTACK_ROLLS = 1 << 88;
+
+    /// @notice Marks an ATTACK as pre-rolled from `h`, the legacy damage hash
+    ///         keccak256(abi.encode(rng, attackerSide)): the slices its accuracy (uint64 % 100),
+    ///         volatility (bits 64-127) and crit ((h >> 128) % 100) rolls read.
+    /// @custom:solar-inline always
+    function withRolls(uint256 attackCmd, uint256 h) internal pure returns (uint256) {
+        unchecked {
+            return attackCmd | ATTACK_ROLLS | ((uint256(uint64(h)) % 100) << 96) | (((h >> 128) % 100) << 103)
+                | (uint256(uint64(h >> 64)) << 110);
+        }
+    }
+
     /// @custom:solar-inline always
     function damage(uint256 targetLane, uint256 amount) internal pure returns (uint256) {
         unchecked {
