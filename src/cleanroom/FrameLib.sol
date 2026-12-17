@@ -5,7 +5,8 @@ pragma solidity ^0.8.0;
 /// @notice Fixed layout of the clean-room battle frame (docs/cleanroom-engine/ARCHITECTURE.md
 ///         section 2), plus pure word decoders shared by the kernel (memory frame) and the kits
 ///         (the same words, read from calldata). Every field sits inside one 64-bit limb.
-/// @dev Milestone-1 prototype: singles only (one CORE word, eight mon lanes, lane = side*4+mon).
+/// @dev One frame serves singles and the 2-slot modes: eight mon lanes (lane = side * 4 + mon) and
+///      four absolute slots (slot = side * 2 + slot index; singles uses slots 0 and 2).
 ///
 ///      Frame words (word offsets from the frame pointer):
 ///        0  CORE      volatile state: eight 24-bit mon lanes + turnId / elapsed / flags / counts
@@ -14,10 +15,11 @@ pragma solidity ^0.8.0;
 ///                     | implied-debuff-off 8 @184
 ///                     | bucket word counts 18 @208
 ///        3  MOVES     one 64-bit limb per absolute slot (singles: slots 0 and 2)
-///        4-5 EFFSTAT  effective (boosted) stats of each side's active mon
+///        4-5 EFFSTAT  effective (boosted) stats of each side's actives (slot index 0 low, 1 high)
 ///        6  RNG       the turn rng
-///        7  TMP       kernel scratch (KO-occurred bit)
-///        8  DIRTY     dirty bit per frame word | STATIC_S loaded bits (64+) | STATIC_M loaded (72+)
+///        7  TMP       kernel scratch, memory only (layout in the TMP table below)
+///        8  DIRTY     dirty bit per frame word (0-68) | STATIC_S + STATIC_M loaded per lane @128
+///                     | STATIC_S-only loaded per lane @136 | bucket loaded per bucket @144
 ///        9  REGION    storage slot of the battle region (PvP shell), 0 in the CPU shell
 ///        10-17 STATIC_S, 18-25 STATIC_M
 ///        26-52 EFFECT: nine per-target buckets of three words (12 instances, 4 per word): lanes 0-7,
@@ -25,7 +27,7 @@ pragma solidity ^0.8.0;
 ///              per-mon (or global) list; its word count lives in P1 so a PvP turn loads only the
 ///              buckets it touches.
 ///        53-68 BOOST (2 sources/word, 31 sources)
-///      Kits receive [CALL word | the 69 frame words] as raw calldata.
+///      Kits receive [CALL word | the 69 frame words] as raw calldata (CALL_LEN bytes).
 library FrameLib {
     // ---- word indices ----
     uint256 internal constant W_CORE = 0;
@@ -42,13 +44,82 @@ library FrameLib {
     uint256 internal constant W_EFFECT = 26;
     uint256 internal constant W_BOOST = 53;
     uint256 internal constant FRAME_WORDS = 69;
-    uint256 internal constant FRAME_BYTES = 2208;
+    uint256 internal constant FRAME_BYTES = FRAME_WORDS * 32; // 2208
     uint256 internal constant BUCKETS = 9;
     uint256 internal constant BUCKET_SLOTS = 12; // three words
     uint256 internal constant GLOBAL_BUCKET = 8;
     /// @dev P1 bits holding each bucket's live word count (2 bits per bucket).
     uint256 internal constant BUCKET_WORDS_SHIFT = 208;
     uint256 internal constant MAX_BOOSTS = 31;
+
+    // ---- memory around the frame (byte offsets from the frame pointer f) ----
+    //   f - 32    CALL word: a kit's calldata starts here, [CALL | frame] is CALL_LEN bytes
+    //   f + 0     the frame words (FRAME_BYTES)
+    //   f + 2208  EXTRA word: a hook's extra calldata word (OnComputeOrder's order word); a call
+    //             that sends it is CALL_LEN_EXTRA bytes
+    //   f + 2240  reserved, unused (RESERVED_WORDS)
+    //   f + 2528  step index: one word per bucket (IDX_OFFSET)
+    //   f + 2816  kit address cache: one word per kit id (KIT_CACHE_OFFSET)
+    //   f + 3840  end of the frame allocation (FRAME_ALLOC)
+    uint256 internal constant CALL_LEN = 32 + FRAME_BYTES;
+    uint256 internal constant EXTRA_OFFSET = FRAME_BYTES;
+    uint256 internal constant CALL_LEN_EXTRA = CALL_LEN + 32;
+    uint256 internal constant RESERVED_WORDS = 9;
+    uint256 internal constant IDX_OFFSET = EXTRA_OFFSET + 32 + RESERVED_WORDS * 32;
+    uint256 internal constant KIT_CACHE_OFFSET = IDX_OFFSET + BUCKETS * 32;
+    uint256 internal constant KIT_CACHE_WORDS = 32;
+    uint256 internal constant FRAME_ALLOC = KIT_CACHE_OFFSET + KIT_CACHE_WORDS * 32;
+
+    // ---- PvP storage region (slot offsets from the region's first slot) ----
+    //   0 P0 | 1 P1 | 2 CORE | 3 end hook | 8-15 STATIC_S | 24-31 STATIC_M
+    //   | 40-66 EFFECT (bucket b at 40 + 3b) | 80-95 BOOST | 96-111 staged-turn ring
+    //   (4-7, 16-23, 32-39, 67-79 and 112+ unused)
+    uint256 internal constant R_P0 = 0;
+    uint256 internal constant R_P1 = 1;
+    uint256 internal constant R_CORE = 2;
+    uint256 internal constant R_HOOK = 3;
+    uint256 internal constant R_STATIC_S = 8;
+    uint256 internal constant R_STATIC_M = 24;
+    uint256 internal constant R_EFFECT = 40;
+    uint256 internal constant R_BOOST = 80;
+    uint256 internal constant R_RING = 96;
+
+    // ---- TMP word: kernel scratch, memory only (a PvP turn never stores it) ----
+    //   bit  0        a KO happened since the last KO check              TMP_KO_BIT
+    //   bits 1-3      free
+    //   bits 4-7      2-slot: slots whose active's speed changed         TMP_SPEED_DIRTY_SHIFT
+    //   bit  8        2-slot: the effect-pass scan is stale              TMP_SCAN_DIRTY_BIT
+    //   bit  9        a removal left a tombstone in a long bucket        TMP_TOMB_BIT
+    //   bits 10-15    free
+    //   bits 16-111   per-lane step unions, 8 x 12                       TMP_UNION_SHIFT
+    //   bits 112-123  global-bucket step union                           TMP_GLOBAL_UNION_SHIFT
+    //   bits 124-127  free
+    //   bits 128-163  bucket live lengths, 9 x 4                         TMP_LEN_SHIFT
+    //   bits 164-171  effect passes (and OnRemove dispatches) running    TMP_DEPTH_SHIFT
+    //   bits 172-179  lanes holding at least one boost source            TMP_SRC_LANES_SHIFT
+    //   bit  180      bits 172-179 are current                           TMP_SRC_LANES_VALID
+    //   bits 181-191  free
+    //   bits 192-223  in-flight PreDamage value (int32)                  TMP_INFLIGHT_SHIFT
+    //   bits 224-255  free
+    uint256 internal constant TMP_KO_BIT = 1;
+    /// @dev Legacy _speedDirtySlots: the scheduler re-reads these slots' speeds at its next pick.
+    uint256 internal constant TMP_SPEED_DIRTY_SHIFT = 4;
+    /// @dev Legacy _effectScanDirty: a switch, KO or active speed change since the last slot
+    ///      effect-pass scan.
+    uint256 internal constant TMP_SCAN_DIRTY_BIT = 1 << 8;
+    /// @dev Set by a removal from a bucket past COMPACT_AT slots; cleared by end-of-turn compaction.
+    uint256 internal constant TMP_TOMB_BIT = 1 << 9;
+    uint256 internal constant TMP_UNION_SHIFT = 16;
+    uint256 internal constant TMP_GLOBAL_UNION_SHIFT = 112;
+    /// @dev The stored word counts are in P1; these are the live slot counts (one past the last live).
+    uint256 internal constant TMP_LEN_SHIFT = 128;
+    /// @dev Passes hold bucket indices, so a full bucket is compacted only at depth 0.
+    uint256 internal constant TMP_DEPTH_SHIFT = 164;
+    /// @dev Adds keep the lane set current; removals clear TMP_SRC_LANES_VALID and the next fold
+    ///      rebuilds it.
+    uint256 internal constant TMP_SRC_LANES_SHIFT = 172;
+    uint256 internal constant TMP_SRC_LANES_VALID = uint256(1) << 180;
+    uint256 internal constant TMP_INFLIGHT_SHIFT = 192;
 
     // ---- CORE ----
     // Mon lane (24 bits): hpDelta 15 (signed: damage negative, overheal positive) | stamina 4
@@ -105,7 +176,12 @@ library FrameLib {
     ///      the PvP shell loads all of them before the HOOK_MOVE / HOOK_ABILITY call. Params bit 11.
     uint256 internal constant CAP_ALL_STATICS = 1 << 11;
 
-    // ---- effect instance (64 bits) ----
+    // ---- effect instance (64 bits): id 16 | steps 12 @16 | target 5 @28 | data 30 @34 ----
+    /// @dev Tombstone marker: the spare top step bit, set when an instance is removed (its id is
+    ///      cleared too), so a stored EFFECT word never returns to zero.
+    uint256 internal constant TOMB_BIT = 1 << 27;
+    /// @dev The (id, target) key an instance is looked up by.
+    uint256 internal constant INST_KEY_MASK = 0xFFFF | (0x1F << 28);
     uint256 internal constant TARGET_GLOBAL = 16;
     uint256 internal constant TARGET_SIDE0 = 17; // side markers: 17 + side
     uint256 internal constant DATA_SHIFT = 34;
@@ -434,11 +510,13 @@ library FrameLib {
         unchecked {
             assembly ("memory-safe") {
                 mstore(add(f, shl(5, i)), v)
-                let d := add(f, 0x100) // W_DIRTY * 32
+                let d := add(f, DIRTY_BYTE_OFFSET)
                 mstore(d, or(mload(d), shl(i, 1)))
             }
         }
     }
+
+    uint256 internal constant DIRTY_BYTE_OFFSET = W_DIRTY * 32;
 
     /// @custom:solar-inline always
     function core(uint256 f) internal pure returns (uint256 v) {
@@ -454,7 +532,7 @@ library FrameLib {
         unchecked {
             assembly ("memory-safe") {
                 mstore(f, v)
-                let d := add(f, 0x100)
+                let d := add(f, DIRTY_BYTE_OFFSET)
                 mstore(d, or(mload(d), 1))
             }
         }
@@ -581,14 +659,14 @@ library FrameLib {
     /// @custom:solar-inline always
     function koOccurred(uint256 f) internal pure returns (bool) {
         unchecked {
-            return word(f, W_TMP) & 1 != 0;
+            return word(f, W_TMP) & TMP_KO_BIT != 0;
         }
     }
 
     /// @custom:solar-inline always
     function setKoOccurred(uint256 f, bool v) internal pure {
         unchecked {
-            setWordRaw(f, W_TMP, (word(f, W_TMP) & ~uint256(1)) | (v ? 1 : 0));
+            setWordRaw(f, W_TMP, (word(f, W_TMP) & ~TMP_KO_BIT) | (v ? TMP_KO_BIT : 0));
         }
     }
 
@@ -597,6 +675,21 @@ library FrameLib {
     function moveLimb(uint256 f, uint256 slot) internal pure returns (uint256) {
         unchecked {
             return (word(f, W_MOVES) >> (slot << 6)) & 0xFFFFFF;
+        }
+    }
+
+    /// @notice Storage slot `region + off` of a PvP region (`off` an R_* offset, plus an index).
+    /// @custom:solar-inline always
+    function rload(uint256 region, uint256 off) internal view returns (uint256 v) {
+        assembly ("memory-safe") {
+            v := sload(add(region, off))
+        }
+    }
+
+    /// @custom:solar-inline always
+    function rstore(uint256 region, uint256 off, uint256 v) internal {
+        assembly ("memory-safe") {
+            sstore(add(region, off), v)
         }
     }
 
@@ -612,20 +705,15 @@ library FrameLib {
         return word(f, W_STATIC_M + l);
     }
 
-    /// @dev Lazy STATIC load for the PvP shell (the CPU shell marks every lane loaded). Region
-    ///      offsets: STATIC_S at +8, STATIC_M at +24.
+    /// @dev Lazy STATIC load for the PvP shell (the CPU shell marks every lane loaded).
     function ensureStatic(uint256 f, uint256 l) internal view {
         uint256 d = word(f, W_DIRTY);
         if ((d >> (LOADED_S_SHIFT + l)) & 1 != 0) {
             return;
         }
         uint256 region = word(f, W_REGION);
-        uint256 s;
-        uint256 m;
-        assembly ("memory-safe") {
-            s := sload(add(region, add(8, l)))
-            m := sload(add(region, add(24, l)))
-        }
+        uint256 s = rload(region, R_STATIC_S + l);
+        uint256 m = rload(region, R_STATIC_M + l);
         setWordRaw(f, W_STATIC_S + l, s);
         setWordRaw(f, W_STATIC_M + l, m);
         setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_SHIFT + l)));
@@ -639,11 +727,7 @@ library FrameLib {
         if ((d >> (LOADED_S_SHIFT + l)) & 0x101 != 0) {
             return;
         }
-        uint256 region = word(f, W_REGION);
-        uint256 s;
-        assembly ("memory-safe") {
-            s := sload(add(region, add(8, l)))
-        }
+        uint256 s = rload(word(f, W_REGION), R_STATIC_S + l);
         setWordRaw(f, W_STATIC_S + l, s);
         setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_ONLY_SHIFT + l)));
     }

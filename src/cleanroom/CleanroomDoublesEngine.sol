@@ -25,7 +25,6 @@ contract CleanroomDoublesEngine is EIP712 {
     uint256 internal constant MODE_DOUBLES = 1;
     uint256 internal constant REGION_BASE = uint256(keccak256("chomp.cleanroom.doubles.region"));
     uint256 internal constant REGION_WORDS = 128;
-    uint256 internal constant RING = 96;
     uint256 internal constant BUFFERED_SHIFT = 250; // CORE limb 3: staged turns 6
     uint256 internal constant HOOK_BIT = 1 << 176; // P1: the region has an end hook
     uint256 internal constant MAX_BATTLE_DURATION = 1 hours;
@@ -174,8 +173,8 @@ contract CleanroomDoublesEngine is EIP712 {
     }
     // =========================================================================================
     // Storage-backed PvP shell
-    // Region words: 0 P0 | 1 P1 | 2 CORE | 3 end hook | 8-15 STATIC_S | 24-31 STATIC_M | 40-66 EFFECT
-    // buckets (bucket b at 40 + 3b) | 80-95 BOOST | 96-111 staged-turn ring (side0 | side1 << 128)
+    // Region layout: FrameLib.R_* (P0, P1, CORE, end hook, STATIC_S / STATIC_M, EFFECT buckets,
+    // BOOST, staged-turn ring); a ring word is side0 | side1 << 128
     // =========================================================================================
 
     function _domainNameAndVersion() internal pure override returns (string memory, string memory) {
@@ -210,10 +209,8 @@ contract CleanroomDoublesEngine is EIP712 {
         uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
         uint256 p0Word;
         uint256 oldCore;
-        assembly ("memory-safe") {
-            p0Word := sload(region)
-            oldCore := sload(add(region, 2))
-        }
+        p0Word = FrameLib.rload(region, FrameLib.R_P0);
+        oldCore = FrameLib.rload(region, FrameLib.R_CORE);
         if (p0Word != 0 && FrameLib.winnerOf(oldCore) == 0) {
             if (block.timestamp < ((p0Word >> FrameLib.START_SHIFT) & 0xFFFFFFFFFF) + MAX_BATTLE_DURATION) {
                 revert RegionBusy();
@@ -229,18 +226,17 @@ contract CleanroomDoublesEngine is EIP712 {
         uint256 newP0 = uint256(uint160(p0)) | (gen << FrameLib.GEN_SHIFT) | (MODE_DOUBLES << FrameLib.MODE_SHIFT)
             | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT);
         uint256 newP1 = uint256(uint160(p1)) | START_ACTIVES | (endHook != address(0) ? HOOK_BIT : 0);
-        assembly ("memory-safe") {
-            sstore(region, newP0)
-            sstore(add(region, 1), newP1)
-            sstore(add(region, 2), core)
-            if endHook { sstore(add(region, 3), endHook) }
-            for { let i := 0 } lt(i, 4) { i := add(i, 1) } {
-                let o := shl(5, i)
-                sstore(add(region, add(8, i)), mload(add(w, o)))
-                sstore(add(region, add(24, i)), mload(add(w, add(0x80, o))))
-                sstore(add(region, add(12, i)), mload(add(w, add(0x100, o))))
-                sstore(add(region, add(28, i)), mload(add(w, add(0x180, o))))
-            }
+        FrameLib.rstore(region, FrameLib.R_P0, newP0);
+        FrameLib.rstore(region, FrameLib.R_P1, newP1);
+        FrameLib.rstore(region, FrameLib.R_CORE, core);
+        if (endHook != address(0)) {
+            FrameLib.rstore(region, FrameLib.R_HOOK, uint256(uint160(endHook)));
+        }
+        for (uint256 i; i < 4; ++i) {
+            FrameLib.rstore(region, FrameLib.R_STATIC_S + i, w[i]);
+            FrameLib.rstore(region, FrameLib.R_STATIC_M + i, w[4 + i]);
+            FrameLib.rstore(region, FrameLib.R_STATIC_S + 4 + i, w[8 + i]);
+            FrameLib.rstore(region, FrameLib.R_STATIC_M + 4 + i, w[12 + i]);
         }
         handle = (regionIndex << 16) | gen;
         emit DoublesPvpStart(handle, p0, p1);
@@ -281,11 +277,9 @@ contract CleanroomDoublesEngine is EIP712 {
         uint256 p0Word;
         uint256 p1Word;
         uint256 core;
-        assembly ("memory-safe") {
-            p0Word := sload(region)
-            p1Word := sload(add(region, 1))
-            core := sload(add(region, 2))
-        }
+        p0Word = FrameLib.rload(region, FrameLib.R_P0);
+        p1Word = FrameLib.rload(region, FrameLib.R_P1);
+        core = FrameLib.rload(region, FrameLib.R_CORE);
         if ((p0Word >> FrameLib.GEN_SHIFT) & 0xFFFF != handle & 0xFFFF) {
             revert StaleHandle();
         }
@@ -295,11 +289,8 @@ contract CleanroomDoublesEngine is EIP712 {
         }
         uint256 pair =
             _validateSlotTurn(handle, p0Word, p1Word, core, committerSidePacked, revealerSidePacked, r, vs);
-        uint256 slot = region + RING + ((FrameLib.turnIdOf(core) + buffered) & 15);
-        assembly ("memory-safe") {
-            sstore(slot, pair)
-            sstore(add(region, 2), add(core, shl(250, 1)))
-        }
+        FrameLib.rstore(region, FrameLib.R_RING + ((FrameLib.turnIdOf(core) + buffered) & 15), pair);
+        FrameLib.rstore(region, FrameLib.R_CORE, core + (uint256(1) << BUFFERED_SHIFT));
         emit SlotTurnMoves(uint40(handle), pair & ((uint256(1) << 128) - 1), pair >> 128);
     }
 
@@ -340,11 +331,9 @@ contract CleanroomDoublesEngine is EIP712 {
         returns (uint256 region, uint256 p0Word, uint256 p1Word, uint256 core)
     {
         region = REGION_BASE + (handle >> 16) * REGION_WORDS;
-        assembly ("memory-safe") {
-            p0Word := sload(region)
-            p1Word := sload(add(region, 1))
-            core := sload(add(region, 2))
-        }
+        p0Word = FrameLib.rload(region, FrameLib.R_P0);
+        p1Word = FrameLib.rload(region, FrameLib.R_P1);
+        core = FrameLib.rload(region, FrameLib.R_CORE);
         if ((p0Word >> FrameLib.GEN_SHIFT) & 0xFFFF != handle & 0xFFFF) {
             revert StaleHandle();
         }
@@ -355,9 +344,7 @@ contract CleanroomDoublesEngine is EIP712 {
 
     function _endRegion(uint256 region, uint256 handle, uint256 p1Word, uint256 core, uint256 winnerPlusOne) internal {
         core = (core & ~(uint256(3) << FrameLib.WINNER_SHIFT)) | (winnerPlusOne << FrameLib.WINNER_SHIFT);
-        assembly ("memory-safe") {
-            sstore(add(region, 2), core)
-        }
+        FrameLib.rstore(region, FrameLib.R_CORE, core);
         _settlePvp(region, handle, p1Word, winnerPlusOne);
     }
 
@@ -412,11 +399,7 @@ contract CleanroomDoublesEngine is EIP712 {
         f.setCore(c & ~(uint256(0x3F) << BUFFERED_SHIFT));
         uint256 first = FrameLib.turnIdOf(c);
         for (uint256 k; k < buffered; ++k) {
-            uint256 pair;
-            uint256 slot = region + RING + ((first + k) & 15);
-            assembly ("memory-safe") {
-                pair := sload(slot)
-            }
+            uint256 pair = FrameLib.rload(region, FrameLib.R_RING + ((first + k) & 15));
             winnerPlusOne = _runPair(f, pair & ((uint256(1) << 128) - 1), pair >> 128);
             if (winnerPlusOne != 0) {
                 break;
@@ -448,11 +431,7 @@ contract CleanroomDoublesEngine is EIP712 {
     function _settlePvp(uint256 region, uint256 handle, uint256 p1Word, uint256 winnerPlusOne) internal {
         results[handle] = winnerPlusOne | (block.timestamp << 8);
         if (p1Word & HOOK_BIT != 0) {
-            address hook;
-            assembly ("memory-safe") {
-                hook := sload(add(region, 3))
-            }
-            IEngineHook(hook).onBattleEnd(bytes32(handle));
+            IEngineHook(address(uint160(FrameLib.rload(region, FrameLib.R_HOOK)))).onBattleEnd(bytes32(handle));
         }
     }
 
@@ -462,11 +441,9 @@ contract CleanroomDoublesEngine is EIP712 {
         uint256 p0Word;
         uint256 p1Word;
         uint256 core;
-        assembly ("memory-safe") {
-            p0Word := sload(region)
-            p1Word := sload(add(region, 1))
-            core := sload(add(region, 2))
-        }
+        p0Word = FrameLib.rload(region, FrameLib.R_P0);
+        p1Word = FrameLib.rload(region, FrameLib.R_P1);
+        core = FrameLib.rload(region, FrameLib.R_CORE);
         if ((p0Word >> FrameLib.GEN_SHIFT) & 0xFFFF != handle & 0xFFFF) {
             revert StaleHandle();
         }
@@ -475,9 +452,11 @@ contract CleanroomDoublesEngine is EIP712 {
         f.setWordRaw(FrameLib.W_P1, p1Word);
         f.setWordRaw(FrameLib.W_REGION, region);
         uint256 bw = (FrameLib.boostCountOf(core) + 1) >> 1;
+        uint256 src = region + FrameLib.R_BOOST;
+        uint256 dst = f + FrameLib.W_BOOST * 32;
         assembly ("memory-safe") {
             for { let i := 0 } lt(i, bw) { i := add(i, 1) } {
-                mstore(add(f, shl(5, add(53, i))), sload(add(region, add(80, i))))
+                mstore(add(dst, shl(5, i)), sload(add(src, i)))
             }
         }
         for (uint256 s; s < 4; ++s) {
@@ -498,16 +477,11 @@ contract CleanroomDoublesEngine is EIP712 {
     function _commitPvp(uint256 f, uint256 region) internal {
         uint256 d = f.word(FrameLib.W_DIRTY);
         uint256 c = f.core();
-        assembly ("memory-safe") {
-            sstore(add(region, 2), c)
-        }
+        FrameLib.rstore(region, FrameLib.R_CORE, c);
         if (d & (1 << FrameLib.W_P1) != 0) {
-            uint256 p1Word = f.word(FrameLib.W_P1);
-            assembly ("memory-safe") {
-                sstore(add(region, 1), p1Word)
-            }
+            FrameLib.rstore(region, FrameLib.R_P1, f.word(FrameLib.W_P1));
         }
-        uint256 effDirty = (d >> FrameLib.W_EFFECT) & ((uint256(1) << 27) - 1);
+        uint256 effDirty = (d >> FrameLib.W_EFFECT) & ((uint256(1) << (FrameLib.BUCKETS * 3)) - 1);
         if (effDirty != 0) {
             uint256 p1Word = f.word(FrameLib.W_P1);
             for (uint256 b; b < FrameLib.BUCKETS; ++b) {
@@ -515,10 +489,7 @@ contract CleanroomDoublesEngine is EIP712 {
                 for (uint256 k; k < n; ++k) {
                     uint256 w = 3 * b + k;
                     if ((effDirty >> w) & 1 != 0) {
-                        uint256 v = f.word(FrameLib.W_EFFECT + w);
-                        assembly ("memory-safe") {
-                            sstore(add(region, add(40, w)), v)
-                        }
+                        FrameLib.rstore(region, FrameLib.R_EFFECT + w, f.word(FrameLib.W_EFFECT + w));
                     }
                 }
             }
@@ -526,22 +497,20 @@ contract CleanroomDoublesEngine is EIP712 {
         uint256 bc = FrameLib.boostCountOf(c);
         for (uint256 j; j << 1 < bc; ++j) {
             if (d & (1 << (FrameLib.W_BOOST + j)) != 0) {
-                uint256 v = f.word(FrameLib.W_BOOST + j);
-                assembly ("memory-safe") {
-                    sstore(add(region, add(80, j)), v)
-                }
+                FrameLib.rstore(region, FrameLib.R_BOOST + j, f.word(FrameLib.W_BOOST + j));
             }
         }
     }
 
     /// @dev A zeroed frame: CALL word before it; after it the extra calldata word, the step index
-    ///      (SinglesKernel.IDX_OFFSET) and the kit address cache (SinglesKernel.KIT_CACHE_OFFSET).
+    ///      (FrameLib.IDX_OFFSET) and the kit address cache (FrameLib.KIT_CACHE_OFFSET).
     function _allocFrame() internal pure returns (uint256 f) {
+        uint256 alloc = FrameLib.FRAME_ALLOC;
         assembly ("memory-safe") {
             let p := mload(0x40)
             f := add(p, 0x20)
-            mstore(0x40, add(f, 3840)) // frame 2208 + extra word + spare + step index (9 words) + kit cache (32)
-            codecopy(p, codesize(), 3872)
+            mstore(0x40, add(f, alloc))
+            codecopy(p, codesize(), add(alloc, 0x20)) // zeroed, from the CALL word on
         }
     }
 }

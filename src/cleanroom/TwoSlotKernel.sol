@@ -81,7 +81,7 @@ library TwoSlotKernel {
             // Legacy caches each slot's speed at the first pick and re-reads only slots whose active's
             // speed changed since (a switch alone does not refresh it).
             uint256 speeds;
-            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~(uint256(0xF) << K.SPEED_DIRTY_SHIFT));
+            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~(uint256(0xF) << FrameLib.TMP_SPEED_DIRTY_SHIFT));
             for (uint256 pick; pick < 4; ++pick) {
                 uint256 slot;
                 (slot, speeds) = _pickNext(f, locked, acted, turnRng, pick, tid == 0, speeds);
@@ -194,12 +194,12 @@ library TwoSlotKernel {
         unchecked {
             uint256 tmp = f.word(FrameLib.W_TMP);
             uint256 bit = uint256(1) << Cmd.STEP_COMPUTE_ORDER;
-            if ((tmp >> K.GLOBAL_UNION_SHIFT) & bit != 0) {
+            if ((tmp >> FrameLib.TMP_GLOBAL_UNION_SHIFT) & bit != 0) {
                 return true;
             }
             for (uint256 s; s < 4; ++s) {
                 uint256 mon = f.activeAt(s);
-                if (mon != FrameLib.EMPTY_SLOT && (tmp >> (K.UNION_SHIFT + 12 * (((s >> 1) << 2) | mon))) & bit != 0) {
+                if (mon != FrameLib.EMPTY_SLOT && (tmp >> (FrameLib.TMP_UNION_SHIFT + 12 * (((s >> 1) << 2) | mon))) & bit != 0) {
                     return true;
                 }
             }
@@ -254,9 +254,9 @@ library TwoSlotKernel {
             uint256 dirty = 0xF;
             if (pick != 0) {
                 uint256 tmp = f.word(FrameLib.W_TMP);
-                dirty = (tmp >> K.SPEED_DIRTY_SHIFT) & 0xF;
+                dirty = (tmp >> FrameLib.TMP_SPEED_DIRTY_SHIFT) & 0xF;
                 if (dirty != 0) {
-                    f.setWordRaw(FrameLib.W_TMP, tmp & ~(uint256(0xF) << K.SPEED_DIRTY_SHIFT));
+                    f.setWordRaw(FrameLib.W_TMP, tmp & ~(uint256(0xF) << FrameLib.TMP_SPEED_DIRTY_SHIFT));
                 }
             }
             uint256 bestRank;
@@ -476,7 +476,7 @@ library TwoSlotKernel {
         unchecked {
             uint256 pickBase = step == Cmd.STEP_ROUND_START ? 16 : 24;
             (uint256 candidates, uint256 listeners, uint256 speeds) = _scanPass(f, step);
-            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~K.SCAN_DIRTY_BIT);
+            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~FrameLib.TMP_SCAN_DIRTY_BIT);
             if (listeners == 0) {
                 return false;
             }
@@ -492,7 +492,7 @@ library TwoSlotKernel {
                 uint256 one = _lowestSlot(listeners);
                 uint256 l = ((one >> 1) << 2) | f.activeAt(one);
                 K._runEffects(f, l, step, l, 0);
-                if (f.word(FrameLib.W_TMP) & K.SCAN_DIRTY_BIT == 0) {
+                if (f.word(FrameLib.W_TMP) & FrameLib.TMP_SCAN_DIRTY_BIT == 0) {
                     return f.winner() != 0;
                 }
                 uint256 remaining = candidates;
@@ -511,8 +511,8 @@ library TwoSlotKernel {
                 // Legacy rescans live slots, speeds and listeners only after a switch, KO or active
                 // speed change (_effectScanDirty); an effect gained or lost alone keeps the old scan.
                 uint256 tmp = f.word(FrameLib.W_TMP);
-                if (!scanned || tmp & K.SCAN_DIRTY_BIT != 0) {
-                    f.setWordRaw(FrameLib.W_TMP, tmp & ~K.SCAN_DIRTY_BIT);
+                if (!scanned || tmp & FrameLib.TMP_SCAN_DIRTY_BIT != 0) {
+                    f.setWordRaw(FrameLib.W_TMP, tmp & ~FrameLib.TMP_SCAN_DIRTY_BIT);
                     (candidates, listeners, speeds) = _scanPass(f, step);
                 }
                 scanned = true;

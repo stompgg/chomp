@@ -188,7 +188,7 @@ contract EmbursaKit is KitBase {
             uint256 w = _w(FrameLib.W_EFFECT + 3 * FrameLib.GLOBAL_BUCKET + k);
             for (uint256 j; j < 4; ++j) {
                 uint256 inst = (w >> (j << 6)) & FrameLib.REC_MASK;
-                if (inst & (0xFFFF | (uint256(0x1F) << 28)) == want && (FrameLib.instData(inst) >> 5) & 1 == side) {
+                if (inst & FrameLib.INST_KEY_MASK == want && (FrameLib.instData(inst) >> 5) & 1 == side) {
                     armed = true;
                     break;
                 }

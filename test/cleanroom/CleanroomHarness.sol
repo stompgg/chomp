@@ -43,11 +43,7 @@ contract CleanroomHarness is CleanroomEngine {
     ///         randomized move selections the catalog stand-in cannot express.
     function startPvpWords(uint256 regionIndex, address p1, uint256[16] calldata w) external returns (uint256 handle) {
         uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
-        uint256 p0Word;
-        assembly ("memory-safe") {
-            p0Word := sload(region)
-        }
-        uint256 gen = ((p0Word >> FrameLib.GEN_SHIFT) + 1) & 0xFFFF;
+        uint256 gen = ((FrameLib.rload(region, FrameLib.R_P0) >> FrameLib.GEN_SHIFT) + 1) & 0xFFFF;
         uint256 core = uint256(2) << FrameLib.FLAG_SHIFT;
         for (uint256 i; i < 4; ++i) {
             core |= FrameLib.baseStaminaOf(w[i]) << (FrameLib.laneShift(i) + FrameLib.STAMINA_SHIFT);
@@ -55,22 +51,14 @@ contract CleanroomHarness is CleanroomEngine {
         }
         uint256 newP0 = uint256(uint160(msg.sender)) | (gen << FrameLib.GEN_SHIFT)
             | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT);
-        assembly ("memory-safe") {
-            sstore(region, newP0)
-            sstore(add(region, 1), p1)
-            sstore(add(region, 2), core)
-        }
+        FrameLib.rstore(region, FrameLib.R_P0, newP0);
+        FrameLib.rstore(region, FrameLib.R_P1, uint256(uint160(p1)));
+        FrameLib.rstore(region, FrameLib.R_CORE, core);
         for (uint256 i; i < 4; ++i) {
-            uint256 a = w[i];
-            uint256 b = w[4 + i];
-            uint256 c = w[8 + i];
-            uint256 d = w[12 + i];
-            assembly ("memory-safe") {
-                sstore(add(region, add(8, i)), a)
-                sstore(add(region, add(24, i)), b)
-                sstore(add(region, add(12, i)), c)
-                sstore(add(region, add(28, i)), d)
-            }
+            FrameLib.rstore(region, FrameLib.R_STATIC_S + i, w[i]);
+            FrameLib.rstore(region, FrameLib.R_STATIC_M + i, w[4 + i]);
+            FrameLib.rstore(region, FrameLib.R_STATIC_S + 4 + i, w[8 + i]);
+            FrameLib.rstore(region, FrameLib.R_STATIC_M + 4 + i, w[12 + i]);
         }
         handle = (regionIndex << 16) | gen;
     }
@@ -78,40 +66,18 @@ contract CleanroomHarness is CleanroomEngine {
     /// @notice A PvP battle's region rebuilt as a frame (all STATIC words loaded).
     function pvpFrame(uint256 handle) external view returns (uint256[69] memory out) {
         uint256 region = REGION_BASE + (handle >> 16) * REGION_WORDS;
-        uint256 v;
-        assembly ("memory-safe") {
-            v := sload(add(region, 2))
-        }
-        out[FrameLib.W_CORE] = v;
-        assembly ("memory-safe") {
-            v := sload(region)
-        }
-        out[FrameLib.W_P0] = v;
-        assembly ("memory-safe") {
-            v := sload(add(region, 1))
-        }
-        out[FrameLib.W_P1] = v;
+        out[FrameLib.W_CORE] = FrameLib.rload(region, FrameLib.R_CORE);
+        out[FrameLib.W_P0] = FrameLib.rload(region, FrameLib.R_P0);
+        out[FrameLib.W_P1] = FrameLib.rload(region, FrameLib.R_P1);
         for (uint256 i; i < 8; ++i) {
-            assembly ("memory-safe") {
-                v := sload(add(region, add(8, i)))
-            }
-            out[FrameLib.W_STATIC_S + i] = v;
-            assembly ("memory-safe") {
-                v := sload(add(region, add(24, i)))
-            }
-            out[FrameLib.W_STATIC_M + i] = v;
+            out[FrameLib.W_STATIC_S + i] = FrameLib.rload(region, FrameLib.R_STATIC_S + i);
+            out[FrameLib.W_STATIC_M + i] = FrameLib.rload(region, FrameLib.R_STATIC_M + i);
         }
-        for (uint256 i; i < 27; ++i) {
-            assembly ("memory-safe") {
-                v := sload(add(region, add(40, i)))
-            }
-            out[FrameLib.W_EFFECT + i] = v;
+        for (uint256 i; i < 3 * FrameLib.BUCKETS; ++i) {
+            out[FrameLib.W_EFFECT + i] = FrameLib.rload(region, FrameLib.R_EFFECT + i);
         }
         for (uint256 j; j < 16; ++j) {
-            assembly ("memory-safe") {
-                v := sload(add(region, add(80, j)))
-            }
-            out[FrameLib.W_BOOST + j] = v;
+            out[FrameLib.W_BOOST + j] = FrameLib.rload(region, FrameLib.R_BOOST + j);
         }
     }
 

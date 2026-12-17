@@ -135,9 +135,7 @@ abstract contract KitBase {
 
     /// @dev The extra calldata word after the frame (the order word for OnComputeOrder hooks).
     function _extra() internal pure returns (uint256 v) {
-        assembly ("memory-safe") {
-            v := calldataload(add(0x20, 2208))
-        }
+        return _w(FrameLib.FRAME_WORDS); // calldata offset 32 + FrameLib.EXTRA_OFFSET
     }
 
     /// @dev Returns `word` as the first output word (OnComputeOrder's transformed order).
@@ -153,11 +151,12 @@ abstract contract KitBase {
         uint256 b = FrameLib.bucketOf(target);
         uint256 n = FrameLib.bucketWordsOf(_w(FrameLib.W_P1), b);
         uint256 first = 0x20 + ((FrameLib.W_EFFECT + 3 * b) << 5);
+        uint256 key = FrameLib.INST_KEY_MASK;
         assembly ("memory-safe") {
             let ones := 0x0000000000000001000000000000000100000000000000010000000000000001
             let low := 0x7fffffffffffffff7fffffffffffffff7fffffffffffffff7fffffffffffffff
             let high := not(low)
-            let mrep := mul(or(0xFFFF, shl(28, 0x1F)), ones)
+            let mrep := mul(key, ones)
             let wrep := mul(or(id, shl(28, target)), ones)
             for { let k := 0 } lt(k, n) { k := add(k, 1) } {
                 let w := calldataload(add(first, shl(5, k)))
