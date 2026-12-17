@@ -28,6 +28,8 @@ pub enum Policy {
     /// The sparse depth-2 beam munch ships for doubles Hell (munch `slot-sparse`), optionally played
     /// in a persona's style (per slot; `archetypes::DoublesArchBot`).
     DoublesSparse(Option<Style>),
+    /// A doubles-native persona over the sparse search (`duo.rs`).
+    DoublesDuo(crate::duo::Duo),
 }
 
 /// Every named CPU, ladder order (weakest first) within each mode.
@@ -64,6 +66,14 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("fortress-doubles", DoublesSparse(Some(Style::Arch(Fortress)))),
         ("countdown-doubles", DoublesSparse(Some(Style::Arch(Countdown)))),
         ("fieldlord-doubles", DoublesSparse(Some(Style::Arch(FieldLord)))),
+        // Doubles-native personas: joint rules over the doubles Hell (`duo.rs`).
+        ("packhunter", DoublesDuo(crate::duo::Duo::PackHunter)),
+        ("splitter", DoublesDuo(crate::duo::Duo::Splitter)),
+        ("bodyguard", DoublesDuo(crate::duo::Duo::Bodyguard)),
+        ("rotation", DoublesDuo(crate::duo::Duo::Rotation)),
+        ("tempo", DoublesDuo(crate::duo::Duo::Tempo)),
+        ("opener", DoublesDuo(crate::duo::Duo::Opener)),
+        ("hexduo", DoublesDuo(crate::duo::Duo::HexDuo)),
     ]
 };
 
@@ -71,7 +81,7 @@ impl Policy {
     pub fn mode(self) -> BattleMode {
         match self {
             Policy::Random | Policy::Greedy | Policy::Heuristic | Policy::Search(_) => BattleMode::Singles,
-            Policy::DoublesGreedy(_) | Policy::DoublesSearch | Policy::DoublesSparse(_) => BattleMode::Doubles,
+            Policy::DoublesGreedy(_) | Policy::DoublesSearch | Policy::DoublesSparse(_) | Policy::DoublesDuo(_) => BattleMode::Doubles,
         }
     }
 
@@ -92,6 +102,7 @@ impl Policy {
             Policy::DoublesSearch => Box::new(DoublesSearchBot { sparse: false, move_used_bitmap: 0 }),
             Policy::DoublesSparse(None) => Box::new(DoublesSearchBot { sparse: true, move_used_bitmap: 0 }),
             Policy::DoublesSparse(Some(style)) => style.build_doubles().unwrap_or_else(|| panic!("{style:?} has no doubles version")),
+            Policy::DoublesDuo(duo) => Box::new(crate::duo::DuoBot::new(duo)),
         }
     }
 }

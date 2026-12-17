@@ -1,0 +1,437 @@
+//! Doubles-native personas: joint rules over the doubles sparse search's root
+//! ([`crate::doubles::JointValues`]), through the same tolerance band as every persona
+//! (`persona.rs`). Each rule reads both own slots at once, and the rows the shipped candidate
+//! generator never offers (opponent-slot status, ally support, second switches) come in through
+//! [`extend_joints`]. Leads and forced switches play the plain search (the Opener mixes its leads),
+//! and a rule that finds nothing to prefer plays the search's pick.
+//!
+//! * Pack Hunter: both slots converge on one target, first where only their combined damage KOs.
+//! * Splitter: the two attacks go to different targets, keeping both opponents under threat.
+//! * Bodyguard: the hurt slot guards, heals or leaves while its partner hits (or debuffs) the
+//!   opposing mon that threatens it most, or supports it directly (Sanctify, Gilded Recovery).
+//! * Rotation: switches (and pivots) into mons that fix a lane's matchup, two at once when both do.
+//! * Tempo: plays the turn order: Time Flip when its side is slower, priority (or, under a flip,
+//!   anti-priority) moves, and KOs that land before the target acts.
+//! * Opener: mixes its lead pair among the near-best, then hits hardest on turns 1-3.
+//! * Hex Duo: one slot statuses an opponent while its partner cashes in on a statused one.
+
+use std::cmp::Reverse;
+use std::collections::HashMap;
+
+use chomp_engine::Enums::MoveClass;
+use chomp_rt::{B256, U256};
+
+use crate::bot::{Action, Bot, DecisionCtx};
+use crate::doubles::{active_slots, side_ko_bitmap, side_slots, slot_options, sparse_styled, JointValues, EMPTY_LANE};
+use crate::persona::{band_pick, slot_row_base, Pref, RowBase};
+use crate::plans::{roles_of, Role};
+use crate::roster::addr_of;
+use crate::shared::{build_damage_calc_context, estimate_damage_meta};
+use crate::sim::Sim;
+use crate::view::{decode_meta, is_statused, mon_status_class, move_slot, skips_turn, turn_id, Mv, Seat, Side, SWITCH_MOVE_INDEX};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Duo {
+    PackHunter,
+    Splitter,
+    Bodyguard,
+    Rotation,
+    Tempo,
+    Opener,
+    HexDuo,
+}
+
+impl Duo {
+    /// (delta, cat), as for the orderings.
+    fn band(self) -> (f64, f64) {
+        match self {
+            Duo::PackHunter | Duo::Splitter | Duo::Tempo | Duo::Opener => (20.0, 120.0),
+            _ => (40.0, 120.0),
+        }
+    }
+}
+
+/// Lead pairs the Opener mixes among: within this of the best lead's maximin value.
+const OPENER_LEAD_BAND: f64 = 30.0;
+/// The Opener's aggressive turns.
+const OPENER_TURNS: u64 = 3;
+/// A lane's matchup must improve by this much for a switch to re-shape it (Rotation).
+const ROTATE_GAIN: f64 = 0.25;
+/// Below this HP share a slot is the Bodyguard's ward.
+const WARD_HP: f64 = 0.6;
+/// The Engine's default move priority (`DEFAULT_PRIORITY`).
+const DEFAULT_PRIORITY: u32 = 3;
+/// Joint rows added per decision for the rule's own joints.
+const EXTRA_JOINTS: usize = 4;
+const NEUTRAL: Pref = (9, Reverse(0));
+
+/// What a rule reads about one slot's submission.
+#[derive(Clone, Copy, Debug, Default)]
+struct Read {
+    base: RowBase,
+    /// The opposing absolute slot an attack aims at, and that mon's HP.
+    target: Option<usize>,
+    priority: u32,
+    damaging: bool,
+    status_chance: u32,
+    cash_in: bool,
+    guard: bool,
+    debuff: bool,
+    pivot: bool,
+    time_flip: bool,
+    /// A self-mon payload naming this own mon (Sanctify, Gilded Recovery).
+    names_own: Option<usize>,
+}
+
+/// The decision's board, own-side view.
+struct Board {
+    side: u8,
+    slots: [u32; 4],
+    teams: [Side; 2],
+    /// Own slot -> its mon, when standing.
+    mine: [Option<usize>; 2],
+    /// Opposing absolute slot -> its mon, when standing.
+    theirs: [Option<(usize, usize)>; 2],
+    opp_status: [u8; 2],
+    time_flip: bool,
+    turn: u64,
+}
+
+impl Board {
+    fn read(sim: &mut Sim, bk: B256, side: u8) -> Board {
+        let slots = active_slots(sim, bk);
+        let ko = [side_ko_bitmap(sim, bk, 0), side_ko_bitmap(sim, bk, 1)];
+        let teams = [0u8, 1].map(|p| crate::view::read_team(sim, bk, U256::from(p), ko[p as usize], 0));
+        let live = |abs: usize| slots[abs] != EMPTY_LANE && ko[abs >> 1] & (1 << slots[abs]) == 0;
+        let mine = side_slots(side).map(|a| live(a).then_some(slots[a] as usize));
+        let theirs = side_slots(1 - side).map(|a| live(a).then_some((a, slots[a] as usize)));
+        let obs = Seat { cpu: 1 };
+        let opp_status = theirs.map(|t| t.map_or(0, |(_, m)| mon_status_class(sim, obs, bk, 1 - side, m)));
+        let sk = sim.storage_key(bk);
+        let (effects, _) = chomp_engine::Engine::_getEffectsForTarget(&mut sim.world, sk, U256::from(2u64), U256::from(2u64));
+        let tf = addr_of("TimeFlip");
+        Board { side, slots, teams, mine, theirs, opp_status, time_flip: effects.iter().any(|e| e.effect == tf), turn: turn_id(sim, bk) }
+    }
+
+    fn own(&self, mon: usize) -> &crate::view::MonSnap {
+        &self.teams[self.side as usize][mon]
+    }
+
+    fn opp(&self, mon: usize) -> &crate::view::MonSnap {
+        &self.teams[1 - self.side as usize][mon]
+    }
+
+    /// The opposing slot index (0 / 1) holding absolute slot `abs`.
+    fn opp_index(&self, abs: usize) -> Option<usize> {
+        self.theirs.iter().position(|t| t.is_some_and(|(a, _)| a == abs))
+    }
+
+    fn opp_statused(&self, abs: usize) -> bool {
+        self.opp_index(abs).is_some_and(|i| is_statused(self.opp_status[i]))
+    }
+}
+
+fn frac(hp: i64, max: i64) -> f64 {
+    hp.max(0) as f64 / max.max(1) as f64
+}
+
+/// The most damage `att` (on `att_side`) estimates against `def`, over its quoted moves.
+fn best_damage(sim: &mut Sim, bk: B256, att_side: u8, att: usize, def: usize) -> i64 {
+    let obs = Seat { cpu: 1 };
+    let mut best = 0;
+    for lane in 0..4 {
+        let Some(w) = move_slot(sim, obs, bk, att_side, att, lane) else { continue };
+        let meta = decode_meta(sim, obs, bk, att_side, att, w);
+        if matches!(meta.moveClass, MoveClass::Physical | MoveClass::Special) && meta.basePower > 0 {
+            let mut ctx = build_damage_calc_context(sim, obs, bk, att_side, att, 1 - att_side, def);
+            best = best.max(estimate_damage_meta(&mut ctx, &meta));
+        }
+    }
+    best
+}
+
+/// A mon's matchup in a lane against the standing opponents: the best share of an opponent's HP it
+/// takes in a turn, minus the best share of its own an opponent takes.
+fn matchup(sim: &mut Sim, bk: B256, b: &Board, mon: usize) -> f64 {
+    let me = b.own(mon);
+    let mut out: f64 = 0.0;
+    let mut inc: f64 = 0.0;
+    for (_, o) in b.theirs.iter().flatten() {
+        let them = b.opp(*o);
+        out = out.max(best_damage(sim, bk, b.side, mon, *o) as f64 / them.hp.max(1) as f64);
+        inc = inc.max(best_damage(sim, bk, 1 - b.side, *o, mon) as f64 / me.hp.max(1) as f64);
+    }
+    out.min(1.0) - inc.min(1.0)
+}
+
+fn read_move(sim: &mut Sim, bk: B256, b: &Board, s: usize, m: Mv) -> Read {
+    let Some(me) = b.mine[s] else { return Read::default() };
+    let base = slot_row_base(sim, bk, b.side, me, m, &b.slots, &b.teams);
+    let mut r = Read { base, ..Default::default() };
+    if m.move_index < 4 {
+        let obs = Seat { cpu: 1 };
+        if let Some(w) = move_slot(sim, obs, bk, b.side, me, m.move_index as usize) {
+            let meta = decode_meta(sim, obs, bk, b.side, me, w);
+            r.priority = meta.priority;
+            r.damaging = matches!(meta.moveClass, MoveClass::Physical | MoveClass::Special);
+        }
+        r.target = side_slots(1 - b.side).into_iter().find(|&a| (m.extra_data >> 12) & (1 << a) != 0 && b.opp_index(a).is_some());
+        if let Some(n) = base.name {
+            for x in roles_of(n) {
+                match x {
+                    Role::Status(_, c) => r.status_chance += c as u32,
+                    Role::CashIn(_) => r.cash_in = true,
+                    Role::Guard => r.guard = true,
+                    Role::Debuff => r.debuff = true,
+                    Role::SelfPivot => r.pivot = true,
+                    _ => {}
+                }
+            }
+            r.time_flip = n == "Time Flip";
+        }
+        if m.extra_data >> 12 == 0 && r.guard {
+            let i = (m.extra_data & 0xfff) as usize;
+            r.names_own = (i < b.teams[b.side as usize].len()).then_some(i);
+        }
+    }
+    r
+}
+
+/// Acts before the opposing target (assumed on default priority): priority first, mirrored under
+/// Time Flip, then speed (slower first under the flip).
+fn acts_first(b: &Board, me: usize, r: &Read, target: usize) -> bool {
+    let (mine, theirs) = (b.own(me).speed(), b.opp(target).speed());
+    let (p, q) = if b.time_flip { (DEFAULT_PRIORITY, r.priority) } else { (r.priority, DEFAULT_PRIORITY) };
+    p > q || (p == q && if b.time_flip { mine < theirs } else { mine > theirs })
+}
+
+/// Per-decision facts a rule needs beyond the board.
+struct Facts {
+    /// Bodyguard: the ward's own slot, and the opposing absolute slot that threatens it most.
+    ward: Option<(usize, Option<usize>)>,
+    /// Rotation: the matchup gain of each own slot's switch targets.
+    gains: [HashMap<u16, f64>; 2],
+    /// Rotation: each own slot's best switch gain (what a pivot move buys).
+    best_gain: [f64; 2],
+    /// Tempo: own actives slower than the opposing ones (summed speed).
+    slower: bool,
+}
+
+fn facts(sim: &mut Sim, bk: B256, b: &Board, duo: Duo, opts: &[Vec<Mv>; 2]) -> Facts {
+    let mut f = Facts { ward: None, gains: [HashMap::new(), HashMap::new()], best_gain: [0.0; 2], slower: false };
+    match duo {
+        Duo::Bodyguard => {
+            let hurt = (0..2).filter_map(|s| b.mine[s].map(|m| (s, frac(b.own(m).hp, b.own(m).max_hp)))).filter(|&(_, h)| h < WARD_HP);
+            if let Some((s, _)) = hurt.min_by(|x, y| x.1.total_cmp(&y.1)) {
+                let ward = b.mine[s].unwrap();
+                let threat = b.theirs.iter().flatten().map(|&(a, o)| (a, best_damage(sim, bk, 1 - b.side, o, ward))).max_by_key(|&(_, d)| d).map(|(a, _)| a);
+                f.ward = Some((s, threat));
+            }
+        }
+        Duo::Rotation => {
+            for s in 0..2 {
+                let Some(cur) = b.mine[s] else { continue };
+                let now = matchup(sim, bk, b, cur);
+                for m in opts[s].iter().filter(|m| m.move_index == SWITCH_MOVE_INDEX) {
+                    let g = matchup(sim, bk, b, m.extra_data as usize) - now;
+                    f.gains[s].insert(m.extra_data, g);
+                    f.best_gain[s] = f.best_gain[s].max(g);
+                }
+            }
+        }
+        Duo::Tempo => {
+            let own: i64 = b.mine.iter().flatten().map(|&m| b.own(m).speed()).sum();
+            let opp: i64 = b.theirs.iter().flatten().map(|&(_, o)| b.opp(o).speed()).sum();
+            f.slower = b.mine.iter().flatten().count() == 2 && b.theirs.iter().flatten().count() == 2 && own < opp;
+        }
+        _ => {}
+    }
+    f
+}
+
+/// One slot's preference, for the rules that rank slots separately (Tempo, Opener's turns).
+fn slot_pref(duo: Duo, b: &Board, f: &Facts, s: usize, r: &Read) -> Pref {
+    let Some(me) = b.mine[s] else { return NEUTRAL };
+    match duo {
+        Duo::Tempo => {
+            if r.time_flip && (f.slower != b.time_flip) {
+                return (0, Reverse(0)); // flip to the side's favour (or flip back)
+            }
+            let edge = if b.time_flip { r.priority < DEFAULT_PRIORITY } else { r.priority > DEFAULT_PRIORITY };
+            match (r.base.attack, r.target) {
+                (Some(dmg), Some(t)) if r.base.ko && acts_first(b, me, r, b.slots[t] as usize) => (0, Reverse(dmg)),
+                (Some(dmg), Some(_)) if edge => (1, Reverse(dmg)),
+                _ => NEUTRAL,
+            }
+        }
+        Duo::Opener => match r.base {
+            RowBase { attack: Some(dmg), ko: true, .. } => (0, Reverse(dmg)),
+            RowBase { attack: Some(dmg), .. } => (1, Reverse(dmg)),
+            RowBase { rest: true, .. } => (3, Reverse(0)),
+            _ => (2, Reverse(0)),
+        },
+        _ => NEUTRAL,
+    }
+}
+
+/// The rule: a joint's (forbid, preference). Lower is more preferred; [`NEUTRAL`] where the rule
+/// has nothing to say.
+fn rate(duo: Duo, b: &Board, f: &Facts, a: &Read, c: &Read) -> (bool, Pref) {
+    let pair = |x: Pref, y: Pref| if x <= y { x } else { y };
+    let hp = |abs: usize| b.opp(b.slots[abs] as usize).hp;
+    match duo {
+        Duo::PackHunter => match (a.base.attack, a.target, c.base.attack, c.target) {
+            (Some(x), Some(t), Some(y), Some(u)) if t == u => {
+                let need = hp(t);
+                let rank = if x + y >= need && x < need && y < need { 0 } else if x + y >= need { 1 } else { 2 };
+                (false, (rank, Reverse(x + y)))
+            }
+            _ => (false, NEUTRAL),
+        },
+        Duo::Splitter => match (a.base.attack, a.target, c.base.attack, c.target) {
+            (Some(x), Some(t), Some(y), Some(u)) if t != u => {
+                let share = |d: i64, abs: usize| (1000 * d / b.opp(b.slots[abs] as usize).max_hp.max(1)).min(1000);
+                (false, (0, Reverse(share(x, t).min(share(y, u)))))
+            }
+            _ => (false, NEUTRAL),
+        },
+        Duo::Bodyguard => {
+            let Some((w, threat)) = f.ward else { return (false, NEUTRAL) };
+            let (ward, guard) = if w == 0 { (a, c) } else { (c, a) };
+            let ward_mon = b.mine[w];
+            let covers = ward.guard || ward.base.switch_to.is_some() || ward.pivot;
+            let shields = guard.names_own.is_some() && guard.names_own == ward_mon
+                || (guard.debuff && guard.target.is_some() && guard.target == threat)
+                || (guard.base.attack.is_some() && guard.target.is_some() && guard.target == threat);
+            match (covers, shields) {
+                (true, true) => (false, (0, Reverse(guard.base.attack.unwrap_or(0)))),
+                (_, true) => (false, (1, Reverse(guard.base.attack.unwrap_or(0)))),
+                _ => (false, NEUTRAL),
+            }
+        }
+        Duo::Rotation => {
+            let gain = |s: usize, r: &Read| match r.base.switch_to {
+                Some(t) => f.gains[s].get(&(t as u16)).copied().unwrap_or(0.0),
+                None if r.pivot => f.best_gain[s],
+                None => 0.0,
+            };
+            let (ga, gc) = (gain(0, a), gain(1, c));
+            let good = |g: f64| g >= ROTATE_GAIN;
+            let score = (1000.0 * (ga.max(0.0) + gc.max(0.0))) as i64;
+            match (good(ga), good(gc)) {
+                (true, true) => (false, (0, Reverse(score))),
+                (true, false) if c.base.attack.is_some() => (false, (1, Reverse(score))),
+                (false, true) if a.base.attack.is_some() => (false, (1, Reverse(score))),
+                (true, _) | (_, true) => (false, (2, Reverse(score))),
+                _ => (false, NEUTRAL),
+            }
+        }
+        Duo::Tempo | Duo::Opener => (false, pair(slot_pref(duo, b, f, 0, a), slot_pref(duo, b, f, 1, c))),
+        Duo::HexDuo => {
+            let primes = |r: &Read| r.status_chance >= 50 && r.target.is_some_and(|t| !b.opp_statused(t));
+            let cashes = |r: &Read, s: usize, other: &Read| match r.target {
+                Some(t) if b.opp_statused(t) => r.cash_in || r.base.attack.is_some(),
+                // The partner's status lands first: a hit on the same target cashes it this turn.
+                Some(t) if primes(other) && other.target == Some(t) => {
+                    let o = 1 - s;
+                    let partner_first = b.mine[o].is_some_and(|m| acts_first(b, m, other, b.slots[t] as usize))
+                        && b.mine[s].is_some_and(|m| !acts_first(b, m, r, b.slots[t] as usize));
+                    partner_first && (r.cash_in || r.base.attack.is_some())
+                }
+                _ => false,
+            };
+            let skips = |r: &Read| r.target.is_some_and(|t| b.opp_index(t).is_some_and(|i| skips_turn(b.opp_status[i], b.opp(b.slots[t] as usize))));
+            let dmg = a.base.attack.unwrap_or(0) + c.base.attack.unwrap_or(0);
+            if (primes(a) && cashes(c, 1, a)) || (primes(c) && cashes(a, 0, c)) {
+                (false, (0, Reverse(dmg)))
+            } else if (a.cash_in && cashes(a, 0, c)) || (c.cash_in && cashes(c, 1, a)) || skips(a) || skips(c) {
+                (false, (1, Reverse(dmg)))
+            } else if primes(a) || primes(c) {
+                (false, (2, Reverse(dmg)))
+            } else {
+                (false, NEUTRAL)
+            }
+        }
+    }
+}
+
+/// The rule's own joints the search does not hold: the most preferred allowed joints over every
+/// legal pair of slot submissions, at most [`EXTRA_JOINTS`], added through
+/// [`JointValues::add_row`] with guidance gated at the band's reach.
+fn extend_joints(sim: &mut Sim, jv: &mut JointValues, rated: &[((Mv, Mv), (bool, Pref))], gate: f64) {
+    let Some(best) = rated.iter().filter(|(_, (f, p))| !f && *p < NEUTRAL).map(|(_, (_, p))| p.0).min() else { return };
+    let mut want: Vec<&((Mv, Mv), (bool, Pref))> = rated.iter().filter(|(j, (f, p))| !f && p.0 == best && !jv.rows.contains(j)).collect();
+    want.sort_by_key(|(_, (_, p))| *p);
+    let floor = jv.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max) - gate;
+    for (j, _) in want.into_iter().take(EXTRA_JOINTS) {
+        jv.add_row(sim, *j, floor);
+    }
+}
+
+/// A doubles-native persona over doubles-sparse-shipped.
+pub struct DuoBot {
+    duo: Duo,
+    bitmap: u32,
+}
+
+impl DuoBot {
+    pub fn new(duo: Duo) -> Self {
+        DuoBot { duo, bitmap: 0 }
+    }
+}
+
+impl Bot for DuoBot {
+    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
+        let (sim, seat) = (&mut *ctx.sim, ctx.seat);
+        let (bk, side, duo) = (sim.battle_key, seat.cpu, self.duo);
+        if duo == Duo::Opener && turn_id(sim, bk) == 0 {
+            let leads = crate::doubles::lead_values(sim, bk, side, OPENER_LEAD_BAND);
+            let best = leads.iter().map(|(_, v)| *v).fold(f64::NEG_INFINITY, f64::max);
+            let near: Vec<_> = leads.iter().filter(|(_, v)| *v >= best - OPENER_LEAD_BAND).map(|(j, _)| *j).collect();
+            let pick = crate::view::pick_uniform(near.len(), ctx.rng).map_or(leads[0].0, |i| near[i]);
+            self.bitmap = 0;
+            return Action::Slots([pick.0, pick.1]);
+        }
+        let (delta, cat) = duo.band();
+        let bitmap = self.bitmap;
+        let mut rule = |sim: &mut Sim, jv: &mut JointValues| -> usize {
+            let b = Board::read(sim, bk, side);
+            if duo == Duo::Opener && b.turn > OPENER_TURNS {
+                return jv.hell;
+            }
+            let opts = [0, 1].map(|s| slot_options(sim, bk, side, side_slots(side)[s], bitmap));
+            let f = facts(sim, bk, &b, duo, &opts);
+            let mut reads: [HashMap<Mv, Read>; 2] = [HashMap::new(), HashMap::new()];
+            let mut read = |sim: &mut Sim, s: usize, m: Mv| *reads[s].entry(m).or_insert_with(|| read_move(sim, bk, &b, s, m));
+            let mut rated: Vec<((Mv, Mv), (bool, Pref))> = Vec::new();
+            let (o0, o1) = (&opts[0], &opts[1]);
+            for &x in o0 {
+                for &y in o1 {
+                    if x.move_index == SWITCH_MOVE_INDEX && y.move_index == SWITCH_MOVE_INDEX && x.extra_data == y.extra_data {
+                        continue;
+                    }
+                    let (ra, rc) = (read(sim, 0, x), read(sim, 1, y));
+                    rated.push(((x, y), rate(duo, &b, &f, &ra, &rc)));
+                }
+            }
+            if rated.iter().all(|(_, (fb, p))| !fb && *p >= NEUTRAL) {
+                return jv.hell;
+            }
+            extend_joints(sim, jv, &rated, delta.max(cat));
+            let rows = jv.rows.clone();
+            let (forbid, pref): (Vec<bool>, Vec<Pref>) = rows
+                .iter()
+                .map(|j| match rated.iter().find(|(r, _)| r == j) {
+                    Some((_, r)) => *r,
+                    None => {
+                        let (ra, rc) = (read(sim, 0, j.0), read(sim, 1, j.1));
+                        rate(duo, &b, &f, &ra, &rc)
+                    }
+                })
+                .unzip();
+            band_pick(sim, jv, &forbid, &pref, delta, cat)
+        };
+        let (a, c) = sparse_styled(sim, bk, side, &mut self.bitmap, &mut rule);
+        Action::Slots([a, c])
+    }
+}

@@ -427,9 +427,9 @@ fn slot_candidates_capped(
 /// Every submission `side`'s slot `abs_slot` may make on a normal turn, beyond the search's capped
 /// candidates: each move lane the mon can afford, aimed at every slot its target spec allows (each
 /// live opposing slot, plus a live ally for any-other-slot moves; no nibble for self-only and
-/// untargeted moves), every legal bench switch, and rest. Moves that take a team-index payload
-/// (`InputType` self-mon / opponent-mon) are left out, as is a configured setup the bitmap has
-/// locked. An empty lane rests.
+/// untargeted moves; a team-index payload naming each standing own mon for self-mon moves, each
+/// standing opposing mon for opponent-mon ones), every legal bench switch, and rest. A configured
+/// setup the bitmap has locked is left out. An empty lane rests.
 pub fn slot_options(sim: &mut Sim, bk: B256, side: u8, abs_slot: usize, move_used_bitmap: u32) -> Vec<SlotMove> {
     let slots = active_slots(sim, bk);
     let my_mon = slots[abs_slot];
@@ -456,10 +456,19 @@ pub fn slot_options(sim: &mut Sim, bk: B256, side: u8, abs_slot: usize, move_use
             let addr = MoveSlotLib::toIMoveSet(slot_w);
             (target_spec_of(addr), input_type_of(addr))
         };
-        if input != InputType::None {
-            continue;
-        }
         let at = |abs: usize| SlotMove { move_index: mi as u8, extra_data: target_bits(abs) };
+        let named = |s: usize| (0..team_size_of(sim, s as u8) as u16).filter(move |&i| ko[s] & (1 << i) == 0);
+        match input {
+            InputType::SelfMon => {
+                out.extend(named(side as usize).map(|i| SlotMove { move_index: mi as u8, extra_data: i }));
+                continue;
+            }
+            InputType::OpponentMon => {
+                out.extend(named(1 - side as usize).map(|i| SlotMove { move_index: mi as u8, extra_data: i }));
+                continue;
+            }
+            InputType::None => {}
+        }
         match spec {
             TargetSpec::SelfOnly | TargetSpec::NoTarget => out.push(SlotMove { move_index: mi as u8, extra_data: 0 }),
             TargetSpec::OpponentSlot => out.extend(opp_targets.iter().map(|&a| at(a))),
@@ -781,6 +790,33 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
     let opp = side_joint(sim, bk, 1 - cpu_side, 0);
     let top = guide_matrix(sim, bk, cpu_side, &my, &opp, 1).top;
     my[top[0].1]
+}
+
+/// Every lead pair of `cpu_side` with its depth-0 maximin value against every opposing lead pair
+/// (the shipped lead search's matrix), exact within `band` of the best (a pair whose worst reply
+/// falls below that comes back as an upper bound), in the shipped search's order.
+pub fn lead_values(sim: &mut Sim, bk: B256, cpu_side: u8, band: f64) -> Vec<(Joint, f64)> {
+    let lead_pairs = |n: usize| switch_pairs(&(0..n as u16).collect::<Vec<_>>(), &(0..n as u16).collect::<Vec<_>>());
+    let my = lead_pairs(team_size_of(sim, cpu_side));
+    let opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
+    let mut k = NO_KILLERS;
+    let mut best = f64::NEG_INFINITY;
+    let mut out = Vec::with_capacity(my.len());
+    for &mine in &my {
+        let mut worst = f64::INFINITY;
+        for &theirs in &opp {
+            let child = fork_joint(sim, bk, cpu_side, mine, theirs);
+            let v = search_value(sim, child, cpu_side, 0, best - band, worst, &mut k);
+            sim.dispose_fork(child);
+            worst = worst.min(v);
+            if worst < best - band {
+                break;
+            }
+        }
+        best = best.max(worst);
+        out.push((mine, worst));
+    }
+    out
 }
 
 /// Both slots switching: every (x, y) of `xs` × `ys` sending in two different mons, in order.

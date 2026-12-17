@@ -29,7 +29,7 @@ pub const VCPU: u8 = 1;
 pub const VOPP: u8 = 0;
 
 /// A candidate action (`RevealedMove` in the TS stack).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Mv {
     pub move_index: u8,
     pub extra_data: u16,
