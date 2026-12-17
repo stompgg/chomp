@@ -256,63 +256,13 @@ const MAX_SLOT_ACTIONS: usize = MAX_DAMAGING + MAX_STATUS + 2; // + pivot switch
 const MAX_JOINTS: usize = MAX_SLOT_ACTIONS * MAX_SLOT_ACTIONS; // no truncation bias
 const WIN: f64 = 1e9;
 const LOSS: f64 = -1e9;
-const D_W_HP: f64 = 1.0;
-const D_W_KO: f64 = 150.0;
-const D_W_STAMINA: f64 = 2.0;
-
-/// Doubles eval weights. Defaults reproduce the frozen baseline (hp/ko/stamina, corpses counted),
-/// so every existing caller is unchanged; the extra terms exist to be A/B'd in the arena.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct DoublesEvalW {
-    pub w_hp: f64,
-    pub w_ko: f64,
-    pub w_stamina: f64,
-    /// Per Σ(delta/base) unit over a live active's five combat stats (the TS twin's 0.4-per-% ≡ 40 here).
-    pub w_boost: f64,
-    /// Per live opposing active carrying a status class, minus ours (statuses hurt their carrier).
-    pub w_status: f64,
-    /// Per live opposing active flagged ShouldSkipTurn, minus ours.
-    pub w_skip: f64,
-    /// Exclude KO'd actives from the per-active terms — a corpse holds its lane (and stat deltas)
-    /// until the forced switch, but its stamina/boosts/status are worth nothing.
-    pub gate_ko: bool,
-    /// Per stamina point held by a live BENCHED mon (benched mons never regenerate).
-    pub w_bench_stam: f64,
-    /// Interior opponent model: 0 = maximin; N = the Nash value of the interior joint grid
-    /// from N regret-matching iterations (the simultaneous-move backup; disables the prune).
-    pub interior_nash: u32,
-    /// Weight on the opponent's mean reply at interior nodes, blended with the worst case.
-    pub opp_mean_w: f64,
-    /// Score boosts as Σ clamp(ln(boosted/base), ±ln 4) instead of the unbounded Σ delta/base.
-    pub boost_sat: bool,
-}
-
-impl Default for DoublesEvalW {
-    /// Mirrors the shipped munch `slot-search` eval: boosts at 0.4/pct (≡ 40 per
-    /// delta/base unit here) and corpse-gated active terms.
-    fn default() -> Self {
-        Self { w_boost: 40.0, gate_ko: true, ..Self::legacy() }
-    }
-}
-
-impl DoublesEvalW {
-    /// The old hp/ko/stamina-only baseline (corpses counted).
-    pub fn legacy() -> Self {
-        Self {
-            w_hp: D_W_HP,
-            w_ko: D_W_KO,
-            w_stamina: D_W_STAMINA,
-            w_boost: 0.0,
-            w_status: 0.0,
-            w_skip: 0.0,
-            gate_ko: false,
-            w_bench_stam: 0.0,
-            interior_nash: 0,
-            opp_mean_w: 0.0,
-            boost_sat: false,
-        }
-    }
-}
+/// The doubles evaluator (munch `slot-search`'s): roster HP%, KOs, live actives' stamina, and their
+/// stat boosts at 0.4 per % (40 per delta/base unit). A KO'd active holds its lane until the forced
+/// switch, but its stamina and boosts count for nothing.
+const W_HP: f64 = 1.0;
+const W_KO: f64 = 150.0;
+const W_STAMINA: f64 = 2.0;
+const W_BOOST: f64 = 40.0;
 
 fn team_size_of(sim: &Sim, side: u8) -> usize {
     sim.team_size_phys(U256::from(side))
@@ -327,34 +277,23 @@ fn side_roster_hp(team: &[MonSnap]) -> f64 {
     sum
 }
 
-/// Per-active term sums (stamina, boost, status, skip) over a side's two active slots. The status
-/// read is an engine call, skipped while its weight is 0.
-fn side_active_terms(sim: &mut Sim, bk: B256, side: u8, team: &[MonSnap], slots: &[u32; 4], w: &DoublesEvalW, ko: u32) -> (f64, f64, f64, f64) {
-    let (mut stam, mut boost, mut status, mut skip) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+/// Stamina and Σ delta/base boost over a side's live active slots.
+fn side_active_terms(side: u8, team: &[MonSnap], slots: &[u32; 4], ko: u32) -> (f64, f64) {
+    let (mut stam, mut boost) = (0.0f64, 0.0f64);
     for &abs in &side_slots(side) {
         let mon = slots[abs];
-        if mon == EMPTY_LANE || (w.gate_ko && ko & (1 << mon) != 0) {
+        if mon == EMPTY_LANE || ko & (1 << mon) != 0 {
             continue;
         }
         let m = &team[mon as usize];
         stam += m.stamina() as f64;
-        if w.w_boost != 0.0 {
-            boost += if w.boost_sat { m.stat_sat_score() } else { m.stat_delta_score() };
-        }
-        if w.w_status != 0.0
-            && Engine::getMonStatusClass(&mut sim.world, bk, U256::from(side), U256::from(mon)) != U256::from(0u64)
-        {
-            status += 1.0;
-        }
-        if w.w_skip != 0.0 && m.skip {
-            skip += 1.0;
-        }
+        boost += m.stat_delta_score();
     }
-    (stam, boost, status, skip)
+    (stam, boost)
 }
 
 /// Linear 2-slot position value, `cpu_side`-perspective (higher = better).
-fn doubles_eval(sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW) -> f64 {
+fn doubles_eval(sim: &mut Sim, bk: B256, cpu_side: u8) -> f64 {
     let opp_side = 1 - cpu_side;
     let my_ko = side_ko_bitmap(sim, bk, cpu_side);
     let op_ko = side_ko_bitmap(sim, bk, opp_side);
@@ -362,62 +301,9 @@ fn doubles_eval(sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW) -> f64 
     let hp = side_roster_hp(&mine) - side_roster_hp(&theirs);
     let ko = (op_ko.count_ones() as i64 - my_ko.count_ones() as i64) as f64;
     let slots = active_slots(sim, bk);
-    let (my_stam, my_boost, my_status, my_skip) = side_active_terms(sim, bk, cpu_side, &mine, &slots, w, my_ko);
-    let (op_stam, op_boost, op_status, op_skip) = side_active_terms(sim, bk, opp_side, &theirs, &slots, w, op_ko);
-    let bench_stam = if w.w_bench_stam != 0.0 {
-        let side_bench = |side: u8, team: &[MonSnap], ko: u32| -> f64 {
-            let [a0, a1] = side_slots(side);
-            (0..team.len())
-                .filter(|&i| ko & (1 << i) == 0 && slots[a0] != i as u32 && slots[a1] != i as u32)
-                .map(|i| team[i].stamina().max(0) as f64)
-                .sum()
-        };
-        side_bench(cpu_side, &mine, my_ko) - side_bench(opp_side, &theirs, op_ko)
-    } else {
-        0.0
-    };
-    let base = w.w_hp * hp
-        + w.w_ko * ko
-        + w.w_stamina * (my_stam - op_stam)
-        + w.w_boost * (my_boost - op_boost)
-        + w.w_status * (op_status - my_status)
-        + w.w_skip * (op_skip - my_skip);
-    if w.w_bench_stam != 0.0 { base + w.w_bench_stam * bench_stam } else { base }
-}
-
-/// Value of the zero-sum matrix game `g` (row payoff) by simultaneous regret matching: the
-/// average strategies converge to equilibrium, and their cross payoff is the game value.
-fn nash_value(g: &[Vec<f64>], iters: u32) -> f64 {
-    let (n, m) = (g.len(), g[0].len());
-    let positive = |r: &[f64]| -> Vec<f64> {
-        let sum: f64 = r.iter().map(|&x| x.max(0.0)).sum();
-        if sum > 0.0 { r.iter().map(|&x| x.max(0.0) / sum).collect() } else { vec![1.0 / r.len() as f64; r.len()] }
-    };
-    let (mut rr, mut cr) = (vec![0.0f64; n], vec![0.0f64; m]);
-    let (mut ra, mut ca) = (vec![0.0f64; n], vec![0.0f64; m]);
-    for _ in 0..iters {
-        let (rs, cs) = (positive(&rr), positive(&cr));
-        let ru: Vec<f64> = (0..n).map(|i| (0..m).map(|j| cs[j] * g[i][j]).sum()).collect();
-        let cu: Vec<f64> = (0..m).map(|j| (0..n).map(|i| rs[i] * -g[i][j]).sum()).collect();
-        let rv: f64 = (0..n).map(|i| rs[i] * ru[i]).sum();
-        let cv: f64 = (0..m).map(|j| cs[j] * cu[j]).sum();
-        for i in 0..n {
-            rr[i] += ru[i] - rv;
-            ra[i] += rs[i];
-        }
-        for j in 0..m {
-            cr[j] += cu[j] - cv;
-            ca[j] += cs[j];
-        }
-    }
-    let (sr, sc): (f64, f64) = (ra.iter().sum(), ca.iter().sum());
-    let mut v = 0.0;
-    for i in 0..n {
-        for j in 0..m {
-            v += ra[i] / sr * ca[j] / sc * g[i][j];
-        }
-    }
-    v
+    let (my_stam, my_boost) = side_active_terms(cpu_side, &mine, &slots, my_ko);
+    let (op_stam, op_boost) = side_active_terms(opp_side, &theirs, &slots, op_ko);
+    W_HP * hp + W_KO * ko + W_STAMINA * (my_stam - op_stam) + W_BOOST * (my_boost - op_boost)
 }
 
 /// Terminal value if a side is fully KO'd, else None. Mate-distance discounted:
@@ -601,9 +487,9 @@ fn forced_joint_model(sim: &mut Sim, bk: B256, side: u8, mask: u32, slots: &[u32
 /// bounded by roster size / the terminal check).
 /// Fail-soft alpha-beta: a value outside `(alpha, beta)` is only a bound on the side it fell.
 fn search_value(
-    sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, w: &DoublesEvalW, alpha: f64, beta: f64, k: &mut Killers,
+    sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, alpha: f64, beta: f64, k: &mut Killers,
 ) -> f64 {
-    search_value_capped(sim, bk, cpu_side, depth, w, MAX_DAMAGING, MAX_STATUS, alpha, beta, k)
+    search_value_capped(sim, bk, cpu_side, depth, MAX_DAMAGING, MAX_STATUS, alpha, beta, k)
 }
 
 type Joint = (SlotMove, SlotMove);
@@ -626,7 +512,7 @@ fn hint_first(list: &mut [Joint], hint: Option<Joint>) {
 /// (`INFINITY` = never forked). A row is abandoned once its running minimum ranks at or below the
 /// k-th completed row, so the selection is exactly the full matrix's.
 fn guide_matrix(
-    sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW, my: &[Joint], opp: &[Joint], k_rows: usize,
+    sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Joint], k_rows: usize,
 ) -> (Vec<Vec<f64>>, Vec<(f64, usize)>) {
     let k_rows = k_rows.max(1);
     let mut k = NO_KILLERS;
@@ -641,7 +527,7 @@ fn guide_matrix(
         for &j in &col_order {
             if cells[i][j] == f64::INFINITY {
                 let child = fork_joint(sim, bk, cpu_side, my[i], opp[j]);
-                cells[i][j] = search_value(sim, child, cpu_side, 0, w, f64::NEG_INFINITY, f64::INFINITY, &mut k);
+                cells[i][j] = search_value(sim, child, cpu_side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut k);
                 sim.dispose_fork(child);
             }
             row_val = row_val.min(cells[i][j]);
@@ -660,7 +546,7 @@ fn guide_matrix(
             let c0 = col_order[0];
             for &i2 in &rows[1..] {
                 let child = fork_joint(sim, bk, cpu_side, my[i2], opp[c0]);
-                cells[i2][c0] = search_value(sim, child, cpu_side, 0, w, f64::NEG_INFINITY, f64::INFINITY, &mut k);
+                cells[i2][c0] = search_value(sim, child, cpu_side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut k);
                 sim.dispose_fork(child);
             }
             rows[1..].sort_by(|&a, &b| cells[b][c0].total_cmp(&cells[a][c0]));
@@ -680,7 +566,6 @@ fn search_value_capped(
     bk: B256,
     cpu_side: u8,
     depth: u32,
-    w: &DoublesEvalW,
     max_dmg: usize,
     max_status: usize,
     alpha: f64,
@@ -691,7 +576,7 @@ fn search_value_capped(
         return v;
     }
     if depth == 0 {
-        return doubles_eval(sim, bk, cpu_side, w);
+        return doubles_eval(sim, bk, cpu_side);
     }
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
     if flag != 2 {
@@ -700,38 +585,16 @@ fn search_value_capped(
         let mine = forced_joint_model(sim, bk, cpu_side, mask, &slots);
         let theirs = forced_joint_model(sim, bk, 1 - cpu_side, mask, &slots);
         if mine == (NO_OP_MOVE, NO_OP_MOVE) && theirs == (NO_OP_MOVE, NO_OP_MOVE) {
-            return doubles_eval(sim, bk, cpu_side, w); // no legal resolution — don't loop
+            return doubles_eval(sim, bk, cpu_side); // no legal resolution — don't loop
         }
         let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-        let v = search_value_capped(sim, child, cpu_side, depth, w, max_dmg, max_status, alpha, beta, k);
+        let v = search_value_capped(sim, child, cpu_side, depth, max_dmg, max_status, alpha, beta, k);
         sim.dispose_fork(child);
         return v;
     }
     let opp_side = 1 - cpu_side;
     let my = side_joint_capped(sim, bk, cpu_side, max_dmg, max_status, 0);
     let opp = side_joint_capped(sim, bk, opp_side, max_dmg, max_status, 0);
-    if w.interior_nash > 0 || w.opp_mean_w != 0.0 {
-        // Full grid: the Nash value or the mean blend needs every cell.
-        let mut g = vec![vec![0.0f64; opp.len()]; my.len()];
-        for (i, &mine) in my.iter().enumerate() {
-            for (j, &theirs) in opp.iter().enumerate() {
-                let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-                g[i][j] = search_value_capped(sim, child, cpu_side, depth - 1, w, max_dmg, max_status, f64::NEG_INFINITY, f64::INFINITY, k);
-                sim.dispose_fork(child);
-            }
-        }
-        if w.interior_nash > 0 {
-            return nash_value(&g, w.interior_nash);
-        }
-        return g
-            .iter()
-            .map(|r| {
-                let mn = r.iter().cloned().fold(f64::INFINITY, f64::min);
-                let mean = r.iter().sum::<f64>() / r.len() as f64;
-                (1.0 - w.opp_mean_w) * mn + w.opp_mean_w * mean
-            })
-            .fold(f64::NEG_INFINITY, f64::max);
-    }
     let (mut my, mut opp) = (my, opp);
     let d = (depth as usize).min(k.len() - 1);
     hint_first(&mut my, k[d][0]);
@@ -743,7 +606,7 @@ fn search_value_capped(
         for (j, &theirs) in opp.iter().enumerate() {
             let lo = best.max(alpha);
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value_capped(sim, child, cpu_side, depth - 1, w, max_dmg, max_status, lo, worst.min(beta), k);
+            let v = search_value_capped(sim, child, cpu_side, depth - 1, max_dmg, max_status, lo, worst.min(beta), k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
@@ -767,13 +630,11 @@ fn search_value_capped(
     best
 }
 
-/// Pick `cpu_side`'s two slot moves by depth-`depth` joint maximin (turn 0 → leads; forced-switch →
-/// first-legal bench; normal turn → search). A reverting hypothetical mid-search is contained to
-/// this decision (fall back to resting both slots) rather than aborting the game.
-pub fn search_side_moves(
-    sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, w: &DoublesEvalW, bitmap: &mut u32,
-) -> (SlotMove, SlotMove) {
-    guarded(sim, bk, cpu_side, bitmap, |sim, bm| search_side_moves_inner(sim, bk, cpu_side, depth, w, bm))
+/// Pick `cpu_side`'s two slot moves by depth-1 joint maximin (turn 0: the lead pair; a forced
+/// switch: the best legal bench combo; a normal turn: the joint matrix). A reverting hypothetical
+/// mid-search is contained to this decision (fall back to resting both slots).
+pub fn search_side_moves(sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32) -> (SlotMove, SlotMove) {
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| search_side_moves_inner(sim, bk, cpu_side, bm))
 }
 
 /// Run one search decision with a reverting hypothetical contained to it (rest both slots), and
@@ -820,9 +681,7 @@ fn update_used_bitmap(sim: &mut Sim, bk: B256, cpu_side: u8, mut bitmap: u32, pi
     bitmap
 }
 
-fn search_side_moves_inner(
-    sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, w: &DoublesEvalW, move_used_bitmap: u32,
-) -> (SlotMove, SlotMove) {
+fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) -> (SlotMove, SlotMove) {
     let [a0, a1] = side_slots(cpu_side);
     let sw = |i: u16| SlotMove { move_index: SWITCH, extra_data: i };
 
@@ -831,7 +690,7 @@ fn search_side_moves_inner(
         let lead_pairs = |n: usize| switch_pairs(&(0..n as u16).collect::<Vec<_>>(), &(0..n as u16).collect::<Vec<_>>());
         let my = lead_pairs(team_size_of(sim, cpu_side));
         let mut opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
-        return maximin(sim, bk, cpu_side, w, &my, &mut opp, depth.saturating_sub(1), (sw(0), sw(1)));
+        return maximin(sim, bk, cpu_side, &my, &mut opp, 0, (sw(0), sw(1)));
     }
 
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
@@ -862,7 +721,7 @@ fn search_side_moves_inner(
         let mut best_val = f64::NEG_INFINITY;
         for &mine in &combos {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, depth, w, best_val, f64::INFINITY, &mut k);
+            let v = search_value(sim, child, cpu_side, 1, best_val, f64::INFINITY, &mut k);
             sim.dispose_fork(child);
             if v > best_val {
                 best_val = v;
@@ -871,16 +730,11 @@ fn search_side_moves_inner(
         }
         return best;
     }
-    // Normal turn: depth-`depth` joint maximin (with the argmax-invariant row prune).
-    let depth = depth.max(1);
-    let opp_side = 1 - cpu_side;
+    // Normal turn: the depth-1 joint matrix's argmax.
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
-    let mut opp = side_joint(sim, bk, opp_side, 0);
-    if depth == 1 {
-        let (_, top) = guide_matrix(sim, bk, cpu_side, w, &my, &opp, 1);
-        return my[top[0].1];
-    }
-    maximin(sim, bk, cpu_side, w, &my, &mut opp, depth - 1, my.first().copied().unwrap_or((NO_OP_MOVE, NO_OP_MOVE)))
+    let opp = side_joint(sim, bk, 1 - cpu_side, 0);
+    let (_, top) = guide_matrix(sim, bk, cpu_side, &my, &opp, 1);
+    my[top[0].1]
 }
 
 /// Both slots switching: every (x, y) of `xs` × `ys` sending in two different mons, in order.
@@ -894,7 +748,7 @@ fn switch_pairs(xs: &[u16], ys: &[u16]) -> Vec<Joint> {
 /// the best row (argmax-invariant prune), and the reply that refuted it is tried first against the
 /// next.
 fn maximin(
-    sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW, my: &[Joint], opp: &mut [Joint], depth: u32, fallback: Joint,
+    sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &mut [Joint], depth: u32, fallback: Joint,
 ) -> Joint {
     let mut k = NO_KILLERS;
     let (mut best, mut best_val) = (fallback, f64::NEG_INFINITY);
@@ -903,7 +757,7 @@ fn maximin(
         let mut refute = 0usize;
         for (j, &theirs) in opp.iter().enumerate() {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, depth, w, best_val, worst, &mut k);
+            let v = search_value(sim, child, cpu_side, depth, best_val, worst, &mut k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
@@ -924,43 +778,31 @@ fn maximin(
 
 // ── Sparse depth-2 search (guided beam over the joint matrix) ────────────────
 //
-// Full d2 squares the joint matrix and is unaffordable in the TS client. The sparse variant
-// spends d1's budget on a guidance matrix, then deepens only the top `k_my` joints against
-// each one's `k_opp` most threatening d1 replies, with leaner candidate caps inside interior
-// nodes. Ordering worst-reply-first keeps the argmax row prune effective.
+// Full d2 squares the joint matrix and is unaffordable in the TS client. The sparse search (the
+// shape munch ships for doubles Hell) spends d1's budget on a guidance matrix, then deepens only
+// the top `SPARSE_ROWS` joints against each one's `SPARSE_REPLIES` most threatening d1 replies,
+// with one damaging option and no status move per slot inside interior nodes. Ordering
+// worst-reply-first keeps the argmax row prune effective.
 
-/// Beam widths + interior-node candidate caps for [`search_side_moves_sparse`].
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct SparseCfg {
-    pub k_my: usize,
-    pub k_opp: usize,
-    pub int_dmg: usize,
-    pub int_status: usize,
+const SPARSE_ROWS: usize = 4;
+const SPARSE_REPLIES: usize = 2;
+
+pub fn search_side_moves_sparse(sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32) -> (SlotMove, SlotMove) {
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| sparse_inner(sim, bk, cpu_side, bm))
 }
 
-/// The narrower shape munch ships for doubles Hell.
-pub const SPARSE_SHIPPED: SparseCfg = SparseCfg { k_my: 4, k_opp: 2, int_dmg: 1, int_status: 0 };
-
-pub fn search_side_moves_sparse(
-    sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW, cfg: SparseCfg, bitmap: &mut u32,
-) -> (SlotMove, SlotMove) {
-    guarded(sim, bk, cpu_side, bitmap, |sim, bm| sparse_inner(sim, bk, cpu_side, w, cfg, bm))
-}
-
-fn sparse_inner(
-    sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW, cfg: SparseCfg, move_used_bitmap: u32,
-) -> (SlotMove, SlotMove) {
+fn sparse_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) -> (SlotMove, SlotMove) {
     // Leads and forced switches keep the shipped depth-1 paths — d2's edge is in normal turns.
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
     if turn_id(sim, bk) == 0 || flag != 2 {
-        return search_side_moves_inner(sim, bk, cpu_side, 1, w, move_used_bitmap);
+        return search_side_moves_inner(sim, bk, cpu_side, move_used_bitmap);
     }
 
     // Phase 1: the d1 guidance matrix selects the beam exactly.
     let opp_side = 1 - cpu_side;
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
     let opp = side_joint(sim, bk, opp_side, 0);
-    let (cells, top) = guide_matrix(sim, bk, cpu_side, w, &my, &opp, cfg.k_my);
+    let (cells, top) = guide_matrix(sim, bk, cpu_side, &my, &opp, SPARSE_ROWS);
 
     // Phase 2: deepen the top rows, each against its own worst d1 replies first.
     let order: Vec<usize> = top.iter().map(|&(_, i)| i).collect();
@@ -970,11 +812,11 @@ fn sparse_inner(
     for &i in &order {
         let mut cols: Vec<usize> = (0..opp.len()).collect();
         cols.sort_by(|&a, &b| cells[i][a].total_cmp(&cells[i][b]));
-        cols.truncate(cfg.k_opp.max(1));
+        cols.truncate(SPARSE_REPLIES);
         let mut worst = f64::INFINITY;
         for &j in &cols {
             let child = fork_joint(sim, bk, cpu_side, my[i], opp[j]);
-            let v = search_value_capped(sim, child, cpu_side, 1, w, cfg.int_dmg, cfg.int_status, best_val, worst, &mut k);
+            let v = search_value_capped(sim, child, cpu_side, 1, 1, 0, best_val, worst, &mut k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;

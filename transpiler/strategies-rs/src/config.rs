@@ -4,7 +4,7 @@
 
 use crate::bot::{BattleMode, Bot};
 use crate::bots::*;
-use crate::doubles::{Difficulty, DoublesEvalW, SPARSE_SHIPPED};
+use crate::doubles::Difficulty;
 use crate::evaluator::DEFAULT_WEIGHTS;
 use crate::persona::Style;
 use crate::search::MUNCH_SINGLES_DEPTH;
@@ -80,10 +80,8 @@ impl Policy {
                 }
             }
             Policy::DoublesGreedy(difficulty) => Box::new(DoublesGreedyBot { difficulty }),
-            Policy::DoublesSearch => Box::new(DoublesSearchBot { depth: 1, eval: DoublesEvalW::default(), move_used_bitmap: 0 }),
-            Policy::DoublesSparse => {
-                Box::new(DoublesSparseBot { cfg: SPARSE_SHIPPED, eval: DoublesEvalW::default(), move_used_bitmap: 0 })
-            }
+            Policy::DoublesSearch => Box::new(DoublesSearchBot { sparse: false, move_used_bitmap: 0 }),
+            Policy::DoublesSparse => Box::new(DoublesSearchBot { sparse: true, move_used_bitmap: 0 }),
         }
     }
 }

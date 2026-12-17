@@ -2,7 +2,7 @@
 //! the logic, the bots own the per-game state. [`crate::config::Policy::build`] constructs them.
 
 use crate::bot::{Action, Bot, DecisionCtx};
-use crate::doubles::{self, Difficulty, DoublesEvalW, SparseCfg};
+use crate::doubles::{self, Difficulty};
 use crate::evaluator::{Weights, HELL_WEIGHTS};
 use crate::heuristic::{self, HeuristicState};
 use crate::greedy;
@@ -22,32 +22,21 @@ impl Bot for DoublesGreedyBot {
     }
 }
 
-/// Joint maximin search over both of the side's slots.
+/// The doubles search: depth-1 joint maximin over both slots, or (`sparse`) the depth-2 sparse beam.
 pub struct DoublesSearchBot {
-    pub depth: u32,
-    pub eval: DoublesEvalW,
+    pub sparse: bool,
+    /// One-shot setups played this stint (the engine blocks a re-cast until the mon switches out).
     pub move_used_bitmap: u32,
 }
 
 impl Bot for DoublesSearchBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let bk = ctx.sim.battle_key;
-        let (a, b) = doubles::search_side_moves(ctx.sim, bk, ctx.seat.cpu, self.depth, &self.eval, &mut self.move_used_bitmap);
-        Action::Slots([a, b])
-    }
-}
-
-/// Sparse depth-2: d1 guidance matrix, then a top-K beam deepened to d2.
-pub struct DoublesSparseBot {
-    pub cfg: SparseCfg,
-    pub eval: DoublesEvalW,
-    pub move_used_bitmap: u32,
-}
-
-impl Bot for DoublesSparseBot {
-    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let bk = ctx.sim.battle_key;
-        let (a, b) = doubles::search_side_moves_sparse(ctx.sim, bk, ctx.seat.cpu, &self.eval, self.cfg, &mut self.move_used_bitmap);
+        let (bk, side) = (ctx.sim.battle_key, ctx.seat.cpu);
+        let (a, b) = if self.sparse {
+            doubles::search_side_moves_sparse(ctx.sim, bk, side, &mut self.move_used_bitmap)
+        } else {
+            doubles::search_side_moves(ctx.sim, bk, side, &mut self.move_used_bitmap)
+        };
         Action::Slots([a, b])
     }
 }
