@@ -186,7 +186,8 @@ What changed against the trajlab table:
 - Every persona still passes boards or combos. Win estimates moved down: Hexer (-4.5), Fortress
   (-3.2) and Stormcaller on its set (-3.5) now sit below the -3.0 bar chosen for doubles, Field Lord
   (-2.9) at it. The costly personas lose most against search-shipped itself (Hexer -8.0, Fortress
-  -7.1, Field Lord -6.3).
+  -7.1, Field Lord -6.3). All three ship as exceptions to the bar (owner's call); see the leads
+  section for where each stands with its lead rule.
 - **Payoff swing: Brawler and Countdown, not Ramp.** In trajlab's units (`payoff swing (mons)`):
   Brawler +0.041 [+0.024, +0.058] and Countdown +0.043 [+0.030, +0.058] are distinct; Ramp +0.002 is
   not significant; Fortress -0.034, Sweeper -0.030, Field Lord -0.028 and Hexer -0.023 are
@@ -401,7 +402,8 @@ What the leads do:
   in 35%.
 - **The below-bar personas.** The Hexer gains (+1.4 paired, -4.5 -> -3.1), just short of the bar
   as a point estimate; Fortress reaches it (-3.2 -> -3.0, Δ +0.2 n.s.); the Stormcaller on its set
-  does not (-3.5 -> -3.8, so it keeps the search's lead). Its fate is the owner's call.
+  does not (-3.5 -> -3.8, so it keeps the search's lead). All three ship as exceptions to the bar,
+  as the doubles Hexer does (owner's call).
 - **Cost.** The lead decision is one band pick per game, about 17-18M Ir (roughly one decision);
   per-decision ratios move within the 8-game sampling noise (±0.04).
 
