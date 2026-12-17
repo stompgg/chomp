@@ -490,70 +490,56 @@ library TwoSlotKernel {
     /// @return over True once a winner is locked.
     function _slotEffectPass(uint256 f, uint256 rng, uint256 step) private returns (bool over) {
         unchecked {
-            bool any;
-            for (uint256 s; s < 4; ++s) {
-                uint256 mon = f.activeAt(s);
-                if (mon != FrameLib.EMPTY_SLOT && K._laneListens(f, ((s >> 1) << 2) | mon, step)) {
-                    any = true;
-                }
-            }
-            if (!any) {
+            uint256 pickBase = step == Cmd.STEP_ROUND_START ? 16 : 24;
+            (uint256 candidates, uint256 listeners, uint256 speeds) = _scanPass(f, step);
+            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~K.SCAN_DIRTY_BIT);
+            if (listeners == 0) {
                 return false;
             }
             uint256 done;
-            uint256 pickBase = step == Cmd.STEP_ROUND_START ? 16 : 24;
             uint256 pick;
-            uint256 candidates;
-            uint256 listeners;
-            uint256 speeds;
-            bool scanned;
+            if (listeners & (listeners - 1) == 0) {
+                // One listener: with the listener set fixed until a rescan, its place in the order
+                // changes nothing, so it runs at once. Only if its effects dirty the scan does the
+                // order matter, and then the picks up to it are replayed with the scan-time speeds.
+                if (f.winner() != 0) {
+                    return true;
+                }
+                uint256 one = _lowestSlot(listeners);
+                uint256 l = ((one >> 1) << 2) | f.activeAt(one);
+                K._runEffects(f, l, step, l, 0);
+                if (f.word(FrameLib.W_TMP) & K.SCAN_DIRTY_BIT == 0) {
+                    return f.winner() != 0;
+                }
+                uint256 remaining = candidates;
+                while (true) {
+                    uint256 best = _bestPick(rng, pickBase + pick, remaining, speeds);
+                    remaining &= ~(uint256(1) << best);
+                    done |= uint256(1) << best;
+                    ++pick;
+                    if (best == one) {
+                        break;
+                    }
+                }
+            }
+            bool scanned = pick == 0;
             while (pick < 4) {
                 // Legacy rescans live slots, speeds and listeners only after a switch, KO or active
                 // speed change (_effectScanDirty); an effect gained or lost alone keeps the old scan.
                 uint256 tmp = f.word(FrameLib.W_TMP);
                 if (!scanned || tmp & K.SCAN_DIRTY_BIT != 0) {
                     f.setWordRaw(FrameLib.W_TMP, tmp & ~K.SCAN_DIRTY_BIT);
-                    scanned = true;
-                    candidates = 0;
-                    listeners = 0;
-                    speeds = 0;
-                    for (uint256 s; s < 4; ++s) {
-                        uint256 mon = f.activeAt(s);
-                        if (mon == FrameLib.EMPTY_SLOT) {
-                            continue;
-                        }
-                        uint256 l = ((s >> 1) << 2) | mon;
-                        if (!FrameLib.isKo(f.lane(l))) {
-                            candidates |= 1 << s;
-                            speeds |= _speed(f, s) << (s << 6);
-                            if (K._laneListens(f, l, step)) {
-                                listeners |= 1 << s;
-                            }
-                        }
-                    }
+                    (candidates, listeners, speeds) = _scanPass(f, step);
+                }
+                scanned = true;
+                uint256 remaining = candidates & ~done;
+                if (listeners & remaining == 0) {
+                    break; // no listener left to reach: the remaining picks run nothing
                 }
                 uint256 slot = NO_SLOT;
-                uint256 remaining = candidates & ~done;
                 while (pick < 4 && remaining != 0) {
-                    uint256 best = NO_SLOT;
-                    uint256 bestRank;
-                    uint256 h;
-                    uint256 seed = pickBase + pick;
-                    assembly ("memory-safe") {
-                        mstore(0x00, rng)
-                        mstore(0x20, seed)
-                        h := keccak256(0x00, 0x40)
-                    }
-                    for (uint256 s; s < 4; ++s) {
-                        if (remaining & (1 << s) != 0) {
-                            uint256 rank = (uint256(uint64(speeds >> (s << 6))) << 64) | uint64(h >> (s << 6));
-                            if (best == NO_SLOT || rank > bestRank) {
-                                best = s;
-                                bestRank = rank;
-                            }
-                        }
-                    }
-                    uint256 bit = 1 << best;
+                    uint256 best = _bestPick(rng, pickBase + pick, remaining, speeds);
+                    uint256 bit = uint256(1) << best;
                     remaining &= ~bit;
                     done |= bit;
                     ++pick;
@@ -572,6 +558,58 @@ library TwoSlotKernel {
                 K._runEffects(f, l, step, l, 0);
             }
             return f.winner() != 0;
+        }
+    }
+
+    /// @dev Live (non-empty, non-KO'd) slots, their speeds and which of them listen at `step`.
+    function _scanPass(uint256 f, uint256 step)
+        private
+        view
+        returns (uint256 candidates, uint256 listeners, uint256 speeds)
+    {
+        unchecked {
+            for (uint256 s; s < 4; ++s) {
+                uint256 mon = f.activeAt(s);
+                if (mon == FrameLib.EMPTY_SLOT) {
+                    continue;
+                }
+                uint256 l = ((s >> 1) << 2) | mon;
+                if (!FrameLib.isKo(f.lane(l))) {
+                    candidates |= 1 << s;
+                    speeds |= _speed(f, s) << (s << 6);
+                    if (K._laneListens(f, l, step)) {
+                        listeners |= 1 << s;
+                    }
+                }
+            }
+        }
+    }
+
+    /// @dev One effect-pass pick: the remaining slot with the highest (speed, jitter), jitter from
+    ///      keccak(rng, seed); a strict compare keeps the lower slot on an exact tie.
+    function _bestPick(uint256 rng, uint256 seed, uint256 remaining, uint256 speeds)
+        private
+        pure
+        returns (uint256 best)
+    {
+        unchecked {
+            uint256 h;
+            assembly ("memory-safe") {
+                mstore(0x00, rng)
+                mstore(0x20, seed)
+                h := keccak256(0x00, 0x40)
+            }
+            best = NO_SLOT;
+            uint256 bestRank;
+            for (uint256 s; s < 4; ++s) {
+                if (remaining & (1 << s) != 0) {
+                    uint256 rank = (uint256(uint64(speeds >> (s << 6))) << 64) | uint64(h >> (s << 6));
+                    if (best == NO_SLOT || rank > bestRank) {
+                        best = s;
+                        bestRank = rank;
+                    }
+                }
+            }
         }
     }
 
