@@ -14,15 +14,15 @@ contract CleanroomHarness is CleanroomEngine {
     constructor(CleanroomCatalog c) CleanroomEngine(c) {}
 
     /// @notice Test-only unsigned start (p0 = caller).
-    function startPvp(uint256 regionIndex, address p1, uint256 teamIndices) external returns (uint256) {
-        return _startRegion(regionIndex, msg.sender, p1, teamIndices, address(0));
+    function startPvp(uint256 regionIndex, address p1, uint256 teamIndices) external returns (uint256 handle) {
+        handle = _startRegion(regionIndex, msg.sender, p1, teamIndices, address(0));
+        emit PvpStart(handle, msg.sender, p1);
     }
 
     /// @notice Test-only unsigned turn from a (p0 | p1) legacy wire word: the production flow
     ///         (submitTurnAndExecute) minus the signature check, for differential and per-turn gas tests.
     function executePvpTurn(uint256 handle, uint256 entry) external returns (uint256 winnerPlusOne) {
-        uint256 region = REGION_BASE + (handle >> 16) * REGION_WORDS;
-        uint256 f = _loadPvp(region, handle);
+        (uint256 f, uint256 region) = _loadPvp(handle);
         winnerPlusOne = _runPacked(f, entry);
         _finishPvp(f, region, handle, winnerPlusOne);
     }
@@ -41,31 +41,14 @@ contract CleanroomHarness is CleanroomEngine {
 
     /// @notice Test-only PvP start from explicit STATIC words [p0 S x4 | p0 M x4 | p1 S x4 | p1 M x4], for
     ///         randomized move selections the catalog stand-in cannot express.
-    function startPvpWords(uint256 regionIndex, address p1, uint256[16] calldata w) external returns (uint256 handle) {
-        uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
-        uint256 gen = ((FrameLib.rload(region, FrameLib.R_P0) >> FrameLib.GEN_SHIFT) + 1) & 0xFFFF;
-        uint256 core = uint256(2) << FrameLib.FLAG_SHIFT;
-        for (uint256 i; i < 4; ++i) {
-            core |= FrameLib.baseStaminaOf(w[i]) << (FrameLib.laneShift(i) + FrameLib.STAMINA_SHIFT);
-            core |= FrameLib.baseStaminaOf(w[8 + i]) << (FrameLib.laneShift(4 + i) + FrameLib.STAMINA_SHIFT);
-        }
-        uint256 newP0 = uint256(uint160(msg.sender)) | (gen << FrameLib.GEN_SHIFT)
-            | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT);
-        FrameLib.rstore(region, FrameLib.R_P0, newP0);
-        FrameLib.rstore(region, FrameLib.R_P1, uint256(uint160(p1)) | FrameLib.START_ACTIVES);
-        FrameLib.rstore(region, FrameLib.R_CORE, core);
-        for (uint256 i; i < 4; ++i) {
-            FrameLib.rstore(region, FrameLib.R_STATIC_S + i, w[i]);
-            FrameLib.rstore(region, FrameLib.R_STATIC_M + i, w[4 + i]);
-            FrameLib.rstore(region, FrameLib.R_STATIC_S + 4 + i, w[8 + i]);
-            FrameLib.rstore(region, FrameLib.R_STATIC_M + 4 + i, w[12 + i]);
-        }
-        handle = (regionIndex << 16) | gen;
+    function startPvpWords(uint256 regionIndex, address p1, uint256[16] calldata w) external returns (uint256) {
+        uint256 oldP0 = FrameLib.rload(REGION_BASE + regionIndex * REGION_WORDS, FrameLib.R_P0);
+        return _writeRegion(regionIndex, oldP0, msg.sender, p1, w, address(0));
     }
 
     /// @notice A PvP battle's region rebuilt as a frame (all STATIC words loaded).
     function pvpFrame(uint256 handle) external view returns (uint256[69] memory out) {
-        uint256 region = REGION_BASE + (handle >> 16) * REGION_WORDS;
+        uint256 region = REGION_BASE + (handle >> HANDLE_INDEX_SHIFT) * REGION_WORDS;
         out[FrameLib.W_CORE] = FrameLib.rload(region, FrameLib.R_CORE);
         out[FrameLib.W_P0] = FrameLib.rload(region, FrameLib.R_P0);
         out[FrameLib.W_P1] = FrameLib.rload(region, FrameLib.R_P1);

@@ -785,4 +785,59 @@ library FrameLib {
             setWord(f, w, (word(f, w) & ~(uint256(type(uint128).max) << sh)) | (src << sh));
         }
     }
+
+    // =========================================================================================
+    // Shell helpers: battle start and settlement words
+    // =========================================================================================
+
+    /// @dev CORE switch flag: both sides choose a move this turn (0 / 1: only that side switches).
+    ///      Forced-switch turns take no rng.
+    uint256 internal constant FLAG_BOTH_ACT = 2;
+
+    /// @notice CORE at battle start from the match's STATIC words [p0 S x4 | p0 M x4 | p1 S x4 | p1 M x4]:
+    ///         every lane at its base stamina, both sides to act.
+    function initialCore(uint256[16] memory w) internal pure returns (uint256 c) {
+        unchecked {
+            // Lane shifts 0, 24, 64, 88 (side 0) and 128, 152, 192, 216 (side 1), as laneShift.
+            c = (FLAG_BOTH_ACT << FLAG_SHIFT) | (baseStaminaOf(w[0]) << STAMINA_SHIFT)
+                | (baseStaminaOf(w[1]) << (24 + STAMINA_SHIFT)) | (baseStaminaOf(w[2]) << (64 + STAMINA_SHIFT))
+                | (baseStaminaOf(w[3]) << (88 + STAMINA_SHIFT)) | (baseStaminaOf(w[8]) << (128 + STAMINA_SHIFT))
+                | (baseStaminaOf(w[9]) << (152 + STAMINA_SHIFT)) | (baseStaminaOf(w[10]) << (192 + STAMINA_SHIFT))
+                | (baseStaminaOf(w[11]) << (216 + STAMINA_SHIFT));
+        }
+    }
+
+    /// @notice One bit per KO'd lane (lane = side * 4 + mon).
+    function koMask(uint256 c) internal pure returns (uint256 ko) {
+        unchecked {
+            for (uint256 l; l < 8; ++l) {
+                if (isKo(laneOf(c, l))) {
+                    ko |= uint256(1) << l;
+                }
+            }
+        }
+    }
+
+    /// @notice A STATIC_S word: hp 14 | atk 12 @14 | def 12 @26 | spAtk 12 @38 | spDef 12 @50
+    ///         | speed 12 @64 | base stamina 4 @76 | type1 4 @80 | type2 4 @84 | mon id 8 @88
+    ///         | ability record 64 @128. Fields are not masked: callers pass in-range values.
+    function packStaticS(
+        uint256 hp,
+        uint256 attack,
+        uint256 defense,
+        uint256 spAtk,
+        uint256 spDef,
+        uint256 speed,
+        uint256 stamina,
+        uint256 type1,
+        uint256 type2,
+        uint256 monId,
+        uint256 ability
+    ) internal pure returns (uint256) {
+        unchecked {
+            return hp | (attack << 14) | (defense << 26) | (spAtk << 38) | (spDef << 50) | (speed << S_SPEED_SHIFT)
+                | (stamina << S_BASE_STAMINA_SHIFT) | (type1 << S_TYPE1_SHIFT) | (type2 << S_TYPE2_SHIFT)
+                | (monId << S_MON_ID_SHIFT) | (ability << S_ABILITY_SHIFT);
+        }
+    }
 }

@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: AGPL-3.0
+pragma solidity ^0.8.0;
+
+import {IEngineHook} from "../IEngineHook.sol";
+import {ECDSA} from "../lib/ECDSA.sol";
+import {EIP712} from "../lib/EIP712.sol";
+import {CleanroomCatalog} from "./CleanroomCatalog.sol";
+import {FrameLib} from "./FrameLib.sol";
+import {SinglesKernel} from "./SinglesKernel.sol";
+
+/// @title CleanroomShellBase
+/// @notice What the singles and doubles engines share (ARCHITECTURE.md sections 4, 5 and 9): kit
+///         publishing, frame allocation, the stateless start frame, and the storage-backed PvP shell.
+///         - A signed start puts a battle in a client-chosen region at REGION_BASE + index *
+///           REGION_WORDS (layout FrameLib.R_*). Regions are reclaimable once finished or stale.
+///         - A dual-signed turn is staged into the region's ring, or run with any staged turns in one
+///           load and one commit; the load reads only the words a turn touches and the commit writes
+///           only dirty words.
+///         - Forfeit, stale end and settlement (one result word plus the optional end hook).
+///         Each leaf supplies its mode, signed offer, active-slot load, staged-turn runner, turn
+///         signature scheme and entry points.
+/// @dev Kits are deployed CREATE3-style from their kit id, so the kernel derives their address with
+///      two hashes and no storage read (SinglesKernel.kitAddress).
+abstract contract CleanroomShellBase is EIP712 {
+    using FrameLib for uint256;
+
+    uint256 internal constant MODE_SINGLES = 0;
+    uint256 internal constant MODE_DOUBLES = 1;
+
+    uint256 internal constant REGION_BASE = uint256(keccak256("chomp.cleanroom.region"));
+    uint256 internal constant REGION_WORDS = 128;
+    /// @dev A handle is region index << HANDLE_INDEX_SHIFT | region generation.
+    uint256 internal constant HANDLE_INDEX_SHIFT = 16;
+    uint256 internal constant GEN_MASK = 0xFFFF;
+    uint256 internal constant START_MASK = 0xFFFFFFFFFF; // P0 start timestamp, 40 bits
+    uint256 internal constant ELAPSED_MASK = 0xFFFF; // CORE elapsed seconds, 16 bits
+    uint256 internal constant MAX_BATTLE_DURATION = 1 hours;
+    /// @dev P1 rule bit: the region has an end hook (address at FrameLib.R_HOOK).
+    uint256 internal constant HOOK_BIT = 1 << 176;
+    /// @dev CORE limb 3, bits 250-255: turns staged in the ring and not yet run.
+    uint256 internal constant BUFFERED_SHIFT = 250;
+    uint256 internal constant BUFFERED_MASK = 0x3F;
+    /// @dev The staged-turn ring at FrameLib.R_RING, indexed by turn id.
+    uint256 internal constant RING_SIZE = 16;
+    /// @dev Stateless frames hold every STATIC word and every bucket.
+    uint256 internal constant ALL_LOADED =
+        (uint256(0xFF) << FrameLib.LOADED_S_SHIFT) | (uint256(0x1FF) << FrameLib.LOADED_E_SHIFT);
+
+    address public immutable owner;
+    CleanroomCatalog public immutable catalog;
+
+    /// @notice One word per finished PvP battle: winner side + 1 | end timestamp << 8.
+    mapping(uint256 => uint256) public results;
+    mapping(address => uint256) public offerNonces;
+
+    error NotOwner();
+    error KitDeployFailed();
+    error RegionBusy();
+    error StaleHandle();
+    error NotAPlayer();
+    error BadNonce();
+    error InvalidSignature();
+    error NotCommitter();
+    error BufferFull();
+    error GameAlreadyOver();
+    error NotStale();
+
+    constructor(CleanroomCatalog _catalog) {
+        owner = msg.sender;
+        catalog = _catalog;
+    }
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) {
+            revert NotOwner();
+        }
+        _;
+    }
+
+    // =========================================================================================
+    // Mode hooks
+    // =========================================================================================
+
+    /// @dev The battle mode stored in P0 (FrameLib.MODE_SHIFT).
+    function _mode() internal pure virtual returns (uint256);
+
+    /// @dev Loads the actives' STATIC words and buckets (plus the global bucket) and their EFFSTAT.
+    function _loadActives(uint256 f, uint256 p1Word) internal view virtual;
+
+    /// @dev Runs one turn from a staged ring word.
+    function _runStaged(uint256 f, uint256 word) internal virtual returns (uint256 winnerPlusOne);
+
+    // =========================================================================================
+    // Kits
+    // =========================================================================================
+
+    /// @notice Deploys a kit at the address SinglesKernel.kitAddress(kitId) derives (CREATE3: a fixed
+    ///         CREATE2 proxy at salt kitId, which CREATEs the kit at its nonce 1).
+    function publishKit(uint256 kitId, bytes calldata initcode) external onlyOwner returns (address kit) {
+        bytes memory code = initcode;
+        assembly ("memory-safe") {
+            mstore(0x00, 0x67363d3d37363d34f03d5260086018f3)
+            let proxy := create2(0, 0x10, 0x10, kitId)
+            if iszero(proxy) {
+                mstore(0x00, 0x7f9b0d7f) // KitDeployFailed()
+                revert(0x1c, 0x04)
+            }
+            mstore(0x14, proxy)
+            mstore(0x00, 0xd694)
+            mstore8(0x34, 0x01)
+            kit := and(keccak256(0x1e, 0x17), 0xffffffffffffffffffffffffffffffffffffffff)
+            if iszero(call(gas(), proxy, 0, add(code, 0x20), mload(code), 0x00, 0x00)) {
+                mstore(0x00, 0x7f9b0d7f)
+                revert(0x1c, 0x04)
+            }
+        }
+        if (kit.code.length == 0) {
+            revert KitDeployFailed();
+        }
+    }
+
+    function kitAddress(uint256 kitId) external view returns (address) {
+        return SinglesKernel.kitAddress(kitId);
+    }
+
+    // =========================================================================================
+    // Frames
+    // =========================================================================================
+
+    /// @dev A zeroed frame with one reserved word before it for the kit CALL word, one after it for
+    ///      a hook's extra calldata word (the OnComputeOrder order word), then the step index
+    ///      (FrameLib.IDX_OFFSET) and the kit address cache (FrameLib.KIT_CACHE_OFFSET).
+    function _newFrame() internal pure returns (uint256 f) {
+        uint256 alloc = FrameLib.FRAME_ALLOC;
+        assembly ("memory-safe") {
+            let p := mload(0x40)
+            f := add(p, 0x20)
+            mstore(0x40, add(f, alloc))
+            codecopy(p, codesize(), add(alloc, 0x20)) // zeroed, from the CALL word on
+        }
+    }
+
+    /// @dev A stateless battle-start frame (no region): every STATIC word loaded, each side's slot 0
+    ///      holding mon 0 (doubles' slot 1 empty until its turn-0 send-in).
+    /// @param w [p0 S x4 | p0 M x4 | p1 S x4 | p1 M x4]
+    function _statelessFrame(address p0, address p1, uint256[16] memory w) internal pure returns (uint256 f) {
+        f = _newFrame();
+        for (uint256 i; i < 4; ++i) {
+            f.setWordRaw(FrameLib.W_STATIC_S + i, w[i]);
+            f.setWordRaw(FrameLib.W_STATIC_M + i, w[4 + i]);
+            f.setWordRaw(FrameLib.W_STATIC_S + 4 + i, w[8 + i]);
+            f.setWordRaw(FrameLib.W_STATIC_M + 4 + i, w[12 + i]);
+        }
+        f.setWordRaw(FrameLib.W_CORE, FrameLib.initialCore(w));
+        f.setWordRaw(FrameLib.W_P0, uint256(uint160(p0)) | (_mode() << FrameLib.MODE_SHIFT));
+        f.setWordRaw(FrameLib.W_P1, uint256(uint160(p1)) | FrameLib.START_ACTIVES);
+        f.setWordRaw(FrameLib.W_DIRTY, ALL_LOADED);
+        SinglesKernel.refreshEffStatSlot(f, 0);
+        SinglesKernel.refreshEffStatSlot(f, 2);
+    }
+
+    // =========================================================================================
+    // PvP start
+    // =========================================================================================
+
+    /// @dev Checks and consumes p0's signed offer (`digest`: the leaf's EIP-712 offer hash), then
+    ///      starts its battle in region `regionIndex`. Leaves declare the offer struct (its typehash is
+    ///      per mode) and pass its fields.
+    function _signedStart(
+        uint256 regionIndex,
+        address p0,
+        address p1,
+        uint256 teamIndices,
+        address endHook,
+        uint256 nonce,
+        bytes32 digest,
+        bytes32 r,
+        bytes32 vs
+    ) internal returns (uint256 handle) {
+        if (msg.sender != p1) {
+            revert NotAPlayer();
+        }
+        if (nonce != offerNonces[p0]) {
+            revert BadNonce();
+        }
+        if (ECDSA.recover(digest, r, vs) != p0) {
+            revert InvalidSignature();
+        }
+        offerNonces[p0] = nonce + 1;
+        handle = _startRegion(regionIndex, p0, p1, teamIndices, endHook);
+    }
+
+    /// @dev Starts a battle over catalog teams in a free, finished, or stale (past
+    ///      MAX_BATTLE_DURATION) region. teamIndices: p0 team 16 | p1 team 16 @16.
+    function _startRegion(uint256 regionIndex, address p0, address p1, uint256 teamIndices, address endHook)
+        internal
+        returns (uint256 handle)
+    {
+        uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
+        uint256 oldP0 = FrameLib.rload(region, FrameLib.R_P0);
+        if (oldP0 != 0 && FrameLib.winnerOf(FrameLib.rload(region, FrameLib.R_CORE)) == 0) {
+            if (block.timestamp < _startOf(oldP0) + MAX_BATTLE_DURATION) {
+                revert RegionBusy();
+            }
+        }
+        uint256[16] memory w = catalog.getMatchWords(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
+        handle = _writeRegion(regionIndex, oldP0, p0, p1, w, endHook);
+    }
+
+    /// @dev Writes a battle's start words (P0, P1, CORE, hook, every STATIC word) into a region whose
+    ///      previous P0 is `oldP0`, bumping its generation. Does not check the region is free.
+    function _writeRegion(
+        uint256 regionIndex,
+        uint256 oldP0,
+        address p0,
+        address p1,
+        uint256[16] memory w,
+        address endHook
+    ) internal returns (uint256 handle) {
+        uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
+        uint256 gen = ((oldP0 >> FrameLib.GEN_SHIFT) + 1) & GEN_MASK;
+        uint256 newP0 = uint256(uint160(p0)) | (gen << FrameLib.GEN_SHIFT) | (_mode() << FrameLib.MODE_SHIFT)
+            | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT);
+        uint256 newP1 = uint256(uint160(p1)) | FrameLib.START_ACTIVES | (endHook != address(0) ? HOOK_BIT : 0);
+        FrameLib.rstore(region, FrameLib.R_P0, newP0);
+        FrameLib.rstore(region, FrameLib.R_P1, newP1);
+        FrameLib.rstore(region, FrameLib.R_CORE, FrameLib.initialCore(w));
+        if (endHook != address(0)) {
+            FrameLib.rstore(region, FrameLib.R_HOOK, uint256(uint160(endHook)));
+        }
+        for (uint256 i; i < 4; ++i) {
+            FrameLib.rstore(region, FrameLib.R_STATIC_S + i, w[i]);
+            FrameLib.rstore(region, FrameLib.R_STATIC_M + i, w[4 + i]);
+            FrameLib.rstore(region, FrameLib.R_STATIC_S + 4 + i, w[8 + i]);
+            FrameLib.rstore(region, FrameLib.R_STATIC_M + 4 + i, w[12 + i]);
+        }
+        handle = (regionIndex << HANDLE_INDEX_SHIFT) | gen;
+    }
+
+    // =========================================================================================
+    // PvP turns
+    // =========================================================================================
+
+    /// @notice Runs every staged turn (permissionless: each was signature-checked when staged).
+    function executeBuffered(uint256 handle) external returns (uint256 winnerPlusOne) {
+        (uint256 f, uint256 region) = _loadPvp(handle);
+        winnerPlusOne = _drain(f, region);
+        _finishPvp(f, region, handle, winnerPlusOne);
+    }
+
+    /// @dev A region's header words for `handle`; reverts if the region has been reused since.
+    function _regionHeader(uint256 handle)
+        internal
+        view
+        returns (uint256 region, uint256 p0Word, uint256 p1Word, uint256 core)
+    {
+        region = REGION_BASE + (handle >> HANDLE_INDEX_SHIFT) * REGION_WORDS;
+        p0Word = FrameLib.rload(region, FrameLib.R_P0);
+        p1Word = FrameLib.rload(region, FrameLib.R_P1);
+        core = FrameLib.rload(region, FrameLib.R_CORE);
+        if ((p0Word >> FrameLib.GEN_SHIFT) & GEN_MASK != handle & GEN_MASK) {
+            revert StaleHandle();
+        }
+    }
+
+    /// @dev The header of a region with room in its ring for one more staged turn.
+    function _stagingHeader(uint256 handle)
+        internal
+        view
+        returns (uint256 region, uint256 p0Word, uint256 p1Word, uint256 core)
+    {
+        (region, p0Word, p1Word, core) = _regionHeader(handle);
+        if (_buffered(core) >= RING_SIZE) {
+            revert BufferFull();
+        }
+    }
+
+    /// @dev Appends a validated turn word to the ring.
+    function _stage(uint256 region, uint256 core, uint256 word) internal {
+        FrameLib.rstore(region, FrameLib.R_RING + ((FrameLib.turnIdOf(core) + _buffered(core)) & (RING_SIZE - 1)), word);
+        FrameLib.rstore(region, FrameLib.R_CORE, core + (uint256(1) << BUFFERED_SHIFT));
+    }
+
+    /// @dev The turn a signature covers (after the staged ones) and whether it is even (p0 commits,
+    ///      p1 reveals) or odd. Reverts once the game is over or if msg.sender is not the committer.
+    function _committerTurn(uint256 p0Word, uint256 p1Word, uint256 core)
+        internal
+        view
+        returns (uint256 turnId, bool even)
+    {
+        if (FrameLib.winnerOf(core) != 0) {
+            revert GameAlreadyOver();
+        }
+        turnId = FrameLib.turnIdOf(core) + _buffered(core);
+        even = turnId & 1 == 0;
+        if (msg.sender != address(uint160(even ? p0Word : p1Word))) {
+            revert NotCommitter();
+        }
+    }
+
+    /// @dev Runs the staged turns, then `word` unless the game ended, then commits and settles.
+    function _drainThenRun(uint256 f, uint256 region, uint256 handle, uint256 word)
+        internal
+        returns (uint256 winnerPlusOne)
+    {
+        winnerPlusOne = _drain(f, region);
+        if (winnerPlusOne == 0) {
+            winnerPlusOne = _runStaged(f, word);
+        }
+        _finishPvp(f, region, handle, winnerPlusOne);
+    }
+
+    /// @dev Runs the staged turns in order and clears the count.
+    function _drain(uint256 f, uint256 region) internal returns (uint256 winnerPlusOne) {
+        uint256 c = f.core();
+        uint256 buffered = _buffered(c);
+        if (buffered == 0) {
+            return 0;
+        }
+        f.setCore(c & ~(BUFFERED_MASK << BUFFERED_SHIFT));
+        uint256 first = FrameLib.turnIdOf(c);
+        for (uint256 k; k < buffered; ++k) {
+            winnerPlusOne = _runStaged(f, FrameLib.rload(region, FrameLib.R_RING + ((first + k) & (RING_SIZE - 1))));
+            if (winnerPlusOne != 0) {
+                break;
+            }
+        }
+    }
+
+    /// @dev A frame over the region's header words, boost words and actives (the mode's load).
+    function _loadPvp(uint256 handle) internal view returns (uint256 f, uint256 region) {
+        f = _newFrame();
+        uint256 p0Word;
+        uint256 p1Word;
+        uint256 core;
+        (region, p0Word, p1Word, core) = _regionHeader(handle);
+        f.setWordRaw(FrameLib.W_CORE, core);
+        f.setWordRaw(FrameLib.W_P0, p0Word);
+        f.setWordRaw(FrameLib.W_P1, p1Word);
+        f.setWordRaw(FrameLib.W_REGION, region);
+        uint256 bw = (FrameLib.boostCountOf(core) + 1) >> 1;
+        uint256 src = region + FrameLib.R_BOOST;
+        uint256 dst = f + FrameLib.W_BOOST * 32;
+        assembly ("memory-safe") {
+            for { let i := 0 } lt(i, bw) { i := add(i, 1) } {
+                mstore(add(dst, shl(5, i)), sload(add(src, i)))
+            }
+        }
+        _loadActives(f, p1Word);
+    }
+
+    /// @dev Stamps the elapsed time, commits and, at game over, settles.
+    function _finishPvp(uint256 f, uint256 region, uint256 handle, uint256 winnerPlusOne) internal {
+        uint256 c = f.core();
+        uint256 elapsed = block.timestamp - _startOf(f.word(FrameLib.W_P0));
+        f.setCore(
+            (c & ~(ELAPSED_MASK << FrameLib.ELAPSED_SHIFT)) | ((elapsed & ELAPSED_MASK) << FrameLib.ELAPSED_SHIFT)
+        );
+        _commitPvp(f, region);
+        if (winnerPlusOne != 0) {
+            _settlePvp(region, handle, f.word(FrameLib.W_P1), winnerPlusOne);
+        }
+    }
+
+    /// @dev Writes only dirty words. EFFECT and BOOST words entirely past the live counts are stale
+    ///      by definition and are never written (and so never cleared to zero).
+    function _commitPvp(uint256 f, uint256 region) internal {
+        uint256 d = f.word(FrameLib.W_DIRTY);
+        uint256 c = f.core();
+        FrameLib.rstore(region, FrameLib.R_CORE, c);
+        if (d & (1 << FrameLib.W_P1) != 0) {
+            FrameLib.rstore(region, FrameLib.R_P1, f.word(FrameLib.W_P1));
+        }
+        // EFFECT words: bucket b's first (word count) words, dirty ones only.
+        uint256 effDirty = (d >> FrameLib.W_EFFECT) & ((uint256(1) << (FrameLib.BUCKETS * 3)) - 1);
+        if (effDirty != 0) {
+            uint256 p1Word = f.word(FrameLib.W_P1);
+            for (uint256 b; b < FrameLib.BUCKETS; ++b) {
+                uint256 n = FrameLib.bucketWordsOf(p1Word, b);
+                for (uint256 k; k < n; ++k) {
+                    uint256 w = 3 * b + k;
+                    if ((effDirty >> w) & 1 != 0) {
+                        FrameLib.rstore(region, FrameLib.R_EFFECT + w, f.word(FrameLib.W_EFFECT + w));
+                    }
+                }
+            }
+        }
+        uint256 bc = FrameLib.boostCountOf(c);
+        for (uint256 j; j << 1 < bc; ++j) {
+            if (d & (1 << (FrameLib.W_BOOST + j)) != 0) {
+                FrameLib.rstore(region, FrameLib.R_BOOST + j, f.word(FrameLib.W_BOOST + j));
+            }
+        }
+    }
+
+    // =========================================================================================
+    // PvP end
+    // =========================================================================================
+
+    /// @notice Concede: the other side wins.
+    function forfeitPvp(uint256 handle) external {
+        (uint256 region, uint256 p0Word, uint256 p1Word, uint256 core) = _liveRegion(handle);
+        uint256 winnerPlusOne;
+        if (msg.sender == address(uint160(p0Word))) {
+            winnerPlusOne = 2;
+        } else if (msg.sender == address(uint160(p1Word))) {
+            winnerPlusOne = 1;
+        } else {
+            revert NotAPlayer();
+        }
+        _endRegion(region, handle, p1Word, core, winnerPlusOne);
+    }
+
+    /// @notice Anyone may end a battle older than MAX_BATTLE_DURATION; p0 is credited (legacy end()).
+    function endStalePvp(uint256 handle) external {
+        (uint256 region, uint256 p0Word, uint256 p1Word, uint256 core) = _liveRegion(handle);
+        if (block.timestamp < _startOf(p0Word) + MAX_BATTLE_DURATION) {
+            revert NotStale();
+        }
+        _endRegion(region, handle, p1Word, core, 1);
+    }
+
+    function _liveRegion(uint256 handle)
+        internal
+        view
+        returns (uint256 region, uint256 p0Word, uint256 p1Word, uint256 core)
+    {
+        (region, p0Word, p1Word, core) = _regionHeader(handle);
+        if (FrameLib.winnerOf(core) != 0) {
+            revert GameAlreadyOver();
+        }
+    }
+
+    function _endRegion(uint256 region, uint256 handle, uint256 p1Word, uint256 core, uint256 winnerPlusOne) internal {
+        core = (core & ~(uint256(3) << FrameLib.WINNER_SHIFT)) | (winnerPlusOne << FrameLib.WINNER_SHIFT);
+        FrameLib.rstore(region, FrameLib.R_CORE, core);
+        _settlePvp(region, handle, p1Word, winnerPlusOne);
+    }
+
+    /// @dev Game over: one result word and the end hook (same interface as the legacy engine hooks).
+    function _settlePvp(uint256 region, uint256 handle, uint256 p1Word, uint256 winnerPlusOne) internal {
+        results[handle] = winnerPlusOne | (block.timestamp << 8);
+        if (p1Word & HOOK_BIT != 0) {
+            IEngineHook(address(uint160(FrameLib.rload(region, FrameLib.R_HOOK)))).onBattleEnd(bytes32(handle));
+        }
+    }
+
+    // =========================================================================================
+    // Word decoders
+    // =========================================================================================
+
+    function _startOf(uint256 p0Word) internal pure returns (uint256) {
+        return (p0Word >> FrameLib.START_SHIFT) & START_MASK;
+    }
+
+    function _buffered(uint256 core) internal pure returns (uint256) {
+        return (core >> BUFFERED_SHIFT) & BUFFERED_MASK;
+    }
+}
