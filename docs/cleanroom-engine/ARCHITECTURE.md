@@ -447,6 +447,30 @@ words instead of 20 and a singles turn reads one descriptor word instead of four
 one cold roster account (about -4.4k per singles PvP turn, -11k per doubles turn, -39k to -78k per
 start against stored STATIC words).
 
+**Header slots and the per-turn write (implemented, 2026-12-17).** Measured over the singles and
+doubles PvP corpora, every turn read four header slots (P0, P1, CORE, descriptor) and wrote CORE;
+P1 changed on 42% of singles turns and 48% of doubles turns (actives 32% / 35%, bucket word
+counts 27% / 34%), so those turns wrote a second header slot. The region now holds:
+
+- `HDR` (offset 0): the low 160 bits of `keccak256(abi.encode(p0, p1))`, then P0's generation,
+  mode, start and roster version at their frame bits, the end-hook bit, the implied-debuff bits and
+  the staged-turn count. A turn checks the committer (`msg.sender`) and the recovered revealer
+  against the pair hash in turn order, so neither address needs a slot; `forfeitPvp` takes the
+  opponent's address. Written at start and when staging, draining or an implied debuff changes.
+- `STATE` (offset 2): everything a turn changes. The mon lanes, turn id and boost count keep their
+  CORE bits; the top 16 bits of each limb carry the flag (5 bits), winner, both sides' actives and
+  the bucket word counts. CORE's elapsed field is not stored: the turn's block timestamp has it.
+- the descriptor (offset 4), unchanged.
+
+A turn reads three header slots and writes one (the frame's CORE and P1 are unpacked from them and
+packed back), and a start writes three. `FrameLib.HDR_*` and `ST_*` hold the layouts.
+
+Tried and not landed: loading boost words lazily behind a lane mask kept in STATE. An active held a
+boost source on 56% of singles turns and 85% of doubles turns, so it saved about 0.7k per singles
+turn, nothing on doubles, and its checks in the shared kernel cost the CPU corpora 0.2-0.3%. Lazy
+EFFECT buckets need a stored step union per bucket (99 bits) and kits read the actives' buckets
+from the frame, so they were not tried.
+
 **Stage-then-drain is kept.** `stageTurn` verifies the signature, writes one buffer word,
 bumps the buffered count in CORE and emits the turn event; `drain` runs every staged turn
 through the kernel in one transaction with one load and one commit. `submitAndExecute` is the
@@ -497,6 +521,18 @@ Doubles emits `SlotTurnMoves(uint40 indexed handle, uint256 side0, uint256 side1
 per side: `turnId 16 | slot0 move 8 | slot0 extra 16 | slot1 move 8 | slot1 extra 16 | salt 96`.
 Both are ordinary (non-anonymous) events so stock ABI decoders work. An anonymous one-topic
 form would save 4.1k Mega per turn and is not recommended.
+
+**Implemented (2026-12-17): a topic-free turn record and compact entries.** Each turn emits one
+log with no topics and 39 data bytes, `handle 5 | turn id 2 | turn word 32` (big-endian), the turn
+word being what the ring stores: singles `p0 move 8 | p0 extra 16 | p0 salt 104 | p1 ...` from the
+low bits, doubles `side0 | side1 << 128`. The engines emit no other topic-free log, so a decoder
+takes every such log from the engine (`CleanroomShellBase._emitTurn`;
+`CleanroomPvpEventReplay` replays corpus games from them alone). Against the two-topic events it
+saves about 650 std / 7.6k Mega per singles turn and 930 / 10.4k per doubles turn; filtering a
+battle's logs by topic is no longer possible (filter on the first five data bytes).
+`submitTurnCompact` / `submitSlotTurnCompact` take `selector | region index 3 | committer side 16 |
+revealer side 16 | r 32 | vs 32` (103 bytes), the side being the ABI entry's 128-bit side word; the
+handle's generation is the region's, which the signature binds. The signed structs are unchanged.
 
 Estimate, singles move vs move:
 
