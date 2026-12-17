@@ -2,7 +2,7 @@
 //! scores at each decision: dominance share (how concentrated a mon's picks are on one move),
 //! dead-slot margin (how far a rarely-picked move sits behind the best where it loses — near-zero
 //! is promotable, wide is dominated), and close-call rate (top two within noise while best-vs-worst
-//! is wide). Calibration: Pistol Squat should be dominant, Modal Bolt a wide-margin dead branch.
+//! is wide).
 
 use std::collections::HashMap;
 

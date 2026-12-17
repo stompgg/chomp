@@ -52,24 +52,30 @@ fn main() {
         }
     }
 
-    // Calibration: Pistol Squat dominant (Pengym), Modal Bolt a wide-margin dead branch (Nirvamma).
-    let find_lane = |mon: &str, mv: &str| -> Option<(u32, usize)> {
-        let m = roster.mons.iter().find(|x| x.name == mon)?;
-        (0..4).find(|&l| roster.move_name(m.id, l as u8) == mv).map(|l| (m.id, l))
-    };
-    println!("\n[calibration]");
-    if let Some((pid, pl)) = find_lane("Pengym", "Pistol Squat") {
-        if let Some(mb) = a.per_mon.get(&pid) {
-            let use_pct = mb.lane_use(pl) * 100.0;
-            println!("  Pistol Squat dominant: {} (use {:.0}% of Pengym decisions; wants high)", if use_pct >= 40.0 { "YES ✓" } else { "NO ✗" }, use_pct);
+    // Extremes, derived from this run rather than pinned to named moves (balance passes move them):
+    // the most-used lanes, and the dead branches (<2% use) sitting furthest behind the best pick.
+    let mut lanes: Vec<(String, f64, f64)> = Vec::new();
+    for (&id, mb) in &a.per_mon {
+        for l in 0..4 {
+            if mb.lane_offered[l] > 0 {
+                let name = format!("{} / {}", roster.mon_name(id), roster.move_name(id, l as u8));
+                lanes.push((name, mb.lane_use(l), mb.lane_margin(l)));
+            }
         }
     }
-    if let Some((nid, nl)) = find_lane("Nirvamma", "Modal Bolt") {
-        if let Some(mb) = a.per_mon.get(&nid) {
-            let use_pct = mb.lane_use(nl) * 100.0;
-            let margin = mb.lane_margin(nl);
-            println!("  Modal Bolt dead branch: {} (use {:.0}%, margin {:.0}; wants low use + wide margin)", if use_pct < 10.0 { "YES ✓" } else { "NO ✗" }, use_pct, margin);
-        }
+    lanes.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap().then_with(|| x.0.cmp(&y.0)));
+    println!("\n[most dominant lanes]");
+    for (name, use_, _) in lanes.iter().take(3) {
+        println!("  {:<36} use {:>4.0}%", name, use_ * 100.0);
+    }
+    let mut dead: Vec<_> = lanes.iter().filter(|x| x.1 < 0.02).collect();
+    dead.sort_by(|x, y| y.2.partial_cmp(&x.2).unwrap().then_with(|| x.0.cmp(&y.0)));
+    println!("\n[widest dead branches]");
+    if dead.is_empty() {
+        println!("  none (no lane under 2% use)");
+    }
+    for (name, use_, margin) in dead.iter().take(3) {
+        println!("  {:<36} use {:>4.1}%   margin {:>8.0}", name, use_ * 100.0, margin);
     }
 
     eprintln!("\n{} decisions from {} games in {:.2}s ({:.0} games/s)", a.total, games, elapsed, games as f64 / elapsed);
