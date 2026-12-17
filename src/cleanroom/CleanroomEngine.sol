@@ -457,7 +457,7 @@ contract CleanroomEngine is EIP712 {
         }
         f.setWordRaw(FrameLib.W_CORE, core);
         f.setWordRaw(FrameLib.W_P0, uint256(uint160(p0)));
-        f.setWordRaw(FrameLib.W_P1, uint256(uint160(cpu)));
+        f.setWordRaw(FrameLib.W_P1, uint256(uint160(cpu)) | FrameLib.START_ACTIVES);
         f.setWordRaw(
             FrameLib.W_DIRTY, (uint256(0xFF) << FrameLib.LOADED_S_SHIFT) | (uint256(0x1FF) << FrameLib.LOADED_E_SHIFT)
         );
@@ -537,7 +537,7 @@ contract CleanroomEngine is EIP712 {
         }
         uint256 newP0 = uint256(uint160(p0)) | (gen << FrameLib.GEN_SHIFT)
             | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT);
-        uint256 newP1 = uint256(uint160(p1)) | (endHook != address(0) ? HOOK_BIT : 0);
+        uint256 newP1 = uint256(uint160(p1)) | FrameLib.START_ACTIVES | (endHook != address(0) ? HOOK_BIT : 0);
         FrameLib.rstore(region, FrameLib.R_P0, newP0);
         FrameLib.rstore(region, FrameLib.R_P1, newP1);
         FrameLib.rstore(region, FrameLib.R_CORE, core);

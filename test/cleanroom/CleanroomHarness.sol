@@ -52,7 +52,7 @@ contract CleanroomHarness is CleanroomEngine {
         uint256 newP0 = uint256(uint160(msg.sender)) | (gen << FrameLib.GEN_SHIFT)
             | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT);
         FrameLib.rstore(region, FrameLib.R_P0, newP0);
-        FrameLib.rstore(region, FrameLib.R_P1, uint256(uint160(p1)));
+        FrameLib.rstore(region, FrameLib.R_P1, uint256(uint160(p1)) | FrameLib.START_ACTIVES);
         FrameLib.rstore(region, FrameLib.R_CORE, core);
         for (uint256 i; i < 4; ++i) {
             FrameLib.rstore(region, FrameLib.R_STATIC_S + i, w[i]);

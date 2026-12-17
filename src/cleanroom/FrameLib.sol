@@ -146,6 +146,9 @@ library FrameLib {
     uint256 internal constant EMPTY_SLOT = 0xF;
     uint256 internal constant NO_SLOT = 0xFF;
     uint256 internal constant ACTIVES_SHIFT = 160;
+    /// @dev P1 actives at battle start, every mode: each side's slot 0 holds mon 0, slot 1 is empty
+    ///      (in singles for good, so a slot-1 lane never aliases mon 0).
+    uint256 internal constant START_ACTIVES = uint256(0xF0F0) << ACTIVES_SHIFT;
     /// @dev P1 bit per lane: the lane's Burn / Frostbite stat debuff (implied by the status nibble) has
     ///      been dropped by clearAllStatBoosts, as legacy dropped the status's boost source. A fresh
     ///      status application clears it.
@@ -630,8 +633,8 @@ library FrameLib {
         }
     }
 
-    /// @notice The absolute slot lane `l` (side * 4 + mon) is active in, or NO_SLOT. Singles only
-    ///         consults slot side * 2, so its unused slot-1 nibbles never alias a mon.
+    /// @notice The absolute slot lane `l` (side * 4 + mon) is active in, or NO_SLOT. An empty slot lane
+    ///         (EMPTY_SLOT, also singles' slot 1 for good) never matches a mon.
     function slotOfLane(uint256 f, uint256 l) internal pure returns (uint256) {
         unchecked {
             uint256 side = l >> 2;
@@ -640,7 +643,7 @@ library FrameLib {
             if (p1 & 0xF == mon) {
                 return side << 1;
             }
-            if (twoSlot(f) && (p1 >> 4) & 0xF == mon) {
+            if ((p1 >> 4) & 0xF == mon) {
                 return (side << 1) | 1;
             }
             return NO_SLOT;

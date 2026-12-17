@@ -209,14 +209,14 @@ abstract contract KitBase {
     }
 
     /// @notice The absolute slot `mon` of `side` is active in, NO_SLOT when benched (legacy
-    ///         TargetLib.slotOfMon). Singles only has slot side * 2.
+    ///         TargetLib.slotOfMon). An empty slot (singles' slot 1 for good) never matches.
     function _slotOfMon(uint256 side, uint256 mon) internal pure returns (uint256) {
         unchecked {
             uint256 s0 = side << 1;
             if (_activeAt(s0) == mon) {
                 return s0;
             }
-            if (_twoSlot() && _activeAt(s0 | 1) == mon) {
+            if (_activeAt(s0 | 1) == mon) {
                 return s0 | 1;
             }
             return FrameLib.NO_SLOT;
