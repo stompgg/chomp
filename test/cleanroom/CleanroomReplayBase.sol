@@ -10,8 +10,10 @@ import {EkinekiKit} from "../../src/cleanroom/kits/EkinekiKit.sol";
 import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
 import {GhouliathKit} from "../../src/cleanroom/kits/GhouliathKit.sol";
 import {GorillaxKit} from "../../src/cleanroom/kits/GorillaxKit.sol";
+import {IblivionKit} from "../../src/cleanroom/kits/IblivionKit.sol";
 import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
 import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
+import {MalalienKit} from "../../src/cleanroom/kits/MalalienKit.sol";
 import {NirvammaKit} from "../../src/cleanroom/kits/NirvammaKit.sol";
 import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
 import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
@@ -58,6 +60,8 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         cr.publishKit(KitIds.GHOULIATH, type(GhouliathKit).creationCode);
         cr.publishKit(KitIds.EKINEKI, type(EkinekiKit).creationCode);
         cr.publishKit(KitIds.NIRVAMMA, type(NirvammaKit).creationCode);
+        cr.publishKit(KitIds.MALALIEN, type(MalalienKit).creationCode);
+        cr.publishKit(KitIds.IBLIVION, type(IblivionKit).creationCode);
         _setPools();
         catalog.setTeam(p0, 0, _members(ReplayData.p0Ids(), ReplayData.p0Stats()));
         catalog.setTeam(p1, 0, _members(ReplayData.p1Ids(), ReplayData.p1Stats()));
@@ -117,7 +121,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         }
     }
 
-    function _frameSnapshot(uint256[61] memory fr) internal view returns (ReplaySnapshot memory s) {
+    function _frameSnapshot(uint256[69] memory fr) internal view returns (ReplaySnapshot memory s) {
         uint256 c = fr[FrameLib.W_CORE];
         int256[5][8] memory d = cr.statDeltas(fr);
         for (uint256 l; l < 8; l++) {

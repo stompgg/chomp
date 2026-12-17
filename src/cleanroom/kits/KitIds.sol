@@ -7,6 +7,8 @@ library KitIds {
     // Kit id = mon id + 1 (RosterData.kitOf); local ids follow moves.csv order, the ability next.
     uint256 internal constant GHOULIATH = 1;
     uint256 internal constant INUTIA = 2;
+    uint256 internal constant MALALIEN = 3;
+    uint256 internal constant IBLIVION = 4;
     uint256 internal constant GORILLAX = 5;
     uint256 internal constant SOFABBI = 6;
     uint256 internal constant PENGYM = 7;
@@ -48,6 +50,16 @@ library KitIds {
     uint256 internal constant DEEP_FREEZE = (PENGYM << 6) | 3;
     uint256 internal constant PISTOL_SQUAT = (PENGYM << 6) | 4;
     uint256 internal constant POST_WORKOUT = (PENGYM << 6) | 5;
+    // Malalien
+    uint256 internal constant TRIPLE_THINK = (MALALIEN << 6) | 1;
+    uint256 internal constant FOUL_LANGUAGE = (MALALIEN << 6) | 5;
+    uint256 internal constant ACTUS_REUS = (MALALIEN << 6) | 6;
+    // Iblivion (Loop's marker shares Loop's id, Baselight's effect the ability's, as in legacy)
+    uint256 internal constant UNBOUNDED_STRIKE = (IBLIVION << 6) | 1;
+    uint256 internal constant LOOP = (IBLIVION << 6) | 2;
+    uint256 internal constant BRIGHTBACK = (IBLIVION << 6) | 3;
+    uint256 internal constant RENORMALIZE = (IBLIVION << 6) | 4;
+    uint256 internal constant BASELIGHT = (IBLIVION << 6) | 5;
     // Gorillax
     uint256 internal constant ROCK_PULL = (GORILLAX << 6) | 1;
     uint256 internal constant ANGERY = (GORILLAX << 6) | 5;
