@@ -12,12 +12,13 @@ import {KitIds} from "./KitIds.sol";
 ///         (a lane-target attack on any opposing party member, once per switch-in; move and its
 ///         switch-out effect share one id as in the legacy contract), Nine Nine Nine (the per-side
 ///         crit-turn KV), Overflow, and Savior Complex (once-per-game side marker).
-contract EkinekiKit is KitBase {
+abstract contract EkinekiKit is KitBase {
     uint256 private constant CRIT_999 = 90;
     uint256 private constant SNEAK_STAMINA = 2;
     uint256 private constant SAVIOR_BIT = 1 << 16;
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveEkineki(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.EKINEKI << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -31,44 +32,44 @@ contract EkinekiKit is KitBase {
                     // The second hit's damage hash: keccak(abi.encode(secondHitRng, side)), where
                     // secondHitRng = keccak(abi.encode(rng, "SECOND_HIT")).
                     _push(o, Cmd.withRolls(hit, _hash2(_hashTag1(_rng(), "SECOND_HIT", 10), side)));
-                    return o;
+                    return;
                 }
                 if (id == KitIds.OVERFLOW) {
                     _push(o, _recAttackCrit(self, _oppSlot(self), rec, _critRate(side), 0, 0));
-                    return o;
+                    return;
                 }
                 if (id == KitIds.NINE_NINE_NINE) {
                     uint256 turn = FrameLib.turnIdOf(_core());
                     uint256 marker = FrameLib.TARGET_SIDE0 + side;
                     (, uint256 d) = _findEffect(KitIds.EKINEKI_SIDE_MARKER, marker);
                     _push(o, Cmd.effectUpsert(KitIds.EKINEKI_SIDE_MARKER, 0, marker, (d & SAVIOR_BIT) | (turn + 1)));
-                    return o;
+                    return;
                 }
                 if (id == KitIds.SNEAK_ATTACK) {
                     (bool used,) = _findEffect(KitIds.SNEAK_ATTACK, self);
                     if (used) {
-                        return o;
+                        return;
                     }
                     uint256 target = Cmd.callPayload(c);
                     if (target < 4) {
                         _push(o, _sneakAttack(self, ((1 - side) << 2) | target, FrameLib.recPower(rec), side));
                     }
                     _push(o, Cmd.effectAdd(KitIds.SNEAK_ATTACK, 1 << Cmd.STEP_SWITCH_OUT, self, 0));
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.SNEAK_ATTACK) {
                 if (hook == Cmd.HOOK_MOVE_STAMINA) {
                     _setInflight(o, SNEAK_STAMINA);
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT) {
                     _removeSelf(o);
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.SAVIOR_COMPLEX && hook == Cmd.HOOK_ABILITY) {
                 (, uint256 d) = _findEffect(KitIds.EKINEKI_SIDE_MARKER, FrameLib.TARGET_SIDE0 + side);
                 if (d & SAVIOR_BIT != 0) {
-                    return o;
+                    return;
                 }
                 uint256 kos;
                 for (uint256 m; m < 4; ++m) {
@@ -77,12 +78,12 @@ contract EkinekiKit is KitBase {
                     }
                 }
                 if (kos == 0) {
-                    return o;
+                    return;
                 }
                 uint256 pct = kos >= 3 ? 30 : (kos == 2 ? 25 : 15);
                 _push(o, Cmd.boostAdd(self, false, Cmd.boostLane(pct, true) << 32));
                 _push(o, Cmd.effectUpsert(KitIds.EKINEKI_SIDE_MARKER, 0, FrameLib.TARGET_SIDE0 + side, d | SAVIOR_BIT));
-                return o;
+                return;
             }
             revert UnknownMechanic(id, hook);
         }

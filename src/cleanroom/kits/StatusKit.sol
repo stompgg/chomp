@@ -9,10 +9,11 @@ import {KitBase} from "./KitBase.sol";
 /// @notice Kit 0: the exclusive statuses the kernel does not run inline (Sleep, Panic, Zap, Blessed).
 ///         The kernel owns exclusivity and the status nibble; these hooks are the legacy contracts'
 ///         behaviour, with Sleep's per-side sleeper key as a side marker instance.
-contract StatusKit is KitBase {
+abstract contract StatusKit is KitBase {
     uint256 private constant DURATION = 3;
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveStatus(uint256 c, Out memory o) internal pure {
         uint256 id = Cmd.callLocalId(c);
         uint256 hook = Cmd.callHook(c);
         uint256 self = Cmd.callSelfLane(c);
@@ -26,7 +27,7 @@ contract StatusKit is KitBase {
                 (bool has, uint256 sleeper) = _findEffect(Cmd.SLEEP_MARKER, marker);
                 if (has && sleeper != 0 && !FrameLib.isKo(_lane((side << 2) | (sleeper - 1)))) {
                     _removeSelf(o);
-                    return o;
+                    return;
                 }
                 _push(o, Cmd.effectUpsert(Cmd.SLEEP_MARKER, 0, marker, mon + 1));
                 uint256 slot = _ownSlot(self);
@@ -34,7 +35,7 @@ contract StatusKit is KitBase {
                     _sleep(o, slot);
                 }
                 _setData(o, DURATION);
-                return o;
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_START) {
                 if (_hash3(_rng(), side, mon) % 3 == 0) {
@@ -45,37 +46,39 @@ contract StatusKit is KitBase {
                         _sleep(o, slot);
                     }
                 }
-                return o;
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
-                return _countdown(o, data);
+                _countdown(o, data);
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_REMOVE) {
                 (, uint256 sleeper) = _findEffect(Cmd.SLEEP_MARKER, marker);
                 if (sleeper == mon + 1) {
                     _push(o, Cmd.effectRemove(Cmd.SLEEP_MARKER, marker));
                 }
-                return o;
+                return;
             }
         } else if (id == Cmd.PANIC) {
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_APPLY) {
                 _setData(o, DURATION);
-                return o;
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_START) {
                 if (_hash3(_rng(), side, mon) % 3 == 0) {
                     _removeSelf(o);
                 }
-                return o;
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                 if (FrameLib.staminaOf(_lane(self)) > 0) {
                     _push(o, Cmd.stamina(self, -1));
                 }
-                return _countdown(o, data);
+                _countdown(o, data);
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_REMOVE) {
-                return o;
+                return;
             }
         } else if (id == Cmd.ZAP) {
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_APPLY) {
@@ -86,7 +89,7 @@ contract StatusKit is KitBase {
                     state = 1;
                 }
                 _setData(o, state);
-                return o;
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_START) {
                 uint256 slot = _ownSlot(self);
@@ -96,20 +99,20 @@ contract StatusKit is KitBase {
                     _push(o, Cmd.setSkip(self, true));
                     _setData(o, 1);
                 }
-                return o;
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                 if (data == 1) {
                     _removeSelf(o);
                 }
-                return o;
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_REMOVE) {
-                return o;
+                return;
             }
         } else if (id == Cmd.BLESSED) {
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_APPLY) {
-                return o;
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_PRE_DAMAGE) {
                 // Absorbs the next positive hit, then goes (its removal heals).
@@ -117,14 +120,14 @@ contract StatusKit is KitBase {
                     _setInflight(o, 0);
                     _removeSelf(o);
                 }
-                return o;
+                return;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_REMOVE) {
                 int256 heal = _cappedHeal(self, int256(_maxHp(self) / 16));
                 if (heal != 0) {
                     _push(o, Cmd.hpDelta(self, heal));
                 }
-                return o;
+                return;
             }
         }
         revert UnknownMechanic(id, hook);
@@ -137,12 +140,11 @@ contract StatusKit is KitBase {
         }
     }
 
-    function _countdown(Out memory o, uint256 turnsLeft) private pure returns (Out memory) {
+    function _countdown(Out memory o, uint256 turnsLeft) private pure {
         if (turnsLeft == 1) {
             _removeSelf(o);
         } else {
             _setData(o, turnsLeft - 1);
         }
-        return o;
     }
 }

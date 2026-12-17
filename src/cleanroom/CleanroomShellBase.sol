@@ -10,8 +10,8 @@ import {SinglesKernel} from "./SinglesKernel.sol";
 import {TeamDescLib} from "./TeamDescLib.sol";
 
 /// @title CleanroomShellBase
-/// @notice What the singles and doubles engines share (ARCHITECTURE.md sections 4, 5 and 9): kit
-///         publishing, frame allocation, the stateless start frame, and the storage-backed PvP shell.
+/// @notice What the singles and doubles engines share (ARCHITECTURE.md sections 4, 5 and 9): roster
+///         handles, frame allocation, the stateless start frame, and the storage-backed PvP shell.
 ///         - A signed start puts a battle in a client-chosen region at REGION_BASE + index *
 ///           REGION_WORDS (layout FrameLib.R_*). Regions are reclaimable once finished or stale.
 ///         - A dual-signed turn is staged into the region's ring, or run with any staged turns in one
@@ -20,8 +20,9 @@ import {TeamDescLib} from "./TeamDescLib.sol";
 ///         - Forfeit, stale end and settlement (one result word plus the optional end hook).
 ///         Each leaf supplies its mode, signed offer, active-slot load, staged-turn runner, turn
 ///         signature scheme and entry points.
-/// @dev Kits are deployed CREATE3-style from their kit id, so the kernel derives their address with
-///      two hashes and no storage read (SinglesKernel.kitAddress).
+/// @dev Kit code lives in the battle's roster version (CleanroomCatalog.publishRoster: one contract
+///      holding the version's kit bundle and rows), so a battle runs the kit code it started with and a
+///      turn touches one roster account for every kit call and STATIC decode.
 abstract contract CleanroomShellBase is EIP712 {
     using FrameLib for uint256;
 
@@ -93,41 +94,20 @@ abstract contract CleanroomShellBase is EIP712 {
     function _runStaged(uint256 f, uint256 word) internal virtual returns (uint256 winnerPlusOne);
 
     // =========================================================================================
-    // Kits
+    // Rosters
     // =========================================================================================
 
-    /// @notice Deploys a kit at the address SinglesKernel.kitAddress(kitId) derives (CREATE3: a fixed
-    ///         CREATE2 proxy at salt kitId, which CREATEs the kit at its nonce 1).
-    function publishKit(uint256 kitId, bytes calldata initcode) external onlyOwner returns (address kit) {
-        bytes memory code = initcode;
-        assembly ("memory-safe") {
-            mstore(0x00, 0x67363d3d37363d34f03d5260086018f3)
-            let proxy := create2(0, 0x10, 0x10, kitId)
-            if iszero(proxy) {
-                mstore(0x00, 0x7f9b0d7f) // KitDeployFailed()
-                revert(0x1c, 0x04)
-            }
-            mstore(0x14, proxy)
-            mstore(0x00, 0xd694)
-            mstore8(0x34, 0x01)
-            kit := and(keccak256(0x1e, 0x17), 0xffffffffffffffffffffffffffffffffffffffff)
-            if iszero(call(gas(), proxy, 0, add(code, 0x20), mload(code), 0x00, 0x00)) {
-                mstore(0x00, 0x7f9b0d7f)
-                revert(0x1c, 0x04)
-            }
-        }
-        if (kit.code.length == 0) {
-            revert KitDeployFailed();
-        }
+    /// @dev Roster `version`'s handle (TeamDescLib.open; 0 if unpublished): the contract, published by
+    ///      the catalog, that holds the version's kit code and rows.
+    function _rosterOf(uint256 version) internal view returns (uint256) {
+        return TeamDescLib.open(TeamDescLib.rosterAddress(address(catalog), version));
     }
 
-    function kitAddress(uint256 kitId) external view returns (address) {
-        return SinglesKernel.kitAddress(kitId);
-    }
-
-    /// @dev Roster `version`'s table, published by the catalog (TeamDescLib.rosterAddress).
-    function _rosterOf(uint256 version) internal view returns (address) {
-        return TeamDescLib.rosterAddress(address(catalog), version);
+    /// @dev A stateless frame over two catalog teams: their match descriptor decoded against its roster.
+    function _catalogFrame(address p0, address p1, uint256 teamIndices) internal view returns (uint256 f) {
+        (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
+        uint256 roster = _rosterOf(version);
+        return _statelessFrame(p0, p1, roster, TeamDescLib.decodeMatch(roster, desc));
     }
 
     // =========================================================================================
@@ -136,7 +116,7 @@ abstract contract CleanroomShellBase is EIP712 {
 
     /// @dev A zeroed frame with one reserved word before it for the kit CALL word, one after it for
     ///      a hook's extra calldata word (the OnComputeOrder order word), then the step index
-    ///      (FrameLib.IDX_OFFSET) and the kit address cache (FrameLib.KIT_CACHE_OFFSET).
+    ///      (FrameLib.IDX_OFFSET), the match descriptor and the roster handle.
     function _newFrame() internal pure returns (uint256 f) {
         uint256 alloc = FrameLib.FRAME_ALLOC;
         assembly ("memory-safe") {
@@ -149,9 +129,15 @@ abstract contract CleanroomShellBase is EIP712 {
 
     /// @dev A stateless battle-start frame (no region): every STATIC word loaded, each side's slot 0
     ///      holding mon 0 (doubles' slot 1 empty until its turn-0 send-in).
+    /// @param roster The roster handle every kit call goes to (TeamDescLib.open).
     /// @param w [p0 S x4 | p0 M x4 | p1 S x4 | p1 M x4]
-    function _statelessFrame(address p0, address p1, uint256[16] memory w) internal pure returns (uint256 f) {
+    function _statelessFrame(address p0, address p1, uint256 roster, uint256[16] memory w)
+        internal
+        pure
+        returns (uint256 f)
+    {
         f = _newFrame();
+        f.setRoster(roster);
         for (uint256 i; i < 4; ++i) {
             f.setWordRaw(FrameLib.W_STATIC_S + i, w[i]);
             f.setWordRaw(FrameLib.W_STATIC_M + i, w[4 + i]);
@@ -228,8 +214,11 @@ abstract contract CleanroomShellBase is EIP712 {
         uint256 desc,
         address endHook
     ) internal returns (uint256 handle) {
-        address roster = _rosterOf(version);
-        if (roster.code.length == 0 || version > TeamDescLib.MAX_VERSION) {
+        if (version > TeamDescLib.MAX_VERSION) {
+            revert UnknownRoster();
+        }
+        uint256 roster = _rosterOf(version);
+        if (roster == 0) {
             revert UnknownRoster();
         }
         uint256 region = REGION_BASE + regionIndex * REGION_WORDS;

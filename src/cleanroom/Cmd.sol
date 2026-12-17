@@ -65,8 +65,28 @@ library Cmd {
     // =========================================================================================
     // CALL word: hook 5 | local id 6 | self lane 4 (side 1, mon 3) | self slot 2 | target bits 4
     //            | payload 12 | instance data 94 | continuation 4 | prior result 32
-    //            | effect index 6 | record 64
+    //            | effect index 6 | record 64 | (free 13) | kit id 10 @246
+    // The kit id is the dispatch key inside a roster bundle (kits/KitBundle.sol): the kernel ORs it in
+    // from the mechanic id when it calls (withKit), so packCall and continuations never carry it.
     // =========================================================================================
+
+    uint256 internal constant CALL_KIT_SHIFT = 246;
+
+    /// @notice The kit id a call is dispatched to.
+    /// @custom:solar-inline always
+    function callKit(uint256 c) internal pure returns (uint256) {
+        unchecked {
+            return c >> CALL_KIT_SHIFT;
+        }
+    }
+
+    /// @notice `c` addressed to mechanic `mechId`'s kit (kit id = mechId >> 6).
+    /// @custom:solar-inline always
+    function withKit(uint256 c, uint256 mechId) internal pure returns (uint256) {
+        unchecked {
+            return c | ((mechId >> 6) << CALL_KIT_SHIFT);
+        }
+    }
 
     /// @custom:solar-inline always
     function callHook(uint256 c) internal pure returns (uint256) {

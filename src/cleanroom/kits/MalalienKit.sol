@@ -11,15 +11,16 @@ import {KitIds} from "./KitIds.sol";
 ///         AfterMove arms an indictment when the opposing active is KO'd; AfterDamage, once armed and
 ///         KO'd, halves the opposing active's speed). Federal Investigation, Negative Thoughts and
 ///         Infinite Love are in-lane records (Panic / Sleep riders).
-contract MalalienKit is KitBase {
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+abstract contract MalalienKit is KitBase {
+    /// @custom:solar-inline always
+    function _resolveMalalien(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.MALALIEN << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
             uint256 self = Cmd.callSelfLane(c);
             if (id == KitIds.TRIPLE_THINK && hook == Cmd.HOOK_MOVE) {
                 _push(o, Cmd.boostAdd(self, false, Cmd.boostLane(75, true) << 32));
-                return o;
+                return;
             }
             if (id == KitIds.FOUL_LANGUAGE && hook == Cmd.HOOK_MOVE) {
                 if (Cmd.callContinuation(c) == 0) {
@@ -31,7 +32,7 @@ contract MalalienKit is KitBase {
                         _push(o, Cmd.damage(self, uint256(dealt / 2)));
                     }
                 }
-                return o;
+                return;
             }
             if (id == KitIds.ACTUS_REUS) {
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
@@ -45,7 +46,7 @@ contract MalalienKit is KitBase {
                     ) {
                         _setData(o, 1);
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
                     // Armed, KO'd and still the active (legacy ownSlot != NO_SLOT): the opposing
@@ -57,7 +58,7 @@ contract MalalienKit is KitBase {
                             _setData(o, 0);
                         }
                     }
-                    return o;
+                    return;
                 }
             }
             revert UnknownMechanic(id, hook);

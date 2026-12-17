@@ -9,7 +9,7 @@ import {KitIds} from "./KitIds.sol";
 /// @notice Aurox: Volatile Punch, Gilded Recovery, Iron Wall (move plus its mon-local effect, one id
 ///         as in the legacy contract), Bull Rush, Big Bellow and the Up Only ability (an inline
 ///         singleton: the kernel registers its AfterDamage instance, the kit only runs the hook).
-contract AuroxKit is KitBase {
+abstract contract AuroxKit is KitBase {
     uint256 private constant VOLATILE_STATUS_CHANCE = 50;
     int256 private constant GILDED_HEAL_PERCENT = 50;
     int256 private constant IRON_WALL_HEAL_PERCENT = 50;
@@ -18,7 +18,8 @@ contract AuroxKit is KitBase {
     uint256 private constant UP_ONLY_PERCENT = 10;
     uint256 private constant BIG_BELLOW_PERCENT = 50;
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveAurox(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.AUROX << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -40,7 +41,7 @@ contract AuroxKit is KitBase {
                             _push(o, Cmd.effectAdd(status, 0, _oppLane(self), 0));
                         }
                     }
-                    return o;
+                    return;
                 }
                 if (id == KitIds.GILDED_RECOVERY) {
                     if (cont == 0) {
@@ -61,7 +62,7 @@ contract AuroxKit is KitBase {
                             _push(o, Cmd.hpDelta(self, heal));
                         }
                     }
-                    return o;
+                    return;
                 }
                 if (id == KitIds.IRON_WALL) {
                     (bool exists,) = _findEffect(KitIds.IRON_WALL, self);
@@ -75,7 +76,7 @@ contract AuroxKit is KitBase {
                         // Legacy updates HP even when the clamped heal is zero.
                         _push(o, Cmd.hpDelta(self, _healUpTo(self, IRON_WALL_INITIAL_HEAL_PERCENT)));
                     }
-                    return o;
+                    return;
                 }
                 if (id == KitIds.BULL_RUSH) {
                     if (cont == 0) {
@@ -85,7 +86,7 @@ contract AuroxKit is KitBase {
                         uint256 maxHp = _maxHp(self);
                         _push(o, Cmd.damage(self, maxHp * BULL_RUSH_SELF_DAMAGE_PERCENT / 100));
                     }
-                    return o;
+                    return;
                 }
                 if (id == KitIds.BIG_BELLOW) {
                     // Temp: special attack and speed halved (50% divide).
@@ -95,7 +96,7 @@ contract AuroxKit is KitBase {
                     if (opp != NO_LANE) {
                         _push(o, Cmd.boostAdd(opp, false, lanes));
                     }
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.IRON_WALL) {
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
@@ -103,15 +104,15 @@ contract AuroxKit is KitBase {
                     if (heal > 0 && !FrameLib.isKo(_lane(self))) {
                         _push(o, Cmd.hpDelta(self, heal));
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT) {
                     _removeSelf(o);
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.UP_ONLY && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
                 _push(o, Cmd.boostAdd(self, true, Cmd.boostLane(UP_ONLY_PERCENT, true)));
-                return o;
+                return;
             }
             revert UnknownMechanic(id, hook);
         }

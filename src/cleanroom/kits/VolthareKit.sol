@@ -17,7 +17,7 @@ import {KitIds} from "./KitIds.sol";
 ///      Instance data keeps the legacy layout: player 8 | remaining rounds 8.
 ///      Quickstorm's window (the legacy QuickstormLib globalKV key) is a lane marker on the
 ///      Volthare, data = first acting turn + 1 (0 / missing = unset).
-contract VolthareKit is KitBase {
+abstract contract VolthareKit is KitBase {
     // Mega Star Blast
     uint256 private constant MSB_BASE_ACCURACY = 60;
     uint256 private constant MSB_ZAP_ACCURACY = 30;
@@ -30,7 +30,8 @@ contract VolthareKit is KitBase {
     uint256 private constant OVERCLOCK_STEPS =
         (1 << Cmd.STEP_ON_APPLY) | (1 << Cmd.STEP_ROUND_END) | (1 << Cmd.STEP_ON_REMOVE) | (1 << Cmd.STEP_SWITCH_IN);
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveVolthare(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.VOLTHARE << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -46,13 +47,13 @@ contract VolthareKit is KitBase {
                     } else if (_prior(c) > 0) {
                         _push(o, Cmd.switchMon(side, _ownSlot(self) & 1, Cmd.callPayload(c)));
                     }
-                    return o;
+                    return;
                 }
                 if (id == KitIds.MEGA_STAR_BLAST) {
                     if (cont == 0) {
                         uint256 slot = _oppSlot(self);
                         if (slot == FrameLib.NO_SLOT) {
-                            return o; // legacy: no chosen target, no move (Overclock stays)
+                            return; // legacy: no chosen target, no move (Overclock stays)
                         }
                         uint256 sideTarget = FrameLib.TARGET_SIDE0 + side;
                         (bool overclocked,) = _findEffect(KitIds.OVERCLOCK, sideTarget);
@@ -80,7 +81,7 @@ contract VolthareKit is KitBase {
                             _push(o, Cmd.effectAdd(Cmd.ZAP, 0, _oppLane(self), 0));
                         }
                     }
-                    return o;
+                    return;
                 }
                 if (id == KitIds.DUAL_SHOCK) {
                     _push(o, _recAttack(self, _oppSlot(self), rec, 0, 0));
@@ -93,19 +94,19 @@ contract VolthareKit is KitBase {
                     } else {
                         _push(o, Cmd.effectAdd(KitIds.OVERCLOCK, OVERCLOCK_STEPS, sideTarget, side));
                     }
-                    return o;
+                    return;
                 }
                 if (id == KitIds.QUICKSTORM) {
                     (, uint256 anchor) = _findEffect(KitIds.QUICKSTORM_WINDOW, self);
                     if (anchor == 0 || anchor - 1 != FrameLib.turnIdOf(_core())) {
-                        return o;
+                        return;
                     }
                     _push(o, _recAttack(self, _oppSlot(self), rec, 0, 0));
                     uint256 opp = _oppLane(self);
                     if (opp != NO_LANE) {
                         _push(o, Cmd.effectAdd(Cmd.ZAP, 0, opp, 0));
                     }
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.PREEMPTIVE_SHOCK && hook == Cmd.HOOK_ABILITY) {
                 uint256 shockRng = _hashTag3(_rng(), side, self & 3, "PREEMPTIVE_SHOCK", 16);
@@ -132,7 +133,7 @@ contract VolthareKit is KitBase {
                 );
                 // Arm Quickstorm: a mon entering on turn T first acts on T + 1; store T + 2.
                 _push(o, Cmd.effectUpsert(KitIds.QUICKSTORM_WINDOW, 0, self, FrameLib.turnIdOf(_core()) + 2));
-                return o;
+                return;
             } else if (id == KitIds.OVERCLOCK) {
                 uint256 data = Cmd.callData(c);
                 uint256 owner = data & 0xFF;
@@ -144,7 +145,7 @@ contract VolthareKit is KitBase {
                         _push(o, Cmd.boostAdd(partner, false, _overclockBoost()));
                     }
                     _setData(o, owner | (OVERCLOCK_DURATION << 8));
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                     uint256 duration = data >> 8;
@@ -153,7 +154,7 @@ contract VolthareKit is KitBase {
                     } else {
                         _setData(o, owner | ((duration - 1) << 8));
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_REMOVE) {
                     _push(o, Cmd.boostRemove(_activeLane(owner), false));
@@ -161,13 +162,13 @@ contract VolthareKit is KitBase {
                     if (partner != NO_LANE) {
                         _push(o, Cmd.boostRemove(partner, false));
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_IN) {
                     if (side == owner) {
                         _push(o, Cmd.boostAdd(self, false, _overclockBoost()));
                     }
-                    return o;
+                    return;
                 }
             }
             revert UnknownMechanic(id, hook);

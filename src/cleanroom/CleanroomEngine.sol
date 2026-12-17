@@ -18,7 +18,7 @@ interface ICleanroomRegistry {
     function getPackedMatch(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
         external
         view
-        returns (uint256[16] memory);
+        returns (uint256[16] memory words, address roster);
     function onBattleEnd(bytes32 battleKey) external;
 }
 
@@ -116,7 +116,7 @@ contract CleanroomEngine is CleanroomShellBase {
         bytes16 seed,
         bytes calldata entries
     ) external returns (uint256 winnerPlusOne) {
-        uint256 f = _statelessFrame(msg.sender, cpu, registry.getPackedMatch(msg.sender, teamIndex, cpu, cpuConfig));
+        uint256 f = _registryFrame(cpu, teamIndex, cpuConfig);
         uint256 i;
         (winnerPlusOne, i) = _runSeeded(f, seed, entries);
         _settleCpuRegistry(f, cpu, teamIndex, winnerPlusOne, i, cpuConfig, uint64(uint128(seed)));
@@ -127,7 +127,7 @@ contract CleanroomEngine is CleanroomShellBase {
         external
         returns (uint256 winnerPlusOne)
     {
-        uint256 f = _statelessFrame(msg.sender, cpu, registry.getPackedMatch(msg.sender, teamIndex, cpu, cpuConfig));
+        uint256 f = _registryFrame(cpu, teamIndex, cpuConfig);
         uint256 i;
         (winnerPlusOne, i) = _runRaw(f, entries, entries.length / RAW_ENTRY_BYTES);
         _settleCpuRegistry(f, cpu, teamIndex, winnerPlusOne, i, cpuConfig, 0);
@@ -177,7 +177,7 @@ contract CleanroomEngine is CleanroomShellBase {
         external
         returns (uint256 winnerPlusOne)
     {
-        uint256 f = _statelessFrame(msg.sender, cpu, registry.getPackedMatch(msg.sender, teamIndex, cpu, cpuConfig));
+        uint256 f = _registryFrame(cpu, teamIndex, cpuConfig);
         uint256 i;
         (winnerPlusOne, i) = _runPackedFixed(f, packed);
         _settleCpuRegistry(f, cpu, teamIndex, winnerPlusOne, i, cpuConfig, PackedEntries.seedOf(packed));
@@ -491,8 +491,13 @@ contract CleanroomEngine is CleanroomShellBase {
     }
 
     function _cpuFrame(address p0, address cpu, uint256 teamIndices) internal view returns (uint256 f) {
-        (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16);
-        return _statelessFrame(p0, cpu, TeamDescLib.decodeMatch(_rosterOf(version), desc));
+        return _catalogFrame(p0, cpu, teamIndices);
+    }
+
+    /// @dev The registry's match words for msg.sender against `cpu`, on the registry's pinned roster.
+    function _registryFrame(address cpu, uint256 teamIndex, uint256 cpuConfig) internal view returns (uint256 f) {
+        (uint256[16] memory w, address roster) = registry.getPackedMatch(msg.sender, teamIndex, cpu, cpuConfig);
+        return _statelessFrame(msg.sender, cpu, TeamDescLib.open(roster), w);
     }
 
     // =========================================================================================

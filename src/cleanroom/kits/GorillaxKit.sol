@@ -16,11 +16,12 @@ import {KitIds} from "./KitIds.sol";
 
 /// @notice Gorillax: Rock Pull (dynamic priority: switch priority + 1 against a switch) and Angery.
 ///         Pound Ground, Blow and Throw Pebble are in-lane.
-contract GorillaxKit is KitBase {
+abstract contract GorillaxKit is KitBase {
     uint256 private constant OPPONENT_POWER = 80;
     uint256 private constant SELF_POWER = 30;
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveGorillax(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.GORILLAX << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -32,7 +33,7 @@ contract GorillaxKit is KitBase {
                     bool anySwitch = _moveIndex(oppSide << 1) == SWITCH_MOVE_INDEX
                         || _moveIndex((oppSide << 1) | 1) == SWITCH_MOVE_INDEX;
                     _setInflight(o, anySwitch ? SWITCH_PRIORITY + 1 : DEFAULT_PRIORITY);
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_MOVE) {
                     // The chosen target switched (no chosen slot: the self hit).
@@ -42,20 +43,20 @@ contract GorillaxKit is KitBase {
                     } else {
                         _push(o, _selfHit(self));
                     }
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.ANGERY) {
                 uint256 charges = Cmd.callData(c);
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
                     _setData(o, charges + 1);
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                     if (charges >= 3) {
                         _push(o, Cmd.hpDelta(self, int256(_maxHp(self) / 6)));
                         _setData(o, 0);
                     }
-                    return o;
+                    return;
                 }
             }
             revert UnknownMechanic(id, hook);

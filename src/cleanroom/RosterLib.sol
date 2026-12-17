@@ -5,7 +5,7 @@ import {FrameLib} from "./FrameLib.sol";
 import {TeamDescLib} from "./TeamDescLib.sol";
 
 /// @title RosterLib
-/// @notice Builds roster tables (TeamDescLib layout) off the hot path: at publish time, in scripts and
+/// @notice Builds roster rows sections and roster code (TeamDescLib layout) off the hot path: at publish time, in scripts and
 ///         in tests. Holds the clean room's one copy of the facet fold, so every roster precomputes
 ///         its rows' facet variants the same way; test/cleanroom/TeamDescLib.t.sol checks it against
 ///         the registry's legacy fold (Facets._computeFacetDelta + _applyFacetToStats).
@@ -13,7 +13,9 @@ library RosterLib {
     error PoolTooLong();
     error TooManyRows();
 
-    /// @notice A roster's code: STOP, then per row its STATIC_S word for facets 0-12 and its pool.
+    /// @notice A roster's rows section: per row (stored last row first) its STATIC_S word for facets
+    ///         0-12 and its pool, then the 2-byte row count (TeamDescLib layout). Publish it after the
+    ///         version's kit code (CleanroomCatalog.publishRoster).
     /// @param baseS Per row, the facet-0 STATIC_S word (stats, base stamina, types, mon id, ability).
     /// @param pools Per row, its move records in pool-position order (at most 15).
     function encode(uint256[] memory baseS, uint256[][] memory pools) internal pure returns (bytes memory data) {
@@ -22,11 +24,11 @@ library RosterLib {
             revert TooManyRows();
         }
         uint256 rowBytes = TeamDescLib.ROW_BYTES;
-        data = new bytes(1 + n * rowBytes);
+        data = new bytes(n * rowBytes + TeamDescLib.TRAILER_BYTES);
         for (uint256 r; r < n; ++r) {
             uint256 at;
             assembly ("memory-safe") {
-                at := add(add(data, 0x21), mul(r, rowBytes))
+                at := add(add(data, 0x20), mul(sub(sub(n, 1), r), rowBytes))
             }
             for (uint256 f; f < TeamDescLib.FACETS; ++f) {
                 uint256 s = applyFacet(baseS[r], f);
@@ -51,11 +53,22 @@ library RosterLib {
                 }
             }
         }
+        data[n * rowBytes] = bytes1(uint8(n >> 8));
+        data[n * rowBytes + 1] = bytes1(uint8(n));
     }
 
-    /// @notice Init code returning `data` as runtime code (data starts with its own STOP byte).
-    function initcode(bytes memory data) internal pure returns (bytes memory) {
-        return abi.encodePacked(hex"62", uint24(data.length), hex"80600d6000396000f3", data);
+    /// @notice A roster version's code: its kit code (a KitBundle runtime; hex"00" for a data-only
+    ///         roster) then its rows section (encode).
+    function code(bytes memory kitCode, bytes memory rows) internal pure returns (bytes memory) {
+        if (kitCode.length == 0) {
+            kitCode = hex"00";
+        }
+        return bytes.concat(kitCode, rows);
+    }
+
+    /// @notice Init code returning `runtime` as runtime code (up to 2^24 - 1 bytes).
+    function initcode(bytes memory runtime) internal pure returns (bytes memory) {
+        return abi.encodePacked(hex"62", uint24(runtime.length), hex"80600d6000396000f3", runtime);
     }
 
     /// @notice A base STATIC_S word with facet `facet` (0 none, 1-12) folded into its stats, as the

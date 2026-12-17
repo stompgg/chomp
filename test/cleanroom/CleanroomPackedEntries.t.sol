@@ -2,7 +2,6 @@
 pragma solidity ^0.8.0;
 
 import {CleanroomDoublesBase} from "./CleanroomDoublesBase.sol";
-import {IKitPublisher} from "./CleanroomReplayBase.sol";
 import {DoublesHarness} from "./DoublesHarness.sol";
 import {PackedEncoder} from "./PackedEncoder.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -20,7 +19,6 @@ contract CleanroomPackedEntriesTest is CleanroomDoublesBase {
     function setUp() public override {
         super.setUp();
         dh = new DoublesHarness(catalog);
-        _publishKits(IKitPublisher(address(dh)));
     }
 
     struct Result {

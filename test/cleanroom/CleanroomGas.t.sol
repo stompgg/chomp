@@ -207,13 +207,11 @@ contract CleanroomGasTest is CleanroomGasBase {
 
     function _kitCalls(Vm.AccountAccess[] memory acc) internal view returns (uint256 n) {
         for (uint256 i; i < acc.length; i++) {
-            if (acc[i].kind == VmSafe.AccountAccessKind.StaticCall && acc[i].accessor == address(cr)) {
-                address a = acc[i].account;
-                for (uint256 k = 1; k <= 5; k++) {
-                    if (a == cr.kitAddress(k)) {
-                        n++;
-                    }
-                }
+            if (
+                acc[i].kind == VmSafe.AccountAccessKind.StaticCall && acc[i].accessor == address(cr)
+                    && acc[i].account == catalog.rosterAddress(V_REPLAY)
+            ) {
+                n++;
             }
         }
     }
@@ -241,9 +239,7 @@ contract CleanroomGasTest is CleanroomGasBase {
         console.log("  calls back into the engine (Tier 2):", callbacks);
         console.log("=== Criterion 6: size ===");
         console.log("  CleanroomEngine (kernel + both shells) bytes:", address(plain).code.length);
-        for (uint256 k = 1; k <= 5; k++) {
-            console.log("  kit bytes", k, cr.kitAddress(k).code.length);
-        }
+        console.log("  roster (kit bundle + rows) bytes            :", catalog.rosterAddress(V_REPLAY).code.length);
         assertEq(callbacks, 0, "no Tier 2 callbacks");
     }
 }

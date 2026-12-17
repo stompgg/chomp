@@ -519,12 +519,12 @@ contract GachaTeamRegistry is
     ///         getTeams folds them, and the CPU side from `cpuConfig` (mon id 8 bits x4 | facet id
     ///         4 bits x4 @32 | move selection 8 bits x4 @48) instead of a phantom-slot write. Each mon
     ///         becomes a compact descriptor (row = mon id, facet, picks) decoded against the clean-room
-    ///         roster table the owner pinned (cleanroomRoster; TeamDescLib): no mon stats, pool or
-    ///         ability storage is read.
+    ///         roster the owner pinned (cleanroomRoster; TeamDescLib): no mon stats, pool or
+    ///         ability storage is read. Also returns that roster, whose kit code the game runs on.
     function getPackedMatch(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
         external
         view
-        returns (uint256[16] memory)
+        returns (uint256[16] memory words, address roster)
     {
         if (!isWhitelistedOpponent(cpu)) {
             revert NotWhitelistedOpponent();
@@ -535,8 +535,9 @@ contract GachaTeamRegistry is
         facets.idx = type(uint256).max;
         MoveBucketCache memory moves;
         moves.idx = type(uint256).max;
-        address roster = cleanroomRoster;
-        uint256 rows = TeamDescLib.rowCount(roster);
+        roster = cleanroomRoster;
+        uint256 h = TeamDescLib.open(roster);
+        uint256 rows = TeamDescLib.rowCount(h);
         uint256 numMons = monIds.length();
         if (numMons > rows) {
             numMons = rows;
@@ -550,7 +551,7 @@ contract GachaTeamRegistry is
             desc |= TeamDescLib.packMon(
                 id,
                 _facetIdForMonCached(p0, id, facets),
-                TeamDescLib.picksFromBitmap(roster, id, _moveSelectionForMonCached(p0, id, moves))
+                TeamDescLib.picksFromBitmap(h, id, _moveSelectionForMonCached(p0, id, moves))
             ) << (i << 5);
 
             uint256 cid = (cpuConfig >> (i << 3)) & 0xFF;
@@ -562,14 +563,15 @@ contract GachaTeamRegistry is
                 revert InvalidFacetId();
             }
             desc |= TeamDescLib.packMon(
-                cid, facetId, TeamDescLib.picksFromBitmap(roster, cid, (cpuConfig >> (48 + (i << 3))) & 0xFF)
+                cid, facetId, TeamDescLib.picksFromBitmap(h, cid, (cpuConfig >> (48 + (i << 3))) & 0xFF)
             ) << ((4 + i) << 5);
         }
-        return TeamDescLib.decodeMatch(roster, desc);
+        words = TeamDescLib.decodeMatch(h, desc);
     }
 
-    /// @notice Pins the clean-room roster table getPackedMatch decodes against (row id = mon id). A
-    ///         rebalance or kit upgrade publishes a new roster version and points this at it.
+    /// @notice Pins the clean-room roster getPackedMatch decodes against (row id = mon id), and whose kit
+    ///         code CPU games run. A rebalance or kit upgrade publishes a new roster version and points
+    ///         this at it.
     function setCleanroomRoster(address roster) external onlyOwner {
         cleanroomRoster = roster;
     }

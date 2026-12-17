@@ -28,8 +28,6 @@ library SinglesKernel {
     uint256 internal constant TYPE_NONE = 14;
     uint256 internal constant NOT_FOUND = type(uint256).max;
     uint256 internal constant NO_SUBJECT = 0xF;
-    /// @dev keccak256 of the CREATE3 proxy initcode 0x67363d3d37363d34f03d5260086018f3.
-    bytes32 internal constant PROXY_INITCODE_HASH = 0x21c35dbe1b344a2488cf3321d6ce542f8e9f305544ff09e4993a62319a497c1f;
 
     /// @dev Bit 0 of every 16-bit step lane (12 lanes) of a step-index word (FrameLib.IDX_OFFSET):
     ///      bit 16 * step + j is set while slot j of the bucket holds a live instance listening at
@@ -40,7 +38,8 @@ library SinglesKernel {
     /// @dev Frame byte offsets for assembly blocks (Yul cannot name another library's constants).
     uint256 private constant EFFECT_BYTE_OFFSET = FrameLib.W_EFFECT * 32;
     uint256 private constant BOOST_BYTE_OFFSET = FrameLib.W_BOOST * 32;
-    uint256 private constant KIT_CACHE_OFFSET = FrameLib.KIT_CACHE_OFFSET;
+    uint256 private constant ROSTER_OFFSET = FrameLib.ROSTER_OFFSET;
+    uint256 private constant CALL_KIT_SHIFT = Cmd.CALL_KIT_SHIFT;
 
     error GameAlreadyOver();
     error KitCallFailed();
@@ -2023,27 +2022,11 @@ library SinglesKernel {
     // Kit calls
     // =========================================================================================
 
-    /// @notice CREATE3-style kit address: two keccaks from the kit id, no storage read.
-    function kitAddress(uint256 kitId) internal view returns (address a) {
-        unchecked {
-            assembly ("memory-safe") {
-                let m := mload(0x40)
-                mstore(0x00, address())
-                mstore8(0x0b, 0xff)
-                mstore(0x20, kitId)
-                mstore(0x40, PROXY_INITCODE_HASH)
-                mstore(0x14, keccak256(0x0b, 0x55))
-                mstore(0x40, m)
-                mstore(0x00, 0xd694)
-                mstore8(0x34, 0x01)
-                a := and(keccak256(0x1e, 0x17), 0xffffffffffffffffffffffffffffffffffffffff)
-            }
-        }
-    }
-
-    /// @dev STATICCALLs the mechanic's kit with [CALL word | frame] (the word before the frame is
-    ///      reserved for the CALL word). The return buffer is bump-allocated; callers release it
-    ///      once its commands are applied (calls nest LIFO).
+    /// @dev STATICCALLs the battle's roster bundle (FrameLib.rosterHandle: the version's kit code and
+    ///      rows in one contract) with [CALL word | frame], the CALL word addressed to the mechanic's kit
+    ///      (Cmd.withKit; the bundle dispatches on it). The word before the frame is reserved for the
+    ///      CALL word. The return buffer is bump-allocated; callers release it once its commands are
+    ///      applied (calls nest LIFO).
     /// @custom:solar-inline always
     function _invoke(uint256 f, uint256 mechId, uint256 callWord) internal view returns (uint256 hdr, uint256 out) {
         return _invokeLen(f, mechId, callWord, FrameLib.CALL_LEN);
@@ -2058,39 +2041,22 @@ library SinglesKernel {
         returns (uint256 hdr, uint256 out)
     {
         unchecked {
-            address kit = _kit(f, mechId >> 6);
             bool ok;
             assembly ("memory-safe") {
                 let base := sub(f, 0x20)
-                mstore(base, callWord)
+                mstore(base, or(callWord, shl(CALL_KIT_SHIFT, shr(6, mechId))))
                 out := mload(0x40)
                 mstore(0x40, add(out, 0x100))
-                // A kit always returns at least its header: a call to an address without code
-                // "succeeds" with no data, so an unpublished kit must fail here, not read stale memory.
+                // The handle's high bits (the data end) are ignored: an address operand is taken mod
+                // 2^160. A kit always returns at least its header: a call to an address without code
+                // "succeeds" with no data, so a missing bundle must fail here, not read stale memory.
                 // (Two statements: Yul evaluates arguments right to left.)
-                ok := staticcall(gas(), kit, base, len, out, 0x100)
+                ok := staticcall(gas(), mload(add(f, ROSTER_OFFSET)), base, len, out, 0x100)
                 ok := and(ok, gt(returndatasize(), 31))
                 hdr := mload(out)
             }
             if (!ok) {
                 revert KitCallFailed();
-            }
-        }
-    }
-
-    /// @dev Kit addresses, direct-mapped by kit id into the KIT_CACHE_WORDS words at
-    ///      FrameLib.KIT_CACHE_OFFSET: one derivation per kit per transaction.
-    /// @custom:solar-inline always
-    function _kit(uint256 f, uint256 kitId) internal view returns (address a) {
-        uint256 slot;
-        assembly ("memory-safe") {
-            slot := add(add(f, KIT_CACHE_OFFSET), shl(5, and(kitId, 31)))
-            a := mload(slot)
-        }
-        if (a == address(0)) {
-            a = kitAddress(kitId);
-            assembly ("memory-safe") {
-                mstore(slot, a)
             }
         }
     }

@@ -9,33 +9,12 @@ import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {RosterLib} from "../../src/cleanroom/RosterLib.sol";
 import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
-import {AuroxKit} from "../../src/cleanroom/kits/AuroxKit.sol";
-import {EkinekiKit} from "../../src/cleanroom/kits/EkinekiKit.sol";
-import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
-import {GhouliathKit} from "../../src/cleanroom/kits/GhouliathKit.sol";
-import {GlobKit} from "../../src/cleanroom/kits/GlobKit.sol";
-import {GorillaxKit} from "../../src/cleanroom/kits/GorillaxKit.sol";
-import {IblivionKit} from "../../src/cleanroom/kits/IblivionKit.sol";
-import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
-import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
-import {MalalienKit} from "../../src/cleanroom/kits/MalalienKit.sol";
-import {MulongKit} from "../../src/cleanroom/kits/MulongKit.sol";
-import {NirvammaKit} from "../../src/cleanroom/kits/NirvammaKit.sol";
-import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
-import {RubikidKit} from "../../src/cleanroom/kits/RubikidKit.sol";
-import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
-import {StatusKit} from "../../src/cleanroom/kits/StatusKit.sol";
-import {VolthareKit} from "../../src/cleanroom/kits/VolthareKit.sol";
-import {XmonKit} from "../../src/cleanroom/kits/XmonKit.sol";
+import {KitBundle} from "../../src/cleanroom/kits/KitBundle.sol";
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {defaultBattle} from "../abstract/SlotWire.sol";
 import {CleanroomHarness} from "./CleanroomHarness.sol";
 import {LegacyReplayBase, ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {ReplayData} from "./ReplayData.sol";
-
-interface IKitPublisher {
-    function publishKit(uint256 kitId, bytes calldata initcode) external returns (address);
-}
 
 /// @notice Both engines over the 27-entry mainnet replay: the legacy stack (LegacyReplayBase) and the
 ///         clean-room engine with the replay's mechanics ported to records and kits.
@@ -51,39 +30,14 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
 
     function _setUpCleanroom() internal {
         catalog = new CleanroomCatalog();
-        catalog.publishRoster(V_CSV, RosterData.roster());
-        catalog.publishRoster(V_REPLAY, _replayRoster());
+        catalog.publishRoster(V_CSV, type(KitBundle).runtimeCode, RosterData.roster());
+        catalog.publishRoster(V_REPLAY, type(KitBundle).runtimeCode, _replayRoster());
         catalog.setCurrentRoster(V_CSV);
         cr = new CleanroomHarness(catalog);
         cpu = p1;
-        _publishKits(IKitPublisher(address(cr)));
         uint256 d = TeamDescLib.DEFAULT_PICKS; // the first four pool moves, as the legacy team stores them
         catalog.setTeam(p0, 0, V_REPLAY, _team(0, 1, 2, 3, d));
         catalog.setTeam(p1, 0, V_REPLAY, _team(4, 5, 6, 7, d));
-    }
-
-    /// @dev Publishes every ported kit on a clean-room engine (singles or doubles).
-    function _publishKits(IKitPublisher t) internal {
-        // Kit 0: Sleep, Panic, Zap and Blessed (Burn and Frostbite are kernel built-ins).
-        t.publishKit(0, type(StatusKit).creationCode);
-        t.publishKit(
-            KitIds.EMBURSA, abi.encodePacked(type(EmbursaKit).creationCode, abi.encode(ReplayData.MAINNET_TINDERCLAWS))
-        );
-        t.publishKit(KitIds.SOFABBI, type(SofabbiKit).creationCode);
-        t.publishKit(KitIds.INUTIA, type(InutiaKit).creationCode);
-        t.publishKit(KitIds.PENGYM, type(PengymKit).creationCode);
-        t.publishKit(KitIds.GORILLAX, type(GorillaxKit).creationCode);
-        t.publishKit(KitIds.GHOULIATH, type(GhouliathKit).creationCode);
-        t.publishKit(KitIds.MALALIEN, type(MalalienKit).creationCode);
-        t.publishKit(KitIds.IBLIVION, type(IblivionKit).creationCode);
-        t.publishKit(KitIds.XMON, type(XmonKit).creationCode);
-        t.publishKit(KitIds.GLOB, type(GlobKit).creationCode);
-        t.publishKit(KitIds.MULONG, type(MulongKit).creationCode);
-        t.publishKit(KitIds.RUBIKID, type(RubikidKit).creationCode);
-        t.publishKit(KitIds.VOLTHARE, type(VolthareKit).creationCode);
-        t.publishKit(KitIds.AUROX, type(AuroxKit).creationCode);
-        t.publishKit(KitIds.EKINEKI, type(EkinekiKit).creationCode);
-        t.publishKit(KitIds.NIRVAMMA, type(NirvammaKit).creationCode);
     }
 
     /// @dev The replay's roster: one row per replay mon with its exact (facet-adjusted mainnet) stats,

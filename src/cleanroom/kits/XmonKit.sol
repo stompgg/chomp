@@ -12,11 +12,9 @@ import {KitIds} from "./KitIds.sol";
 ///         per-mon punisher, one legacy contract in two roles), Old Vengeance (immediate hit plus a
 ///         global RoundEnd follow-up), Invoke Taboo (move plus its mon-local effect, one id as in the
 ///         legacy contract) and the inline Dreamcatcher ability.
-contract XmonKit is KitBase {
+abstract contract XmonKit is KitBase {
     uint256 private constant SOMNI_DURATION = 4;
     uint256 private constant OLD_VENGEANCE_POWER = 30;
-    /// @dev keccak256 of the CREATE3 proxy initcode (SinglesKernel.PROXY_INITCODE_HASH).
-    bytes32 private constant PROXY_INITCODE_HASH = 0x21c35dbe1b344a2488cf3321d6ce542f8e9f305544ff09e4993a62319a497c1f;
 
     // Somniphobia coordinator data: one 15-bit lane per caster side at bit side * 15,
     // [stack 12 @3 | remaining duration 3 @0] (legacy: [stack 8 @8 | duration 8 @0] per 16 bits).
@@ -25,7 +23,8 @@ contract XmonKit is KitBase {
     uint256 private constant SOMNI_STACK_SHIFT = 3;
     uint256 private constant SOMNI_DUR_MASK = 0x7;
 
-    function _resolve(uint256 c) internal view override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveXmon(uint256 c, Out memory o) internal view {
         unchecked {
             uint256 id = (KitIds.XMON << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -35,22 +34,24 @@ contract XmonKit is KitBase {
                 if (id == KitIds.CONTAGIOUS_SLUMBER) {
                     uint256 opp = _oppLane(self);
                     if (opp == NO_LANE) {
-                        return o; // legacy: no chosen target, no move
+                        return; // legacy: no chosen target, no move
                     }
                     _push(o, Cmd.effectAdd(Cmd.SLEEP, 0, self, 0));
                     _push(o, Cmd.effectAdd(Cmd.SLEEP, 0, opp, 0));
-                    return o;
+                    return;
                 }
                 if (id == KitIds.VITAL_SIPHON) {
-                    return _vitalSiphon(o, c, self);
+                    _vitalSiphon(o, c, self);
+                    return;
                 }
                 if (id == KitIds.SOMNIPHOBIA) {
-                    return _somniphobiaCast(o, self);
+                    _somniphobiaCast(o, self);
+                    return;
                 }
                 if (id == KitIds.OLD_VENGEANCE) {
                     uint256 slot = _oppSlot(self);
                     if (slot == FrameLib.NO_SLOT) {
-                        return o; // legacy: no chosen target, no move
+                        return; // legacy: no chosen target, no move
                     }
                     _push(o, _recAttack(self, slot, Cmd.callRecord(c), 0, 0));
                     // Armed as a global so it fires even if the caster leaves the field: target slot 3
@@ -64,13 +65,13 @@ contract XmonKit is KitBase {
                             slot | (side << 3) | ((self & 3) << 4)
                         )
                     );
-                    return o;
+                    return;
                 }
                 if (id == KitIds.INVOKE_TABOO) {
                     // Brand the target's submitted regular move (not a switch or a rest).
                     uint256 tSlot = _oppSlot(self);
                     if (tSlot == FrameLib.NO_SLOT) {
-                        return o; // legacy: no chosen target, no move
+                        return; // legacy: no chosen target, no move
                     }
                     uint256 idx = _moveIndex(tSlot);
                     if (idx < SWITCH_MOVE_INDEX) {
@@ -84,7 +85,7 @@ contract XmonKit is KitBase {
                             )
                         );
                     }
-                    return o;
+                    return;
                 }
             } else if (
                 id == KitIds.SOMNIPHOBIA
@@ -107,18 +108,18 @@ contract XmonKit is KitBase {
                             }
                         }
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                     (bool exists, uint256 data) = _findEffect(KitIds.SOMNIPHOBIA, FrameLib.TARGET_GLOBAL);
                     if (!exists || _somniLane(data, side ^ 1) == 0) {
                         _removeSelf(o);
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT) {
                     _removeSelf(o);
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.SOMNIPHOBIA) {
                 uint256 data = Cmd.callData(c);
@@ -130,7 +131,7 @@ contract XmonKit is KitBase {
                             _push(o, Cmd.effectAdd(KitIds.SOMNIPHOBIA, _punisherSteps(), self, 0));
                         }
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                     // Count each side's lane down independently; drop once both expire.
@@ -148,21 +149,22 @@ contract XmonKit is KitBase {
                     } else {
                         _setData(o, updated);
                     }
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.OLD_VENGEANCE && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
-                return _oldVengeanceFollowUp(o, Cmd.callData(c));
+                _oldVengeanceFollowUp(o, Cmd.callData(c));
+                return;
             } else if (id == KitIds.INVOKE_TABOO) {
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
                     uint256 ownSlot = _ownSlot(self);
                     if (ownSlot != FrameLib.NO_SLOT && _moveIndex(ownSlot) == Cmd.callData(c)) {
                         _push(o, Cmd.effectAdd(Cmd.SLEEP, 0, self, 0));
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT) {
                     _removeSelf(o);
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.DREAMCATCHER && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_UPDATE_STATE) {
                 // Heal max HP / 16 (capped at full) whenever the changed mon gains stamina.
@@ -172,7 +174,7 @@ contract XmonKit is KitBase {
                         _push(o, Cmd.hpDelta(self, heal));
                     }
                 }
-                return o;
+                return;
             }
             revert UnknownMechanic(id, hook);
         }
@@ -180,7 +182,7 @@ contract XmonKit is KitBase {
 
     /// @dev Attack, then a 50% roll to steal one stamina when it dealt damage. The roll does not depend
     ///      on the hit, so the continuation (which sees the damage) is only requested when it passes.
-    function _vitalSiphon(Out memory o, uint256 c, uint256 self) private pure returns (Out memory) {
+    function _vitalSiphon(Out memory o, uint256 c, uint256 self) private pure {
         unchecked {
             uint256 side = self >> 2;
             if (Cmd.callContinuation(c) == 0) {
@@ -189,7 +191,7 @@ contract XmonKit is KitBase {
                 if (h % 100 < 50) {
                     _setContinuation(o, 1);
                 }
-                return o;
+                return;
             }
             if (_prior(c) > 0) {
                 uint256 opp = _oppLane(self);
@@ -198,11 +200,10 @@ contract XmonKit is KitBase {
                     _push(o, Cmd.stamina(self, 1));
                 }
             }
-            return o;
         }
     }
 
-    function _somniphobiaCast(Out memory o, uint256 self) private pure returns (Out memory) {
+    function _somniphobiaCast(Out memory o, uint256 self) private pure {
         unchecked {
             uint256 side = self >> 2;
             (bool exists, uint256 data) = _findEffect(KitIds.SOMNIPHOBIA, FrameLib.TARGET_GLOBAL);
@@ -237,14 +238,13 @@ contract XmonKit is KitBase {
                     _push(o, Cmd.effectAdd(KitIds.SOMNIPHOBIA, _punisherSteps(), opp, 0));
                 }
             }
-            return o;
         }
     }
 
     /// @dev One more hit on the stored slot per stamina point of the move its side locked in this turn,
     ///      each rolled from keccak256(abi.encode(rng, side, mon, i, "OLD_VENGEANCE")). Legacy stops once
     ///      the target is KO'd; later hits on a KO'd mon change nothing, so all of them are issued.
-    function _oldVengeanceFollowUp(Out memory o, uint256 data) private view returns (Out memory) {
+    function _oldVengeanceFollowUp(Out memory o, uint256 data) private view {
         unchecked {
             _removeSelf(o);
             uint256 slot = data & 7;
@@ -252,17 +252,17 @@ contract XmonKit is KitBase {
             uint256 casterMon = (data >> 4) & 7;
             uint256 defMon = _activeAt(slot);
             if (defMon == FrameLib.EMPTY_SLOT) {
-                return o;
+                return;
             }
             uint256 defLane = ((slot >> 1) << 2) | defMon;
             uint256 limb = _moveLimb(slot);
             uint256 idx = limb & 0xFF;
             if (idx >= 4) {
-                return o; // switch, rest: no stamina spent
+                return; // switch, rest: no stamina spent
             }
             uint256 rec = FrameLib.recordAt(_w(FrameLib.W_STATIC_M + defLane), idx);
             if (FrameLib.recKind(rec) == FrameLib.KIND_EMPTY) {
-                return o;
+                return;
             }
             uint256 hits = FrameLib.recStamina(rec);
             if (hits == FrameLib.DYNAMIC_STAMINA) {
@@ -294,44 +294,39 @@ contract XmonKit is KitBase {
                     )
                 );
             }
-            return o;
         }
     }
 
     /// @dev A dynamic-stamina move's current cost, from its own kit's HOOK_MOVE_STAMINA answer over the
-    ///      same frame (the kernel asks the same question before the move runs). The kit address is
-    ///      derived from the calling engine like SinglesKernel.kitAddress.
+    ///      same frame (the kernel asks the same question before the move runs). The move's kit is in
+    ///      this roster's bundle (the defender's records name only kits of this version), so this is a
+    ///      STATICCALL to this same contract (a warm account), dispatched on the kit id like the
+    ///      kernel's calls: a nested call, not an internal one, because resolvers read their CALL word
+    ///      from calldata.
     function _dynamicStamina(uint256 rec, uint256 lane, uint256 payload) private view returns (uint256 cost) {
         unchecked {
             uint256 mech = FrameLib.recId(rec);
-            uint256 kitId = mech >> 6;
-            uint256 callWord = Cmd.packCall(
-                Cmd.HOOK_MOVE_STAMINA,
-                mech & 63,
-                lane,
-                Cmd.sideSlot(lane),
-                uint256(1) << ((1 - (lane >> 2)) << 1),
-                payload,
-                0,
-                rec
+            uint256 callWord = Cmd.withKit(
+                Cmd.packCall(
+                    Cmd.HOOK_MOVE_STAMINA,
+                    mech & 63,
+                    lane,
+                    Cmd.sideSlot(lane),
+                    uint256(1) << ((1 - (lane >> 2)) << 1),
+                    payload,
+                    0,
+                    rec
+                ),
+                mech
             );
             bool ok;
             uint256 hdr;
             uint256 len = FrameLib.CALL_LEN;
             assembly ("memory-safe") {
                 let m := mload(0x40)
-                mstore(0x00, caller())
-                mstore8(0x0b, 0xff)
-                mstore(0x20, kitId)
-                mstore(0x40, PROXY_INITCODE_HASH)
-                mstore(0x14, keccak256(0x0b, 0x55))
-                mstore(0x40, m)
-                mstore(0x00, 0xd694)
-                mstore8(0x34, 0x01)
-                let kit := and(keccak256(0x1e, 0x17), 0xffffffffffffffffffffffffffffffffffffffff)
                 calldatacopy(m, 0, len)
                 mstore(m, callWord)
-                ok := staticcall(gas(), kit, m, len, m, 0x20)
+                ok := staticcall(gas(), address(), m, len, m, 0x20)
                 hdr := mload(m)
             }
             if (!ok) {

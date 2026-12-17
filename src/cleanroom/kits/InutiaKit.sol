@@ -12,10 +12,11 @@ import {KitIds} from "./KitIds.sol";
 ///         contract; data: charges << 1 | owner side), Initialize (move plus its global transfer
 ///         effect, likewise one id), Hit And Dip (attack, then a continuation that switches on
 ///         damage), Sanctify (Blessed on a party member) and Interweaving. Big Bite is in-lane.
-contract InutiaKit is KitBase {
+abstract contract InutiaKit is KitBase {
     uint256 private constant CHARGES = 4;
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveInutia(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.INUTIA << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -35,11 +36,11 @@ contract InutiaKit is KitBase {
                             )
                         );
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_IN) {
                     _chainSwitchIn(o, self, Cmd.callData(c));
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.SANCTIFY && hook == Cmd.HOOK_MOVE) {
                 // The payload is the party index to bless; the kernel's status gate is the legacy
@@ -48,7 +49,7 @@ contract InutiaKit is KitBase {
                 if (mon < 4) {
                     _push(o, Cmd.effectAdd(Cmd.BLESSED, 0, (side << 2) | mon, 0));
                 }
-                return o;
+                return;
             } else if (id == KitIds.INITIALIZE) {
                 if (hook == Cmd.HOOK_MOVE) {
                     (bool locked,) = _findEffect(KitIds.INITIALIZE_LOCK, self);
@@ -65,21 +66,21 @@ contract InutiaKit is KitBase {
                         );
                         _push(o, Cmd.effectAdd(KitIds.INITIALIZE_LOCK, 0, self, 0));
                     }
-                    return o;
+                    return;
                 }
                 uint256 owner = Cmd.callData(c); // the lane that cast it
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT) {
                     if (owner == self) {
                         _push(o, Cmd.effectRemove(KitIds.INITIALIZE_LOCK, owner));
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_IN) {
                     if (owner >> 2 == side) {
                         _push(o, Cmd.boostAdd(self, false, _buff()));
                         _removeSelf(o);
                     }
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.HIT_AND_DIP && hook == Cmd.HOOK_MOVE) {
                 uint256 cont = Cmd.callContinuation(c);
@@ -89,28 +90,28 @@ contract InutiaKit is KitBase {
                 } else if (_prior(c) > 0) {
                     _push(o, Cmd.switchMon(side, _ownSlot(self) & 1, Cmd.callPayload(c)));
                 }
-                return o;
+                return;
             } else if (id == KitIds.INTERWEAVING) {
                 if (hook == Cmd.HOOK_ABILITY) {
                     uint256 opp = _oppLane(self);
                     if (opp == NO_LANE) {
-                        return o; // legacy: no opposing occupant, no ability
+                        return; // legacy: no opposing occupant, no ability
                     }
                     _push(o, Cmd.boostAdd(opp, false, Cmd.boostLane(15, false)));
                     (bool exists,) = _findEffect(KitIds.INTERWEAVING, self);
                     if (!exists) {
                         _push(o, Cmd.effectAdd(KitIds.INTERWEAVING, 1 << Cmd.STEP_SWITCH_OUT, self, 0));
                     }
-                    return o;
+                    return;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT) {
                     uint256 opp = _oppLane(self);
                     if (opp == NO_LANE) {
-                        return o; // legacy: no opposing occupant, data kept
+                        return; // legacy: no opposing occupant, data kept
                     }
                     _push(o, Cmd.boostAdd(opp, false, Cmd.boostLane(15, false) << 32));
                     _setData(o, 0);
-                    return o;
+                    return;
                 }
             }
             revert UnknownMechanic(id, hook);

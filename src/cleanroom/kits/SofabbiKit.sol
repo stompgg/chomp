@@ -10,10 +10,11 @@ import {KitIds} from "./KitIds.sol";
 
 /// @notice Sofabbi: Gachachacha, Guest Feature, Snack Break, All In (dynamic stamina record) and Carrot
 ///         Harvest. Unexpected Carrot is an in-lane attack.
-contract SofabbiKit is KitBase {
+abstract contract SofabbiKit is KitBase {
     uint256 private constant ALL_IN_POWER_PER_STAMINA = 30;
 
-    function _resolve(uint256 c) internal pure override returns (Out memory o) {
+    /// @custom:solar-inline always
+    function _resolveSofabbi(uint256 c, Out memory o) internal pure {
         unchecked {
             uint256 id = (KitIds.SOFABBI << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
@@ -26,7 +27,7 @@ contract SofabbiKit is KitBase {
                     uint256 chance = _hash2(_rng(), side) % 210;
                     uint256 opp = _oppLane(self);
                     if (opp == NO_LANE) {
-                        return o; // legacy: no target slot, no move
+                        return; // legacy: no target slot, no move
                     }
                     if (chance <= 200) {
                         _push(o, _hit(self, _oppSlot(self), chance, uint256(Type.Cyber)));
@@ -36,13 +37,13 @@ contract SofabbiKit is KitBase {
                     } else {
                         _push(o, _hit(self, _oppSlot(self), _maxHp(opp), uint256(Type.Cyber)));
                     }
-                    return o;
+                    return;
                 }
                 if (id == KitIds.GUEST_FEATURE) {
                     uint256 guest = Cmd.callPayload(c);
                     uint256 guestType = guest < 4 ? FrameLib.type1Of(_staticS((side << 2) | guest)) : 0;
                     _push(o, _hit(self, _oppSlot(self), FrameLib.recPower(rec), guestType));
-                    return o;
+                    return;
                 }
                 if (id == KitIds.ALL_IN) {
                     // Nominal cost 1 is already paid; drain the rest for 30 power per stamina spent.
@@ -53,7 +54,7 @@ contract SofabbiKit is KitBase {
                     _push(
                         o, _hit(self, _oppSlot(self), (remaining + 1) * ALL_IN_POWER_PER_STAMINA, uint256(Type.Cyber))
                     );
-                    return o;
+                    return;
                 }
                 if (id == KitIds.SNACK_BREAK) {
                     (, uint256 level) = _findEffect(KitIds.SNACK_LEVEL, self);
@@ -63,17 +64,17 @@ contract SofabbiKit is KitBase {
                     if (level < 3) {
                         _push(o, Cmd.effectUpsert(KitIds.SNACK_LEVEL, 0, self, level + 1));
                     }
-                    return o;
+                    return;
                 }
             } else if (id == KitIds.ALL_IN && hook == Cmd.HOOK_MOVE_STAMINA) {
                 _setInflight(o, 1); // legacy AllIn.stamina()
-                return o;
+                return;
             } else if (id == KitIds.CARROT_HARVEST && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                 uint256 h = _hashTag3(_rng(), side, self & 3, "CARROT_HARVEST", 14);
                 if (h % 2 == 1) {
                     _push(o, Cmd.stamina(self, 1));
                 }
-                return o;
+                return;
             }
             revert UnknownMechanic(id, hook);
         }
