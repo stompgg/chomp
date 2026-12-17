@@ -2,9 +2,10 @@
 # chomp bot benchmark — setup and scoring.
 #
 #   ./bench.sh setup              generate the engine and build (first time, slow)
-#   ./bench.sh run --bot greedy   score a bot against the ladder
+#   ./bench.sh run --bot greedy   score a bot against the ladder (PGO binaries when current)
 #   ./bench.sh test               run the bot smoke tests
 #   ./bench.sh pgo                build profile-guided binaries (optional; needs llvm-profdata)
+#   ./bench.sh bin                print the bench binary `run` would use
 #
 # See BENCH.md for how to write a bot.
 
@@ -36,6 +37,27 @@ require_build() {
   fi
 }
 
+# A digest of everything the binaries are built from (engine, runtime, strategies, manifests).
+source_stamp() {
+  (cd "$OUT" && find . -path ./target -prune -o -path ./target-pgo -prune -o -type f \( -name '*.rs' -o -name Cargo.toml -o -name Cargo.lock \) -print \
+    | LC_ALL=C sort | xargs cat | cksum | cut -d' ' -f1)
+}
+
+# The bench binary `run` uses: the PGO build when its stamp matches the sources (same results,
+# ~25% fewer instructions), else the plain release build. BENCH_PGO=0 forces the plain build.
+bench_bin() {
+  local dir="${PGO_DIR:-$OUT/target-pgo}"
+  if [ "${BENCH_PGO:-1}" != 0 ] && [ -x "$dir/use/release/bench" ] && [ -f "$dir/stamp" ]; then
+    if [ "$(cat "$dir/stamp")" = "$(source_stamp)" ]; then
+      echo "$dir/use/release/bench"
+      return
+    fi
+    echo "bench.sh: PGO binaries are stale (sources changed); using the plain build. Rebuild with ./bench.sh pgo." >&2
+  fi
+  require_build >&2
+  echo "$OUT/target/release/bench"
+}
+
 # The llvm-profdata whose LLVM major matches rustc's, or exit with how to get one.
 find_profdata() {
   local want cand have
@@ -65,7 +87,7 @@ pgo() {
   dir="${PGO_DIR:-$OUT/target-pgo}"
   jobs="${PGO_THREADS:-$(getconf _NPROCESSORS_ONLN)}"
   [ -f "$OUT/Cargo.toml" ] || python3 -m transpiler src/ --target rust
-  rm -rf "$dir/profraw" "$dir/merged.profdata"
+  rm -rf "$dir/profraw" "$dir/merged.profdata" "$dir/stamp"
   mkdir -p "$dir/profraw"
 
   echo "==> building instrumented binaries"
@@ -80,12 +102,14 @@ pgo() {
   "$bin/bench" --bot heuristic --games 200 --seed 0x5eed4 --threads "$jobs" >/dev/null
   "$bin/bench" --bot brawler --vs heuristic,greedy --info cand --games 100 --seed 0x5eed5 --threads "$jobs" >/dev/null
   "$bin/bench" --bot doubles-hard --mode doubles --games 100 --seed 0x5eed6 --threads "$jobs" >/dev/null
+  "$bin/bench" --bot hexer-doubles --mode doubles --vs doubles-sparse-shipped --games 20 --seed 0x5eed7 --threads "$jobs" >/dev/null
   "$profdata" merge -o "$dir/merged.profdata" "$dir/profraw"
 
   echo "==> building profile-optimized binaries"
   RUSTFLAGS="-Cprofile-use=$dir/merged.profdata" \
     cargo build --release --manifest-path "$OUT/Cargo.toml" -p chomp-strategies --target-dir "$dir/use"
-  echo "==> PGO binaries: $dir/use/release (e.g. $dir/use/release/bench --bot greedy)"
+  source_stamp >"$dir/stamp"
+  echo "==> PGO binaries: $dir/use/release; ./bench.sh run uses them until the sources change"
 }
 
 cmd="${1:-}"
@@ -95,9 +119,10 @@ case "$cmd" in
   setup) setup ;;
   pgo) pgo ;;
   run)
-    require_build
-    exec "$OUT/target/release/bench" "$@"
+    bin="$(bench_bin)"
+    exec "$bin" "$@"
     ;;
+  bin) bench_bin ;;
   test)
     need cargo
     exec cargo test --release --manifest-path "$OUT/Cargo.toml" -p chomp-strategies "$@"

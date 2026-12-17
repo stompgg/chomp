@@ -15,9 +15,12 @@ Requires `python3` (3.11+) and a Rust toolchain. The engine is generated from th
 source rather than committed, which is why there's a build step.
 
 For long runs, `./bench.sh pgo` builds profile-guided binaries into
-`transpiler/rs-output/target-pgo/use/release` (~3 min; ~25% fewer instructions, same results).
-It needs an `llvm-profdata` matching rustc's LLVM (`rustup component add llvm-tools`, or
-`brew install llvm` for Homebrew rust).
+`transpiler/rs-output/target-pgo/use/release` (~5 min; same results, 15-25% more games per second).
+From then on `./bench.sh run` uses them for as long as the sources they were built from are
+unchanged (it warns and falls back to the plain build once they change; `BENCH_PGO=0` forces the
+plain build), and `./bench.sh bin` prints the binary `run` would use, for scripts:
+`"$(./bench.sh bin)" --bot doubles-hard --mode doubles`. It needs an `llvm-profdata` matching
+rustc's LLVM (`rustup component add llvm-tools`, or `brew install llvm` for Homebrew rust).
 
 ## Writing a bot
 
