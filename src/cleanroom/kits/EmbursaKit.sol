@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {
+    DEFAULT_CRIT_RATE,
+    DEFAULT_PRIORITY,
+    DEFAULT_VOL,
+    NO_OP_MOVE_INDEX,
+    SWITCH_MOVE_INDEX
+} from "../../Constants.sol";
+import {MoveClass, Type} from "../../Enums.sol";
 import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
@@ -9,9 +17,9 @@ import {KitIds} from "./KitIds.sol";
 /// @notice Embursa: Honey Bribe, Set Ablaze, Heat Beacon and Q5 (all four honour the Heat Beacon side
 ///         marker through the MoveOrder hook), Q5's global delayed blast, and Tinderclaws.
 contract EmbursaKit is KitBase {
-    uint256 private constant FIRE = 4;
-    uint256 private constant SPECIAL = 1;
     uint256 private constant Q5_DELAY = 5;
+    /// @dev Q5 data bit holding the caster's side (the side bit of the caster lane @3, see _q5Data).
+    uint256 private constant Q5_SIDE_BIT = 1 << 5;
     uint256 private constant MAX_BRIBE_LEVEL = 3;
 
     /// @dev Tinderclaws' self-burn roll hashes this where the legacy contract hashed address(this)
@@ -34,7 +42,7 @@ contract EmbursaKit is KitBase {
                 uint256 sideTarget = FrameLib.TARGET_SIDE0 + (self >> 2);
                 (bool beacon,) = _findEffect(KitIds.HEAT_BEACON_MARKER, sideTarget);
                 if (hook == Cmd.HOOK_MOVE_ORDER) {
-                    _setInflight(o, beacon ? 4 : 3);
+                    _setInflight(o, beacon ? DEFAULT_PRIORITY + 1 : DEFAULT_PRIORITY);
                     return o;
                 }
                 if (hook != Cmd.HOOK_MOVE) {
@@ -51,7 +59,7 @@ contract EmbursaKit is KitBase {
                     }
                 } else if (id == KitIds.Q5) {
                     // One live bomb per side (the instance is its own guard); a blocked cast keeps the beacon.
-                    if (_q5Armed(self >> 2)) {
+                    if (_hasGlobalWhere(KitIds.Q5, Q5_SIDE_BIT, (self >> 2) * Q5_SIDE_BIT)) {
                         return o;
                     }
                     _push(
@@ -67,21 +75,7 @@ contract EmbursaKit is KitBase {
                         _push(o, Cmd.effectRemove(KitIds.HEAT_BEACON_MARKER, sideTarget));
                     }
                 } else if (id == KitIds.SET_ABLAZE) {
-                    _push(
-                        o,
-                        Cmd.attack(
-                            self,
-                            _oppSlot(self),
-                            FrameLib.recPower(rec),
-                            FrameLib.recAccuracy(rec),
-                            10,
-                            FrameLib.recType(rec),
-                            FrameLib.recClass(rec),
-                            5,
-                            Cmd.BURN,
-                            FrameLib.recEffectChance(rec)
-                        )
-                    );
+                    _push(o, _recAttack(self, _oppSlot(self), rec, Cmd.BURN, FrameLib.recEffectChance(rec)));
                     if (beacon) {
                         _push(o, Cmd.effectRemove(KitIds.HEAT_BEACON_MARKER, sideTarget));
                     }
@@ -95,18 +89,16 @@ contract EmbursaKit is KitBase {
                 return o;
             }
             if (id == KitIds.TINDERCLAWS) {
-                uint256 side = self >> 2;
-                uint256 mon = self & 3;
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
-                    uint256 slot = _slotOfMon(side, mon);
+                    uint256 slot = _ownSlot(self);
                     if (slot == FrameLib.NO_SLOT) {
                         return o;
                     }
-                    uint256 idx = _moveLimb(slot) & 0xFF;
-                    if (idx == 126) {
+                    uint256 idx = _moveIndex(slot);
+                    if (idx == NO_OP_MOVE_INDEX) {
                         _push(o, Cmd.statusClear(self, Cmd.BURN));
-                    } else if (idx != 125) {
-                        uint256 r = _hash4(_rng(), side, mon, uint256(uint160(RNG_DOMAIN)));
+                    } else if (idx != SWITCH_MOVE_INDEX) {
+                        uint256 r = _hash4(_rng(), self >> 2, self & 3, uint256(uint160(RNG_DOMAIN)));
                         if (r % 3 == 2) {
                             _push(o, Cmd.effectAdd(Cmd.BURN, 0, self, 0));
                         }
@@ -137,20 +129,13 @@ contract EmbursaKit is KitBase {
         unchecked {
             uint256 opp = _oppLane(self);
             (, uint256 level) = _findEffect(KitIds.BRIBE_LEVEL, self);
-            uint256 maxHp = FrameLib.maxHpOf(_staticS(self));
-            int256 heal = int256(maxHp / (2 * (2 ** level)));
-            int256 cur = FrameLib.hpDeltaOf(_lane(self));
-            if (cur + heal > 0) {
-                heal = -cur;
-            }
+            uint256 maxHp = _maxHp(self);
+            int256 cur = _hpDelta(self);
+            int256 heal = _capHeal(cur, int256(maxHp / (2 * (2 ** level))));
             _push(o, Cmd.hpDelta(self, heal));
             // The target's HP is read after the self heal (a 2-slot self-target sees it).
-            cur = opp == self ? cur + heal : FrameLib.hpDeltaOf(_lane(opp));
-            heal = int256(maxHp / (2 * (2 ** (level + 1))));
-            if (cur + heal > 0) {
-                heal = -cur;
-            }
-            _push(o, Cmd.hpDelta(opp, heal));
+            cur = opp == self ? cur + heal : _hpDelta(opp);
+            _push(o, Cmd.hpDelta(opp, _capHeal(cur, int256(maxHp / (2 * (2 ** (level + 1)))))));
             _push(o, Cmd.boostAdd(opp, false, Cmd.boostLane(50, false) << 48));
             if (level < MAX_BRIBE_LEVEL) {
                 _push(o, Cmd.effectUpsert(KitIds.BRIBE_LEVEL, 0, self, level + 1));
@@ -174,25 +159,23 @@ contract EmbursaKit is KitBase {
                 _setData(o, (data & ~uint256(7)) | (turn + 1));
                 return o;
             }
-            _push(o, Cmd.attack((data >> 3) & 7, (data >> 6) & 3, (data >> 8) & 0xFF, 100, 10, FIRE, SPECIAL, 5, 0, 0));
+            _push(
+                o,
+                Cmd.attack(
+                    (data >> 3) & 7,
+                    (data >> 6) & 3,
+                    (data >> 8) & 0xFF,
+                    100,
+                    DEFAULT_VOL,
+                    uint256(Type.Fire),
+                    uint256(MoveClass.Special),
+                    DEFAULT_CRIT_RATE,
+                    0,
+                    0
+                )
+            );
             _removeSelf(o);
             return o;
-        }
-    }
-
-    /// @dev Whether the global bucket holds a live Q5 cast by `side`.
-    function _q5Armed(uint256 side) private pure returns (bool armed) {
-        uint256 n = FrameLib.bucketWordsOf(_w(FrameLib.W_P1), FrameLib.GLOBAL_BUCKET);
-        uint256 want = KitIds.Q5 | (FrameLib.TARGET_GLOBAL << 28);
-        for (uint256 k; k < n && !armed; ++k) {
-            uint256 w = _w(FrameLib.W_EFFECT + 3 * FrameLib.GLOBAL_BUCKET + k);
-            for (uint256 j; j < 4; ++j) {
-                uint256 inst = (w >> (j << 6)) & FrameLib.REC_MASK;
-                if (inst & FrameLib.INST_KEY_MASK == want && (FrameLib.instData(inst) >> 5) & 1 == side) {
-                    armed = true;
-                    break;
-                }
-            }
         }
     }
 }

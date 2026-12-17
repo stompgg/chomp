@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {DEFAULT_CRIT_RATE, DEFAULT_VOL} from "../../Constants.sol";
 import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 
@@ -133,6 +134,68 @@ abstract contract KitBase {
         }
     }
 
+    /// @notice The move index an absolute slot submitted (SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX or a
+    ///         regular move's 0-3).
+    /// @custom:solar-inline always
+    function _moveIndex(uint256 slot) internal pure returns (uint256) {
+        unchecked {
+            return _moveLimb(slot) & 0xFF;
+        }
+    }
+
+    /// @notice A lane's max HP (0 when its STATIC_S word is not loaded; see PORTING.md).
+    /// @custom:solar-inline always
+    function _maxHp(uint256 l) internal pure returns (uint256) {
+        unchecked {
+            return FrameLib.maxHpOf(_staticS(l));
+        }
+    }
+
+    /// @notice A lane's signed HP delta from max HP (overheal is positive).
+    /// @custom:solar-inline always
+    function _hpDelta(uint256 l) internal pure returns (int256) {
+        unchecked {
+            return FrameLib.hpDeltaOf(_lane(l));
+        }
+    }
+
+    /// @notice Legacy getMonCurrentValue(Hp): max HP plus the signed delta, floored at 0 (a live mon's
+    ///         is always positive).
+    /// @custom:solar-inline always
+    function _currentHp(uint256 l) internal pure returns (uint256) {
+        unchecked {
+            int256 cur = int256(_maxHp(l)) + _hpDelta(l);
+            return cur > 0 ? uint256(cur) : 0;
+        }
+    }
+
+    /// @notice The legacy heal cap: `amount`, lowered so `delta + heal` does not go above zero (an
+    ///         overhealed mon gets a negative "heal" back to zero, as in the legacy contracts). Whether
+    ///         a zero or negative result is still applied is the caller's legacy rule.
+    /// @custom:solar-inline always
+    function _capHeal(int256 delta, int256 amount) internal pure returns (int256) {
+        unchecked {
+            return delta + amount > 0 ? -delta : amount;
+        }
+    }
+
+    /// @notice `_capHeal` over a lane's current HP delta.
+    /// @custom:solar-inline always
+    function _cappedHeal(uint256 l, int256 amount) internal pure returns (int256) {
+        unchecked {
+            return _capHeal(_hpDelta(l), amount);
+        }
+    }
+
+    /// @notice A hook's prior result as a signed value (Cmd.callPrior: damage dealt, in-flight damage,
+    ///         the value added).
+    /// @custom:solar-inline always
+    function _prior(uint256 c) internal pure returns (int256) {
+        unchecked {
+            return int32(uint32(Cmd.callPrior(c)));
+        }
+    }
+
     /// @dev The extra calldata word after the frame (the order word for OnComputeOrder hooks).
     function _extra() internal pure returns (uint256 v) {
         return _w(FrameLib.FRAME_WORDS); // calldata offset 32 + FrameLib.EXTRA_OFFSET
@@ -172,7 +235,43 @@ abstract contract KitBase {
         }
     }
 
-    /// @dev keccak256(abi.encode(a, b)) without allocating.
+    /// @dev Whether the global bucket holds a live global instance of `id` whose data matches
+    ///      `dataValue` under `dataMask` (for ids with one instance per caster, where _findEffect's first
+    ///      match is not enough).
+    function _hasGlobalWhere(uint256 id, uint256 dataMask, uint256 dataValue) internal pure returns (bool) {
+        unchecked {
+            uint256 n = FrameLib.bucketWordsOf(_w(FrameLib.W_P1), FrameLib.GLOBAL_BUCKET);
+            uint256 want = id | (FrameLib.TARGET_GLOBAL << 28);
+            for (uint256 k; k < n; ++k) {
+                uint256 w = _w(FrameLib.W_EFFECT + 3 * FrameLib.GLOBAL_BUCKET + k);
+                for (uint256 j; j < 4; ++j) {
+                    uint256 inst = w >> (j << 6);
+                    if (inst & FrameLib.INST_KEY_MASK == want && FrameLib.instData(inst) & dataMask == dataValue) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
+
+    // ---- rng hashes ----
+    // Each reproduces a legacy `keccak256(abi.encode(...))` byte for byte. A string tag is dynamic:
+    // after the static head words come its offset (the head size), its length and its bytes,
+    // left-aligned and zero-padded to one word (every tag fits in 32 bytes). Pass the literal as
+    // `tag` and its byte length as `len`.
+
+    /// @dev keccak256(abi.encode(a)).
+    /// @custom:solar-inline always
+    function _hash1(uint256 a) internal pure returns (uint256 h) {
+        assembly ("memory-safe") {
+            mstore(0x00, a)
+            h := keccak256(0x00, 0x20)
+        }
+    }
+
+    /// @dev keccak256(abi.encode(a, b)).
+    /// @custom:solar-inline always
     function _hash2(uint256 a, uint256 b) internal pure returns (uint256 h) {
         assembly ("memory-safe") {
             mstore(0x00, a)
@@ -181,7 +280,20 @@ abstract contract KitBase {
         }
     }
 
-    /// @dev keccak256(abi.encode(a, b, c, d)) for four static words, without allocating.
+    /// @dev keccak256(abi.encode(a, b, c)).
+    /// @custom:solar-inline always
+    function _hash3(uint256 a, uint256 b, uint256 c) internal pure returns (uint256 h) {
+        assembly ("memory-safe") {
+            let p := mload(0x40)
+            mstore(p, a)
+            mstore(add(p, 0x20), b)
+            mstore(add(p, 0x40), c)
+            h := keccak256(p, 0x60)
+        }
+    }
+
+    /// @dev keccak256(abi.encode(a, b, c, d)).
+    /// @custom:solar-inline always
     function _hash4(uint256 a, uint256 b, uint256 c, uint256 d) internal pure returns (uint256 h) {
         assembly ("memory-safe") {
             let p := mload(0x40)
@@ -190,6 +302,68 @@ abstract contract KitBase {
             mstore(add(p, 0x40), c)
             mstore(add(p, 0x60), d)
             h := keccak256(p, 0x80)
+        }
+    }
+
+    /// @dev keccak256(abi.encode(a, tag)) for a `len`-byte string tag.
+    /// @custom:solar-inline always
+    function _hashTag1(uint256 a, bytes32 tag, uint256 len) internal pure returns (uint256 h) {
+        assembly ("memory-safe") {
+            let p := mload(0x40)
+            mstore(p, a)
+            mstore(add(p, 0x20), 0x40)
+            mstore(add(p, 0x40), len)
+            mstore(add(p, 0x60), tag)
+            h := keccak256(p, 0x80)
+        }
+    }
+
+    /// @dev keccak256(abi.encode(a, b, tag)) for a `len`-byte string tag.
+    /// @custom:solar-inline always
+    function _hashTag2(uint256 a, uint256 b, bytes32 tag, uint256 len) internal pure returns (uint256 h) {
+        assembly ("memory-safe") {
+            let p := mload(0x40)
+            mstore(p, a)
+            mstore(add(p, 0x20), b)
+            mstore(add(p, 0x40), 0x60)
+            mstore(add(p, 0x60), len)
+            mstore(add(p, 0x80), tag)
+            h := keccak256(p, 0xa0)
+        }
+    }
+
+    /// @dev keccak256(abi.encode(a, b, c, tag)) for a `len`-byte string tag.
+    /// @custom:solar-inline always
+    function _hashTag3(uint256 a, uint256 b, uint256 c, bytes32 tag, uint256 len) internal pure returns (uint256 h) {
+        assembly ("memory-safe") {
+            let p := mload(0x40)
+            mstore(p, a)
+            mstore(add(p, 0x20), b)
+            mstore(add(p, 0x40), c)
+            mstore(add(p, 0x60), 0x80)
+            mstore(add(p, 0x80), len)
+            mstore(add(p, 0xa0), tag)
+            h := keccak256(p, 0xc0)
+        }
+    }
+
+    /// @dev keccak256(abi.encode(a, b, c, d, tag)) for a `len`-byte string tag.
+    /// @custom:solar-inline always
+    function _hashTag4(uint256 a, uint256 b, uint256 c, uint256 d, bytes32 tag, uint256 len)
+        internal
+        pure
+        returns (uint256 h)
+    {
+        assembly ("memory-safe") {
+            let p := mload(0x40)
+            mstore(p, a)
+            mstore(add(p, 0x20), b)
+            mstore(add(p, 0x40), c)
+            mstore(add(p, 0x60), d)
+            mstore(add(p, 0x80), 0xa0)
+            mstore(add(p, 0xa0), len)
+            mstore(add(p, 0xc0), tag)
+            h := keccak256(p, 0xe0)
         }
     }
 
@@ -223,6 +397,57 @@ abstract contract KitBase {
         }
     }
 
+    /// @notice The absolute slot a lane's mon is active in, NO_SLOT when benched.
+    /// @custom:solar-inline always
+    function _ownSlot(uint256 l) internal pure returns (uint256) {
+        unchecked {
+            return _slotOfMon(l >> 2, l & 3);
+        }
+    }
+
+    /// @notice The mon in an absolute slot's partner slot (EMPTY_SLOT when vacant, and always in
+    ///         singles).
+    /// @custom:solar-inline always
+    function _allyAt(uint256 slot) internal pure returns (uint256) {
+        unchecked {
+            return _activeAt(slot ^ 1);
+        }
+    }
+
+    /// @notice Legacy TargetLib.lowestSlot: the lowest absolute slot set in a 4-bit target mask (3 when
+    ///         none of slots 0-2 is set).
+    /// @custom:solar-inline always
+    function _lowestSlot(uint256 bits) internal pure returns (uint256) {
+        unchecked {
+            if (bits & 1 != 0) {
+                return 0;
+            }
+            if (bits & 2 != 0) {
+                return 1;
+            }
+            if (bits & 4 != 0) {
+                return 2;
+            }
+            return 3;
+        }
+    }
+
+    /// @notice Legacy SwitchTargetLib.findRandomNonKOed over a side's four mons: walking from offset
+    ///         keccak256(abi.encode(rng, side)), the first mon that is not `exclude`, not `ally` and not
+    ///         KO'd. `found` is false when there is none.
+    function _randomNonKo(uint256 side, uint256 exclude, uint256 ally) internal pure returns (uint256 mon, bool found) {
+        unchecked {
+            uint256 offset = _hash2(_rng(), side);
+            for (uint256 i; i < 4; ++i) {
+                mon = (i + offset) % 4;
+                if (mon != exclude && mon != ally && !FrameLib.isKo(_lane((side << 2) | mon))) {
+                    return (mon, true);
+                }
+            }
+            return (0, false);
+        }
+    }
+
     /// @notice Whether an absolute slot has acted (or is acting) this turn.
     /// @custom:solar-inline always
     function _slotActed(uint256 slot) internal pure returns (bool) {
@@ -247,10 +472,7 @@ abstract contract KitBase {
             }
             uint256 bits = Cmd.callTargetBits(c);
             if (bits != 0) {
-                if (bits & 1 != 0) return 0;
-                if (bits & 2 != 0) return 1;
-                if (bits & 4 != 0) return 2;
-                return 3;
+                return _lowestSlot(bits);
             }
             uint256 hook = Cmd.callHook(c);
             if (hook == Cmd.HOOK_MOVE || hook == Cmd.HOOK_MOVE_ORDER || hook == Cmd.HOOK_MOVE_STAMINA) {
@@ -286,6 +508,44 @@ abstract contract KitBase {
                 return NO_LANE;
             }
             return ((slot >> 1) << 2) | mon;
+        }
+    }
+
+    // ---- attacks ----
+
+    /// @notice The record's standard attack (legacy dispatchStandardAttack): its power, accuracy, type
+    ///         and class, default volatility and crit rate, with an optional status rider.
+    /// @custom:solar-inline always
+    function _recAttack(uint256 self, uint256 slot, uint256 rec, uint256 effectId, uint256 chance)
+        internal
+        pure
+        returns (uint256)
+    {
+        unchecked {
+            return _recAttackCrit(self, slot, rec, DEFAULT_CRIT_RATE, effectId, chance);
+        }
+    }
+
+    /// @notice `_recAttack` at a given crit rate.
+    /// @custom:solar-inline always
+    function _recAttackCrit(uint256 self, uint256 slot, uint256 rec, uint256 crit, uint256 effectId, uint256 chance)
+        internal
+        pure
+        returns (uint256)
+    {
+        unchecked {
+            return Cmd.attack(
+                self,
+                slot,
+                FrameLib.recPower(rec),
+                FrameLib.recAccuracy(rec),
+                DEFAULT_VOL,
+                FrameLib.recType(rec),
+                FrameLib.recClass(rec),
+                crit,
+                effectId,
+                chance
+            );
         }
     }
 }

@@ -23,25 +23,10 @@ contract MalalienKit is KitBase {
             }
             if (id == KitIds.FOUL_LANGUAGE && hook == Cmd.HOOK_MOVE) {
                 if (Cmd.callContinuation(c) == 0) {
-                    uint256 rec = Cmd.callRecord(c);
-                    _push(
-                        o,
-                        Cmd.attack(
-                            self,
-                            _oppSlot(self),
-                            FrameLib.recPower(rec),
-                            FrameLib.recAccuracy(rec),
-                            10,
-                            FrameLib.recType(rec),
-                            FrameLib.recClass(rec),
-                            5,
-                            0,
-                            0
-                        )
-                    );
+                    _push(o, _recAttack(self, _oppSlot(self), Cmd.callRecord(c), 0, 0));
                     _setContinuation(o, 1);
                 } else {
-                    int256 dealt = int32(uint32(Cmd.callPrior(c)));
+                    int256 dealt = _prior(c);
                     if (dealt > 0) {
                         _push(o, Cmd.damage(self, uint256(dealt / 2)));
                     }
@@ -53,7 +38,7 @@ contract MalalienKit is KitBase {
                     // Arms if either opposing occupant has fallen (singles: just the one).
                     uint256 oppSide = 1 - (self >> 2);
                     uint256 m0 = _activeAt(oppSide << 1);
-                    uint256 m1 = _twoSlot() ? _activeAt((oppSide << 1) | 1) : FrameLib.EMPTY_SLOT;
+                    uint256 m1 = _activeAt((oppSide << 1) | 1);
                     if (
                         (m1 != FrameLib.EMPTY_SLOT && FrameLib.isKo(_lane((oppSide << 2) | m1)))
                             || (m0 != FrameLib.EMPTY_SLOT && FrameLib.isKo(_lane((oppSide << 2) | m0)))
@@ -65,10 +50,7 @@ contract MalalienKit is KitBase {
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
                     // Armed, KO'd and still the active (legacy ownSlot != NO_SLOT): the opposing
                     // active's speed is halved (Temp).
-                    if (
-                        Cmd.callData(c) == 1 && FrameLib.isKo(_lane(self))
-                            && _slotOfMon(self >> 2, self & 3) != FrameLib.NO_SLOT
-                    ) {
+                    if (Cmd.callData(c) == 1 && FrameLib.isKo(_lane(self)) && _ownSlot(self) != FrameLib.NO_SLOT) {
                         uint256 opp = _oppLane(self); // mirror slot, NO_LANE when benched
                         if (opp != NO_LANE) {
                             _push(o, Cmd.boostAdd(opp, false, Cmd.boostLane(50, false) << 64));

@@ -10,9 +10,6 @@ import {KitIds} from "./KitIds.sol";
 ///         as in the legacy contract), Bull Rush, Big Bellow and the Up Only ability (an inline
 ///         singleton: the kernel registers its AfterDamage instance, the kit only runs the hook).
 contract AuroxKit is KitBase {
-    uint256 private constant DEFAULT_VOL = 10;
-    uint256 private constant DEFAULT_CRIT = 5;
-
     uint256 private constant VOLATILE_STATUS_CHANCE = 50;
     int256 private constant GILDED_HEAL_PERCENT = 50;
     int256 private constant IRON_WALL_HEAL_PERCENT = 50;
@@ -32,14 +29,14 @@ contract AuroxKit is KitBase {
                 uint256 cont = Cmd.callContinuation(c);
                 if (id == KitIds.VOLATILE_PUNCH) {
                     if (cont == 0) {
-                        _push(o, _recAttack(self, rec));
+                        _push(o, _recAttack(self, _oppSlot(self), rec, 0, 0));
                         _setContinuation(o, 1);
-                    } else if (int32(uint32(Cmd.callPrior(c))) > 0) {
+                    } else if (_prior(c) > 0) {
                         uint256 r = _rng();
                         // keccak(abi.encode(rng, side, "STATUS_EFFECT")), then "STATUS_SELECTOR".
-                        if (_hashTag(r, side, "STATUS_EFFECT", 13) % 100 < VOLATILE_STATUS_CHANCE) {
+                        if (_hashTag2(r, side, "STATUS_EFFECT", 13) % 100 < VOLATILE_STATUS_CHANCE) {
                             uint256 status =
-                                _hashTag(r, side, "STATUS_SELECTOR", 15) % 2 == 0 ? Cmd.BURN : Cmd.FROSTBITE;
+                                _hashTag2(r, side, "STATUS_SELECTOR", 15) % 2 == 0 ? Cmd.BURN : Cmd.FROSTBITE;
                             _push(o, Cmd.effectAdd(status, 0, _oppLane(self), 0));
                         }
                     }
@@ -82,10 +79,10 @@ contract AuroxKit is KitBase {
                 }
                 if (id == KitIds.BULL_RUSH) {
                     if (cont == 0) {
-                        _push(o, _recAttack(self, rec));
+                        _push(o, _recAttack(self, _oppSlot(self), rec, 0, 0));
                         _setContinuation(o, 1);
-                    } else if (int32(uint32(Cmd.callPrior(c))) > 0) {
-                        uint256 maxHp = FrameLib.maxHpOf(_staticS(self));
+                    } else if (_prior(c) > 0) {
+                        uint256 maxHp = _maxHp(self);
                         _push(o, Cmd.damage(self, maxHp * BULL_RUSH_SELF_DAMAGE_PERCENT / 100));
                     }
                     return o;
@@ -102,7 +99,7 @@ contract AuroxKit is KitBase {
                 }
             } else if (id == KitIds.IRON_WALL) {
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
-                    int256 heal = int256(int32(uint32(Cmd.callPrior(c)))) * IRON_WALL_HEAL_PERCENT / 100;
+                    int256 heal = _prior(c) * IRON_WALL_HEAL_PERCENT / 100;
                     if (heal > 0 && !FrameLib.isKo(_lane(self))) {
                         _push(o, Cmd.hpDelta(self, heal));
                     }
@@ -120,42 +117,10 @@ contract AuroxKit is KitBase {
         }
     }
 
-    /// @dev The record's standard attack on the opposing active (power, type and class from the record).
-    function _recAttack(uint256 self, uint256 rec) private pure returns (uint256) {
-        return Cmd.attack(
-            self,
-            _oppSlot(self),
-            FrameLib.recPower(rec),
-            FrameLib.recAccuracy(rec),
-            DEFAULT_VOL,
-            FrameLib.recType(rec),
-            FrameLib.recClass(rec),
-            DEFAULT_CRIT,
-            0,
-            0
-        );
-    }
-
-    /// @dev Legacy heal of `percent` of max HP, capped so the HP delta does not go above zero (an
-    ///      overhealed mon gets a negative "heal" back to zero, as in the legacy contracts).
-    function _healUpTo(uint256 l, int256 percent) private pure returns (int256 heal) {
-        heal = int256(FrameLib.maxHpOf(_staticS(l))) * percent / 100;
-        int256 delta = FrameLib.hpDeltaOf(_lane(l));
-        if (delta + heal > 0) {
-            heal = -delta;
-        }
-    }
-
-    /// @dev keccak256(abi.encode(a, b, tag)) for a string tag of `len` (<= 32) bytes.
-    function _hashTag(uint256 a, uint256 b, bytes32 tag, uint256 len) private pure returns (uint256 h) {
-        assembly ("memory-safe") {
-            let p := mload(0x40)
-            mstore(p, a)
-            mstore(add(p, 0x20), b)
-            mstore(add(p, 0x40), 0x60)
-            mstore(add(p, 0x60), len)
-            mstore(add(p, 0x80), tag)
-            h := keccak256(p, 0xa0)
+    /// @dev Legacy heal of `percent` of max HP, capped at full (see _capHeal).
+    function _healUpTo(uint256 l, int256 percent) private pure returns (int256) {
+        unchecked {
+            return _cappedHeal(l, int256(_maxHp(l)) * percent / 100);
         }
     }
 }

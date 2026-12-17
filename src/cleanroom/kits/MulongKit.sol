@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {DEFAULT_CRIT_RATE, DEFAULT_VOL, NO_OP_MOVE_INDEX} from "../../Constants.sol";
+import {MoveClass, Type} from "../../Enums.sol";
 import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
@@ -10,12 +12,6 @@ import {KitIds} from "./KitIds.sol";
 ///         own contract), Grand Respite (move plus its AfterMove strike, one id as in the legacy
 ///         contract), Cloud Strike and King's Leisure. Thunderclap is an in-lane attack.
 contract MulongKit is KitBase {
-    uint256 private constant ICE = 6;
-    uint256 private constant LIGHTNING = 8;
-    uint256 private constant AIR = 10;
-    uint256 private constant SPECIAL = 1;
-    uint256 private constant NO_OP = 126;
-
     uint256 private constant STORM_DURATION = 5;
     uint256 private constant STORM_POWER = 50;
     uint256 private constant GRAND_RESPITE_POWER = 120;
@@ -53,7 +49,18 @@ contract MulongKit is KitBase {
                     _push(
                         o,
                         Cmd.withRolls(
-                            Cmd.attack(caster, slot, STORM_POWER, 100, 10, LIGHTNING, SPECIAL, 0, 0, 0),
+                            Cmd.attack(
+                                caster,
+                                slot,
+                                STORM_POWER,
+                                100,
+                                DEFAULT_VOL,
+                                uint256(Type.Lightning),
+                                uint256(MoveClass.Special),
+                                0,
+                                0,
+                                0
+                            ),
                             _hash2(casterHash, slot)
                         )
                     );
@@ -77,11 +84,25 @@ contract MulongKit is KitBase {
                     return o;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
-                    uint256 restSlot = _slotOfMon(self >> 2, self & 3);
-                    if (restSlot == FrameLib.NO_SLOT || _moveLimb(restSlot) & 0xFF != NO_OP) {
+                    uint256 restSlot = _ownSlot(self);
+                    if (restSlot == FrameLib.NO_SLOT || _moveIndex(restSlot) != NO_OP_MOVE_INDEX) {
                         return o;
                     }
-                    _push(o, Cmd.attack(self, Cmd.callData(c), GRAND_RESPITE_POWER, 100, 10, AIR, SPECIAL, 5, 0, 0));
+                    _push(
+                        o,
+                        Cmd.attack(
+                            self,
+                            Cmd.callData(c),
+                            GRAND_RESPITE_POWER,
+                            100,
+                            DEFAULT_VOL,
+                            uint256(Type.Air),
+                            uint256(MoveClass.Special),
+                            DEFAULT_CRIT_RATE,
+                            0,
+                            0
+                        )
+                    );
                     _removeSelf(o);
                     return o;
                 }
@@ -94,10 +115,10 @@ contract MulongKit is KitBase {
                         _oppSlot(self),
                         storm ? CLOUD_STORM_POWER : CLOUD_POWER,
                         100,
-                        10,
-                        ICE,
-                        SPECIAL,
-                        5,
+                        DEFAULT_VOL,
+                        uint256(Type.Ice),
+                        uint256(MoveClass.Special),
+                        DEFAULT_CRIT_RATE,
                         Cmd.FROSTBITE,
                         storm ? CLOUD_STORM_CHANCE : CLOUD_CHANCE
                     )
@@ -122,7 +143,7 @@ contract MulongKit is KitBase {
                     return o;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_PRE_DAMAGE) {
-                    _setInflight(o, uint256(uint32(int32(uint32(Cmd.callPrior(c))) / 2)));
+                    _setInflight(o, uint256(_prior(c) / 2) & 0xFFFFFFFF);
                     return o;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
@@ -140,15 +161,6 @@ contract MulongKit is KitBase {
                 }
             }
             revert UnknownMechanic(id, hook);
-        }
-    }
-
-    /// @dev TargetLib.lowestSlot over a 4-bit mask (the kernel always passes the implied target).
-    function _lowestSlot(uint256 bits) private pure returns (uint256 s) {
-        unchecked {
-            while (s < 3 && (bits >> s) & 1 == 0) {
-                ++s;
-            }
         }
     }
 }

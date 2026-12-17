@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX} from "../../Constants.sol";
 import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
@@ -28,7 +29,7 @@ contract StatusKit is KitBase {
                     return o;
                 }
                 _push(o, Cmd.effectUpsert(Cmd.SLEEP_MARKER, 0, marker, mon + 1));
-                uint256 slot = _slotOfMon(side, mon);
+                uint256 slot = _ownSlot(self);
                 if (slot != FrameLib.NO_SLOT && !_slotActed(slot)) {
                     _sleep(o, slot);
                 }
@@ -39,7 +40,7 @@ contract StatusKit is KitBase {
                 if (_hash3(_rng(), side, mon) % 3 == 0) {
                     _removeSelf(o); // wakes early
                 } else {
-                    uint256 slot = _slotOfMon(side, mon);
+                    uint256 slot = _ownSlot(self);
                     if (slot != FrameLib.NO_SLOT) {
                         _sleep(o, slot);
                     }
@@ -79,7 +80,7 @@ contract StatusKit is KitBase {
         } else if (id == Cmd.ZAP) {
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_APPLY) {
                 uint256 state;
-                uint256 slot = _slotOfMon(side, mon);
+                uint256 slot = _ownSlot(self);
                 if (slot != FrameLib.NO_SLOT && !_slotActed(slot)) {
                     _push(o, Cmd.setSkip(self, true));
                     state = 1;
@@ -88,8 +89,8 @@ contract StatusKit is KitBase {
                 return o;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_START) {
-                uint256 slot = _slotOfMon(side, mon);
-                if (slot == FrameLib.NO_SLOT || _moveLimb(slot) & 0xFF == 125) {
+                uint256 slot = _ownSlot(self);
+                if (slot == FrameLib.NO_SLOT || _moveIndex(slot) == SWITCH_MOVE_INDEX) {
                     _setData(o, 0);
                 } else {
                     _push(o, Cmd.setSkip(self, true));
@@ -112,18 +113,14 @@ contract StatusKit is KitBase {
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_PRE_DAMAGE) {
                 // Absorbs the next positive hit, then goes (its removal heals).
-                if (int32(uint32(Cmd.callPrior(c))) > 0) {
+                if (_prior(c) > 0) {
                     _setInflight(o, 0);
                     _removeSelf(o);
                 }
                 return o;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_REMOVE) {
-                int256 heal = int256(FrameLib.maxHpOf(_staticS(self)) / 16);
-                int256 delta = FrameLib.hpDeltaOf(_lane(self));
-                if (heal > -delta) {
-                    heal = -delta;
-                }
+                int256 heal = _cappedHeal(self, int256(_maxHp(self) / 16));
                 if (heal != 0) {
                     _push(o, Cmd.hpDelta(self, heal));
                 }
@@ -135,8 +132,8 @@ contract StatusKit is KitBase {
 
     /// @dev Legacy _applySleep: the sleeper's move this turn becomes a rest unless it is a switch.
     function _sleep(Out memory o, uint256 slot) private pure {
-        if (_moveLimb(slot) & 0xFF != 125) {
-            _push(o, Cmd.setMoveSlot(slot, 126, 0));
+        if (_moveIndex(slot) != SWITCH_MOVE_INDEX) {
+            _push(o, Cmd.setMoveSlot(slot, NO_OP_MOVE_INDEX, 0));
         }
     }
 
@@ -147,16 +144,5 @@ contract StatusKit is KitBase {
             _setData(o, turnsLeft - 1);
         }
         return o;
-    }
-
-    /// @dev keccak256(abi.encode(rng, side, mon)).
-    function _hash3(uint256 a, uint256 b, uint256 c) private pure returns (uint256 h) {
-        assembly ("memory-safe") {
-            let p := mload(0x40)
-            mstore(p, a)
-            mstore(add(p, 0x20), b)
-            mstore(add(p, 0x40), c)
-            h := keccak256(p, 0x60)
-        }
     }
 }

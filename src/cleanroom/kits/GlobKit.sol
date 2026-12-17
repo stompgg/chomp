@@ -2,7 +2,6 @@
 pragma solidity ^0.8.0;
 
 import {Cmd} from "../Cmd.sol";
-import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
 import {KitIds} from "./KitIds.sol";
 
@@ -10,7 +9,7 @@ import {KitIds} from "./KitIds.sol";
 ///         (a once-per-battle bless at switch-in). Water Claw and Holy Water Claw are in-lane attacks.
 contract GlobKit is KitBase {
     uint256 private constant MAX_STAMINA_COST = 3;
-    int256 private constant HP_DENOM = 2;
+    uint256 private constant HP_DENOM = 2;
 
     function _resolve(uint256 c) internal pure override returns (Out memory o) {
         unchecked {
@@ -26,8 +25,7 @@ contract GlobKit is KitBase {
                 }
                 if (hook == Cmd.HOOK_MOVE) {
                     // HP loss (updateMonState), not damage, so the blessing cannot absorb it.
-                    int256 currentHp = int256(FrameLib.maxHpOf(_staticS(self))) + FrameLib.hpDeltaOf(_lane(self));
-                    _push(o, Cmd.hpDelta(self, -(currentHp / HP_DENOM)));
+                    _push(o, Cmd.hpDelta(self, -int256(_currentHp(self) / HP_DENOM)));
                     _push(o, Cmd.effectAdd(Cmd.BLESSED, 0, self, 0));
                     if (casts < MAX_STAMINA_COST) {
                         _push(o, Cmd.effectUpsert(KitIds.MOLT_COUNT, 0, self, casts + 1));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {DEFAULT_CRIT_RATE, DEFAULT_VOL} from "../../Constants.sol";
 import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
@@ -60,19 +61,14 @@ contract IblivionKit is KitBase {
                 }
             } else if (id == KitIds.BRIGHTBACK && hook == Cmd.HOOK_MOVE) {
                 if (Cmd.callContinuation(c) == 0) {
-                    _push(o, _attack(self, FrameLib.recPower(Cmd.callRecord(c)), Cmd.callRecord(c)));
+                    _push(o, _recAttack(self, _oppSlot(self), Cmd.callRecord(c), 0, 0));
                     _setContinuation(o, 1);
                     return o;
                 }
                 (, uint256 level) = _findEffect(KitIds.BASELIGHT, self);
                 if (level >= 1) {
                     _push(o, Cmd.effectEdit(KitIds.BASELIGHT, self, level - 1));
-                    int256 heal = int256(int32(uint32(Cmd.callPrior(c)))) / 2;
-                    int256 hp = FrameLib.hpDeltaOf(_lane(self));
-                    if (hp + heal > 0) {
-                        heal = -hp;
-                    }
-                    _push(o, Cmd.hpDelta(self, heal));
+                    _push(o, Cmd.hpDelta(self, _cappedHeal(self, _prior(c) / 2)));
                 }
                 return o;
             } else if (id == KitIds.RENORMALIZE && hook == Cmd.HOOK_MOVE) {
@@ -100,17 +96,17 @@ contract IblivionKit is KitBase {
         }
     }
 
-    /// @dev Legacy dispatchCustomAttack at the record's type and class (accuracy 100, vol 10, crit 5).
+    /// @dev Legacy dispatchCustomAttack at `power` and the record's accuracy, type and class.
     function _attack(uint256 self, uint256 power, uint256 rec) private pure returns (uint256) {
         return Cmd.attack(
             self,
             _oppSlot(self),
             power,
             FrameLib.recAccuracy(rec),
-            10,
+            DEFAULT_VOL,
             FrameLib.recType(rec),
             FrameLib.recClass(rec),
-            5,
+            DEFAULT_CRIT_RATE,
             0,
             0
         );

@@ -13,9 +13,6 @@ import {KitIds} from "./KitIds.sol";
 ///         effect, likewise one id), Hit And Dip (attack, then a continuation that switches on
 ///         damage), Sanctify (Blessed on a party member) and Interweaving. Big Bite is in-lane.
 contract InutiaKit is KitBase {
-    uint256 private constant FAITH = 9;
-    uint256 private constant SPECIAL = 1;
-    uint256 private constant TYPE_NONE = 14;
     uint256 private constant CHARGES = 4;
 
     function _resolve(uint256 c) internal pure override returns (Out memory o) {
@@ -87,25 +84,10 @@ contract InutiaKit is KitBase {
             } else if (id == KitIds.HIT_AND_DIP && hook == Cmd.HOOK_MOVE) {
                 uint256 cont = Cmd.callContinuation(c);
                 if (cont == 0) {
-                    uint256 rec = Cmd.callRecord(c);
-                    _push(
-                        o,
-                        Cmd.attack(
-                            self,
-                            _oppSlot(self),
-                            FrameLib.recPower(rec),
-                            FrameLib.recAccuracy(rec),
-                            10,
-                            FAITH,
-                            SPECIAL,
-                            5,
-                            0,
-                            0
-                        )
-                    );
+                    _push(o, _recAttack(self, _oppSlot(self), Cmd.callRecord(c), 0, 0));
                     _setContinuation(o, 1);
-                } else if (int32(uint32(Cmd.callPrior(c))) > 0) {
-                    _push(o, Cmd.switchMon(side, _slotOfMon(side, self & 3) & 1, Cmd.callPayload(c)));
+                } else if (_prior(c) > 0) {
+                    _push(o, Cmd.switchMon(side, _ownSlot(self) & 1, Cmd.callPayload(c)));
                 }
                 return o;
             } else if (id == KitIds.INTERWEAVING) {
@@ -146,18 +128,13 @@ contract InutiaKit is KitBase {
             uint256 s = _staticS(l);
             uint256 maxHp = FrameLib.maxHpOf(s);
             if (l >> 2 == owner) {
-                int256 heal = int256(maxHp / 8);
-                int256 delta = FrameLib.hpDeltaOf(_lane(l));
-                if (heal > -delta) {
-                    heal = -delta;
-                }
-                _push(o, Cmd.hpDelta(l, heal));
+                _push(o, Cmd.hpDelta(l, _cappedHeal(l, int256(maxHp / 8))));
             } else {
-                uint256 m1 = TypeCalcLib.getTypeEffectiveness(Type(FAITH), Type(FrameLib.type1Of(s)), 2);
+                uint256 m1 = TypeCalcLib.getTypeEffectiveness(Type.Faith, Type(FrameLib.type1Of(s)), 2);
                 uint256 m2 = 2;
                 uint256 t2 = FrameLib.type2Of(s);
-                if (t2 != TYPE_NONE) {
-                    m2 = TypeCalcLib.getTypeEffectiveness(Type(FAITH), Type(t2), 2);
+                if (t2 != uint256(Type.None)) {
+                    m2 = TypeCalcLib.getTypeEffectiveness(Type.Faith, Type(t2), 2);
                 }
                 uint256 scale = m1 * m2;
                 uint256 denom = scale < 4 ? 16 : (scale > 4 ? 4 : 8);
