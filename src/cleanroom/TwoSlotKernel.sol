@@ -75,7 +75,7 @@ library TwoSlotKernel {
             if (_orderHooked(f)) {
                 locked = _applyOrderHooks(f, locked);
             }
-            if (K._hasGlobal(f)) {
+            if (K._globalListens(f, Cmd.STEP_ROUND_START)) {
                 K._runEffects(f, FrameLib.TARGET_GLOBAL, Cmd.STEP_ROUND_START, NO_SUBJECT, 0);
                 if (f.winner() != 0) {
                     return true;
@@ -111,7 +111,7 @@ library TwoSlotKernel {
                 if (alive && K._laneListens(f, l, Cmd.STEP_AFTER_MOVE)) {
                     K._runEffects(f, l, Cmd.STEP_AFTER_MOVE, l, 0);
                 }
-                if (K._hasGlobal(f)) {
+                if (K._globalListens(f, Cmd.STEP_AFTER_MOVE)) {
                     K._runEffects(
                         f,
                         FrameLib.TARGET_GLOBAL,
@@ -146,7 +146,7 @@ library TwoSlotKernel {
                 }
             }
 
-            if (K._hasGlobal(f)) {
+            if (K._globalListens(f, Cmd.STEP_ROUND_END)) {
                 K._runEffects(f, FrameLib.TARGET_GLOBAL, Cmd.STEP_ROUND_END, NO_SUBJECT, 0);
                 if (f.winner() != 0) {
                     return true;
@@ -385,18 +385,9 @@ library TwoSlotKernel {
                 return;
             }
 
-            // Odd slots fold their slot into the combat rng (legacy actionRng); effect hooks fired
+            // Odd slots fold their slot into the move's rng (legacy actionRng); effect hooks fired
             // during the action keep the turn rng.
-            uint256 turnRng = f.rng();
-            bool swapped = s & 1 != 0;
-            if (swapped) {
-                uint256 actionRng = _actionRng(turnRng, s);
-                assembly ("memory-safe") {
-                    mstore(add(f, 2496), turnRng) // SinglesKernel.TURN_RNG_OFFSET
-                }
-                f.setWordRaw(FrameLib.W_RNG, actionRng);
-                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | K.ACTION_RNG_BIT);
-            }
+            uint256 moveRng = s & 1 != 0 ? _actionRng(f.rng(), s) : f.rng();
             if (kind == FrameLib.KIND_INLANE) {
                 K._attack(
                     f,
@@ -412,15 +403,11 @@ library TwoSlotKernel {
                         FrameLib.recId(rec),
                         FrameLib.recEffectChance(rec)
                     ),
-                    f.rng(),
+                    moveRng,
                     rec
                 );
             } else {
-                K._runMoveResolverAt(f, l, rec, extra & 0xFFF, targetBits);
-            }
-            if (swapped) {
-                f.setWordRaw(FrameLib.W_RNG, turnRng);
-                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~K.ACTION_RNG_BIT);
+                K._runMoveResolverAt(f, l, rec, extra & 0xFFF, targetBits, moveRng);
             }
         }
     }

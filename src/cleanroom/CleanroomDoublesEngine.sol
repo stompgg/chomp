@@ -534,14 +534,14 @@ contract CleanroomDoublesEngine is EIP712 {
         }
     }
 
-    /// @dev A zeroed frame: CALL word before it; after it the extra calldata word, the kit cache and
-    ///      the 2-slot turn-rng stash (SinglesKernel.TURN_RNG_OFFSET).
+    /// @dev A zeroed frame: CALL word before it; after it the extra calldata word, the step index
+    ///      (SinglesKernel.IDX_OFFSET) and the kit address cache (SinglesKernel.KIT_CACHE_OFFSET).
     function _allocFrame() internal pure returns (uint256 f) {
         assembly ("memory-safe") {
             let p := mload(0x40)
             f := add(p, 0x20)
-            mstore(0x40, add(f, 2528))
-            codecopy(p, codesize(), 2560)
+            mstore(0x40, add(f, 3840)) // frame 2208 + extra word + spare + step index (9 words) + kit cache (32)
+            codecopy(p, codesize(), 3872)
         }
     }
 }
