@@ -3,7 +3,7 @@
 
 use crate::bot::{Action, Bot, DecisionCtx};
 use crate::doubles::{self, Difficulty, DoublesEvalW, SparseCfg};
-use crate::evaluator::Weights;
+use crate::evaluator::{Weights, HELL_WEIGHTS};
 use crate::heuristic::{self, HeuristicState};
 use crate::greedy;
 use crate::search;
@@ -87,77 +87,46 @@ impl Bot for HeuristicBot {
     }
 }
 
-/// Simultaneous-move maximin search over the evaluator.
+/// The peeking Hell search in munch's shipped shape (`search.rs`), over the Hell evaluator.
 #[derive(Clone)]
 pub struct SearchBot {
-    pub(crate) weights: Weights,
+    /// Search depth: the shipped 3, or 2 inside a plan persona's selection rollouts.
     pub(crate) depth: u32,
-    peek: bool,
-    pub(crate) opts: crate::search::SearchOpts,
-    /// Position signatures of recent decisions and the action taken at each.
+    /// Position signatures of recent decisions and the action taken at each (the stall breaker).
     history: Vec<(u64, Mv)>,
     /// The own active at the previous decision (None = none yet), for `SearchOpts::fresh_entry`.
     last_active: Option<usize>,
 }
 
-impl SearchBot {
-    pub fn new(weights: Weights, depth: u32, peek: bool, opts: crate::search::SearchOpts) -> Self {
-        SearchBot { weights, depth, peek, opts, history: Vec::new(), last_active: None }
-    }
-}
-
-/// Cheap position signature: actives, every mon's HP and both actives' stamina.
-fn position_sig(ctx: &mut DecisionCtx<'_>) -> u64 {
-    let v = ctx.singles_view();
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut mix = |x: i64| {
-        h ^= x as u64;
-        h = h.wrapping_mul(0x100_0000_01b3);
-    };
-    mix(v.cpu_active as i64);
-    mix(v.opp_active as i64);
-    for m in v.p0.iter().chain(v.p1.iter()) {
-        mix(m.hp);
-    }
-    let bk = v.bk;
-    mix(crate::view::mon_current_stamina(ctx.sim, ctx.seat, bk, crate::view::VCPU, v.cpu_active));
-    mix(crate::view::mon_current_stamina(ctx.sim, ctx.seat, bk, crate::view::VOPP, v.opp_active));
-    h
-}
+/// A position that recurs this many times within the last [`STALL_WINDOW`] decisions is a loop.
+const STALL_REPEATS: usize = 3;
+const STALL_WINDOW: usize = 12;
 
 impl SearchBot {
-    /// Per-decision prelude shared with the persona CPUs: loop-breaker history, revealed-move streak.
-    /// Returns the revealed move (placeholder when blind), whether to peek at the root, and the
-    /// decision's search options.
+    pub fn new(depth: u32) -> Self {
+        SearchBot { depth, history: Vec::new(), last_active: None }
+    }
+
+    /// Per-decision prelude shared with the persona CPUs: the stall breaker and the fresh-entry
+    /// flag. Returns the revealed move (placeholder when blind), whether to peek at the root, and
+    /// the decision's search options.
     pub(crate) fn prepare(&mut self, ctx: &mut DecisionCtx<'_>) -> (Mv, bool, crate::search::SearchOpts) {
-        let mut stall_veto = None;
-        if self.opts.stall_break > 0 {
-            // A position that keeps recurring (any cycle period) within the recent window is a
-            // loop: veto the action taken the last time it occurred.
-            let sig = position_sig(ctx);
-            let k = self.opts.stall_break as usize;
-            let n = self.history.len();
-            let window = &self.history[n.saturating_sub(12)..];
-            let seen = window.iter().filter(|(s, _)| *s == sig).count();
-            if seen >= k {
-                let ahead = self.opts.stall_any || {
-                    let view = ctx.singles_view();
-                    crate::evaluator::score_state(ctx.sim, ctx.seat, view, &self.weights) > 0.0
-                };
-                if ahead {
-                    stall_veto = window.iter().rev().find(|(s, _)| *s == sig).map(|(_, m)| *m);
-                }
-            }
-            self.history.push((sig, Mv::NO_OP));
-        }
-        let pm = ctx.peek.unwrap_or_else(|| Mv { move_index: 0, extra_data: 0 });
+        // A position that keeps recurring (any cycle period) within the recent window is a loop:
+        // veto the action taken the last time it occurred (production ends a stall on the duration
+        // timeout, which the human wins, so whatever the eval says).
+        let sig = position_sig(ctx.singles_view());
+        let n = self.history.len();
+        let window = &self.history[n.saturating_sub(STALL_WINDOW)..];
+        let seen = window.iter().filter(|(s, _)| *s == sig).count();
+        let stall_veto = if seen >= STALL_REPEATS { window.iter().rev().find(|(s, _)| *s == sig).map(|(_, m)| *m) } else { None };
+        self.history.push((sig, Mv::NO_OP));
         let active = ctx.singles_view().cpu_active;
         let fresh_entry = self.last_active != Some(active);
         self.last_active = Some(active);
-        let opts = crate::search::SearchOpts { stall_veto, fresh_entry, ..self.opts };
         // Peek-at-root needs a revealed move: in blind play `pm` is a placeholder (slot 0), and
         // best-responding to it would plan against a move the opponent never committed.
-        (pm, self.peek && ctx.peek.is_some(), opts)
+        let pm = ctx.peek.unwrap_or(Mv { move_index: 0, extra_data: 0 });
+        (pm, ctx.peek.is_some(), crate::search::SearchOpts { stall_veto, fresh_entry })
     }
 
     /// Record the action taken at the position `prepare` saw (the loop breaker's history).
@@ -168,10 +137,27 @@ impl SearchBot {
     }
 }
 
+/// Cheap position signature: actives, every mon's HP and both actives' stamina.
+fn position_sig(v: &crate::view::BattleView) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |x: i64| {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    };
+    mix(v.cpu_active as i64);
+    mix(v.opp_active as i64);
+    for m in v.p0.iter().chain(v.p1.iter()) {
+        mix(m.hp);
+    }
+    mix(v.p1[v.cpu_active].stamina());
+    mix(v.p0[v.opp_active].stamina());
+    h
+}
+
 impl Bot for SearchBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let (pm, peek, opts) = self.prepare(ctx);
-        let mv = search::decide_with(ctx.sim, ctx.seat, ctx.singles_view(), pm, &self.weights, self.depth, peek, ctx.rng, &opts);
+        let mv = search::decide_with(ctx.sim, ctx.seat, ctx.singles_view(), pm, &HELL_WEIGHTS, self.depth, peek, ctx.rng, &opts);
         self.record(mv);
         Action::Single(mv)
     }

@@ -5,9 +5,9 @@
 use crate::bot::{BattleMode, Bot};
 use crate::bots::*;
 use crate::doubles::{Difficulty, DoublesEvalW, SPARSE_SHIPPED};
-use crate::evaluator::{DEFAULT_WEIGHTS, HELL_WEIGHTS};
+use crate::evaluator::DEFAULT_WEIGHTS;
 use crate::persona::Style;
-use crate::search::{MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
+use crate::search::MUNCH_SINGLES_DEPTH;
 
 /// A decision algorithm with its shipped tuning. Each builds a [`Bot`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +73,7 @@ impl Policy {
             Policy::Greedy => Box::new(GreedyBot { weights: DEFAULT_WEIGHTS }),
             Policy::Heuristic => Box::new(HeuristicBot { weights: DEFAULT_WEIGHTS, state: Default::default() }),
             Policy::Search(style) => {
-                let inner = SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, MUNCH_SINGLES);
+                let inner = SearchBot::new(MUNCH_SINGLES_DEPTH);
                 match style {
                     Some(style) => style.build(inner),
                     None => Box::new(inner),
