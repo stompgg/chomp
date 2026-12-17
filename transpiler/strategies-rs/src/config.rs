@@ -30,6 +30,8 @@ pub enum Policy {
     DoublesSparse(Option<Style>),
     /// A doubles-native persona over the sparse search (`duo.rs`).
     DoublesDuo(crate::duo::Duo),
+    /// A singles-native persona over the shipped Hell search (`solo.rs`).
+    Solo(crate::solo::Solo),
 }
 
 /// Every named CPU, ladder order (weakest first) within each mode.
@@ -53,6 +55,13 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("fortress", Search(Some(Style::Arch(Fortress)))),
         ("countdown", Search(Some(Style::Arch(Countdown)))),
         ("fieldlord", Search(Some(Style::Arch(FieldLord)))),
+        // Singles-native personas: rules over the shipped search's root (`solo.rs`).
+        ("pivot", Solo(crate::solo::Solo::Pivot)),
+        ("pacer", Solo(crate::solo::Solo::Pacer)),
+        ("gambit", Solo(crate::solo::Solo::Gambit)),
+        ("opportunist", Solo(crate::solo::Solo::Opportunist)),
+        ("anchor", Solo(crate::solo::Solo::Anchor)),
+        ("converter", Solo(crate::solo::Solo::Converter)),
         ("doubles-easy", DoublesGreedy(Difficulty::Easy)),
         ("doubles-medium", DoublesGreedy(Difficulty::Medium)),
         ("doubles-hard", DoublesGreedy(Difficulty::Hard)),
@@ -77,7 +86,7 @@ pub const CONFIGS: &[(&str, Policy)] = {
 impl Policy {
     pub fn mode(self) -> BattleMode {
         match self {
-            Policy::Random | Policy::Greedy | Policy::Heuristic | Policy::Search(_) => BattleMode::Singles,
+            Policy::Random | Policy::Greedy | Policy::Heuristic | Policy::Search(_) | Policy::Solo(_) => BattleMode::Singles,
             Policy::DoublesGreedy(_) | Policy::DoublesSearch | Policy::DoublesSparse(_) | Policy::DoublesDuo(_) => BattleMode::Doubles,
         }
     }
@@ -100,6 +109,7 @@ impl Policy {
             Policy::DoublesSparse(None) => Box::new(DoublesSearchBot { sparse: true, move_used_bitmap: 0 }),
             Policy::DoublesSparse(Some(style)) => style.build_doubles().unwrap_or_else(|| panic!("{style:?} has no doubles version")),
             Policy::DoublesDuo(duo) => Box::new(crate::duo::DuoBot::new(duo)),
+            Policy::Solo(solo) => Box::new(crate::solo::SoloBot::new(SearchBot::new(MUNCH_SINGLES_DEPTH), solo)),
         }
     }
 }

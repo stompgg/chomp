@@ -47,5 +47,6 @@ pub mod search;
 pub mod shared;
 pub mod study;
 pub mod sim;
+pub mod solo;
 pub mod turn_order;
 pub mod view;

@@ -64,7 +64,10 @@ impl Study {
             self.cand_teams = Some(match (Style::parse(name), crate::duo::Duo::parse(name)) {
                 (Some(Style::Plan(persona)), _) => persona_team_set(&self.roster, persona, self.games, self.seed),
                 (_, Some(duo)) if duo.set_score().is_some() => crate::draft::team_set(&self.roster, &duo.set_score().unwrap(), self.games, self.seed),
-                _ => panic!("--team set:{name}: not a plan persona or a doubles persona with a set"),
+                _ => match crate::solo::Solo::parse(name).and_then(|s| s.set_score()) {
+                    Some(score) => crate::draft::team_set(&self.roster, &score, self.games, self.seed),
+                    None => panic!("--team set:{name}: not a plan persona or a persona with a set"),
+                },
             });
         }
         self
