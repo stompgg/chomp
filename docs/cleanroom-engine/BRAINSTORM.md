@@ -1,5 +1,9 @@
 # Clean-room engine: how low can gas go?
 
+> **Historical.** The first-principles analysis written before the plan. Its baseline and estimates
+> are of that date; [ARCHITECTURE.md](ARCHITECTURE.md) is the plan, and the benchmarks in
+> [README.md](README.md#benchmarks) measure the engine as built.
+
 Written 2026-12-16 against HEAD `3dad754` (feat/withering-field), solar optimized profile.
 Sections 1-6 were written **before** reading any `PLAN_*.md`, `docs/engine-gas-audit*`,
 `docs/gas-experiments*` or `GAS_AUDIT*`. Section 7 records what changed after consulting them.

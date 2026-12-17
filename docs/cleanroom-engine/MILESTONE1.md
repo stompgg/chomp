@@ -1,5 +1,10 @@
 # Clean-room engine: milestone 1 results
 
+> **Historical.** This records the milestone-1 prototype as measured then. The frame, kits, shells and
+> numbers have moved on (the frame is now 69 words; the replay game costs 599,408 std, not 667,673).
+> For current figures run the benchmarks listed in [README.md](README.md#benchmarks); for the current
+> model read [PORTING.md](PORTING.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
+
 Measured 2026-12-17 on the default (solar, via-IR, 3000 runs) profile with Foundry 1.10.1. All figures
 are measured unless marked otherwise. "std" is standard EVM gas per transaction including the 21k
 intrinsic and calldata; "Mega" is the same transaction at MegaETH prices (`GasMeasure._megaEthExtra`).
@@ -111,8 +116,8 @@ room and about 12k higher for legacy.
 
 ## Notes and deviations from the plan
 
-- **Kit ABI.** Kits receive the CALL word followed by the whole 50-word frame as calldata (1,632
-  bytes) instead of a selected subset. Calldata to a call costs no gas beyond memory already
+- **Kit ABI.** Kits receive the CALL word followed by the whole frame as calldata (then 50 words,
+  1,632 bytes; 69 words today) instead of a selected subset. Calldata to a call costs no gas beyond memory already
   expanded, and it makes capability bits unnecessary except for the PvP shell's lazy STATIC load
   (`CAP_ALL_STATICS`, params bit 11 of a kind-1 move record; Guest Feature sets it).
 - **Ability records.** Kind 0 is a self-registering mon-local effect with its steps in params (no
