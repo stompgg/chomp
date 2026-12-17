@@ -135,6 +135,7 @@ library SinglesKernel {
     // Turn order
     // =========================================================================================
 
+    /// @custom:solar-inline always
     function _priorityPlayer(uint256 f, uint256 p0Limb, uint256 p1Limb, uint256 turnRng) internal returns (uint256) {
         unchecked {
             uint256 p0 = _movePriority(f, 0, p0Limb);
@@ -258,6 +259,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _movePriority(uint256 f, uint256 side, uint256 limb) internal returns (uint256) {
         return _movePriorityAt(f, (side << 2) | f.active(side), limb, _impliedTarget(side));
     }
@@ -388,6 +390,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _runMoveResolver(uint256 f, uint256 l, uint256 rec, uint256 payload) internal {
         _runMoveResolverAt(f, l, rec, payload, _impliedTarget(l >> 2), f.rng());
     }
@@ -395,6 +398,7 @@ library SinglesKernel {
     /// @param moveRng The move's rng (2-slot odd slots: the legacy actionRng). The kit sees it in the
     ///        frame during its own calls and the move's ATTACK commands roll on it; effect hooks fired
     ///        by those commands keep the turn rng.
+    /// @custom:solar-inline always
     function _runMoveResolverAt(
         uint256 f,
         uint256 l,
@@ -433,6 +437,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _firstNonKo(uint256 f, uint256 side) internal pure returns (uint256) {
         unchecked {
             for (uint256 i; i < 4; ++i) {
@@ -445,6 +450,7 @@ library SinglesKernel {
     }
 
     /// @param slot Absolute slot (singles: side * 2). `curMon` may be EMPTY_SLOT (a doubles send-in).
+    /// @custom:solar-inline always
     function _handleSwitch(uint256 f, uint256 slot, uint256 newMon, uint256 curMon) internal {
         unchecked {
             uint256 side = slot >> 1;
@@ -482,6 +488,7 @@ library SinglesKernel {
 
     /// @dev A move-driven switch (SWITCH command): the legacy singles path validates, switches,
     ///      then rewrites the STORED switch flag from a fresh KO check.
+    /// @custom:solar-inline always
     function _switchFromCommand(uint256 f, uint256 side, uint256 mon) internal {
         unchecked {
             uint256 cur = f.active(side);
@@ -583,6 +590,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _checkWinner(uint256 f, uint256 side) internal pure {
         unchecked {
             if (f.winner() != 0) {
@@ -603,6 +611,7 @@ library SinglesKernel {
     // Effect passes
     // =========================================================================================
 
+    /// @custom:solar-inline always
     function _roundPhase(uint256 f, uint256 prio, uint256 other, uint256 step, uint256 flag)
         internal
         returns (uint256)
@@ -622,6 +631,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _afterMovePhase(uint256 f, uint256 side, uint256 flag) internal returns (uint256) {
         unchecked {
             if (_laneListens(f, (side << 2) | f.active(side), Cmd.STEP_AFTER_MOVE)) {
@@ -642,6 +652,7 @@ library SinglesKernel {
     }
 
     /// @param player 0/1, or 2 for a round-level global pass.
+    /// @custom:solar-inline always
     function _handleEffects(uint256 f, uint256 player, bool global, uint256 step, uint256 flag)
         internal
         returns (uint256)
@@ -765,6 +776,7 @@ library SinglesKernel {
     }
 
     /// @dev Sets a bucket's length and, when its word count changes, the stored count in P1.
+    /// @custom:solar-inline always
     function _setLen(uint256 f, uint256 b, uint256 len) internal pure {
         unchecked {
             uint256 sh = LEN_SHIFT + (b << 2);
@@ -782,6 +794,7 @@ library SinglesKernel {
     ///      the state-variable id above them (sent as the CALL payload). PreDamage hooks read and
     ///      update the in-flight damage in TMP, so each sees the previous one's output. For
     ///      PreDamage / AfterDamage, bits 64+ hold the damage source (sent as the CALL record).
+    /// @custom:solar-inline always
     function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 subject, uint256 prior)
         internal
     {
@@ -861,6 +874,7 @@ library SinglesKernel {
     // Effect list
     // =========================================================================================
 
+    /// @custom:solar-inline always
     function _find(uint256 f, uint256 id, uint256 target) internal view returns (uint256) {
         unchecked {
             uint256 b = FrameLib.bucketOf(target);
@@ -884,6 +898,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _append(uint256 f, uint256 inst) internal view {
         unchecked {
             uint256 b = FrameLib.bucketOf((inst >> 28) & 0x1F);
@@ -1118,6 +1133,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function ensureBucket(uint256 f, uint256 b) internal view {
         unchecked {
             uint256 d = f.word(FrameLib.W_DIRTY);
@@ -1540,10 +1556,12 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _regen(uint256 f, uint256 side) internal {
         _regenLane(f, (side << 2) | f.active(side));
     }
 
+    /// @custom:solar-inline always
     function _regenLane(uint256 f, uint256 l) internal {
         unchecked {
             uint256 ln = f.lane(l);
@@ -1558,6 +1576,7 @@ library SinglesKernel {
 
     /// @dev OnUpdateMonState fires on the changed mon's side's active list (the legacy singles
     ///      pipeline), with the state-variable id and the signed value added.
+    /// @custom:solar-inline always
     function _updateStateHook(uint256 f, uint256 l, uint256 stateVar, uint256 value) internal {
         unchecked {
             _ensureLoaded(f, l);
@@ -1596,6 +1615,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _boostAdd(uint256 f, uint256 l, bool perm, uint256 lanes, uint256 issuer) internal {
         uint256 hookBefore = _boostListeners(f, l);
         unchecked {
@@ -1644,6 +1664,7 @@ library SinglesKernel {
 
     /// @dev clearAllStatBoosts: drops every source on the mon, perm and temp, including the Burn /
     ///      Frostbite debuff implied by its status (legacy kept it as the status's Perm boost source).
+    /// @custom:solar-inline always
     function _boostClear(uint256 f, uint256 l) internal {
         unchecked {
             uint256 before = _boostListeners(f, l);
@@ -1682,6 +1703,7 @@ library SinglesKernel {
     }
 
     /// @dev Folded stats before a boost change when the mon has OnUpdateMonState listeners (else 0).
+    /// @custom:solar-inline always
     function _boostListeners(uint256 f, uint256 l) internal view returns (uint256) {
         _ensureLoaded(f, l);
         return _laneListens(f, l, Cmd.STEP_UPDATE_STATE) ? _currentFold(f, l) | (uint256(1) << 255) : 0;
@@ -1703,6 +1725,7 @@ library SinglesKernel {
 
     /// @dev Legacy _applyBoostsWithListeners: OnUpdateMonState per changed stat, in lane order
     ///      (attack, defense, spAtk, spDef, speed), with the signed change.
+    /// @custom:solar-inline always
     function _fireBoostHooks(uint256 f, uint256 l, uint256 before) internal {
         unchecked {
             if (before == 0) {
@@ -1718,6 +1741,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _boostRemove(uint256 f, uint256 l, bool perm, uint256 issuer) internal {
         uint256 hookBefore = _boostListeners(f, l);
         unchecked {
@@ -1740,6 +1764,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _expireTempBoosts(uint256 f, uint256 l) internal {
         uint256 hookBefore = _boostListeners(f, l);
         unchecked {
@@ -1799,6 +1824,7 @@ library SinglesKernel {
 
     /// @notice EFFSTAT for one absolute slot: slot index 0 in the side word's low 128 bits, slot index 1
     ///         (doubles) in the high 128.
+    /// @custom:solar-inline always
     function refreshEffStatSlot(uint256 f, uint256 slot) internal pure {
         unchecked {
             uint256 side = slot >> 1;
@@ -1969,11 +1995,13 @@ library SinglesKernel {
     /// @dev STATICCALLs the mechanic's kit with [CALL word | frame] (the word before the frame is
     ///      reserved for the CALL word). The return buffer is bump-allocated; callers release it
     ///      once its commands are applied (calls nest LIFO).
+    /// @custom:solar-inline always
     function _invoke(uint256 f, uint256 mechId, uint256 callWord) internal view returns (uint256 hdr, uint256 out) {
         return _invokeLen(f, mechId, callWord, 2240);
     }
 
     /// @dev `len`: calldata bytes from the CALL word (2240 = CALL + frame; 2272 adds the extra word).
+    /// @custom:solar-inline always
     function _invokeLen(uint256 f, uint256 mechId, uint256 callWord, uint256 len)
         internal
         view
@@ -2002,6 +2030,7 @@ library SinglesKernel {
 
     /// @dev Kit addresses, direct-mapped by kit id into the eight words after the frame: one
     ///      derivation per kit per transaction.
+    /// @custom:solar-inline always
     function _kit(uint256 f, uint256 kitId) internal view returns (address a) {
         uint256 slot;
         assembly ("memory-safe") {
@@ -2016,6 +2045,7 @@ library SinglesKernel {
         }
     }
 
+    /// @custom:solar-inline always
     function _release(uint256 out) internal pure {
         unchecked {
             assembly ("memory-safe") {
