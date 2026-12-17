@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {MonStateIndexName} from "../Enums.sol";
 import {IEngineHook} from "../IEngineHook.sol";
+import {BattleEndContext, MonState} from "../Structs.sol";
 import {SignedCommitLib} from "../commit-manager/SignedCommitLib.sol";
 import {ECDSA} from "../lib/ECDSA.sol";
 import {EIP712} from "../lib/EIP712.sol";
@@ -19,6 +21,16 @@ import {SinglesKernel} from "./SinglesKernel.sol";
 ///           commits only dirty words. Regions are client-chosen and reclaimable.
 ///         Kits are deployed CREATE3-style from their kit id, so the kernel derives their address
 ///         with two hashes and no storage read.
+/// @notice The team and reward surface a production CPU game needs from the game layer
+///         (GachaTeamRegistry): packed team words in, the battle-end summary out.
+interface ICleanroomRegistry {
+    function getPackedMatch(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
+        external
+        view
+        returns (uint256[16] memory);
+    function onBattleEnd(bytes32 battleKey) external;
+}
+
 contract CleanroomEngine is EIP712 {
     using FrameLib for uint256;
 
@@ -34,6 +46,16 @@ contract CleanroomEngine is EIP712 {
 
     /// @notice One word per finished PvP battle: winner side + 1 | end timestamp << 8.
     mapping(uint256 => uint256) public results;
+
+    /// @notice The game-layer registry (teams and rewards). Set once: it is constructed against this
+    ///         engine's address, so it cannot be an immutable here.
+    ICleanroomRegistry public registry;
+
+    /// @dev Transient settlement snapshot the registry's battle-end callbacks read (one CPU game per
+    ///      call): +0 CORE | +1 p0 address, p0 team index @160 | +2 cpu address, phantom index @160
+    ///      | +3 P1 (actives) | +4..+11 per lane: folded stats (5 x 16) | base stamina @80
+    ///      | base stats (5 x 12) @96; stat order attack, defense, spAtk, spDef, speed.
+    uint256 internal constant SETTLE_SLOT = uint256(keccak256("chomp.cleanroom.settle"));
 
     event CpuBattle(address indexed player, uint256 packed);
     event PvpStart(uint256 indexed handle, address p0, address p1);
@@ -52,6 +74,7 @@ contract CleanroomEngine is EIP712 {
     error BufferFull();
     error GameAlreadyOver();
     error NotStale();
+    error RegistrySet();
 
     constructor(CleanroomCatalog _catalog) {
         owner = msg.sender;
@@ -87,6 +110,16 @@ contract CleanroomEngine is EIP712 {
         if (kit.code.length == 0) {
             revert KitDeployFailed();
         }
+    }
+
+    function setRegistry(ICleanroomRegistry r) external {
+        if (msg.sender != owner) {
+            revert NotOwner();
+        }
+        if (address(registry) != address(0)) {
+            revert RegistrySet();
+        }
+        registry = r;
     }
 
     function kitAddress(uint256 kitId) external view returns (address) {
@@ -151,6 +184,210 @@ contract CleanroomEngine is EIP712 {
         _settleCpu(f, winnerPlusOne, i, teamIndices, 0);
     }
 
+    /// @notice Production CPU game against the game-layer registry: p0's live team and a CPU side
+    ///         configured in calldata (mon ids, facets, move selections; see getPackedMatch), the
+    ///         seeded entries of playCpuGame, and the registry's battle-end rewards, all in one tx.
+    function playCpuGameRegistry(
+        address cpu,
+        uint256 teamIndex,
+        uint256 cpuConfig,
+        bytes16 seed,
+        bytes calldata entries
+    ) external returns (uint256 winnerPlusOne) {
+        uint256 f = _cpuFrameWords(msg.sender, cpu, registry.getPackedMatch(msg.sender, teamIndex, cpu, cpuConfig));
+        uint256 n = entries.length / SEED_ENTRY_BYTES;
+        uint256 lastSalt;
+        uint256 i;
+        for (; i < n; ++i) {
+            uint256 e;
+            assembly ("memory-safe") {
+                e := shr(192, calldataload(add(entries.offset, mul(i, 8))))
+            }
+            uint256 p0Move = e >> 56;
+            if (p0Move == FORFEIT) {
+                winnerPlusOne = 2;
+                break;
+            }
+            uint256 salt = (e >> 24) & 0xFFFF;
+            if (i != 0 && salt <= lastSalt) {
+                revert BadSalts();
+            }
+            lastSalt = salt;
+            uint256 rng;
+            if (f.storedFlag() == 2) {
+                rng = uint256(keccak256(abi.encode((uint256(uint128(seed)) << 16) | salt, uint256(0))));
+            }
+            winnerPlusOne = SinglesKernel.turn(
+                f, p0Move | (((e >> 40) & 0xFFFF) << 8), ((e >> 16) & 0xFF) | ((e & 0xFFFF) << 8), rng
+            );
+            if (winnerPlusOne != 0) {
+                ++i;
+                break;
+            }
+        }
+        _settleCpuRegistry(f, cpu, teamIndex, winnerPlusOne, i, cpuConfig, uint64(uint128(seed)));
+    }
+
+    /// @notice Raw-salt twin of playCpuGameRegistry for replaying recorded games (19-byte entries).
+    function playCpuGameRegistryRaw(address cpu, uint256 teamIndex, uint256 cpuConfig, bytes calldata entries)
+        external
+        returns (uint256 winnerPlusOne)
+    {
+        uint256 f = _cpuFrameWords(msg.sender, cpu, registry.getPackedMatch(msg.sender, teamIndex, cpu, cpuConfig));
+        uint256 i;
+        (winnerPlusOne, i) = _runRaw(f, entries, entries.length / RAW_ENTRY_BYTES);
+        _settleCpuRegistry(f, cpu, teamIndex, winnerPlusOne, i, cpuConfig, 0);
+    }
+
+    /// @dev Stashes the final frame for the registry's callbacks, runs its battle-end rewards, emits.
+    function _settleCpuRegistry(
+        uint256 f,
+        address cpu,
+        uint256 teamIndex,
+        uint256 winnerPlusOne,
+        uint256 entriesRun,
+        uint256 cpuConfig,
+        uint256 seedLow
+    ) internal {
+        if (winnerPlusOne == 0) {
+            revert NoWinner();
+        }
+        uint256 base = SETTLE_SLOT;
+        uint256 c = f.core();
+        uint256 a = uint256(uint160(msg.sender)) | (teamIndex << 160);
+        uint256 b = uint256(uint160(cpu)) | (uint256(uint16(uint160(msg.sender))) << 160);
+        uint256 p1w = f.word(FrameLib.W_P1);
+        assembly ("memory-safe") {
+            tstore(base, c)
+            tstore(add(base, 1), a)
+            tstore(add(base, 2), b)
+            tstore(add(base, 3), p1w)
+        }
+        for (uint256 l; l < 8; ++l) {
+            uint256 s = f.word(FrameLib.W_STATIC_S + l);
+            uint256 v = FrameLib.baseStaminaOf(s) << 80;
+            for (uint256 k; k < 5; ++k) {
+                v |= (SinglesKernel.foldStat(f, l, k, 0) << (k << 4)) | (FrameLib.baseStatOf(s, k) << (96 + 12 * k));
+            }
+            assembly ("memory-safe") {
+                tstore(add(base, add(4, l)), v)
+            }
+        }
+        bytes32 key = keccak256(abi.encode(msg.sender, cpu, block.timestamp, teamIndex, cpuConfig));
+        registry.onBattleEnd(key);
+        uint256 ko;
+        for (uint256 l; l < 8; ++l) {
+            if (FrameLib.isKo(FrameLib.laneOf(c, l))) {
+                ko |= 1 << l;
+            }
+        }
+        emit CpuBattle(
+            msg.sender,
+            (winnerPlusOne - 1) | (entriesRun << 1) | ((teamIndex & 0xFFFF) << 17)
+                | ((cpuConfig & ((1 << 64) - 1)) << 33) | (ko << 97) | (FrameLib.turnIdOf(c) << 105) | (seedLow << 121)
+        );
+    }
+
+    // ---- Legacy views the registry's battle-end code calls back (served from the settlement stash) ----
+
+    function getBattleEndContext(bytes32) external view returns (BattleEndContext memory ctx) {
+        uint256 base = SETTLE_SLOT;
+        uint256 c;
+        uint256 a;
+        uint256 b;
+        uint256 p1w;
+        assembly ("memory-safe") {
+            c := tload(base)
+            a := tload(add(base, 1))
+            b := tload(add(base, 2))
+            p1w := tload(add(base, 3))
+        }
+        ctx.p0 = address(uint160(a));
+        ctx.p1 = address(uint160(b));
+        ctx.p0TeamIndex = uint16(a >> 160);
+        ctx.p1TeamIndex = uint16(b >> 160);
+        uint256 w = FrameLib.winnerOf(c);
+        ctx.winner = w == 1 ? ctx.p0 : (w == 2 ? ctx.p1 : address(0));
+        for (uint256 m; m < 4; ++m) {
+            if (FrameLib.isKo(FrameLib.laneOf(c, m))) {
+                ctx.p0KOBitmap |= uint8(1 << m);
+            }
+            if (FrameLib.isKo(FrameLib.laneOf(c, 4 | m))) {
+                ctx.p1KOBitmap |= uint8(1 << m);
+            }
+        }
+        ctx.p0ActiveMonIndex = uint8(FrameLib.activeOf(p1w, 0));
+        ctx.p1ActiveMonIndex = uint8(FrameLib.activeOf(p1w, 1));
+        ctx.turnId = uint64(FrameLib.turnIdOf(c));
+    }
+
+    function getMonStatesForSide(bytes32, uint256 playerIndex) external view returns (MonState[] memory states) {
+        states = new MonState[](4);
+        for (uint256 m; m < 4; ++m) {
+            states[m] = _stashedState((playerIndex << 2) | m);
+        }
+    }
+
+    function getMonStateForBattle(bytes32, uint256 playerIndex, uint256 monIndex, MonStateIndexName stateVarIndex)
+        external
+        view
+        returns (int32)
+    {
+        MonState memory st = _stashedState((playerIndex << 2) | monIndex);
+        if (stateVarIndex == MonStateIndexName.Hp) {
+            return st.hpDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.Stamina) {
+            return st.staminaDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.Speed) {
+            return st.speedDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.Attack) {
+            return st.attackDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.Defense) {
+            return st.defenceDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.SpecialAttack) {
+            return st.specialAttackDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.SpecialDefense) {
+            return st.specialDefenceDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.IsKnockedOut) {
+            return st.isKnockedOut ? int32(1) : int32(0);
+        }
+        if (stateVarIndex == MonStateIndexName.ShouldSkipTurn) {
+            return st.shouldSkipTurn ? int32(1) : int32(0);
+        }
+        return 0;
+    }
+
+    function _stashedState(uint256 l) internal view returns (MonState memory st) {
+        uint256 base = SETTLE_SLOT;
+        uint256 c;
+        uint256 v;
+        assembly ("memory-safe") {
+            c := tload(base)
+            v := tload(add(base, add(4, l)))
+        }
+        uint256 ln = FrameLib.laneOf(c, l);
+        st.hpDelta = int32(FrameLib.hpDeltaOf(ln));
+        st.staminaDelta = int32(int256(FrameLib.staminaOf(ln)) - int256((v >> 80) & 0xF));
+        st.isKnockedOut = FrameLib.isKo(ln);
+        st.shouldSkipTurn = ln & FrameLib.SKIP_BIT != 0;
+        st.attackDelta = _statDelta(v, 0);
+        st.defenceDelta = _statDelta(v, 1);
+        st.specialAttackDelta = _statDelta(v, 2);
+        st.specialDefenceDelta = _statDelta(v, 3);
+        st.speedDelta = _statDelta(v, 4);
+    }
+
+    function _statDelta(uint256 v, uint256 k) internal pure returns (int32) {
+        return int32(int256((v >> (k << 4)) & 0xFFFF) - int256((v >> (96 + 12 * k)) & 0xFFF));
+    }
+
     function _runRaw(uint256 f, bytes calldata entries, uint256 n) internal returns (uint256 winnerPlusOne, uint256 i) {
         for (; i < n; ++i) {
             uint256 e;
@@ -202,8 +439,11 @@ contract CleanroomEngine is EIP712 {
     }
 
     function _cpuFrame(address p0, address cpu, uint256 teamIndices) internal view returns (uint256 f) {
+        return _cpuFrameWords(p0, cpu, catalog.getMatchWords(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16));
+    }
+
+    function _cpuFrameWords(address p0, address cpu, uint256[16] memory w) internal pure returns (uint256 f) {
         f = _newFrame();
-        uint256[16] memory w = catalog.getMatchWords(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16);
         uint256 core = uint256(2) << FrameLib.FLAG_SHIFT;
         for (uint256 i; i < 4; ++i) {
             f.setWordRaw(FrameLib.W_STATIC_S + i, w[i]);
