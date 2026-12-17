@@ -21,6 +21,7 @@ Value representation choices (Phase 0/1):
   enums) so the generated code compiles and fails loudly if reached.
 """
 
+import re
 from typing import List, NamedTuple, Optional, TYPE_CHECKING
 
 from ..parser.ast_nodes import (
@@ -420,8 +421,17 @@ class RustExpressionGenerator:
             out = self._mask_odd_width(f'!{self._paren(op.operand, code)}', t)
             return out, t
         if op.operator in ('++', '--'):
-            # Only legal as a statement / for-loop post; the statement layer
-            # rewrites those. Reaching here means value-position inc/dec.
+            # Statements / for-loop posts are rewritten by the statement layer. Value-position
+            # inc/dec on a plain local becomes a block yielding the old (postfix) or new value.
+            if isinstance(op.operand, Identifier):
+                t = self._infer.infer(op.operand)
+                name = self.emit(op.operand, t)
+                if re.fullmatch(r'[A-Za-z_]\w*', name):
+                    one = Literal(value='1', kind='number')
+                    step = self.emit(BinaryOperation(left=op.operand, operator=op.operator[0], right=one), t)
+                    if op.is_prefix:
+                        return f'{{ {name} = {step}; {name} }}', t
+                    return f'{{ let __old = {name}; {name} = {step}; __old }}', t
             self._ctx.warn('++/-- used in value position (unsupported)')
             return 'unimplemented!("inc/dec in value position")', UNKNOWN
         self._ctx.warn(f'unhandled unary operator {op.operator}')

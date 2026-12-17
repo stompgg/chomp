@@ -16,6 +16,9 @@ Static checks on every IEffect contract's getStepsBitmap() under src/:
    (the Engine calls it on a same-class re-apply iff the bit is set), and requires a nonzero
    status class.
 
+4. ORDER_HOOK_REQUEST (0x0400_0000, the OnComputeOrder subscription) is set when-and-only-when
+   the contract implements onComputeOrder() (BasicEffect's default returns the word unchanged).
+
 Pure Solidity source inspection over every contract in the IEffect hierarchy (declares
 `is ... BasicEffect ...` or `is ... StatusEffect ...`). Bitmap expressions may reference
 constants declared in the same file (e.g. STATUS_CLASS) plus the shared Constants.sol names.
@@ -27,6 +30,7 @@ import sys
 
 ALWAYS_APPLIES_BIT = 0x8000
 HAS_REAPPLY_BIT = 0x4000
+ORDER_HOOK_REQUEST = 0x0400_0000
 STATUS_CLASS_SHIFT = 10
 STATUS_CLASS_MASK = 0xF
 
@@ -35,6 +39,7 @@ STATUS_CLASS_MASK = 0xF
 KNOWN_CONSTANTS = {
     "ALWAYS_APPLIES_BIT": ALWAYS_APPLIES_BIT,
     "HAS_REAPPLY_BIT": HAS_REAPPLY_BIT,
+    "ORDER_HOOK_REQUEST": ORDER_HOOK_REQUEST,
     "STATUS_CLASS_SHIFT": STATUS_CLASS_SHIFT,
     "STATUS_CLASS_MASK": STATUS_CLASS_MASK,
     "TEST_STATUS_CLASS": 15,
@@ -45,6 +50,7 @@ STEPS_FN_RE = re.compile(r"function\s+getStepsBitmap\s*\([^)]*\)[^{]*\{(.*?)\}",
 RETURN_RE = re.compile(r"return\s+([^;]+);")
 SHOULD_APPLY_FN_RE = re.compile(r"\bfunction\s+shouldApply\s*\(")
 ON_REAPPLY_FN_RE = re.compile(r"\bfunction\s+onReapply\s*\(")
+ON_COMPUTE_ORDER_FN_RE = re.compile(r"\bfunction\s+onComputeOrder\s*\(")
 CONSTANT_DECL_RE = re.compile(
     r"\buint\d*\s+(?:public\s+|private\s+|internal\s+)?constant\s+(\w+)\s*=\s*([^;]+);"
 )
@@ -176,6 +182,22 @@ def check_file(path, class_registry):
             issues.append((
                 "error",
                 f"{name}: HAS_REAPPLY_BIT requires a nonzero status class (bits 10-13)",
+            ))
+
+        # Rule 4: ORDER_HOOK_REQUEST <=> onComputeOrder implemented.
+        has_order_bit = (bitmap & ORDER_HOOK_REQUEST) != 0
+        has_own_order = bool(ON_COMPUTE_ORDER_FN_RE.search(text))
+        if has_order_bit and not has_own_order:
+            issues.append((
+                "error",
+                f"{name}: ORDER_HOOK_REQUEST is set but onComputeOrder() is not implemented - the "
+                f"Engine would run BasicEffect's no-op every turn",
+            ))
+        elif has_own_order and not has_order_bit:
+            issues.append((
+                "error",
+                f"{name}: implements onComputeOrder() but ORDER_HOOK_REQUEST is not set - the Engine "
+                f"would never call it",
             ))
 
     return issues

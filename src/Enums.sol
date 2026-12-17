@@ -34,7 +34,8 @@ enum EffectStep {
     AfterDamage,
     AfterMove,
     OnUpdateMonState,
-    PreDamage
+    PreDamage,
+    OnComputeOrder
 }
 
 enum MoveClass {

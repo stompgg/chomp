@@ -15,6 +15,11 @@ library TargetLib {
     uint256 internal constant HOOK_MON_HP_DELTA_SHIFT = 64;
     uint256 internal constant HOOK_MON_KO_SHIFT = 32;
     uint256 internal constant HOOK_PRE_DAMAGE_SHIFT = 32;
+    // OnComputeOrder word: one 64-bit lane per absolute slot.
+    uint256 internal constant ORDER_LANE_BITS = 64;
+    uint256 internal constant ORDER_PRIORITY_SHIFT = 32; // 16 bits
+    uint256 internal constant ORDER_SLOWER_FIRST_BIT = 48;
+    uint256 internal constant ORDER_EXEMPT_BIT = 49;
 
     function sideOf(uint256 absSlot) internal pure returns (uint256) {
         return absSlot >> 1;
@@ -100,6 +105,36 @@ library TargetLib {
     /// @notice Fresh signed in-flight damage embedded for an opted-in PreDamage callback.
     function hookPreDamage(uint256 hookContext) internal pure returns (int32) {
         return int32(uint32(hookContext >> HOOK_PRE_DAMAGE_SHIFT));
+    }
+
+    /// @notice An OnComputeOrder lane's speed (read-only: outputs are ignored).
+    function orderSpeed(uint256 order, uint256 absSlot) internal pure returns (uint256) {
+        return uint32(order >> (absSlot * ORDER_LANE_BITS));
+    }
+
+    /// @notice An OnComputeOrder lane's priority (higher acts first; kept below SWITCH_PRIORITY).
+    function orderPriority(uint256 order, uint256 absSlot) internal pure returns (uint256) {
+        return uint16(order >> (absSlot * ORDER_LANE_BITS + ORDER_PRIORITY_SHIFT));
+    }
+
+    /// @notice Whether the lane ranks slower-first within its priority.
+    function orderSlowerFirst(uint256 order, uint256 absSlot) internal pure returns (bool) {
+        return ((order >> (absSlot * ORDER_LANE_BITS + ORDER_SLOWER_FIRST_BIT)) & 1) != 0;
+    }
+
+    /// @notice A switch, an empty slot or a switch-tier action: the Engine ignores hook outputs for it.
+    function orderExempt(uint256 order, uint256 absSlot) internal pure returns (bool) {
+        return ((order >> (absSlot * ORDER_LANE_BITS + ORDER_EXEMPT_BIT)) & 1) != 0;
+    }
+
+    function withOrderPriority(uint256 order, uint256 absSlot, uint256 priority) internal pure returns (uint256) {
+        uint256 shift = absSlot * ORDER_LANE_BITS + ORDER_PRIORITY_SHIFT;
+        return (order & ~(uint256(0xFFFF) << shift)) | (uint256(uint16(priority)) << shift);
+    }
+
+    function withOrderSlowerFirst(uint256 order, uint256 absSlot, bool slowerFirst) internal pure returns (uint256) {
+        uint256 bit = uint256(1) << (absSlot * ORDER_LANE_BITS + ORDER_SLOWER_FIRST_BIT);
+        return slowerFirst ? order | bit : order & ~bit;
     }
 
     /// @dev Kit-audit ruling for untargeted "the opposing active" effects (switch-in chips,

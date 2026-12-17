@@ -103,4 +103,13 @@ abstract contract BasicEffect is IEffect {
     }
 
     function onRemove(IEngine, bytes32, bytes32, uint256, uint256, uint256) external virtual {}
+
+    function onComputeOrder(IEngine, bytes32, bytes32, uint256, uint256, uint256, uint256 order)
+        external
+        view
+        virtual
+        returns (uint256)
+    {
+        return order;
+    }
 }

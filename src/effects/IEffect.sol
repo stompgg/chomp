@@ -11,8 +11,9 @@ interface IEffect {
     // receive all context types supported for the hook currently running. Lifecycle layout:
     // OnApply=0x01, RoundStart=0x02, RoundEnd=0x04,
     // OnRemove=0x08, OnMonSwitchIn=0x10, OnMonSwitchOut=0x20, AfterDamage=0x40,
-    // AfterMove=0x80, OnUpdateMonState=0x100, PreDamage=0x200. Legacy deployed effects returning
-    // only the low uint16 remain EVM-compatible and simply request no fresh context.
+    // AfterMove=0x80, OnUpdateMonState=0x100, PreDamage=0x200. OnComputeOrder has no low bit and is
+    // subscribed by its context request alone (ORDER_HOOK_REQUEST = 0x0400_0000). Legacy deployed
+    // effects returning only the low uint16 remain EVM-compatible and simply request no fresh context.
     function getStepsBitmap() external view returns (uint32);
 
     // Whether or not to add the effect if some condition is met
@@ -101,6 +102,23 @@ interface IEffect {
         uint256 activesPacked,
         uint256 source
     ) external returns (bytes32 updatedExtraData, bool removeAfterRun);
+
+    // Subscribe with ORDER_HOOK_REQUEST. Runs once per full turn when the Engine fixes the turn order
+    // (singles: before the first move; 2-slot: when priorities lock), on global effects in list order,
+    // then on the actives' mon-local effects in absolute-slot order, each receiving the previous
+    // output. `order` holds one 64-bit lane per absolute slot, read and written via TargetLib.order*:
+    // speed bits 0-31 (read-only), priority bits 32-47, slower-first bit 48, exempt bit 49 (switch,
+    // empty slot or switch-tier action: the Engine ignores outputs there). Priorities stay below
+    // SWITCH_PRIORITY. Read-only (STATICCALL): state changes belong in the other hooks.
+    function onComputeOrder(
+        IEngine engine,
+        bytes32 battleKey,
+        bytes32 extraData,
+        uint256 targetIndex,
+        uint256 monIndex,
+        uint256 activesPacked,
+        uint256 order
+    ) external view returns (uint256);
 
     function onAfterMove(
         IEngine engine,

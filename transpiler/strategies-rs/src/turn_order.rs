@@ -1,9 +1,10 @@
 //! Turn order, answered by the transpiled Engine's own scheduler functions, never re-derived.
 //!
-//! Singles calls `Engine::_computePriorityPlayerIndex` and 2-slot battles call
-//! `_lockSlotPriorities` + `_pickNextSlot`, with the candidate moves staged in the turn
-//! transients exactly as `_executeInternal` sees them (so move-reading priorities like Rock
-//! Pull's resolve against the hypothetical turn). Every touched transient is restored, so
+//! Singles calls `Engine::_hookedPriorityPlayerIndex` and 2-slot battles call
+//! `_lockSlotPriorities` + `_applyOrderHooks` + `_pickNextSlot`, with the candidate moves staged in
+//! the turn transients exactly as `_executeInternal` sees them (so move-reading priorities like Rock
+//! Pull's resolve against the hypothetical turn). The hooked forms run every OnComputeOrder effect
+//! and equal the plain ones when none changes the order. Every touched transient is restored, so
 //! answers are side-effect free. Call between transactions (no write context set).
 
 use chomp_engine::Engine;
@@ -30,7 +31,7 @@ pub fn priority_player(sim: &mut Sim, bk: B256, p0: Mv, p1: Mv, rng: U256) -> u8
     w.Engine._turnP0Packed = t0;
     w.Engine._turnP1Packed = t1;
     let lane = U256::from(0xFF_FFFFu64);
-    let r = Engine::_computePriorityPlayerIndex(w, sk, bk, bk, rng, (t0 >> 104) & lane, (t1 >> 104) & lane);
+    let (r, _) = Engine::_hookedPriorityPlayerIndex(w, sk, bk, bk, rng, (t0 >> 104) & lane, (t1 >> 104) & lane);
     (w.Engine._turnP0Packed, w.Engine._turnP1Packed) = saved;
     r.to::<u8>()
 }
@@ -75,6 +76,7 @@ pub fn slot_picker(sim: &mut Sim, bk: B256, side0_packed: U256, side1_packed: U2
     w.Engine._turnP0Packed = Engine::_packSideTurn(side0_packed);
     w.Engine._turnP1Packed = Engine::_packSideTurn(side1_packed);
     let locked = Engine::_lockSlotPriorities(w, bk, sk, bk);
+    let (locked, _) = Engine::_applyOrderHooks(w, bk, sk, bk, locked);
     (w.Engine._turnP0Packed, w.Engine._turnP1Packed) = saved;
     let turn_zero = w.Engine.battleData.get(&bk).turnId == 0;
     SlotPicker { locked, speeds: U256::ZERO, acted: U256::ZERO, rng, pick: 0, turn_zero }
@@ -282,6 +284,17 @@ mod parity {
         boosted
     }
 
+    /// Installs a Time Flip (an OnComputeOrder effect) 40% of the time. Returns whether it did.
+    fn time_flip(sim: &mut Sim, key: B256, r: &mut Rng) -> bool {
+        if !r.chance(40) {
+            return false;
+        }
+        let flip = crate::roster::addr_of("TimeFlip");
+        let two = U256::from(2u64);
+        Engine::_addEffectInternal(&mut sim.world, key, key, two, two, flip, B256::from(U256::from(5u64)));
+        true
+    }
+
     /// A random action for the mon at `mon` on `side`; `bench` = switch targets still free.
     fn choose(p: &Pool, teams: &[Vec<usize>; 2], side: usize, mon: usize, bench: &mut Vec<u8>, r: &mut Rng) -> (u8, Act) {
         let kinds = p.mons[teams[side][mon]].1;
@@ -335,6 +348,7 @@ mod parity {
         boosted: u32,
         switches: u32,
         dynamic: u32,
+        flipped: u32,
     }
 
     fn singles_model(order: [usize; 2], acts: [Act; 2]) -> [bool; 2] {
@@ -376,6 +390,7 @@ mod parity {
                     }
                 }
                 let boosted = perturb(&mut sim, f, &p, &teams, &[(0, act_mon[0]), (1, act_mon[1])], &mut r);
+                let flipped = time_flip(&mut sim, f, &mut r);
                 let mut mv = [0u8; 2];
                 let mut acts = [Act::Rest; 2];
                 for side in 0..2 {
@@ -422,6 +437,7 @@ mod parity {
                     t.boosted += boosted as u32;
                     t.switches += acts.iter().any(|a| matches!(a, Act::Switch(_))) as u32;
                     t.dynamic += (beacon || acts.contains(&Act::Attack(Kind::RockPull))) as u32;
+                    t.flipped += flipped as u32;
                 }
                 sim.dispose_fork(after);
                 sim.dispose_fork(f);
@@ -429,7 +445,7 @@ mod parity {
         }
         eprintln!("singles parity: {t:?}");
         assert_eq!(t.mismatches, 0, "{t:?}");
-        for (n, what) in [(t.ties, "speed ties"), (t.boosted, "boosted speed"), (t.switches, "switches"), (t.dynamic, "dynamic priority")] {
+        for (n, what) in [(t.ties, "speed ties"), (t.boosted, "boosted speed"), (t.switches, "switches"), (t.dynamic, "dynamic priority"), (t.flipped, "Time Flip")] {
             assert!(n >= 20, "too few discriminating {what} samples: {t:?}");
         }
     }
@@ -475,6 +491,7 @@ mod parity {
                 }
                 let actives: Vec<(usize, usize)> = (0..4).map(|s| (s >> 1, mon_at[s])).collect();
                 let boosted = perturb(&mut sim, f, &p, &teams, &actives, &mut r);
+                let flipped = time_flip(&mut sim, f, &mut r);
                 let mut lanes = [(REST, 0u16); 4];
                 let mut acts = [Act::Rest; 4];
                 let mut targets = [0usize; 4];
@@ -571,6 +588,7 @@ mod parity {
                     t.boosted += boosted as u32;
                     t.switches += acts.iter().any(|a| matches!(a, Act::Switch(_))) as u32;
                     t.dynamic += (beacon || acts.contains(&Act::Attack(Kind::RockPull))) as u32;
+                    t.flipped += flipped as u32;
                 }
                 sim.dispose_fork(after);
                 sim.dispose_fork(f);
@@ -578,7 +596,7 @@ mod parity {
         }
         eprintln!("doubles parity: {t:?}");
         assert_eq!(t.mismatches, 0, "{t:?}");
-        for (n, what) in [(t.ties, "speed ties"), (t.boosted, "boosted speed"), (t.switches, "switches"), (t.dynamic, "dynamic priority")] {
+        for (n, what) in [(t.ties, "speed ties"), (t.boosted, "boosted speed"), (t.switches, "switches"), (t.dynamic, "dynamic priority"), (t.flipped, "Time Flip")] {
             assert!(n >= 20, "too few discriminating {what} samples: {t:?}");
         }
     }

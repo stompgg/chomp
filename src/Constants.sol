@@ -63,6 +63,9 @@ uint8 constant INLINE_REGEN_REST = 0x1; // AfterMove, when the mon rested (NO_OP
 uint8 constant INLINE_REGEN_ROUND_END = 0x2; // RoundEnd, on full two-player turns
 uint8 constant INLINE_REGEN_ALL = INLINE_REGEN_REST | INLINE_REGEN_ROUND_END;
 uint8 constant RNG_ORACLE_FLAG = 0x4; // Battle uses an external rngOracle; kept here to avoid its cold slot
+// Some effect in the battle subscribes to OnComputeOrder; kept here so turns without one skip the pass.
+// Set when such an effect is added, cleared by the first turn whose pass finds none.
+uint8 constant ORDER_HOOKS_FLAG = 0x8;
 
 // actedSlotsThisTurnMask once both singles actives (absolute slots 0 and 2) have acted.
 uint256 constant SINGLES_ALL_SLOTS_ACTED = 0x5;
@@ -91,6 +94,13 @@ uint16 constant HAS_REAPPLY_BIT = 0x4000;
 // effect into fresh per-step hook context. The EVM selector is unchanged from the legacy uint16
 // return, and legacy deployed effects decode as metadata with a zero context half.
 uint256 constant EFFECT_CONTEXT_SHIFT = 16;
+
+// OnComputeOrder (EffectStep 10) has no low lifecycle bit: bit 10 is the status class. An effect
+// subscribes by requesting the step's context (bit 16 + 10); the order word is the hook's whole input.
+uint32 constant ORDER_HOOK_REQUEST = 0x0400_0000;
+// Where the Engine records an OnComputeOrder subscriber in a stored stepsBitmap (and so in the per-mon
+// step lanes). HAS_REAPPLY_BIT is read only from getStepsBitmap at add time, so its stored position is free.
+uint16 constant ORDER_HOOK_STORED_BIT = 0x4000;
 
 uint256 constant MAX_BATTLE_DURATION = 1 hours;
 

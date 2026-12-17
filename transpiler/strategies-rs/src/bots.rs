@@ -129,11 +129,13 @@ pub struct SearchBot {
     pub(crate) opts: crate::search::SearchOpts,
     /// Position signatures of recent decisions and the action taken at each.
     history: Vec<(u64, Mv)>,
+    /// The own active at the previous decision (None = none yet), for `SearchOpts::fresh_entry`.
+    last_active: Option<usize>,
 }
 
 impl SearchBot {
     pub fn new(weights: Weights, depth: u32, peek: bool, opts: crate::search::SearchOpts) -> Self {
-        SearchBot { weights, depth, peek, opts, history: Vec::new() }
+        SearchBot { weights, depth, peek, opts, history: Vec::new(), last_active: None }
     }
 }
 
@@ -182,7 +184,10 @@ impl SearchBot {
             self.history.push((sig, Mv::NO_OP));
         }
         let pm = ctx.peek.unwrap_or_else(|| Mv { move_index: 0, extra_data: 0 });
-        let opts = crate::search::SearchOpts { stall_veto, ..self.opts };
+        let active = ctx.singles_view().cpu_active;
+        let fresh_entry = self.last_active != Some(active);
+        self.last_active = Some(active);
+        let opts = crate::search::SearchOpts { stall_veto, fresh_entry, ..self.opts };
         // Peek-at-root needs a revealed move: in blind play `pm` is a placeholder (slot 0), and
         // best-responding to it would plan against a move the opponent never committed.
         (pm, self.peek && ctx.peek.is_some(), opts)
