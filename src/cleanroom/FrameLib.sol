@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: AGPL-3.0
+pragma solidity ^0.8.0;
+
+/// @title FrameLib
+/// @notice Fixed layout of the clean-room battle frame (docs/cleanroom-engine/ARCHITECTURE.md
+///         section 2), plus pure word decoders shared by the kernel (memory frame) and the kits
+///         (the same words, read from calldata). Every field sits inside one 64-bit limb.
+/// @dev Milestone-1 prototype: singles only (one CORE word, eight mon lanes, lane = side*4+mon).
+///
+///      Frame words (word offsets from the frame pointer):
+///        0  CORE      volatile state: eight 24-bit mon lanes + turnId / elapsed / flags / counts
+///        1  P0        p0 address 160 | generation 16 | mode 2 | start timestamp 40
+///        2  P1        p1 address 160 | actives 16 (four 4-bit slot lanes)
+///        3  MOVES     one 64-bit limb per absolute slot (singles: slots 0 and 2)
+///        4-5 EFFSTAT  effective (boosted) stats of each side's active mon
+///        6  RNG       the turn rng
+///        7  TMP       kernel scratch (KO-occurred bit)
+///        8  DIRTY     dirty bit per frame word | STATIC_S loaded bits (64+) | STATIC_M loaded (72+)
+///        9  REGION    storage slot of the battle region (PvP shell), 0 in the CPU shell
+///        10-17 STATIC_S, 18-25 STATIC_M, 26-41 EFFECT (4 instances/word), 42-49 BOOST (2/word)
+///      Kits receive [CALL word | the 50 frame words] as raw calldata.
+library FrameLib {
+    // ---- word indices ----
+    uint256 internal constant W_CORE = 0;
+    uint256 internal constant W_P0 = 1;
+    uint256 internal constant W_P1 = 2;
+    uint256 internal constant W_MOVES = 3;
+    uint256 internal constant W_EFFSTAT = 4;
+    uint256 internal constant W_RNG = 6;
+    uint256 internal constant W_TMP = 7;
+    uint256 internal constant W_DIRTY = 8;
+    uint256 internal constant W_REGION = 9;
+    uint256 internal constant W_STATIC_S = 10;
+    uint256 internal constant W_STATIC_M = 18;
+    uint256 internal constant W_EFFECT = 26;
+    uint256 internal constant W_BOOST = 42;
+    uint256 internal constant FRAME_WORDS = 50;
+    uint256 internal constant FRAME_BYTES = 1600;
+    uint256 internal constant MAX_EFFECTS = 64;
+    uint256 internal constant MAX_BOOSTS = 15;
+
+    // ---- CORE ----
+    // Mon lane (24 bits): hpLost 14 | stamina 4 | status 4 | ko 1 | skip 1.
+    uint256 internal constant LANE_MASK = 0xFFFFFF;
+    uint256 internal constant HP_MASK = 0x3FFF;
+    uint256 internal constant STAMINA_SHIFT = 14;
+    uint256 internal constant STATUS_SHIFT = 18;
+    uint256 internal constant KO_BIT = 1 << 22;
+    uint256 internal constant SKIP_BIT = 1 << 23;
+    uint256 internal constant TURN_SHIFT = 48; // limb 0
+    uint256 internal constant ELAPSED_SHIFT = 112; // limb 1
+    uint256 internal constant FLAG_SHIFT = 176; // limb 2: switch flag 8
+    uint256 internal constant WINNER_SHIFT = 184; // limb 2: winner+1 (0 = none)
+    uint256 internal constant ECOUNT_SHIFT = 240; // limb 3: live effect lanes 6
+    uint256 internal constant BCOUNT_SHIFT = 246; // limb 3: boost sources 4
+
+    // ---- P0 / P1 ----
+    uint256 internal constant GEN_SHIFT = 160;
+    uint256 internal constant START_SHIFT = 178;
+    uint256 internal constant ACTIVES_SHIFT = 160;
+
+    // ---- STATIC_S ----
+    uint256 internal constant S_SPEED_SHIFT = 64;
+    uint256 internal constant S_BASE_STAMINA_SHIFT = 76;
+    uint256 internal constant S_TYPE1_SHIFT = 80;
+    uint256 internal constant S_TYPE2_SHIFT = 84;
+    uint256 internal constant S_MON_ID_SHIFT = 88;
+    uint256 internal constant S_ABILITY_SHIFT = 128;
+
+    // ---- move / ability record (64 bits) ----
+    uint256 internal constant REC_MASK = 0xFFFFFFFFFFFFFFFF;
+    uint256 internal constant KIND_INLANE = 0;
+    uint256 internal constant KIND_MECHANIC = 1;
+    uint256 internal constant KIND_EMPTY = 2;
+    // Ability records: kind 0 = self-registering mon-local effect (steps in params, no call),
+    // kind 1 = kit call at AbilityOnSwitchIn, kind 2 = none.
+    uint256 internal constant DYNAMIC_PRIORITY = 7;
+    /// @dev Kind-1 move capability: the kit reads arbitrary party members' STATIC words, so the PvP
+    ///      shell loads all of them before the call. Params bit 11.
+    uint256 internal constant CAP_ALL_STATICS = 1 << 11;
+
+    // ---- effect instance (64 bits) ----
+    uint256 internal constant TARGET_GLOBAL = 16;
+    uint256 internal constant TARGET_SIDE0 = 17; // side markers: 17 + side
+    uint256 internal constant DATA_SHIFT = 34;
+    uint256 internal constant DATA_MASK = (1 << 30) - 1;
+
+    // ---- dirty / loaded ----
+    uint256 internal constant LOADED_S_SHIFT = 64;
+    uint256 internal constant LOADED_M_SHIFT = 72;
+
+    // =========================================================================================
+    // Pure decoders (shared with kits)
+    // =========================================================================================
+
+    /// @custom:solar-inline always
+    function laneShift(uint256 lane) internal pure returns (uint256) {
+        unchecked {
+            // Shifts 0, 24, 64, 88, 128, 152, 192, 216 as a byte table (lane < 8).
+            uint256 r;
+            assembly ("memory-safe") {
+                r := byte(lane, 0x001840588098c0d8000000000000000000000000000000000000000000000000)
+            }
+            return r;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function laneOf(uint256 core, uint256 lane) internal pure returns (uint256) {
+        unchecked {
+            return (core >> laneShift(lane)) & LANE_MASK;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function hpLost(uint256 ln) internal pure returns (uint256) {
+        unchecked {
+            return ln & HP_MASK;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function staminaOf(uint256 ln) internal pure returns (uint256) {
+        unchecked {
+            return (ln >> STAMINA_SHIFT) & 0xF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function statusOf(uint256 ln) internal pure returns (uint256) {
+        unchecked {
+            return (ln >> STATUS_SHIFT) & 0xF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function isKo(uint256 ln) internal pure returns (bool) {
+        unchecked {
+            return ln & KO_BIT != 0;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function turnIdOf(uint256 core) internal pure returns (uint256) {
+        unchecked {
+            return (core >> TURN_SHIFT) & 0xFFFF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function flagOf(uint256 core) internal pure returns (uint256) {
+        unchecked {
+            return (core >> FLAG_SHIFT) & 0xFF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function winnerOf(uint256 core) internal pure returns (uint256) {
+        unchecked {
+            return (core >> WINNER_SHIFT) & 0x3;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function effectCountOf(uint256 core) internal pure returns (uint256) {
+        unchecked {
+            return (core >> ECOUNT_SHIFT) & 0x3F;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function boostCountOf(uint256 core) internal pure returns (uint256) {
+        unchecked {
+            return (core >> BCOUNT_SHIFT) & 0xF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function activeOf(uint256 p1Word, uint256 side) internal pure returns (uint256) {
+        unchecked {
+            return (p1Word >> (ACTIVES_SHIFT + (side << 3))) & 0xF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function maxHpOf(uint256 s) internal pure returns (uint256) {
+        unchecked {
+            return s & 0x3FFF;
+        }
+    }
+
+    /// @dev k: 0 attack, 1 defense, 2 spAtk, 3 spDef, 4 speed (StatBoostLib lane order).
+    /// @custom:solar-inline always
+    function baseStatOf(uint256 s, uint256 k) internal pure returns (uint256) {
+        unchecked {
+            return k == 4 ? (s >> S_SPEED_SHIFT) & 0xFFF : (s >> (14 + 12 * k)) & 0xFFF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function baseStaminaOf(uint256 s) internal pure returns (uint256) {
+        unchecked {
+            return (s >> S_BASE_STAMINA_SHIFT) & 0xF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function type1Of(uint256 s) internal pure returns (uint256) {
+        unchecked {
+            return (s >> S_TYPE1_SHIFT) & 0xF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function type2Of(uint256 s) internal pure returns (uint256) {
+        unchecked {
+            return (s >> S_TYPE2_SHIFT) & 0xF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function abilityOf(uint256 s) internal pure returns (uint256) {
+        unchecked {
+            return (s >> S_ABILITY_SHIFT) & REC_MASK;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recordAt(uint256 m, uint256 moveIndex) internal pure returns (uint256) {
+        unchecked {
+            return (m >> (moveIndex << 6)) & REC_MASK;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recKind(uint256 r) internal pure returns (uint256) {
+        unchecked {
+            return r & 0x3;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recId(uint256 r) internal pure returns (uint256) {
+        unchecked {
+            return (r >> 2) & 0xFFFF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recPower(uint256 r) internal pure returns (uint256) {
+        unchecked {
+            return (r >> 18) & 0xFF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recStamina(uint256 r) internal pure returns (uint256) {
+        unchecked {
+            return (r >> 26) & 0x7;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recType(uint256 r) internal pure returns (uint256) {
+        unchecked {
+            return (r >> 29) & 0xF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recClass(uint256 r) internal pure returns (uint256) {
+        unchecked {
+            return (r >> 33) & 0x3;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recPriority(uint256 r) internal pure returns (uint256) {
+        unchecked {
+            return (r >> 35) & 0x7;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recAccuracy(uint256 r) internal pure returns (uint256) {
+        unchecked {
+            return (r >> 38) & 0x7F;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recEffectChance(uint256 r) internal pure returns (uint256) {
+        unchecked {
+            return (r >> 45) & 0x7F;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function recParams(uint256 r) internal pure returns (uint256) {
+        unchecked {
+            return (r >> 52) & 0xFFF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function packRecord(
+        uint256 kind,
+        uint256 id,
+        uint256 power,
+        uint256 stamina,
+        uint256 moveType,
+        uint256 moveClass,
+        uint256 priority,
+        uint256 accuracy,
+        uint256 effectChance,
+        uint256 params
+    ) internal pure returns (uint256) {
+        unchecked {
+            return kind | (id << 2) | (power << 18) | (stamina << 26) | (moveType << 29) | (moveClass << 33)
+                | (priority << 35) | (accuracy << 38) | (effectChance << 45) | (params << 52);
+        }
+    }
+
+    /// @custom:solar-inline always
+    function instId(uint256 inst) internal pure returns (uint256) {
+        unchecked {
+            return inst & 0xFFFF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function instSteps(uint256 inst) internal pure returns (uint256) {
+        unchecked {
+            return (inst >> 16) & 0xFFF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function instTarget(uint256 inst) internal pure returns (uint256) {
+        unchecked {
+            return (inst >> 28) & 0x1F;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function instData(uint256 inst) internal pure returns (uint256) {
+        unchecked {
+            return (inst >> DATA_SHIFT) & DATA_MASK;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function packInstance(uint256 id, uint256 steps, uint256 target, uint256 data) internal pure returns (uint256) {
+        unchecked {
+            return id | (steps << 16) | (target << 28) | ((data & DATA_MASK) << DATA_SHIFT);
+        }
+    }
+
+    /// @custom:solar-inline always
+    function effStatOf(uint256 effStatWord, uint256 k) internal pure returns (uint256) {
+        unchecked {
+            return (effStatWord >> (k << 4)) & 0xFFFF;
+        }
+    }
+
+    // =========================================================================================
+    // Memory frame accessors
+    // =========================================================================================
+
+    /// @custom:solar-inline always
+    function word(uint256 f, uint256 i) internal pure returns (uint256 v) {
+        unchecked {
+            assembly ("memory-safe") {
+                v := mload(add(f, shl(5, i)))
+            }
+        }
+    }
+
+    /// @dev Raw write, no dirty tracking (scratch words and the CPU shell's build).
+    /// @custom:solar-inline always
+    function setWordRaw(uint256 f, uint256 i, uint256 v) internal pure {
+        unchecked {
+            assembly ("memory-safe") {
+                mstore(add(f, shl(5, i)), v)
+            }
+        }
+    }
+
+    /// @dev Write a storage-backed word and mark it dirty for the PvP commit.
+    /// @custom:solar-inline always
+    function setWord(uint256 f, uint256 i, uint256 v) internal pure {
+        unchecked {
+            assembly ("memory-safe") {
+                mstore(add(f, shl(5, i)), v)
+                let d := add(f, 0x100) // W_DIRTY * 32
+                mstore(d, or(mload(d), shl(i, 1)))
+            }
+        }
+    }
+
+    /// @custom:solar-inline always
+    function core(uint256 f) internal pure returns (uint256 v) {
+        unchecked {
+            assembly ("memory-safe") {
+                v := mload(f)
+            }
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setCore(uint256 f, uint256 v) internal pure {
+        unchecked {
+            assembly ("memory-safe") {
+                mstore(f, v)
+                let d := add(f, 0x100)
+                mstore(d, or(mload(d), 1))
+            }
+        }
+    }
+
+    /// @custom:solar-inline always
+    function lane(uint256 f, uint256 l) internal pure returns (uint256) {
+        unchecked {
+            return laneOf(core(f), l);
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setLane(uint256 f, uint256 l, uint256 ln) internal pure {
+        unchecked {
+            uint256 sh = laneShift(l);
+            setCore(f, (core(f) & ~(LANE_MASK << sh)) | (ln << sh));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function turnId(uint256 f) internal pure returns (uint256) {
+        unchecked {
+            return turnIdOf(core(f));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function storedFlag(uint256 f) internal pure returns (uint256) {
+        unchecked {
+            return flagOf(core(f));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setStoredFlag(uint256 f, uint256 flag) internal pure {
+        unchecked {
+            setCore(f, (core(f) & ~(uint256(0xFF) << FLAG_SHIFT)) | (flag << FLAG_SHIFT));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function winner(uint256 f) internal pure returns (uint256) {
+        unchecked {
+            return winnerOf(core(f));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setWinner(uint256 f, uint256 winnerPlusOne) internal pure {
+        unchecked {
+            setCore(f, (core(f) & ~(uint256(0x3) << WINNER_SHIFT)) | (winnerPlusOne << WINNER_SHIFT));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function effectCount(uint256 f) internal pure returns (uint256) {
+        unchecked {
+            return effectCountOf(core(f));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setEffectCount(uint256 f, uint256 n) internal pure {
+        unchecked {
+            setCore(f, (core(f) & ~(uint256(0x3F) << ECOUNT_SHIFT)) | (n << ECOUNT_SHIFT));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function boostCount(uint256 f) internal pure returns (uint256) {
+        unchecked {
+            return boostCountOf(core(f));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setBoostCount(uint256 f, uint256 n) internal pure {
+        unchecked {
+            setCore(f, (core(f) & ~(uint256(0xF) << BCOUNT_SHIFT)) | (n << BCOUNT_SHIFT));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function active(uint256 f, uint256 side) internal pure returns (uint256) {
+        unchecked {
+            return activeOf(word(f, W_P1), side);
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setActive(uint256 f, uint256 side, uint256 mon) internal pure {
+        unchecked {
+            uint256 sh = ACTIVES_SHIFT + (side << 3);
+            setWord(f, W_P1, (word(f, W_P1) & ~(uint256(0xF) << sh)) | (mon << sh));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function rng(uint256 f) internal pure returns (uint256) {
+        unchecked {
+            return word(f, W_RNG);
+        }
+    }
+
+    /// @custom:solar-inline always
+    function koOccurred(uint256 f) internal pure returns (bool) {
+        unchecked {
+            return word(f, W_TMP) & 1 != 0;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setKoOccurred(uint256 f, bool v) internal pure {
+        unchecked {
+            setWordRaw(f, W_TMP, (word(f, W_TMP) & ~uint256(1)) | (v ? 1 : 0));
+        }
+    }
+
+    /// @dev MOVES limb of an absolute slot: index 8 | extraData 16.
+    /// @custom:solar-inline always
+    function moveLimb(uint256 f, uint256 slot) internal pure returns (uint256) {
+        unchecked {
+            return (word(f, W_MOVES) >> (slot << 6)) & 0xFFFFFF;
+        }
+    }
+
+    /// @dev STATIC words are read without a loaded check: the CPU shell loads every lane and the PvP
+    ///      shell loads a lane (ensureStatic) when it becomes active or a kit asks for all of them.
+    /// @custom:solar-inline always
+    function staticS(uint256 f, uint256 l) internal pure returns (uint256) {
+        return word(f, W_STATIC_S + l);
+    }
+
+    /// @custom:solar-inline always
+    function staticM(uint256 f, uint256 l) internal pure returns (uint256) {
+        return word(f, W_STATIC_M + l);
+    }
+
+    /// @dev Lazy STATIC load for the PvP shell (the CPU shell marks every lane loaded). Region
+    ///      offsets: STATIC_S at +8, STATIC_M at +24.
+    function ensureStatic(uint256 f, uint256 l) internal view {
+        uint256 d = word(f, W_DIRTY);
+        if ((d >> (LOADED_S_SHIFT + l)) & 1 != 0) {
+            return;
+        }
+        uint256 region = word(f, W_REGION);
+        uint256 s;
+        uint256 m;
+        assembly ("memory-safe") {
+            s := sload(add(region, add(8, l)))
+            m := sload(add(region, add(24, l)))
+        }
+        setWordRaw(f, W_STATIC_S + l, s);
+        setWordRaw(f, W_STATIC_M + l, m);
+        setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_SHIFT + l)));
+    }
+
+    /// @custom:solar-inline always
+    function effectAt(uint256 f, uint256 i) internal pure returns (uint256) {
+        unchecked {
+            return (word(f, W_EFFECT + (i >> 2)) >> ((i & 3) << 6)) & REC_MASK;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setEffectAt(uint256 f, uint256 i, uint256 inst) internal pure {
+        unchecked {
+            uint256 w = W_EFFECT + (i >> 2);
+            uint256 sh = (i & 3) << 6;
+            setWord(f, w, (word(f, w) & ~(REC_MASK << sh)) | (inst << sh));
+        }
+    }
+
+    /// @dev Boost source j as its two limbs packed in the low 128 bits.
+    /// @custom:solar-inline always
+    function boostAt(uint256 f, uint256 j) internal pure returns (uint256) {
+        unchecked {
+            return (word(f, W_BOOST + (j >> 1)) >> ((j & 1) << 7)) & type(uint128).max;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setBoostAt(uint256 f, uint256 j, uint256 src) internal pure {
+        unchecked {
+            uint256 w = W_BOOST + (j >> 1);
+            uint256 sh = (j & 1) << 7;
+            setWord(f, w, (word(f, w) & ~(uint256(type(uint128).max) << sh)) | (src << sh));
+        }
+    }
+}

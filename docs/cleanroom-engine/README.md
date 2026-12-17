@@ -5,6 +5,7 @@ This folder holds the plan for a gas-efficient, fully on-chain, extensible rewri
 ## Documents
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** is the working plan: the frame kernel, layout, command and resolver tiers, storage regions, transaction shapes, kits, migration and milestones. Section 10 records Owen's decisions; follow them over anything older in the document.
 - **[BRAINSTORM.md](BRAINSTORM.md)** is the first-principles analysis that led to it: the measured baseline, the floor model, the levers, and the cost of extensibility.
+- **[MILESTONE1.md](MILESTONE1.md)** records the milestone-1 prototype (`src/cleanroom/`, `test/cleanroom/`): equivalence on the 27-entry replay, the measured gas against every criterion, and where the remaining gas goes.
 
 Every gas figure in both documents is an estimate until a milestone measures it.
 

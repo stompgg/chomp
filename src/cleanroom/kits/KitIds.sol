@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: AGPL-3.0
+pragma solidity ^0.8.0;
+
+/// @notice Mechanic ids for the milestone-1 kits: kit id 10 bits | local id 6 bits. Kit 0 is the
+///         kernel's built-in set (statuses, whose id equals their status class).
+library KitIds {
+    uint256 internal constant EMBURSA = 1;
+    uint256 internal constant SOFABBI = 2;
+    uint256 internal constant INUTIA = 3;
+    uint256 internal constant PENGYM = 4;
+    uint256 internal constant GORILLAX = 5;
+
+    // Embursa
+    uint256 internal constant HONEY_BRIBE = (EMBURSA << 6) | 1;
+    uint256 internal constant SET_ABLAZE = (EMBURSA << 6) | 2;
+    uint256 internal constant HEAT_BEACON = (EMBURSA << 6) | 3;
+    uint256 internal constant Q5 = (EMBURSA << 6) | 4;
+    uint256 internal constant TINDERCLAWS = (EMBURSA << 6) | 5;
+    uint256 internal constant HEAT_BEACON_MARKER = (EMBURSA << 6) | 6;
+    // Sofabbi
+    uint256 internal constant GACHACHACHA = (SOFABBI << 6) | 1;
+    uint256 internal constant GUEST_FEATURE = (SOFABBI << 6) | 2;
+    uint256 internal constant SNACK_BREAK = (SOFABBI << 6) | 4;
+    uint256 internal constant ALL_IN = (SOFABBI << 6) | 5;
+    uint256 internal constant CARROT_HARVEST = (SOFABBI << 6) | 6;
+    uint256 internal constant SNACK_LEVEL = (SOFABBI << 6) | 7;
+    // Inutia
+    uint256 internal constant CHAIN_EXPANSION = (INUTIA << 6) | 1;
+    uint256 internal constant INITIALIZE = (INUTIA << 6) | 2;
+    uint256 internal constant HIT_AND_DIP = (INUTIA << 6) | 4;
+    uint256 internal constant SANCTIFY = (INUTIA << 6) | 5;
+    uint256 internal constant INTERWEAVING = (INUTIA << 6) | 6;
+    uint256 internal constant INITIALIZE_LOCK = (INUTIA << 6) | 8;
+    // Pengym
+    uint256 internal constant DEADLIFT = (PENGYM << 6) | 2;
+    uint256 internal constant DEEP_FREEZE = (PENGYM << 6) | 3;
+    uint256 internal constant PISTOL_SQUAT = (PENGYM << 6) | 4;
+    uint256 internal constant POST_WORKOUT = (PENGYM << 6) | 5;
+    // Gorillax
+    uint256 internal constant ROCK_PULL = (GORILLAX << 6) | 1;
+    uint256 internal constant ANGERY = (GORILLAX << 6) | 5;
+}
