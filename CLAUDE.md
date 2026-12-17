@@ -150,7 +150,7 @@ chomp/
 │   ├── createMonShadows.py          # Generate per-frame ground shadows for front idle sprites
 │   ├── createAttackSpritesheets.py  # Generate attack spritesheets
 │   ├── packMoves.py                 # Pack move data for distribution
-│   ├── moveMeta.py                  # Deployed-move metadata mask (capability tags, static nibbles); shared by generateSolidity.py and the Rust transpiler
+│   ├── moveMeta.py                  # Deployed-move metadata mask (capability tags, static nibbles); shared by generateSolidity.py and both transpiler backends
 │   ├── parse_desync_report.py       # Turn a desync report into replay-test data (Solidity snippet / JSON)
 │   ├── inputToEnv.py                # Parse forge output to .env
 │   ├── removeUnusedImports.py       # Clean up unused Solidity imports

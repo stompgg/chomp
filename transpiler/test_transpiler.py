@@ -382,6 +382,16 @@ class TestWholeSlotAccess(unittest.TestCase):
                 self.assertNotRegex(proc.stdout + proc.stderr, r'(?m)^Error', target)
             rust = Path(d, 'rs/engine/src/Engine.rs').read_text()
             ts = Path(d, 'ts/Engine.ts').read_text()
+            # Both backends carry the same deployed-move metadata table.
+            rs_meta = {
+                n: sum(int(x.strip()[:-3], 16) << (64 * i) for i, x in enumerate(limbs.split(',')))
+                for n, limbs in re.findall(r'\("(\w+)", U256::from_limbs\(\[([^\]]+)\]\)\)',
+                                           Path(d, 'rs/engine/src/world.rs').read_text())
+            }
+            ts_meta = {n: int(v, 16) for n, v in re.findall(
+                r'(?m)^  (\w+): 0x([0-9a-f]+)n,$', Path(d, 'ts/deployedMoveMeta.ts').read_text())}
+            self.assertTrue(rs_meta)
+            self.assertEqual(ts_meta, rs_meta)
             # Every source the config does not skip must come out as a .ts file.
             src, ts_root = self.ROOT / 'src', Path(d, 'ts')
             cfg = TranspilerConfig.load()
@@ -1354,6 +1364,51 @@ class TestTranspileDirectoryCaching(unittest.TestCase):
             self.assertIn('Error transpiling', proc.stdout)
             self.assertIn('B.sol', proc.stderr)
             self.assertTrue(Path(td, 'out', 'A.ts').exists())
+
+
+class TestDeployedMoveMeta(unittest.TestCase):
+    """deployedMoveMeta.ts: the deploy generator's per-move metadata mask, for the TS mirror."""
+
+    def test_emits_deploy_masks_for_concrete_moves_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td, 'src')
+            tree.mkdir()
+            (tree / 'IMoveSet.sol').write_text('interface IMoveSet { function stamina() external view returns (uint32); }')
+            (tree / 'BaseMove.sol').write_text('''
+                import {IMoveSet} from "./IMoveSet.sol";
+                contract BaseMove is IMoveSet { function stamina() external view returns (uint32) { return 1; } }
+            ''')
+            (tree / 'Lanes.sol').write_text('''
+                import {BaseMove} from "./BaseMove.sol";
+                // @move-context: status-lanes
+                contract Lanes is BaseMove {
+                    function priority() external pure returns (uint32) { return DEFAULT_PRIORITY + 1; }
+                }
+            ''')
+            (tree / 'Resolver.sol').write_text('''
+                import {IMoveSet} from "./IMoveSet.sol";
+                // @move-resolver
+                contract Resolver is IMoveSet {
+                    uint32 s;
+                    function stamina() external view returns (uint32) { if (s > 0) { return s; } return 2; }
+                }
+            ''')
+            (tree / 'NotAMove.sol').write_text('contract NotAMove { function a() public {} }')
+            proc = subprocess.run(
+                [sys.executable, '-m', 'transpiler', str(tree), '-o', str(Path(td, 'out')),
+                 '-d', str(tree), '--emit-metadata'],
+                cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            meta = {n: int(v, 16) for n, v in re.findall(
+                r'(?m)^  (\w+): 0x([0-9a-f]+)n,$', Path(td, 'out', 'deployedMoveMeta.ts').read_text())}
+
+        tag, lanes, resolver, dyn = 1 << 160, 1 << 161, 1 << 162, 0xF
+        self.assertEqual(meta, {
+            # No stamina of its own (dynamic), priority DEFAULT_PRIORITY + 1, status lanes.
+            'Lanes': tag | lanes | (dyn << 236) | (4 << 244),
+            # Multi-statement stamina and no priority are dynamic; resolver tag.
+            'Resolver': tag | resolver | (dyn << 236) | (dyn << 244),
+        })
 
 
 class TestSourceLoader(unittest.TestCase):

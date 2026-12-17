@@ -1,9 +1,10 @@
 """Deployed-move metadata rules, shared by every generator that packs a deployed move word.
 
 The deploy generator (`generateSolidity.py`) ORs `move_meta_mask(source)` into each deployed
-move's word; the Rust transpiler (`sol2rs.py`) emits the same mask per contract into
-`world::DEPLOYED_MOVE_META`, which the arena's roster loader consumes. One implementation, so
-the arena can't drift from what actually ships.
+move's word; both transpiler backends emit the same mask per contract (via
+`transpiler/move_meta.py`): `world::DEPLOYED_MOVE_META` for the Rust arena's roster loader and
+`deployedMoveMeta.ts` `DEPLOYED_MOVE_META` for the TS sim harness. One implementation, so
+neither mirror can drift from what actually ships.
 
 Mask layout: [MOVE_META_TAG bit 160 | capability bits 161-162 | stamina 236-239 |
 priority 244-247]. A 0xF nibble = dynamic: the engine staticcalls the move live.
