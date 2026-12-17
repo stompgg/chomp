@@ -535,7 +535,7 @@ contract CleanroomEngine is CleanroomShellBase {
     {
         (uint256 f, uint256 region) = _loadPvp(handle);
         uint256 packed =
-            _validateTurn(handle, f.word(FrameLib.W_P0), f.word(FrameLib.W_P1), f.core(), packedMoves, r, vs);
+            _validateTurn(handle, f.word(FrameLib.W_P0), f.word(FrameLib.W_P1), _loadedState(f), packedMoves, r, vs);
         emit TurnMoves(uint40(handle), packed);
         winnerPlusOne = _drainThenRun(f, region, handle, packed);
     }
@@ -543,9 +543,9 @@ contract CleanroomEngine is CleanroomShellBase {
     /// @notice Stages a signed turn without executing it (one ring word); executeBuffered or the
     ///         next submitTurnAndExecute runs it.
     function submitTurn(uint256 handle, uint256 packedMoves, bytes32 r, bytes32 vs) external {
-        (uint256 region, uint256 p0Word, uint256 p1Word, uint256 core) = _stagingHeader(handle);
-        uint256 packed = _validateTurn(handle, p0Word, p1Word, core, packedMoves, r, vs);
-        _stage(region, core, packed);
+        (uint256 region, uint256 p0Word, uint256 p1Word, uint256 state) = _stagingHeader(handle);
+        uint256 packed = _validateTurn(handle, p0Word, p1Word, state, packedMoves, r, vs);
+        _stage(region, p1Word, state, packed);
         emit TurnMoves(uint40(handle), packed);
     }
 
@@ -555,12 +555,12 @@ contract CleanroomEngine is CleanroomShellBase {
         uint256 handle,
         uint256 p0Word,
         uint256 p1Word,
-        uint256 core,
+        uint256 state,
         uint256 packedMoves,
         bytes32 r,
         bytes32 vs
     ) internal view returns (uint256 packed) {
-        (uint256 turnId, bool even) = _committerTurn(p0Word, p1Word, core);
+        (uint256 turnId, bool even) = _committerTurn(p0Word, p1Word, state);
         bytes32 committerMoveHash =
             keccak256(abi.encodePacked(uint8(packedMoves), uint104(packedMoves >> 24), uint16(packedMoves >> 8)));
         bytes32 digest = _hashTypedData(

@@ -69,9 +69,10 @@ contract CleanroomHarness is CleanroomEngine {
     /// @notice A PvP battle's region rebuilt as a frame (all STATIC words loaded).
     function pvpFrame(uint256 handle) external view returns (uint256[69] memory out) {
         uint256 region = REGION_BASE + (handle >> HANDLE_INDEX_SHIFT) * REGION_WORDS;
-        out[FrameLib.W_CORE] = FrameLib.rload(region, FrameLib.R_CORE);
+        (uint256 core, uint256 p1Vol) = FrameLib.unpackState(FrameLib.rload(region, FrameLib.R_STATE));
+        out[FrameLib.W_CORE] = core;
         out[FrameLib.W_P0] = FrameLib.rload(region, FrameLib.R_P0);
-        out[FrameLib.W_P1] = FrameLib.rload(region, FrameLib.R_P1);
+        out[FrameLib.W_P1] = FrameLib.rload(region, FrameLib.R_P1) | p1Vol;
         uint256 desc = FrameLib.rload(region, FrameLib.R_DESC);
         address roster = _rosterOf((out[FrameLib.W_P0] >> FrameLib.ROSTER_SHIFT) & TeamDescLib.MAX_VERSION);
         for (uint256 i; i < 8; ++i) {

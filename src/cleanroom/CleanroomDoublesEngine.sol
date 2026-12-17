@@ -207,7 +207,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
             handle,
             f.word(FrameLib.W_P0),
             f.word(FrameLib.W_P1),
-            f.core(),
+            _loadedState(f),
             committerSidePacked,
             revealerSidePacked,
             r,
@@ -225,9 +225,9 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         bytes32 r,
         bytes32 vs
     ) external {
-        (uint256 region, uint256 p0Word, uint256 p1Word, uint256 core) = _stagingHeader(handle);
-        uint256 pair = _validateSlotTurn(handle, p0Word, p1Word, core, committerSidePacked, revealerSidePacked, r, vs);
-        _stage(region, core, pair);
+        (uint256 region, uint256 p0Word, uint256 p1Word, uint256 state) = _stagingHeader(handle);
+        uint256 pair = _validateSlotTurn(handle, p0Word, p1Word, state, committerSidePacked, revealerSidePacked, r, vs);
+        _stage(region, p1Word, state, pair);
         emit SlotTurnMoves(uint40(handle), pair & SIDE_MASK, pair >> 128);
     }
 
@@ -238,7 +238,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint256 handle,
         uint256 p0Word,
         uint256 p1Word,
-        uint256 core,
+        uint256 state,
         uint256 committerSidePacked,
         uint256 revealerSidePacked,
         bytes32 r,
@@ -247,7 +247,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         if (committerSidePacked >> 128 != 0 || revealerSidePacked >> 128 != 0) {
             revert SideWordOverflow();
         }
-        (uint256 turnId, bool even) = _committerTurn(p0Word, p1Word, core);
+        (uint256 turnId, bool even) = _committerTurn(p0Word, p1Word, state);
         bytes32 digest = _hashTypedData(
             SignedCommitLib.hashDualSignedSlotReveal(
                 SignedCommitLib.DualSignedSlotReveal({

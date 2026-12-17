@@ -63,7 +63,9 @@ library FrameLib {
     //   f + 2528  kit address cache: one word per kit id (KIT_CACHE_OFFSET)
     //   f + 3552  match descriptor (PvP shell: the region's R_DESC word; DESC_OFFSET)
     //   f + 3584  roster address (PvP shell: the battle's roster version; ROSTER_OFFSET)
-    //   f + 3616  end of the frame allocation (FRAME_ALLOC)
+    //   f + 3616  the region's STATE and P1 words as loaded (PvP shell; LOADED_HDR_OFFSET), so the
+    //             commit writes only what changed
+    //   f + 3680  end of the frame allocation (FRAME_ALLOC)
     uint256 internal constant CALL_LEN = 32 + FRAME_BYTES;
     uint256 internal constant EXTRA_OFFSET = FRAME_BYTES;
     uint256 internal constant CALL_LEN_EXTRA = CALL_LEN + 32;
@@ -72,22 +74,45 @@ library FrameLib {
     uint256 internal constant KIT_CACHE_WORDS = 32;
     uint256 internal constant DESC_OFFSET = KIT_CACHE_OFFSET + KIT_CACHE_WORDS * 32;
     uint256 internal constant ROSTER_OFFSET = DESC_OFFSET + 32;
-    uint256 internal constant FRAME_ALLOC = ROSTER_OFFSET + 32;
+    uint256 internal constant LOADED_HDR_OFFSET = ROSTER_OFFSET + 32;
+    uint256 internal constant FRAME_ALLOC = LOADED_HDR_OFFSET + 64;
 
     // ---- PvP storage region (slot offsets from the region's first slot) ----
-    //   0 P0 (with the roster version @ROSTER_SHIFT) | 1 P1 | 2 CORE | 3 end hook
-    //   | 4 match descriptor (TeamDescLib)
+    //   0 P0 (with the roster version @ROSTER_SHIFT) | 1 P1 (stable: address, rule bits, staged turns)
+    //   | 2 STATE (every per-turn field, packed; ST_* below) | 3 end hook | 4 match descriptor (TeamDescLib)
     //   | 40-66 EFFECT (bucket b at 40 + 3b) | 80-95 BOOST | 96-111 staged-turn ring
     //   (5-39, 67-79 and 112+ unused). The STATIC words are not stored: the PvP shell decodes them
     //   from the descriptor and the battle's roster table on demand.
     uint256 internal constant R_P0 = 0;
     uint256 internal constant R_P1 = 1;
-    uint256 internal constant R_CORE = 2;
+    uint256 internal constant R_STATE = 2;
     uint256 internal constant R_HOOK = 3;
     uint256 internal constant R_DESC = 4;
     uint256 internal constant R_EFFECT = 40;
     uint256 internal constant R_BOOST = 80;
     uint256 internal constant R_RING = 96;
+
+    // ---- PvP storage STATE word: what a turn changes, in one slot ----
+    //   The frame's CORE and the per-turn half of its P1 (actives, bucket word counts) are unpacked
+    //   from it on load and packed back on commit, so a turn writes one header slot, switch turns
+    //   included. The mon lanes, turnId and boost count keep their CORE bits (ST_KEEP), so the
+    //   transform moves only the small fields, which fill the top 16 bits of each limb:
+    //     48-63    turnId (as CORE)
+    //     112-127  bucket word counts, buckets 0-7 (P1 208-223); CORE's elapsed field is not stored
+    //              (the turn's block timestamp carries it)
+    //     176-180  flag (2 and below as is; 0x80 | mask as 0x10 | mask)
+    //     181-182  winner + 1
+    //     183-190  spare
+    //     191      global bucket word count, bit 0 (P1 224)
+    //     240-244  boost source count (as CORE)
+    //     245-254  actives: per side slot 0 * 5 + slot 1 (5 bits each; EMPTY_SLOT as 4)
+    //     255      global bucket word count, bit 1 (P1 225)
+    uint256 internal constant ST_KEEP = 0x001FFFFFFFFFFFFF0000FFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFF;
+    uint256 internal constant ST_WINNER_SHIFT = 181;
+    uint256 internal constant BUCKET_WORDS_MASK = (uint256(1) << 18) - 1;
+    /// @dev The frame P1 bits a STATE word carries (actives and bucket word counts).
+    uint256 internal constant P1_VOLATILE_MASK =
+        (uint256(0xFFFF) << ACTIVES_SHIFT) | (BUCKET_WORDS_MASK << BUCKET_WORDS_SHIFT);
 
     // ---- TMP word: kernel scratch, memory only (a PvP turn never stores it) ----
     //   bit  0        a KO happened since the last KO check              TMP_KO_BIT
@@ -853,6 +878,82 @@ library FrameLib {
                     ko |= uint256(1) << l;
                 }
             }
+        }
+    }
+
+    // =========================================================================================
+    // PvP storage STATE word (ST_*)
+    // =========================================================================================
+
+    /// @custom:solar-inline always
+    function stTurnId(uint256 st) internal pure returns (uint256) {
+        unchecked {
+            return (st >> TURN_SHIFT) & 0xFFFF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function stWinner(uint256 st) internal pure returns (uint256) {
+        unchecked {
+            return (st >> ST_WINNER_SHIFT) & 3;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function stWithWinner(uint256 st, uint256 winnerPlusOne) internal pure returns (uint256) {
+        unchecked {
+            return (st & ~(uint256(3) << ST_WINNER_SHIFT)) | (winnerPlusOne << ST_WINNER_SHIFT);
+        }
+    }
+
+    /// @notice Frame CORE and the per-turn P1 bits (P1_VOLATILE_MASK) from a STATE word.
+    function unpackState(uint256 st) internal pure returns (uint256 c, uint256 p1Vol) {
+        assembly ("memory-safe") {
+            let fl := and(shr(176, st), 0x1f)
+            c := or(
+                and(st, ST_KEEP),
+                or(shl(176, add(fl, mul(gt(fl, 0xf), 0x70))), shl(184, and(shr(ST_WINNER_SHIFT, st), 3)))
+            )
+            let a0 := and(shr(245, st), 0x1f)
+            let a1 := and(shr(250, st), 0x1f)
+            // A base-5 digit back to a slot lane: 4 (empty) -> 0xF.
+            let s0 := div(a0, 5)
+            let s1 := mod(a0, 5)
+            let s2 := div(a1, 5)
+            let s3 := mod(a1, 5)
+            s0 := or(s0, mul(eq(s0, 4), 0xb))
+            s1 := or(s1, mul(eq(s1, 4), 0xb))
+            s2 := or(s2, mul(eq(s2, 4), 0xb))
+            s3 := or(s3, mul(eq(s3, 4), 0xb))
+            p1Vol := or(
+                shl(160, or(or(s0, shl(4, s1)), or(shl(8, s2), shl(12, s3)))),
+                shl(208, or(and(shr(112, st), 0xffff), or(shl(16, and(shr(191, st), 1)), shl(17, shr(255, st)))))
+            )
+        }
+    }
+
+    /// @notice The STATE word of a frame CORE and P1 (inverse of unpackState).
+    function packState(uint256 c, uint256 p1Word) internal pure returns (uint256 st) {
+        assembly ("memory-safe") {
+            let fl := and(shr(176, c), 0xff)
+            let b := shr(208, p1Word)
+            let a := shr(160, p1Word)
+            // A slot lane (0-3 or 0xF) as a base-5 digit: 0xF -> 4.
+            let s0 := and(a, 0xf)
+            let s1 := and(shr(4, a), 0xf)
+            let s2 := and(shr(8, a), 0xf)
+            let s3 := and(shr(12, a), 0xf)
+            s0 := xor(s0, mul(eq(s0, 0xf), 0xb))
+            s1 := xor(s1, mul(eq(s1, 0xf), 0xb))
+            s2 := xor(s2, mul(eq(s2, 0xf), 0xb))
+            s3 := xor(s3, mul(eq(s3, 0xf), 0xb))
+            st := or(
+                or(and(c, ST_KEEP), or(shl(176, sub(fl, mul(gt(fl, 0x7f), 0x70))), shl(ST_WINNER_SHIFT, and(shr(184, c), 3)))),
+                or(
+                    or(shl(112, and(b, 0xffff)), or(shl(191, and(shr(16, b), 1)), shl(255, and(shr(17, b), 1)))),
+                    or(shl(245, add(mul(s0, 5), s1)), shl(250, add(mul(s2, 5), s3)))
+                )
+            )
         }
     }
 
