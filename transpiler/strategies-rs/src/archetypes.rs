@@ -282,11 +282,25 @@ pub struct DoublesArchBot {
     stint: [(u32, u8); 2],
     base_fields: Option<usize>,
     stall: crate::persona::StallGuard,
+    /// The persona's lead rule and band (`leads.rs`), if it leads its own way.
+    lead: Option<(crate::leads::LeadRule, f64)>,
 }
 
 impl DoublesArchBot {
     pub fn new(arch: Arch) -> Self {
-        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, stall: Default::default() }
+        use crate::leads::LeadRule;
+        let rule = match arch {
+            Arch::Sweeper => Some(LeadRule::Setup),
+            Arch::Brawler => Some(LeadRule::Hitters),
+            Arch::Hexer => Some(LeadRule::Spread),
+            Arch::Fortress => Some(LeadRule::Tanks),
+            Arch::Countdown => Some(LeadRule::Timers),
+            Arch::FieldLord => Some(LeadRule::Field),
+            Arch::BrawlerOrder => None,
+        };
+        let band = crate::leads::exploration_band();
+        let lead = crate::leads::exploration_rule(rule).filter(|_| band > 0.0).map(|r| (r, band));
+        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, stall: Default::default(), lead }
     }
 }
 
@@ -295,6 +309,12 @@ impl Bot for DoublesArchBot {
         use crate::doubles::{active_slots, side_ko_bitmap, side_slots, sparse_styled, EMPTY_LANE};
         let (sim, seat) = (&mut *ctx.sim, ctx.seat);
         let (bk, side) = (sim.battle_key, seat.cpu);
+        if let (Some((rule, band)), 0) = (self.lead, turn_id(sim, bk)) {
+            if let Some(j) = crate::leads::styled_lead(sim, bk, side, rule, band) {
+                self.bitmap = 0;
+                return Action::Slots([j.0, j.1]);
+            }
+        }
         let field = read_field(sim, seat, bk);
         let base_fields = *self.base_fields.get_or_insert(field.count);
         let slots = active_slots(sim, bk);

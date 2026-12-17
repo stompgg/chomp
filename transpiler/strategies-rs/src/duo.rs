@@ -462,11 +462,25 @@ pub struct DuoBot {
     bitmap: u32,
     stall: crate::persona::StallGuard,
     mem: Memory,
+    /// The persona's lead rule and band (`leads.rs`), if it leads its own way.
+    lead: Option<(crate::leads::LeadRule, f64)>,
 }
 
 impl DuoBot {
     pub fn new(duo: Duo) -> Self {
-        DuoBot { duo, bitmap: 0, stall: Default::default(), mem: Memory { stint: [(u32::MAX, 0); 2] } }
+        use crate::leads::LeadRule;
+        let rule = match duo {
+            Duo::Splitter => Some(LeadRule::Split),
+            Duo::Bodyguard => Some(LeadRule::Guarded),
+            Duo::Rotation => Some(LeadRule::Pivots),
+            Duo::Tempo => Some(LeadRule::Tempo),
+            Duo::Stacker => Some(LeadRule::Stack),
+            Duo::LateBloomer => Some(LeadRule::Bloom),
+            Duo::Opener => None, // it mixes its own leads
+        };
+        let band = crate::leads::exploration_band();
+        let lead = crate::leads::exploration_rule(rule).filter(|_| band > 0.0 && duo != Duo::Opener).map(|r| (r, band));
+        DuoBot { duo, bitmap: 0, stall: Default::default(), mem: Memory { stint: [(u32::MAX, 0); 2] }, lead }
     }
 
     /// Book a normal turn's picks: a boost into its slot's stint.
@@ -494,6 +508,12 @@ impl Bot for DuoBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let (sim, seat) = (&mut *ctx.sim, ctx.seat);
         let (bk, side, duo) = (sim.battle_key, seat.cpu, self.duo);
+        if let (Some((rule, band)), 0) = (self.lead, turn_id(sim, bk)) {
+            if let Some(j) = crate::leads::styled_lead(sim, bk, side, rule, band) {
+                self.bitmap = 0;
+                return Action::Slots([j.0, j.1]);
+            }
+        }
         if duo == Duo::Opener && turn_id(sim, bk) == 0 {
             let leads = crate::doubles::lead_values(sim, bk, side, OPENER_LEAD_BAND);
             let best = leads.iter().map(|(_, v)| *v).fold(f64::NEG_INFINITY, f64::max);
