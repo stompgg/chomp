@@ -5,7 +5,6 @@
 //! Float ops mirror the TS source order exactly: f64 products summed
 //! left-to-right, no reassociation, no FMA.
 
-use chomp_engine::Engine;
 use chomp_rt::U256;
 
 use chomp_engine::Enums::MoveClass;
@@ -24,42 +23,27 @@ pub const F_MATCHUP: usize = 2;
 pub const F_STAMINA: usize = 3;
 pub const F_STAT_DELTA: usize = 4;
 pub const F_SKIP: usize = 5;
-/// Active-mon status classes, opp minus cpu (a status hurts its carrier).
-pub const F_STATUS: usize = 6;
-/// Stamina starvation (≤1: most moves unaffordable), opp minus cpu — the
-/// Vital-Siphon-lock signal the flat stamina term is too weak to see.
-pub const F_STARVED: usize = 7;
 /// Stamina held by live BENCHED mons, cpu minus opp — benched mons never regenerate.
-pub const F_BENCH_STAM: usize = 8;
+pub const F_BENCH_STAM: usize = 6;
 /// Active turn order at equal priority (the Engine's): +1 the CPU acts first, -1 second, 0 tie.
-pub const F_SPEED: usize = 9;
+pub const F_SPEED: usize = 7;
 /// One-turn KO threat between the actives, cpu minus opp (affordable best hit >= current HP).
-pub const F_THREAT: usize = 10;
-/// Active hp% difference (on top of the roster sum, which already includes it).
-pub const F_ACTIVE_HP: usize = 11;
+pub const F_THREAT: usize = 8;
 /// Damage race between the actives: turns the opp needs to KO the cpu active minus the
 /// turns the cpu needs, each clipped to [1, 6].
-pub const F_RACE: usize = 12;
-/// Roster hp% difference scaled by 2 / (live mons on both sides) — HP grows in value as
-/// the roster thins.
-pub const F_HP_END: usize = 13;
-/// Live mons, normalized: (cpu - opp) / (cpu + opp).
-pub const F_KO_RATIO: usize = 14;
-/// Σ min(stamina, 3) over every live mon, cpu minus opp — concave stamina value.
-pub const F_STAM_CONCAVE: usize = 15;
+pub const F_RACE: usize = 9;
 /// Saturating stat boosts: Σ over the five stats of clamp(ln(boosted / base), ±ln 4), cpu
 /// minus opp — each multiplicative step is worth the same and stacking beyond 4x is worth
 /// nothing more (the linear lane grows without bound under compounding boosts).
-pub const F_STAT_SAT: usize = 16;
+pub const F_STAT_SAT: usize = 10;
 /// Active stamina clamped to [0, 5] (stamina can be farmed past the base 5), cpu minus opp.
-pub const F_STAM_SAT: usize = 17;
-pub const N_FEATURES: usize = 18;
+pub const F_STAM_SAT: usize = 11;
+pub const N_FEATURES: usize = 12;
 
 /// A weight per feature lane.
 pub type Weights = [f64; N_FEATURES];
 
-/// The original hardcoded baseline weights — the byte-identical default
-/// (the extension lanes are zero-weighted, and their reads are skipped).
+/// The original baseline weights (greedy, and the heuristic's eval veto): the first six lanes.
 pub const DEFAULT_WEIGHTS: Weights = [
     1.0,   // F_HP
     150.0, // F_KO
@@ -67,20 +51,13 @@ pub const DEFAULT_WEIGHTS: Weights = [
     2.0,   // F_STAMINA
     40.0,  // F_STAT_DELTA
     30.0,  // F_SKIP
-    0.0,   // F_STATUS
-    0.0,   // F_STARVED
     0.0,   // F_BENCH_STAM
     0.0,   // F_SPEED
     0.0,   // F_THREAT
-    0.0,   // F_ACTIVE_HP
     0.0,   // F_RACE
-    0.0,   // F_HP_END
-    0.0,   // F_KO_RATIO
-    0.0,   // F_STAM_CONCAVE
     0.0,   // F_STAT_SAT
     0.0,   // F_STAM_SAT
 ];
-
 
 /// The singles Hell evaluator munch ships: saturating boost and stamina lanes in place of the
 /// linear ones, outcome-fitted weights, and the speed / KO-threat / race / bench-stamina lanes.
@@ -91,16 +68,10 @@ pub const HELL_WEIGHTS: Weights = [
     0.0,  // F_STAMINA
     0.0,  // F_STAT_DELTA
     30.0, // F_SKIP
-    0.0,  // F_STATUS
-    0.0,  // F_STARVED
     10.5, // F_BENCH_STAM
     21.7, // F_SPEED
     14.8, // F_THREAT
-    0.0,  // F_ACTIVE_HP
     8.2,  // F_RACE
-    0.0,  // F_HP_END
-    0.0,  // F_KO_RATIO
-    0.0,  // F_STAM_CONCAVE
     34.0, // F_STAT_SAT
     8.3,  // F_STAM_SAT
 ];
@@ -166,19 +137,7 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
     let mut f = features_gated(view, w[F_STAMINA] != 0.0, w[F_STAT_DELTA] != 0.0);
     if view.cpu_active < view.p1.len() && view.opp_active < view.p0.len() {
         let bk = view.bk;
-        if w[F_STATUS] != 0.0 {
-            let opp = Engine::getMonStatusClass(
-                &mut sim.world, bk, seat.phys(VOPP), U256::from(view.opp_active as u64),
-            ) != U256::ZERO;
-            let cpu = Engine::getMonStatusClass(
-                &mut sim.world, bk, seat.phys(VCPU), U256::from(view.cpu_active as u64),
-            ) != U256::ZERO;
-            f[F_STATUS] = (opp as i64 - cpu as i64) as f64;
-        }
         let (cpu, opp) = (&view.p1[view.cpu_active], &view.p0[view.opp_active]);
-        if w[F_STARVED] != 0.0 {
-            f[F_STARVED] = ((opp.stamina() <= 1) as i64 - (cpu.stamina() <= 1) as i64) as f64;
-        }
         if w[F_STAT_SAT] != 0.0 {
             f[F_STAT_SAT] = cpu.stat_sat_score() - opp.stat_sat_score();
         }
@@ -191,9 +150,6 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
                 crate::turn_order::First::Opp => -1.0,
                 crate::turn_order::First::Tie => 0.0,
             };
-        }
-        if w[F_ACTIVE_HP] != 0.0 {
-            f[F_ACTIVE_HP] = hp_percent(&view.p1[view.cpu_active]) - hp_percent(&view.p0[view.opp_active]);
         }
         if w[F_THREAT] != 0.0 || w[F_RACE] != 0.0 {
             let cpu_live = !view.p1[view.cpu_active].ko && view.p1[view.cpu_active].hp > 0;
@@ -211,30 +167,11 @@ pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -
             }
         }
     }
-    let live = |side: &[MonSnap]| side.iter().filter(|m| !m.ko).count() as f64;
-    let (cl, ol) = (live(&view.p1), live(&view.p0));
-    if w[F_HP_END] != 0.0 && cl + ol > 0.0 {
-        f[F_HP_END] = f[F_HP] * 2.0 / (cl + ol);
-    }
-    if w[F_KO_RATIO] != 0.0 && cl + ol > 0.0 {
-        f[F_KO_RATIO] = (cl - ol) / (cl + ol);
-    }
-    if w[F_BENCH_STAM] != 0.0 || w[F_STAM_CONCAVE] != 0.0 {
-        let side_sum = |mons: &[MonSnap], active: usize| -> (f64, f64) {
-            let (mut bench, mut concave) = (0.0f64, 0.0f64);
-            for (i, m) in mons.iter().enumerate().filter(|(_, m)| !m.ko) {
-                let st = m.stamina().clamp(0, 5);
-                concave += st.min(3) as f64;
-                if i != active {
-                    bench += st as f64;
-                }
-            }
-            (bench, concave)
+    if w[F_BENCH_STAM] != 0.0 {
+        let bench = |mons: &[MonSnap], active: usize| -> f64 {
+            mons.iter().enumerate().filter(|&(i, m)| !m.ko && i != active).fold(0.0, |acc, (_, m)| acc + m.stamina().clamp(0, 5) as f64)
         };
-        let (cb, cc) = side_sum(&view.p1, view.cpu_active);
-        let (ob, oc) = side_sum(&view.p0, view.opp_active);
-        f[F_BENCH_STAM] = cb - ob;
-        f[F_STAM_CONCAVE] = cc - oc;
+        f[F_BENCH_STAM] = bench(&view.p1, view.cpu_active) - bench(&view.p0, view.opp_active);
     }
     f
 }
