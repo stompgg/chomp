@@ -28,8 +28,9 @@ contract StatusKit is KitBase {
                     return o;
                 }
                 _push(o, Cmd.effectUpsert(Cmd.SLEEP_MARKER, 0, marker, mon + 1));
-                if (_active(side) == mon && !_acted(side)) {
-                    _sleep(o, side);
+                uint256 slot = _slotOfMon(side, mon);
+                if (slot != FrameLib.NO_SLOT && !_slotActed(slot)) {
+                    _sleep(o, slot);
                 }
                 _setData(o, DURATION);
                 return o;
@@ -37,8 +38,11 @@ contract StatusKit is KitBase {
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_START) {
                 if (_hash3(_rng(), side, mon) % 3 == 0) {
                     _removeSelf(o); // wakes early
-                } else if (_active(side) == mon) {
-                    _sleep(o, side);
+                } else {
+                    uint256 slot = _slotOfMon(side, mon);
+                    if (slot != FrameLib.NO_SLOT) {
+                        _sleep(o, slot);
+                    }
                 }
                 return o;
             }
@@ -75,7 +79,8 @@ contract StatusKit is KitBase {
         } else if (id == Cmd.ZAP) {
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_APPLY) {
                 uint256 state;
-                if (_active(side) == mon && !_acted(side)) {
+                uint256 slot = _slotOfMon(side, mon);
+                if (slot != FrameLib.NO_SLOT && !_slotActed(slot)) {
                     _push(o, Cmd.setSkip(self, true));
                     state = 1;
                 }
@@ -83,7 +88,8 @@ contract StatusKit is KitBase {
                 return o;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_START) {
-                if (_active(side) != mon || _moveLimb(side << 1) & 0xFF == 125) {
+                uint256 slot = _slotOfMon(side, mon);
+                if (slot == FrameLib.NO_SLOT || _moveLimb(slot) & 0xFF == 125) {
                     _setData(o, 0);
                 } else {
                     _push(o, Cmd.setSkip(self, true));
@@ -128,9 +134,9 @@ contract StatusKit is KitBase {
     }
 
     /// @dev Legacy _applySleep: the sleeper's move this turn becomes a rest unless it is a switch.
-    function _sleep(Out memory o, uint256 side) private pure {
-        if (_moveLimb(side << 1) & 0xFF != 125) {
-            _push(o, Cmd.setMove(side, 126, 0));
+    function _sleep(Out memory o, uint256 slot) private pure {
+        if (_moveLimb(slot) & 0xFF != 125) {
+            _push(o, Cmd.setMoveSlot(slot, 126, 0));
         }
     }
 
@@ -141,10 +147,6 @@ contract StatusKit is KitBase {
             _setData(o, turnsLeft - 1);
         }
         return o;
-    }
-
-    function _acted(uint256 side) private pure returns (bool) {
-        return (_w(FrameLib.W_MOVES) >> ((side << 7) + FrameLib.ACTED_BIT)) & 1 != 0;
     }
 
     /// @dev keccak256(abi.encode(rng, side, mon)).

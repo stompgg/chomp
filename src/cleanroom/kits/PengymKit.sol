@@ -23,6 +23,9 @@ contract PengymKit is KitBase {
                 }
                 if (id == KitIds.DEEP_FREEZE) {
                     uint256 opp = _oppLane(self);
+                    if (opp == NO_LANE) {
+                        return o; // legacy: no target slot, no move
+                    }
                     uint256 power = FrameLib.recPower(Cmd.callRecord(c));
                     if (FrameLib.statusOf(_lane(opp)) == Cmd.FROSTBITE) {
                         _push(o, Cmd.statusClear(opp, Cmd.FROSTBITE));

@@ -35,6 +35,10 @@ library SinglesKernel {
     uint256 internal constant GLOBAL_UNION_SHIFT = 112;
     uint256 internal constant LEN_SHIFT = 128;
     uint256 internal constant INFLIGHT_SHIFT = 192; // TMP: in-flight PreDamage value (int32)
+    /// @dev TMP bit 1: a 2-slot odd-slot action rng is live in W_RNG; effect hooks see the turn rng,
+    ///      stashed at TURN_RNG_OFFSET past the frame (legacy: moves get actionRng, effects tempRNG).
+    uint256 internal constant ACTION_RNG_BIT = 2;
+    uint256 internal constant TURN_RNG_OFFSET = 2496;
 
     error GameAlreadyOver();
     error KitCallFailed();
@@ -233,6 +237,10 @@ library SinglesKernel {
     }
 
     function _movePriority(uint256 f, uint256 side, uint256 limb) internal returns (uint256) {
+        return _movePriorityAt(f, (side << 2) | f.active(side), limb, _impliedTarget(side));
+    }
+
+    function _movePriorityAt(uint256 f, uint256 l, uint256 limb, uint256 targetBits) internal returns (uint256) {
         unchecked {
             uint256 idx = limb & 0xFF;
             if (idx == SWITCH) {
@@ -241,7 +249,6 @@ library SinglesKernel {
             if (idx >= 4) {
                 return DEFAULT_PRIORITY; // rest, or an out-of-lane index
             }
-            uint256 l = (side << 2) | f.active(side);
             uint256 rec = FrameLib.recordAt(f.staticM(l), idx);
             if (FrameLib.recKind(rec) == FrameLib.KIND_EMPTY) {
                 return DEFAULT_PRIORITY;
@@ -252,7 +259,7 @@ library SinglesKernel {
             }
             uint256 id = FrameLib.recId(rec);
             uint256 call =
-                Cmd.packCall(Cmd.HOOK_MOVE_ORDER, id & 63, l, _impliedTarget(side), (limb >> 8) & 0xFFF, 0, rec);
+                Cmd.packCall(Cmd.HOOK_MOVE_ORDER, id & 63, l, targetBits, (limb >> 8) & 0xFFF, 0, rec);
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
             _release(out);
             return Cmd.hdrInflight(hdr) & 0xF;
@@ -354,6 +361,10 @@ library SinglesKernel {
     }
 
     function _runMoveResolver(uint256 f, uint256 l, uint256 rec, uint256 payload) internal {
+        _runMoveResolverAt(f, l, rec, payload, _impliedTarget(l >> 2));
+    }
+
+    function _runMoveResolverAt(uint256 f, uint256 l, uint256 rec, uint256 payload, uint256 targetBits) internal {
         unchecked {
             uint256 id = FrameLib.recId(rec);
             if (FrameLib.recParams(rec) & FrameLib.CAP_ALL_STATICS != 0) {
@@ -361,7 +372,7 @@ library SinglesKernel {
                     f.ensureStatic(i);
                 }
             }
-            uint256 call = Cmd.packCall(Cmd.HOOK_MOVE, id & 63, l, _impliedTarget(l >> 2), payload, 0, rec);
+            uint256 call = Cmd.packCall(Cmd.HOOK_MOVE, id & 63, l, targetBits, payload, 0, rec);
             while (true) {
                 (uint256 hdr, uint256 out) = _invoke(f, id, call);
                 uint256 result = _applyCommands(f, out, Cmd.hdrCount(hdr), id);
@@ -476,7 +487,9 @@ library SinglesKernel {
                     _addEffect(f, id, FrameLib.recParams(rec), l, 0, false);
                 }
             } else if (kind == 1) {
-                uint256 call = Cmd.packCall(Cmd.HOOK_ABILITY, id & 63, l, _impliedTarget(l >> 2), 0, 0, rec);
+                uint256 call = Cmd.packCall(
+                    Cmd.HOOK_ABILITY, id & 63, l, f.twoSlot() ? 0 : _impliedTarget(l >> 2), 0, 0, rec
+                );
                 (uint256 hdr, uint256 out) = _invoke(f, id, call);
                 _applyCommands(f, out, Cmd.hdrCount(hdr), id);
                 _release(out);
@@ -685,9 +698,11 @@ library SinglesKernel {
             uint256 call = Cmd.packCall(
                 Cmd.HOOK_STEP_BASE + step, id & 63, subject, 0, (prior >> 32) & 0xFFF, FrameLib.instData(inst), 0
             ) | ((prior & 0xFFFFFFFF) << 131);
+            uint256 savedRng = _enterEffectRng(f);
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
             _applyCommands(f, out, Cmd.hdrCount(hdr), id);
             _release(out);
+            _exitEffectRng(f, savedRng);
             if (step == Cmd.STEP_ON_REMOVE) {
                 return;
             }
@@ -837,7 +852,35 @@ library SinglesKernel {
         }
     }
 
+    /// @dev Swaps the turn rng in for an effect hook while an odd-slot action rng is live.
+    /// @custom:solar-inline always
+    function _enterEffectRng(uint256 f) internal pure returns (uint256 saved) {
+        unchecked {
+            uint256 tmp = f.word(FrameLib.W_TMP);
+            if (tmp & ACTION_RNG_BIT != 0) {
+                saved = f.word(FrameLib.W_RNG);
+                uint256 turnRng;
+                assembly ("memory-safe") {
+                    turnRng := mload(add(f, TURN_RNG_OFFSET))
+                }
+                f.setWordRaw(FrameLib.W_RNG, turnRng);
+                f.setWordRaw(FrameLib.W_TMP, tmp & ~ACTION_RNG_BIT);
+            }
+        }
+    }
+
+    /// @custom:solar-inline always
+    function _exitEffectRng(uint256 f, uint256 saved) internal pure {
+        unchecked {
+            if (saved != 0) {
+                f.setWordRaw(FrameLib.W_RNG, saved);
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | ACTION_RNG_BIT);
+            }
+        }
+    }
+
     function _onApply(uint256 f, uint256 id, uint256 target, uint256 data) internal returns (bool refused, uint256) {
+        uint256 savedRng = _enterEffectRng(f);
         (uint256 hdr, uint256 out) = _invoke(
             f,
             id,
@@ -847,6 +890,7 @@ library SinglesKernel {
         );
         _applyCommands(f, out, Cmd.hdrCount(hdr), id);
         _release(out);
+        _exitEffectRng(f, savedRng);
         if (Cmd.hdrRemove(hdr)) {
             return (true, 0);
         }
@@ -1050,6 +1094,9 @@ library SinglesKernel {
     function _attack(uint256 f, uint256 cmd) internal returns (uint256 dmg) {
         unchecked {
             uint256 defSlot = (cmd >> 12) & 7;
+            if (defSlot > 3) {
+                return 0; // no target (a 2-slot move without a chosen slot): a miss
+            }
             uint256 defMon = f.activeAt(defSlot);
             if (defMon == FrameLib.EMPTY_SLOT) {
                 return 0;

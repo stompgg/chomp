@@ -23,6 +23,9 @@ contract GhouliathKit is KitBase {
             if (hook == Cmd.HOOK_MOVE) {
                 uint256 rec = Cmd.callRecord(c);
                 uint256 opp = _oppLane(self);
+                if ((id == KitIds.ETERNAL_GRUDGE || id == KitIds.GRAVE_AFFLICTION) && opp == NO_LANE) {
+                    return o; // legacy: no target slot, no move
+                }
                 if (id == KitIds.ETERNAL_GRUDGE) {
                     // Temp /50% attack and special attack on the target, then KO self with exactly
                     // its current HP (max HP + signed delta).

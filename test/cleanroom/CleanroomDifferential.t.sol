@@ -17,7 +17,7 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
     uint256 constant MAX_TURNS = 60;
     uint256[] species;
 
-    function setUp() public {
+    function setUp() public virtual {
         _setUpLegacy();
         _setUpCleanroom();
         for (uint256 id; id < 16; id++) {
@@ -132,7 +132,7 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
         return ((r >> 16) % 4) | (((r >> 24) % 4) << 8);
     }
 
-    function testFuzz_differential(uint256 seed) public {
+    function testFuzz_differential(uint256 seed) public virtual {
         seed = vm.envOr("CLEANROOM_DIFF_SEED", seed);
         Side memory a = _side(seed, 0);
         Side memory b = _side(seed, 1);

@@ -247,7 +247,7 @@ library Cmd {
         uint256 effectChance
     ) internal pure returns (uint256) {
         unchecked {
-            return OP_ATTACK | (attackerLane << 8) | (targetSlot << 12) | (power << 16) | (accuracy << 32)
+            return OP_ATTACK | (attackerLane << 8) | ((targetSlot & 7) << 12) | (power << 16) | (accuracy << 32)
                 | (volatility << 40) | (moveType << 48) | (moveClass << 52) | (crit << 56) | (effectId << 64)
                 | (effectChance << 80);
         }

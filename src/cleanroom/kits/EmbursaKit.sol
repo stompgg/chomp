@@ -53,8 +53,9 @@ contract EmbursaKit is KitBase {
                         _push(o, Cmd.effectRemove(KitIds.HEAT_BEACON_MARKER, sideTarget));
                     }
                 } else {
-                    if (FrameLib.statusOf(_lane(self)) == Cmd.BURN) {
-                        _push(o, Cmd.effectAdd(Cmd.BURN, 0, _oppLane(self), 0));
+                    uint256 opp = _oppLane(self);
+                    if (FrameLib.statusOf(_lane(self)) == Cmd.BURN && opp != NO_LANE) {
+                        _push(o, Cmd.effectAdd(Cmd.BURN, 0, opp, 0));
                     }
                     _push(o, Cmd.effectUpsert(KitIds.HEAT_BEACON_MARKER, 0, sideTarget, 1));
                 }
@@ -64,10 +65,11 @@ contract EmbursaKit is KitBase {
                 uint256 side = self >> 2;
                 uint256 mon = self & 3;
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
-                    if (_active(side) != mon) {
+                    uint256 slot = _slotOfMon(side, mon);
+                    if (slot == FrameLib.NO_SLOT) {
                         return o;
                     }
-                    uint256 idx = _moveLimb(side << 1) & 0xFF;
+                    uint256 idx = _moveLimb(slot) & 0xFF;
                     if (idx == 126) {
                         _push(o, Cmd.statusClear(self, Cmd.BURN));
                     } else if (idx != 125) {

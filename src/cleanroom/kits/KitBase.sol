@@ -192,18 +192,99 @@ abstract contract KitBase {
         }
     }
 
-    /// @dev The opposing active's slot in singles (the implied target).
     /// @custom:solar-inline always
-    function _oppSlot(uint256 selfLane) internal pure returns (uint256) {
+    function _twoSlot() internal pure returns (bool) {
         unchecked {
-            return (1 - (selfLane >> 2)) << 1;
+            return (_w(FrameLib.W_P0) >> FrameLib.MODE_SHIFT) & 3 != 0;
         }
     }
 
+    /// @notice Active mon of an absolute slot (EMPTY_SLOT when vacant).
     /// @custom:solar-inline always
+    function _activeAt(uint256 slot) internal pure returns (uint256) {
+        unchecked {
+            return (_w(FrameLib.W_P1) >> (FrameLib.ACTIVES_SHIFT + (slot << 2))) & 0xF;
+        }
+    }
+
+    /// @notice The absolute slot `mon` of `side` is active in, NO_SLOT when benched (legacy
+    ///         TargetLib.slotOfMon). Singles only has slot side * 2.
+    function _slotOfMon(uint256 side, uint256 mon) internal pure returns (uint256) {
+        unchecked {
+            uint256 s0 = side << 1;
+            if (_activeAt(s0) == mon) {
+                return s0;
+            }
+            if (_twoSlot() && _activeAt(s0 | 1) == mon) {
+                return s0 | 1;
+            }
+            return FrameLib.NO_SLOT;
+        }
+    }
+
+    /// @notice Whether an absolute slot has acted (or is acting) this turn.
+    /// @custom:solar-inline always
+    function _slotActed(uint256 slot) internal pure returns (bool) {
+        unchecked {
+            return (_w(FrameLib.W_MOVES) >> ((slot << 6) + FrameLib.ACTED_BIT)) & 1 != 0;
+        }
+    }
+
+    /// @notice The defender slot. Singles: the opposing active. 2-slot: the chosen target (lowest
+    ///         set bit of the CALL target bits), else the legacy mirrorOpposingSlot ruling for
+    ///         untargeted "opposing active" effects (the mirror slot, then its partner; NO_SLOT when
+    ///         the owner is benched or the opposing side is vacant).
+    function _oppSlot(uint256 selfLane) internal pure returns (uint256) {
+        unchecked {
+            uint256 side = selfLane >> 2;
+            if (!_twoSlot()) {
+                return (1 - side) << 1;
+            }
+            uint256 c;
+            assembly ("memory-safe") {
+                c := calldataload(0)
+            }
+            uint256 bits = Cmd.callTargetBits(c);
+            if (bits != 0) {
+                if (bits & 1 != 0) return 0;
+                if (bits & 2 != 0) return 1;
+                if (bits & 4 != 0) return 2;
+                return 3;
+            }
+            uint256 hook = Cmd.callHook(c);
+            if (hook == Cmd.HOOK_MOVE || hook == Cmd.HOOK_MOVE_ORDER || hook == Cmd.HOOK_MOVE_STAMINA) {
+                return FrameLib.NO_SLOT; // a move without a chosen slot targets nothing (lowestSlot)
+            }
+            uint256 own = _slotOfMon(side, selfLane & 3);
+            if (own == FrameLib.NO_SLOT) {
+                return FrameLib.NO_SLOT;
+            }
+            uint256 mirror = own ^ 2;
+            if (_activeAt(mirror) != FrameLib.EMPTY_SLOT) {
+                return mirror;
+            }
+            if (_activeAt(mirror ^ 1) != FrameLib.EMPTY_SLOT) {
+                return mirror ^ 1;
+            }
+            return FrameLib.NO_SLOT;
+        }
+    }
+
+    uint256 internal constant NO_LANE = 15;
+
+    /// @notice The defender's lane (see _oppSlot); in 2-slot modes an unresolvable defender yields
+    ///         NO_LANE, which callers must treat as "no target" (never put it in a command).
     function _oppLane(uint256 selfLane) internal pure returns (uint256) {
         unchecked {
-            return _activeLane(1 - (selfLane >> 2));
+            uint256 slot = _oppSlot(selfLane);
+            if (slot == FrameLib.NO_SLOT) {
+                return NO_LANE;
+            }
+            uint256 mon = _activeAt(slot);
+            if (mon == FrameLib.EMPTY_SLOT) {
+                return NO_LANE;
+            }
+            return ((slot >> 1) << 2) | mon;
         }
     }
 

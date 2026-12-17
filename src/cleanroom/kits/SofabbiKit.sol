@@ -24,12 +24,15 @@ contract SofabbiKit is KitBase {
                     // Power table (mod 210): [0..200] damage | [201..205] self-KO | [206..209] opponent KO.
                     uint256 chance = _hash2(_rng(), side) % 210;
                     uint256 opp = _oppLane(self);
+                    if (opp == NO_LANE) {
+                        return o; // legacy: no target slot, no move
+                    }
                     if (chance <= 200) {
                         _push(o, Cmd.attack(self, _oppSlot(self), chance, 100, 10, CYBER, PHYSICAL, 5, 0, 0));
                     } else if (chance <= 205) {
                         // The opponent's stats drive a max-HP hit on Sofabbi's own slot.
                         uint256 power = FrameLib.maxHpOf(_staticS(self));
-                        _push(o, Cmd.attack(opp, side << 1, power, 100, 10, CYBER, PHYSICAL, 5, 0, 0));
+                        _push(o, Cmd.attack(opp, _slotOfMon(side, self & 3), power, 100, 10, CYBER, PHYSICAL, 5, 0, 0));
                     } else {
                         uint256 power = FrameLib.maxHpOf(_staticS(opp));
                         _push(o, Cmd.attack(self, _oppSlot(self), power, 100, 10, CYBER, PHYSICAL, 5, 0, 0));

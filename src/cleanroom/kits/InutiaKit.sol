@@ -105,7 +105,7 @@ contract InutiaKit is KitBase {
                     );
                     _setContinuation(o, 1);
                 } else if (int32(uint32(Cmd.callPrior(c))) > 0) {
-                    _push(o, Cmd.switchMon(side, 0, Cmd.callPayload(c)));
+                    _push(o, Cmd.switchMon(side, _slotOfMon(side, self & 3) & 1, Cmd.callPayload(c)));
                 }
                 return o;
             } else if (id == KitIds.INTERWEAVING) {
