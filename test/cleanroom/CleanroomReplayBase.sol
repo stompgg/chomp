@@ -7,10 +7,13 @@ import {Cmd} from "../../src/cleanroom/Cmd.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
+import {GlobKit} from "../../src/cleanroom/kits/GlobKit.sol";
 import {GorillaxKit} from "../../src/cleanroom/kits/GorillaxKit.sol";
 import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
 import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
+import {MulongKit} from "../../src/cleanroom/kits/MulongKit.sol";
 import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
+import {RubikidKit} from "../../src/cleanroom/kits/RubikidKit.sol";
 import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
 import {StatusKit} from "../../src/cleanroom/kits/StatusKit.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
@@ -50,6 +53,10 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         cr.publishKit(KitIds.INUTIA, type(InutiaKit).creationCode);
         cr.publishKit(KitIds.PENGYM, type(PengymKit).creationCode);
         cr.publishKit(KitIds.GORILLAX, type(GorillaxKit).creationCode);
+        cr.publishKit(0, type(StatusKit).creationCode);
+        cr.publishKit(KitIds.GLOB, type(GlobKit).creationCode);
+        cr.publishKit(KitIds.MULONG, type(MulongKit).creationCode);
+        cr.publishKit(KitIds.RUBIKID, type(RubikidKit).creationCode);
         _setPools();
         catalog.setTeam(p0, 0, _members(ReplayData.p0Ids(), ReplayData.p0Stats()));
         catalog.setTeam(p1, 0, _members(ReplayData.p1Ids(), ReplayData.p1Stats()));
@@ -65,7 +72,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
     }
 
     function _setPools() internal {
-        uint256[5] memory ids = [uint256(1), 4, 5, 6, 7];
+        uint256[8] memory ids = [uint256(1), 4, 5, 6, 7, 13, 14, 15];
         for (uint256 i; i < ids.length; i++) {
             catalog.setPool(ids[i], _poolWord(ids[i]));
         }
@@ -85,7 +92,9 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
             uint256 steps = IEffect(address(uint160(word))).getStepsBitmap() & 0x3FF;
             return FrameLib.packRecord(0, id, 0, 0, 0, 0, 0, 0, 0, steps);
         }
-        return FrameLib.packRecord(1, id, 0, 0, 0, 0, 0, 0, 0, 0);
+        // Rubikid's Alchemize reads its benched teammates' base stamina.
+        uint256 params = monId == 15 ? FrameLib.CAP_ALL_STATICS : 0;
+        return FrameLib.packRecord(1, id, 0, 0, 0, 0, 0, 0, 0, params);
     }
 
     function _members(uint256[4] memory ids, MonStats[4] memory st) internal view returns (uint256[4] memory w) {

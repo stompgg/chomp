@@ -10,6 +10,9 @@ library KitIds {
     uint256 internal constant SOFABBI = 6;
     uint256 internal constant PENGYM = 7;
     uint256 internal constant EMBURSA = 8;
+    uint256 internal constant GLOB = 14;
+    uint256 internal constant MULONG = 15;
+    uint256 internal constant RUBIKID = 16;
 
     // Embursa
     uint256 internal constant HONEY_BRIBE = (EMBURSA << 6) | 1;
@@ -40,4 +43,30 @@ library KitIds {
     // Gorillax
     uint256 internal constant ROCK_PULL = (GORILLAX << 6) | 1;
     uint256 internal constant ANGERY = (GORILLAX << 6) | 5;
+    // Glob (Water Claw and Holy Water Claw are in-lane)
+    uint256 internal constant HOLY_MOLT = (GLOB << 6) | 1;
+    uint256 internal constant GET_SLIPPERY = (GLOB << 6) | 4;
+    uint256 internal constant CHOSEN_ONE = (GLOB << 6) | 5;
+    /// @dev Lane marker: Holy Molt casts so far (legacy per-mon KV, capped at 3), its stamina cost.
+    uint256 internal constant MOLT_COUNT = (GLOB << 6) | 6;
+    /// @dev Lane marker: Chosen One has blessed this mon once (legacy per-mon KV).
+    uint256 internal constant CHOSEN_ONE_MARKER = (GLOB << 6) | 7;
+    // Mulong (Thunderclap is in-lane)
+    uint256 internal constant SUMMON_STORM = (MULONG << 6) | 1;
+    uint256 internal constant GRAND_RESPITE = (MULONG << 6) | 2;
+    uint256 internal constant CLOUD_STRIKE = (MULONG << 6) | 4;
+    uint256 internal constant KINGS_LEISURE = (MULONG << 6) | 5;
+    /// @dev The Storm battlefield effect (legacy src/effects/battlefield/Storm.sol), global instance:
+    ///      data = duration 3 | caster lane 3.
+    uint256 internal constant STORM = (MULONG << 6) | 6;
+    /// @dev Lane marker: King's Leisure has armed once (legacy per-mon KV).
+    uint256 internal constant KINGS_LEISURE_ARMED = (MULONG << 6) | 7;
+    // Rubikid (Brain Scramble is in-lane)
+    uint256 internal constant COLOR_LAUNCH = (RUBIKID << 6) | 2;
+    uint256 internal constant TIME_FLIP = (RUBIKID << 6) | 3;
+    uint256 internal constant PREORDAIN = (RUBIKID << 6) | 4;
+    uint256 internal constant ALCHEMIZE = (RUBIKID << 6) | 5;
+    /// @dev Lane marker: base stamina of each of the owner side's four mons (4 bits each), snapshotted
+    ///      at Alchemize's switch-in (the ability carries CAP_ALL_STATICS).
+    uint256 internal constant ALCHEMIZE_BASES = (RUBIKID << 6) | 6;
 }

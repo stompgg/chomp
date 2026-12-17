@@ -131,6 +131,17 @@ library Cmd {
         }
     }
 
+    /// @notice AfterDamage hooks: what dealt the damage (legacy `source`), in the record field. An
+    ///         in-lane attack passes its move record; a mechanic's commands pass
+    ///         `FrameLib.KIND_MECHANIC | id << 2`; the kernel's Burn and Frostbite ticks pass their status id
+    ///         the same way.
+    /// @custom:solar-inline always
+    function callSource(uint256 c) internal pure returns (uint256) {
+        unchecked {
+            return (c >> 169) & 0xFFFFFFFFFFFFFFFF;
+        }
+    }
+
     /// @custom:solar-inline always
     function packCall(
         uint256 hook,
@@ -231,8 +242,13 @@ library Cmd {
     // Command builders
     // =========================================================================================
 
+    /// @dev ATTACK flag: derive the damage hash per target slot, keccak(keccak(rng, attacker side), slot),
+    ///      as legacy dispatchCustomAttackMulti does (one ATTACK per slot, in slot order).
+    uint256 internal constant ATTACK_SLOT_HASH = 1 << 88;
+
     /// @dev ATTACK: attacker lane 4 @8 | target slot 3 @12 | power 16 @16 | accuracy 8 @32
     ///      | volatility 8 @40 | type 4 @48 | class 2 @52 | crit 8 @56 | effect id 16 @64 | chance 8 @80
+    ///      | slot-hash flag @88
     /// @custom:solar-inline always
     function attack(
         uint256 attackerLane,

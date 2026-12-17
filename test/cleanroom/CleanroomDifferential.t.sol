@@ -44,6 +44,15 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
         if (monId == 7) {
             return 0x06; // Embursa: Set Ablaze, Heat Beacon
         }
+        if (monId == 13) {
+            return 0x0F; // Glob: Holy Molt, Water Claw, Holy Water Claw, Get Slippery
+        }
+        if (monId == 14) {
+            return 0x0F; // Mulong: Summon Storm, Grand Respite, Thunderclap, Cloud Strike
+        }
+        if (monId == 15) {
+            return 0x0F; // Rubikid: Brain Scramble, Color Launch, Time Flip, Preordain
+        }
         return 0;
     }
 
