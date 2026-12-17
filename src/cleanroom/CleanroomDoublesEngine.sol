@@ -40,7 +40,6 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
 
     event DoublesBattle(address indexed player, uint256 packed);
     event DoublesPvpStart(uint256 indexed handle, address p0, address p1);
-    event SlotTurnMoves(uint40 indexed handle, uint256 side0, uint256 side1);
 
     error OddEntries();
     error SideWordOverflow();
@@ -200,8 +199,9 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
     ) external returns (uint256 winnerPlusOne) {
         (uint256 f, uint256 region) = _loadPvp(handle);
         (uint256 hdr, uint256 state) = _loadedHeader(f);
-        uint256 pair = _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
-        emit SlotTurnMoves(uint40(handle), pair & SIDE_MASK, pair >> 128);
+        (uint256 pair, uint256 turnId) =
+            _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
+        _emitTurn(handle, turnId, pair);
         winnerPlusOne = _drainThenRun(f, region, handle, pair);
     }
 
@@ -214,15 +214,16 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         bytes32 vs
     ) external {
         (uint256 region, uint256 hdr, uint256 state) = _stagingHeader(handle);
-        uint256 pair = _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
+        (uint256 pair, uint256 turnId) =
+            _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
         _stage(region, hdr, state, pair);
-        emit SlotTurnMoves(uint40(handle), pair & SIDE_MASK, pair >> 128);
+        _emitTurn(handle, turnId, pair);
     }
 
     /// @dev Legacy _validateAndPackSlotTurn (doubles): committer by turn parity, revealer signs
     ///      DualSignedSlotReveal(handle, turn id, keccak(committer side word), revealer side word); the
     ///      pair (committer, revealer) must be the battle's players in turn order.
-    ///      Returns side0 | side1 << 128.
+    ///      Returns side0 | side1 << 128 and the turn id.
     function _validateSlotTurn(
         uint256 handle,
         uint256 hdr,
@@ -231,11 +232,12 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint256 revealerSidePacked,
         bytes32 r,
         bytes32 vs
-    ) internal view returns (uint256) {
+    ) internal view returns (uint256, uint256 turnId) {
         if (committerSidePacked >> 128 != 0 || revealerSidePacked >> 128 != 0) {
             revert SideWordOverflow();
         }
-        (uint256 turnId, bool even) = _committerTurn(hdr, state);
+        bool even;
+        (turnId, even) = _committerTurn(hdr, state);
         bytes32 digest = _hashTypedData(
             SignedCommitLib.hashDualSignedSlotReveal(
                 SignedCommitLib.DualSignedSlotReveal({
@@ -247,8 +249,10 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
             )
         );
         _checkPlayers(hdr, even, ECDSA.recover(digest, r, vs));
-        return
-            even ? committerSidePacked | (revealerSidePacked << 128) : revealerSidePacked | (committerSidePacked << 128);
+        return (
+            even ? committerSidePacked | (revealerSidePacked << 128) : revealerSidePacked | (committerSidePacked << 128),
+            turnId
+        );
     }
 
     function _runStaged(uint256 f, uint256 pair) internal override returns (uint256) {

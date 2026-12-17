@@ -294,6 +294,21 @@ abstract contract CleanroomShellBase is EIP712 {
         }
     }
 
+    /// @dev The turn record: one log with no topics and 39 bytes of data,
+    ///      `handle 5 | turn id 2 | word 32` (big-endian), where `word` is the turn as the ring stores it
+    ///      (singles: p0 move 8 | p0 extra 16 | p0 salt 104 | p1 move 8 | p1 extra 16 | p1 salt 104 from
+    ///      the low bits; doubles: side 0's word | side 1's << 128, each slot0 move 8 | slot0 extra 16
+    ///      | slot1 move 8 | slot1 extra 16 | salt 80). Every move, payload and salt of every turn is in
+    ///      it, so a battle replays from logs alone; the engine emits no other topic-less log. Being
+    ///      anonymous and topic-free, it costs 4,125 x 2 less per turn on MegaETH than an indexed event.
+    function _emitTurn(uint256 handle, uint256 turnId, uint256 word) internal {
+        assembly ("memory-safe") {
+            mstore(0x00, or(shl(216, handle), shl(200, turnId)))
+            mstore(0x07, word)
+            log0(0x00, 39)
+        }
+    }
+
     /// @dev Runs the staged turns, then `word` unless the game ended, then commits and settles.
     function _drainThenRun(uint256 f, uint256 region, uint256 handle, uint256 word)
         internal

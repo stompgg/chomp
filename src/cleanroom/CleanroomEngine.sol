@@ -61,7 +61,6 @@ contract CleanroomEngine is CleanroomShellBase {
 
     event CpuBattle(address indexed player, uint256 packed);
     event PvpStart(uint256 indexed handle, address p0, address p1);
-    event TurnMoves(uint40 indexed handle, uint256 packed);
 
     error NoWinner();
     error BadSalts();
@@ -540,8 +539,8 @@ contract CleanroomEngine is CleanroomShellBase {
     {
         (uint256 f, uint256 region) = _loadPvp(handle);
         (uint256 hdr, uint256 state) = _loadedHeader(f);
-        uint256 packed = _validateTurn(handle, hdr, state, packedMoves, r, vs);
-        emit TurnMoves(uint40(handle), packed);
+        (uint256 packed, uint256 turnId) = _validateTurn(handle, hdr, state, packedMoves, r, vs);
+        _emitTurn(handle, turnId, packed);
         winnerPlusOne = _drainThenRun(f, region, handle, packed);
     }
 
@@ -549,20 +548,21 @@ contract CleanroomEngine is CleanroomShellBase {
     ///         next submitTurnAndExecute runs it.
     function submitTurn(uint256 handle, uint256 packedMoves, bytes32 r, bytes32 vs) external {
         (uint256 region, uint256 hdr, uint256 state) = _stagingHeader(handle);
-        uint256 packed = _validateTurn(handle, hdr, state, packedMoves, r, vs);
+        (uint256 packed, uint256 turnId) = _validateTurn(handle, hdr, state, packedMoves, r, vs);
         _stage(region, hdr, state, packed);
-        emit TurnMoves(uint40(handle), packed);
+        _emitTurn(handle, turnId, packed);
     }
 
     /// @dev The revealer signs (handle, turn id, committer move hash, own move); the committer must be
     ///      msg.sender and the pair (committer, revealer) must be the battle's players in turn order.
-    ///      Returns the turn as a (p0 | p1) word.
+    ///      Returns the turn as a (p0 | p1) word and its turn id.
     function _validateTurn(uint256 handle, uint256 hdr, uint256 state, uint256 packedMoves, bytes32 r, bytes32 vs)
         internal
         view
-        returns (uint256 packed)
+        returns (uint256 packed, uint256 turnId)
     {
-        (uint256 turnId, bool even) = _committerTurn(hdr, state);
+        bool even;
+        (turnId, even) = _committerTurn(hdr, state);
         bytes32 committerMoveHash =
             keccak256(abi.encodePacked(uint8(packedMoves), uint104(packedMoves >> 24), uint16(packedMoves >> 8)));
         bytes32 digest = _hashTypedData(
