@@ -90,7 +90,9 @@ class RustFunctionGenerator:
                 field = self._symbols.world_field_of(contract_field)
                 mapping = f'world.{rust_ident(field)}.{rust_ident(var)}'
                 key = f'__key_{rust_ident(name)}'
-                if self._symbols.mapping_handles_allowed(var):
+                var_t = self._symbols.state_vars.get(contract_field, {}).get(var)
+                dense = var_t is not None and self._symbols.is_dense_mapping(var_t)
+                if self._symbols.mapping_handles_allowed(var) and not dense:
                     # Resolve the entry once at function entry (see emit_place).
                     slot = f'__s_{rust_ident(name)}'
                     self._ctx.param_slots.append((slot, f'let {slot} = {mapping}.slot(&{key});'))
