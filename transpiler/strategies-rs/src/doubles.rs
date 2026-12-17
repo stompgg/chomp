@@ -20,7 +20,7 @@ use chomp_engine::Engine;
 use chomp_engine::Structs::{Mon, MoveMeta};
 use chomp_rt::{Address, B256, U256};
 
-use crate::bot::{Action, BattleMode, Bot, BotConfig, DecisionCtx};
+use crate::bot::{Action, Bot, BotConfig, DecisionCtx};
 use crate::bots;
 use crate::jsrng::{derive, random_salt, JsRng, STREAM_P0, STREAM_P1, STREAM_SALT};
 use crate::heuristic::better_cpu_config;
@@ -54,14 +54,6 @@ impl Difficulty {
             Difficulty::Easy => 0.15,
             Difficulty::Medium => 0.5,
             Difficulty::Hard => 1.0,
-        }
-    }
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "easy" => Some(Difficulty::Easy),
-            "medium" => Some(Difficulty::Medium),
-            "hard" => Some(Difficulty::Hard),
-            _ => None,
         }
     }
     pub fn label(self) -> &'static str {
@@ -1151,7 +1143,6 @@ fn decide_side(sim: &mut Sim, bot: &mut dyn Bot, side: u8, rng: &mut JsRng) -> [
     let mut ctx = DecisionCtx {
         sim,
         seat: Seat { cpu: side },
-        mode: BattleMode::Doubles,
         view: None,
         peek: None,
         rng,
@@ -1252,11 +1243,9 @@ pub fn run_doubles_games(
 
 /// What a tracked mon did / had on one doubles turn.
 pub struct MonTurnTrace {
-    pub turn: u32,
     pub active: bool,
     pub move_index: u8,
     pub hp_pct: f64,
-    pub stamina: i64,
     /// Attack stat delta — non-zero once Loop's boost lands (the setup payoff).
     pub atk_delta: i64,
 }
@@ -1264,7 +1253,6 @@ pub struct MonTurnTrace {
 /// A KO credited to one attacker. Doubles can't reuse singles' "opposing active" proxy — there are
 /// two of them — so credit comes from the target nibble the killer's side actually aimed.
 pub struct DoublesKoEvent {
-    pub turn: u32,
     pub killer_seat: u8,
     pub killer_id: u32,
     pub victim_id: u32,
@@ -1406,11 +1394,9 @@ pub fn play_doubles_game_instrumented(
             let mhp = mon_max_hp(&mut sim, OBS, bk, side, mon).max(1);
             let hp = mhp + mon_state(&mut sim, OBS, bk, side, mon, MonStateIndexName::Hp);
             out.rows.push(MonTurnTrace {
-                turn: t,
                 active,
                 move_index,
                 hp_pct: (hp.max(0) * 100) as f64 / mhp as f64,
-                stamina: mon_current_stamina(&mut sim, OBS, bk, side, mon),
                 atk_delta: mon_state(&mut sim, OBS, bk, side, mon, MonStateIndexName::Attack),
             });
         }
@@ -1473,7 +1459,6 @@ pub fn play_doubles_game_instrumented(
                 let k_abs = side_slots(opp)[*i];
                 match killer_ids.get(slots[k_abs] as usize) {
                     Some(&killer_id) => out.kos.push(DoublesKoEvent {
-                        turn: t,
                         killer_seat: opp,
                         killer_id,
                         victim_id: victim_ids[v],

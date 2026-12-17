@@ -163,7 +163,6 @@ fn deployed_word(contract: &str) -> U256 {
 pub struct CatalogMove {
     pub word: U256,
     pub name: String,
-    pub unlock_level: u8,
 }
 
 pub struct RosterMon {
@@ -295,16 +294,16 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
     let drool = chomp_root.join("drool");
     let src_mons = chomp_root.join("src").join("mons");
 
-    // moves.csv → per-mon ordered (name, unlock, inline params) list, plus the deployed-move →
+    // moves.csv → per-mon ordered (name, inline params) list, plus the deployed-move →
     // InputType map. The inline params are unused for deployed moves (their row may carry '?').
     let (mh, mrows) = read_csv(&drool.join("moves.csv"));
-    let (m_name, m_mon, m_unlock) = (col(&mh, "Name"), col(&mh, "Mon"), col(&mh, "UnlockLevel"));
+    let (m_name, m_mon) = (col(&mh, "Name"), col(&mh, "Mon"));
     let m_input = col(&mh, "InputType");
     let m_tspec = col(&mh, "TargetSpec");
     let (m_power, m_stamina) = (col(&mh, "Power"), col(&mh, "Stamina"));
     let (m_type, m_class, m_prio) = (col(&mh, "Type"), col(&mh, "Class"), col(&mh, "Priority"));
     let m_consts = col(&mh, "Constants");
-    let mut moves_by_mon: Vec<(String, Vec<(String, u8, InlineParams)>)> = Vec::new();
+    let mut moves_by_mon: Vec<(String, Vec<(String, InlineParams)>)> = Vec::new();
     let mut input_by_addr: std::collections::HashMap<Address, InputType> = std::collections::HashMap::new();
     let mut tspec_by_addr: std::collections::HashMap<Address, TargetSpec> = std::collections::HashMap::new();
     for r in &mrows {
@@ -315,7 +314,6 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
         };
         entry.1.push((
             r[m_name].clone(),
-            r[m_unlock].parse().unwrap_or(0),
             InlineParams {
                 base_power: r[m_power].parse().unwrap_or(0),
                 stamina_cost: r[m_stamina].parse().unwrap_or(0),
@@ -357,7 +355,7 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
         let mon_dir = name.to_lowercase();
 
         let mut catalog = Vec::new();
-        for (mv_name, unlock, params) in moves_for(&name) {
+        for (mv_name, params) in moves_for(&name) {
             let contract = move_name_to_contract(&mv_name);
             let word = if is_deployed(&contract) {
                 deployed_word(&contract)
@@ -375,7 +373,7 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
                     }
                 }
             };
-            catalog.push(CatalogMove { word, name: mv_name, unlock_level: unlock });
+            catalog.push(CatalogMove { word, name: mv_name });
         }
         if catalog.is_empty() {
             panic!("mon {name} has no resolvable moves");

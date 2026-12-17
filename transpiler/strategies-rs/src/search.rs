@@ -387,17 +387,6 @@ fn nash_mix(g: &[Vec<f64>], iters: u32) -> Vec<f64> {
     row_avg.iter().map(|&x| x / sum.max(1e-12)).collect()
 }
 
-/// Choose the CPU's action by depth-`depth` search over the root my×opp payoff grid.
-/// `mixed=false`: maximin argmax (pure, deterministic). `mixed=true`: solve the root matrix game
-/// with regret matching and SAMPLE from the Nash mix (seeded rng — mind-games at yomi points,
-/// pure automatically where an action dominates). A reverting hypothetical (checked-arithmetic
-/// overflow deep in a fork — an unreachable state) would panic mid-search; we contain it to this
-/// one decision and fall back to a legal move. Leaked forks are reclaimed when the world drops.
-#[allow(clippy::too_many_arguments)]
-pub fn decide(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, mixed: bool, rng: &mut JsRng) -> Mv {
-    decide_with(sim, seat, view, pm, w, depth, peek, mixed, rng, &SearchOpts::default())
-}
-
 /// One root candidate per valid team-slot target for moves whose InputType takes one (the
 /// enumeration otherwise offers a single arbitrary pick, so the useful target may never be seen).
 fn expand_root_targets(sim: &mut Sim, seat: Seat, view: &BattleView, my: Vec<Option<Mv>>) -> Vec<Option<Mv>> {
@@ -513,6 +502,12 @@ fn tie_rank(m: Option<Mv>, damaging: bool) -> u8 {
     }
 }
 
+/// Choose the CPU's action by depth-`depth` search over the root my×opp payoff grid, shaped by `opts`.
+/// `mixed=false`: maximin argmax (pure, deterministic). `mixed=true`: solve the root matrix game
+/// with regret matching and SAMPLE from the Nash mix (seeded rng — mind-games at yomi points,
+/// pure automatically where an action dominates). A reverting hypothetical (checked-arithmetic
+/// overflow deep in a fork — an unreachable state) would panic mid-search; we contain it to this
+/// one decision and fall back to a legal move. Leaked forks are reclaimed when the world drops.
 #[allow(clippy::too_many_arguments)]
 pub fn decide_with(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, mixed: bool,

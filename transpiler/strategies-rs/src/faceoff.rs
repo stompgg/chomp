@@ -23,9 +23,6 @@ pub enum LeftBy {
 pub struct FaceOff {
     pub p0_id: u32,
     pub p1_id: u32,
-    pub turns: u32,
-    pub p0_dmg: i64, // HP p0's mon removed from p1's mon over the span
-    pub p1_dmg: i64,
     pub left: LeftBy,
 }
 
@@ -53,13 +50,6 @@ pub fn extract_faceoffs(rec: &TraceRecord) -> Vec<FaceOff> {
         let p0_slot = first.p0_active as usize;
         let p1_slot = first.p1_active as usize;
 
-        let mut p0_dmg = 0i64;
-        let mut p1_dmg = 0i64;
-        for r in &rows[start..=k] {
-            p0_dmg += r.p0_dmg_out as i64;
-            p1_dmg += r.p1_dmg_out as i64;
-        }
-
         let p0_ko = last.p0_ko & (1u32 << p0_slot) != 0;
         let p1_ko = last.p1_ko & (1u32 << p1_slot) != 0;
         let (p0_left, p1_left) = if is_last {
@@ -77,9 +67,6 @@ pub fn extract_faceoffs(rec: &TraceRecord) -> Vec<FaceOff> {
         out.push(FaceOff {
             p0_id: rec.p0_ids[p0_slot],
             p1_id: rec.p1_ids[p1_slot],
-            turns: (k - start + 1) as u32,
-            p0_dmg,
-            p1_dmg,
             left,
         });
         start = k + 1;

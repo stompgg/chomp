@@ -14,7 +14,7 @@ use chomp_engine::Structs::{Mon, MonStats};
 use chomp_rt::{Address, U256};
 
 use crate::arena::build_team_mon;
-use crate::bot::{BattleMode, Bot, BotConfig, DecisionCtx};
+use crate::bot::{Bot, BotConfig, DecisionCtx};
 use crate::bots;
 use crate::doubles::{self, Difficulty, DoublesEvalW, SlotMove};
 use crate::evaluator::{Weights, DEFAULT_WEIGHTS, N_FEATURES};
@@ -38,8 +38,8 @@ pub struct LoggedTurn {
     /// One action per side in singles, two (lane 0, lane 1) in doubles.
     pub a: Vec<LoggedAction>,
     pub b: Vec<LoggedAction>,
+    /// Side A's salt; side B (the CPU relayer) always submits salt 0.
     pub a_salt: u128,
-    pub b_salt: u128,
 }
 
 pub struct LoggedMon {
@@ -56,7 +56,6 @@ pub struct LoggedBattle {
     pub cpu_side: u8,
     /// 0 = A won, 1 = B won (by address match).
     pub winner_side: u8,
-    pub logged_turns_field: u32,
     pub team_a: Vec<LoggedMon>,
     pub team_b: Vec<LoggedMon>,
     pub turns: Vec<LoggedTurn>,
@@ -126,11 +125,6 @@ pub fn parse_logs(text: &str) -> Vec<LoggedBattle> {
         let win_addr = paren_addr(win_line.split("Turns:").next().unwrap_or("")).to_string();
         let winner_side = if win_addr == a_addr { 0 } else { 1 };
         debug_assert!(win_addr == a_addr || win_addr == b_addr);
-        let logged_turns_field: u32 = win_line
-            .split("Turns:")
-            .nth(1)
-            .and_then(|t| t.trim().parse().ok())
-            .unwrap_or(0);
 
         let difficulty = lines
             .next()
@@ -157,13 +151,13 @@ pub fn parse_logs(text: &str) -> Vec<LoggedBattle> {
                 let body = l.splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim();
                 let body = body.strip_prefix("A ").unwrap_or(body);
                 let (a_txt, b_txt) = body.split_once("   B ").unwrap_or((body, ""));
-                let (Some((a, a_salt)), Some((b, b_salt))) = (parse_side(a_txt), parse_side(b_txt))
+                let (Some((a, a_salt)), Some((b, _))) = (parse_side(a_txt), parse_side(b_txt))
                 else {
                     eprintln!("  !! unparseable turn line: {l}");
                     continue;
                 };
                 doubles = doubles || a.len() == 2;
-                turns.push(LoggedTurn { a, b, a_salt, b_salt });
+                turns.push(LoggedTurn { a, b, a_salt });
             } else if let Some(m) = parse_mon_line(l) {
                 if let Some(team) = current.as_deref_mut() {
                     team.push(m);
@@ -176,7 +170,6 @@ pub fn parse_logs(text: &str) -> Vec<LoggedBattle> {
             doubles,
             cpu_side,
             winner_side,
-            logged_turns_field,
             team_a,
             team_b,
             turns,
@@ -283,8 +276,6 @@ fn hp_pct(cur: i64, max: i64) -> i64 {
 }
 
 pub struct ReplayReport {
-    /// (policy label, CPU acting turns compared, turns where it agreed with the log).
-    pub agreement: Vec<(String, u32, u32)>,
     pub fidelity_ok: bool,
 }
 
@@ -348,7 +339,6 @@ pub fn replay_singles(
                     let mut ctx = DecisionCtx {
                         sim: &mut sim,
                         seat: cpu_seat,
-                        mode: BattleMode::Singles,
                         view: Some(&view),
                         peek,
                         rng: &mut rngs[pi],
@@ -596,13 +586,8 @@ fn finish(
     } else {
         println!("== replay winner p{w} matches the log ({} logged turns) ==", battle.turns.len());
     }
-    let agreement = names
-        .iter()
-        .zip(compared)
-        .map(|(n, (total, agree))| (n.clone(), total, agree))
-        .collect::<Vec<_>>();
-    for (n, total, agree) in &agreement {
+    for (n, (total, agree)) in names.iter().zip(compared) {
         println!("   {n:<12} agreed {agree}/{total} CPU turns");
     }
-    ReplayReport { agreement, fidelity_ok }
+    ReplayReport { fidelity_ok }
 }

@@ -228,7 +228,6 @@ fn reveal_hypo(reveal_idx: u8, reveal_extra: u16, salt: u128) -> HypoMove {
 pub struct MeasuredMoves {
     pub damages: Vec<i64>,
     pub scores: Vec<f64>,
-    pub defender_mon_index: usize,
 }
 
 /// Measure OUR moves' damage by stepping the sim: (reveal, rest) baseline,
@@ -259,7 +258,7 @@ pub fn fork_measure_move_damages(
         scores.push(fc.score(sim, seat, child));
         damages.push(if dealt > 0 { dealt } else { 0 });
     }
-    MeasuredMoves { damages, scores, defender_mon_index }
+    MeasuredMoves { damages, scores }
 }
 
 /// Eval-veto: fork-score every legal alternative against the same reveal;

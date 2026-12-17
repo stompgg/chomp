@@ -18,7 +18,7 @@ use chomp_rt::{Address, B256};
 
 use crate::native::ForkCache;
 
-use crate::bot::{BattleMode, Bot, BotConfig, DecisionCtx};
+use crate::bot::{Bot, BotConfig, DecisionCtx};
 use crate::bots;
 use crate::evaluator::{Weights, DEFAULT_WEIGHTS};
 use crate::greedy;
@@ -26,7 +26,7 @@ use crate::jsrng::{derive, random_salt, JsRng, STREAM_P0, STREAM_P1, STREAM_SALT
 use crate::nopeek;
 use crate::sim::{Field, Sim};
 use crate::view::{
-    active_mon_indices, capture_view, ko_bitmap, mon_current_hp, mon_current_stamina, mon_max_hp,
+    active_mon_indices, capture_view, ko_bitmap, mon_current_hp, mon_max_hp,
     Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP,
 };
 
@@ -161,7 +161,6 @@ fn decide_one(sim: &mut Sim, s: &mut SeatState, peek: Option<Mv>, rng: &mut JsRn
     let mut ctx = DecisionCtx {
         sim,
         seat: s.seat,
-        mode: BattleMode::Singles,
         view: Some(&view),
         peek,
         rng,
@@ -541,27 +540,18 @@ pub fn run_games(
 
 // ── Trace table: per-turn rows for face-off extraction + role measures (measure.md) ──
 //
-// Same RNG discipline as `play_game`; captures a per-turn row (actives, chosen actions, damage
-// traded to each active, stamina, KO bitmaps) that downstream queries segment into face-offs.
+// Same RNG discipline as `play_game`; captures a per-turn row (actives and KO bitmaps) that
+// downstream queries segment into face-offs.
 
 #[derive(Clone, Copy, Debug)]
 pub struct TurnRow {
-    pub turn: u32,
     pub p0_active: u8,   // team slot of each side's active mon (pre-execute)
     pub p1_active: u8,
-    pub p0_move: i16,    // move_index, -1 = didn't act; SWITCH_MOVE_INDEX / NO_OP_INDEX as usual
-    pub p1_move: i16,
-    pub p0_dmg_out: i32, // HP the p0 active removed from the p1 active this turn
-    pub p1_dmg_out: i32,
-    pub p0_stam: i16,    // active stamina after the turn
-    pub p1_stam: i16,
     pub p0_ko: u32,      // KO bitmaps after the turn
     pub p1_ko: u32,
-    pub forced: bool,    // a forced-switch turn (switch_flag != 2)
 }
 
 pub struct TraceRecord {
-    pub winner_seat: Option<u8>,
     pub p0_ids: Vec<u32>,
     pub p1_ids: Vec<u32>,
     pub rows: Vec<TurnRow>,
@@ -569,49 +559,31 @@ pub struct TraceRecord {
 
 pub fn play_game_traced(spec: &GameSpec, book: &HashMap<String, Address>) -> TraceRecord {
     let mut h = TraceRows::default();
-    let out = play_game_with(spec, book, false, &mut h);
-    TraceRecord { winner_seat: out.winner_seat, p0_ids: spec.p0_ids.clone(), p1_ids: spec.p1_ids.clone(), rows: h.rows }
+    play_game_with(spec, book, false, &mut h);
+    TraceRecord { p0_ids: spec.p0_ids.clone(), p1_ids: spec.p1_ids.clone(), rows: h.rows }
 }
 
 /// [`play_game_traced`]'s hook.
 #[derive(Default)]
 struct TraceRows {
     rows: Vec<TurnRow>,
-    forced: bool,
-    /// Pre-execute actives and their HP (damage this turn = HP removed from each active).
-    pre: (usize, usize, i64, i64),
+    /// Pre-execute actives.
+    pre: (usize, usize),
 }
 
 impl TurnHooks for TraceRows {
-    fn before_decide(&mut self, _sim: &mut Sim, _t: u32, flag: u8, _rngs: [JsRng; 2]) {
-        self.forced = flag != 2;
-    }
-
     fn before_execute(&mut self, sim: &mut Sim, _t: u32, _moves: [Option<Mv>; 2], _salts: [u128; 2]) {
-        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
-        let (p0a, p1a) = active_mon_indices(sim, obs, bk);
-        self.pre = (p0a, p1a, mon_current_hp(sim, obs, bk, VOPP, p0a), mon_current_hp(sim, obs, bk, VCPU, p1a));
+        self.pre = active_mon_indices(sim, Seat { cpu: 1 }, sim.battle_key);
     }
 
-    fn after_execute(&mut self, sim: &mut Sim, t: u32, moves: [Option<Mv>; 2]) {
+    fn after_execute(&mut self, sim: &mut Sim, _t: u32, _moves: [Option<Mv>; 2]) {
         let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
-        let (p0a, p1a, p0_hp_pre, p1_hp_pre) = self.pre;
-        let [p0_move, p1_move] = moves;
-        let p0_hp_post = mon_current_hp(sim, obs, bk, VOPP, p0a);
-        let p1_hp_post = mon_current_hp(sim, obs, bk, VCPU, p1a);
+        let (p0a, p1a) = self.pre;
         self.rows.push(TurnRow {
-            turn: t,
             p0_active: p0a as u8,
             p1_active: p1a as u8,
-            p0_move: p0_move.map(|m| m.move_index as i16).unwrap_or(-1),
-            p1_move: p1_move.map(|m| m.move_index as i16).unwrap_or(-1),
-            p0_dmg_out: (p1_hp_pre - p1_hp_post).max(0) as i32,
-            p1_dmg_out: (p0_hp_pre - p0_hp_post).max(0) as i32,
-            p0_stam: mon_current_stamina(sim, obs, bk, VOPP, p0a) as i16,
-            p1_stam: mon_current_stamina(sim, obs, bk, VCPU, p1a) as i16,
             p0_ko: ko_bitmap(sim, obs, bk, VOPP),
             p1_ko: ko_bitmap(sim, obs, bk, VCPU),
-            forced: self.forced,
         });
     }
 }
@@ -635,7 +607,6 @@ pub fn run_games_traced(
 pub struct YomiSample {
     pub mon_id: u32,
     pub evpi: f64,
-    pub seat: u8,
 }
 
 pub fn play_game_yomi(spec: &GameSpec, book: &HashMap<String, Address>) -> Vec<YomiSample> {
@@ -668,7 +639,7 @@ impl TurnHooks for YomiSampler<'_> {
             let (_my, _opp, grid) = nopeek::action_grid(sim, seat, &view, &mut scratch, &mut fc);
             fc.dispose_all(sim);
             if let Some(e) = nopeek::yomi_tension(&grid) {
-                self.samples.push(YomiSample { mon_id, evpi: e, seat: si as u8 });
+                self.samples.push(YomiSample { mon_id, evpi: e });
             }
         }
         sim.set_fork_counter(saved_fc);
@@ -763,7 +734,6 @@ pub fn run_games_breadth(
 /// One attributed knockout.
 #[derive(Clone, Copy, Debug)]
 pub struct KoEvent {
-    pub turn: u32,
     pub killer_seat: u8, // physical seat of the KOing mon (0 or 1)
     pub killer_id: u32,  // global mon-id that landed the KO (opponent-active proxy)
     pub victim_id: u32,  // global mon-id that was KOed
@@ -772,7 +742,6 @@ pub struct KoEvent {
 /// Per-game per-mon attribution, folded by `analysis`.
 pub struct InstrRecord {
     pub winner_seat: Option<u8>, // 0 / 1, None = turn-cap draw
-    pub turns: u32,
     pub p0_ids: Vec<u32>,
     pub p1_ids: Vec<u32>,
     /// Active-turn count per team slot (parallel to p0_ids / p1_ids).
@@ -822,7 +791,7 @@ impl KoTally {
     }
 
     /// Attribute this turn's fresh KOs to the opposing active mon.
-    fn after_execute(&mut self, sim: &mut Sim, spec: &GameSpec, t: u32) {
+    fn after_execute(&mut self, sim: &mut Sim, spec: &GameSpec) {
         let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
         let (p0a, p1a, ko_before_p0, ko_before_p1) = self.pre;
         let new_p0 = ko_bitmap(sim, obs, bk, VOPP) & !ko_before_p0;
@@ -833,7 +802,7 @@ impl KoTally {
             let Some(&killer_id) = killer else { continue };
             for (slot, &victim_id) in victims.iter().enumerate() {
                 if fresh & (1u32 << slot) != 0 {
-                    self.kos.push(KoEvent { turn: t, killer_seat, killer_id, victim_id });
+                    self.kos.push(KoEvent { killer_seat, killer_id, victim_id });
                 }
             }
         }
@@ -842,7 +811,6 @@ impl KoTally {
     fn record(self, spec: &GameSpec, out: &GameOutcome) -> InstrRecord {
         InstrRecord {
             winner_seat: out.winner_seat,
-            turns: out.turns,
             p0_ids: spec.p0_ids.clone(),
             p1_ids: spec.p1_ids.clone(),
             active_turns_p0: self.active_turns_p0,
@@ -863,8 +831,8 @@ impl TurnHooks for Instrumented<'_> {
         self.kos.before_execute(sim);
     }
 
-    fn after_execute(&mut self, sim: &mut Sim, t: u32, _moves: [Option<Mv>; 2]) {
-        self.kos.after_execute(sim, self.spec, t);
+    fn after_execute(&mut self, sim: &mut Sim, _t: u32, _moves: [Option<Mv>; 2]) {
+        self.kos.after_execute(sim, self.spec);
     }
 }
 
@@ -902,7 +870,7 @@ struct MockLoop<'a> {
     lane: usize,
     mock: &'a crate::mock2::MockMove,
     kos: KoTally,
-    /// HP the mock mon lost last turn, per side (for the counter power rule).
+    /// HP the mock mon lost last turn, per side (gates the Adapted-type capture).
     last_dmg: [i32; 2],
     /// The mock mon's Adapted type, per side.
     adapted: [Option<chomp_engine::Enums::Type>; 2],
@@ -914,7 +882,7 @@ impl TurnHooks for MockLoop<'_> {
     fn before_decide(&mut self, sim: &mut Sim, _t: u32, _flag: u8, _rngs: [JsRng; 2]) {
         // T2: recompute the mock move's word from live state before the pilots decide.
         let bk = sim.battle_key;
-        crate::mock2::repack_turn(sim, bk, self.spec, self.target_id, self.lane, self.mock, &self.last_dmg);
+        crate::mock2::repack_turn(sim, bk, self.spec, self.target_id, self.lane, self.mock);
     }
 
     fn before_execute(&mut self, sim: &mut Sim, _t: u32, moves: [Option<Mv>; 2], _salts: [u128; 2]) {
@@ -931,7 +899,7 @@ impl TurnHooks for MockLoop<'_> {
         ];
     }
 
-    fn after_execute(&mut self, sim: &mut Sim, t: u32, moves: [Option<Mv>; 2]) {
+    fn after_execute(&mut self, sim: &mut Sim, _t: u32, moves: [Option<Mv>; 2]) {
         let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
         let (p0a, p1a, _, _) = self.kos.pre;
         let [p0_move, p1_move] = moves;
@@ -951,7 +919,7 @@ impl TurnHooks for MockLoop<'_> {
         // Write-mutator post-effect (MockPost rider): applies if the mock mon used the mock lane this
         // turn. Uses the pre-execute active indices (the mon that acted) at the post-execute key.
         crate::mock2::apply_post(sim, bk, self.spec, self.target_id, self.lane, self.mock, p0a, p1a, p0_move, p1_move);
-        self.kos.after_execute(sim, self.spec, t);
+        self.kos.after_execute(sim, self.spec);
     }
 }
 

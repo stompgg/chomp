@@ -47,8 +47,6 @@ pub enum PowerRule {
     SelfStamina { base: u32, per: u32, cap: u32 },
     /// Lucid Nightmare: base, ×1.5 if the target is asleep (skips its turn).
     X15IfTargetAsleep { base: u32 },
-    /// Counterweight: num/den × the damage the mock mon took last turn, capped (loop-tracked).
-    CounterDamageTaken { num: u32, den: u32, cap: u32 },
     /// Tremor Sense: base, ×1.5 if the opponent switches or rests this turn (set post-decide).
     X15IfOppPassive { base: u32 },
     /// Counter-Proof: base, ×2 if the target's move this turn matches the mock mon's Adapted type
@@ -71,7 +69,6 @@ impl PowerRule {
             PowerRule::OppKOs { base, .. } => base,
             PowerRule::SelfStamina { base, .. } => base,
             PowerRule::X15IfTargetAsleep { base } => base,
-            PowerRule::CounterDamageTaken { .. } => 0,
             PowerRule::X15IfOppPassive { base } => base,
             PowerRule::X2IfOppTypeMatchesAdapted { base } => base,
             PowerRule::X15IfSelfBurned { base } => base,
@@ -137,13 +134,9 @@ impl MockMove {
     }
 }
 
-/// Compute the mock's base power from the acting seat's live state (`last_dmg` = the damage the mock
-/// mon took last turn, for the counter rule).
-fn compute_power(sim: &mut Sim, seat: Seat, bk: B256, opp_active: usize, self_active: usize, rule: PowerRule, last_dmg: i32) -> u32 {
+/// Compute the mock's base power from the acting seat's live state.
+fn compute_power(sim: &mut Sim, seat: Seat, bk: B256, opp_active: usize, self_active: usize, rule: PowerRule) -> u32 {
     match rule {
-        PowerRule::CounterDamageTaken { num, den, cap } => {
-            ((last_dmg.max(0) as i64 * num as i64 / den.max(1) as i64).min(cap as i64)) as u32
-        }
         PowerRule::Fixed(p) => p,
         PowerRule::OppMissingStamina { base, per, cap } => {
             let max = mon_value(sim, seat, bk, VOPP, opp_active, MonStateIndexName::Stamina);
@@ -331,17 +324,17 @@ fn set_team_lane(mon: &mut Mon, lane: usize, word: U256) {
 
 /// The per-turn repack, called from the mock loop: for each acting side whose active mon is the
 /// mock mon, recompute the mock's power from that side's perspective and write the word.
-pub fn repack_turn(sim: &mut Sim, bk: B256, spec: &GameSpec, target_id: u32, lane: usize, mock: &MockMove, last_dmg: &[i32; 2]) {
+pub fn repack_turn(sim: &mut Sim, bk: B256, spec: &GameSpec, target_id: u32, lane: usize, mock: &MockMove) {
     let obs = Seat { cpu: 1 };
     let (p0a, p1a) = active_mon_indices(sim, obs, bk);
     if spec.p0_ids.get(p0a) == Some(&target_id) {
         let seat = Seat { cpu: 0 };
-        let pow = compute_power(sim, seat, bk, /*opp*/ p1a, /*self*/ p0a, mock.power, last_dmg[0]);
+        let pow = compute_power(sim, seat, bk, /*opp*/ p1a, /*self*/ p0a, mock.power);
         write_word(sim, bk, 0, p0a, lane, mock.word_for(pow));
     }
     if spec.p1_ids.get(p1a) == Some(&target_id) {
         let seat = Seat { cpu: 1 };
-        let pow = compute_power(sim, seat, bk, /*opp*/ p0a, /*self*/ p1a, mock.power, last_dmg[1]);
+        let pow = compute_power(sim, seat, bk, /*opp*/ p0a, /*self*/ p1a, mock.power);
         write_word(sim, bk, 1, p1a, lane, mock.word_for(pow));
     }
 }

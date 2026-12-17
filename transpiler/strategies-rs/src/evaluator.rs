@@ -1,5 +1,5 @@
 //! Static position evaluation.
-//! The score is a linear function `φ(state)·w`: [`features`] reads the raw
+//! The score is a linear function `φ(state)·w`: [`features_ext`] reads the raw
 //! feature vector, [`dot`] weights it. [`DEFAULT_WEIGHTS`] reproduces the
 //! original hardcoded weights, so the default path is byte-identical.
 //! Float ops mirror the TS source order exactly: f64 products summed
@@ -17,7 +17,7 @@ use crate::view::{
     stat_delta_score, BattleView, MonSnap, Seat, VCPU, VOPP,
 };
 
-/// Feature-vector lanes (indices into [`features`] / [`Weights`]). Every built-in
+/// Feature-vector lanes (indices into [`features_ext`] / [`Weights`]). Every built-in
 /// singles pilot that scores positions uses this linear evaluator: greedy, nopeek,
 /// the heuristic/override eval veto and the search tiers (the shipped Hell with
 /// [`HELL_WEIGHTS`]).
@@ -116,14 +116,9 @@ fn hp_percent(mon: &MonSnap) -> f64 {
     (mon.hp.max(0) * 100) as f64 / mon.max_hp as f64
 }
 
-/// Raw feature vector, CPU-perspective. The lanes are the six original
-/// terms (see the `F_*` indices); their computation order is unchanged.
-pub fn features(sim: &mut Sim, seat: Seat, view: &BattleView) -> [f64; N_FEATURES] {
-    features_gated(sim, seat, view, true, true)
-}
-
-/// [`features`], skipping the stamina and stat-delta reads when their lanes are unweighted (the
-/// Hell weights zero both; `stat_sat_score` reads the same deltas again).
+/// Raw feature vector, CPU-perspective: the six original terms (see the `F_*` indices), in their
+/// original computation order. Skips the stamina and stat-delta reads when their lanes are
+/// unweighted (the Hell weights zero both; `stat_sat_score` reads the same deltas again).
 fn features_gated(sim: &mut Sim, seat: Seat, view: &BattleView, stamina_lane: bool, stat_delta_lane: bool) -> [f64; N_FEATURES] {
     // 1. HP swing: Σ cpu hp% − Σ opp hp% over all roster slots.
     let mut cpu_hp_pct = 0.0f64;
@@ -173,7 +168,7 @@ fn features_gated(sim: &mut Sim, seat: Seat, view: &BattleView, stamina_lane: bo
     f
 }
 
-/// [`features`] plus the weight-gated extension lanes: each extra engine read
+/// The base feature lanes plus the weight-gated extension lanes: each extra engine read
 /// runs only when its weight is nonzero, so the default path costs what it
 /// always did.
 pub fn features_ext(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -> [f64; N_FEATURES] {

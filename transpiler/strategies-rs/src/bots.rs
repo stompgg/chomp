@@ -4,7 +4,7 @@
 //! the per-game state. Adding an entrant means adding a struct here and one
 //! line to [`build`].
 
-use crate::bot::{Action, BattleMode, Bot, BotConfig, DecisionCtx};
+use crate::bot::{Action, Bot, BotConfig, DecisionCtx};
 use crate::evaluator::Weights;
 use crate::greedy;
 use crate::heuristic::{self, HeuristicState};
@@ -56,8 +56,6 @@ pub const DOUBLES_NAMES: &[&str] = &[
     DOUBLES_SPARSE_LEAN,
 ];
 
-const DOUBLES_ONLY: &[BattleMode] = &[BattleMode::Doubles];
-
 fn slot_to_mv(m: SlotMove) -> Mv {
     Mv { move_index: m.move_index, extra_data: m.extra_data }
 }
@@ -71,9 +69,6 @@ pub struct DoublesGreedyBot {
 impl Bot for DoublesGreedyBot {
     fn name(&self) -> &'static str {
         self.name
-    }
-    fn modes(&self) -> &'static [BattleMode] {
-        DOUBLES_ONLY
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let bk = ctx.sim.battle_key;
@@ -101,12 +96,6 @@ impl Bot for DoublesSparseBot {
     fn name(&self) -> &'static str {
         self.name
     }
-    fn modes(&self) -> &'static [BattleMode] {
-        DOUBLES_ONLY
-    }
-    fn reset(&mut self) {
-        self.move_used_bitmap = 0;
-    }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let bk = ctx.sim.battle_key;
         let cfg = self.cfg;
@@ -124,12 +113,6 @@ impl Bot for DoublesSearchBot {
             2 => DOUBLES_SEARCH_D2,
             _ => DOUBLES_SEARCH,
         }
-    }
-    fn modes(&self) -> &'static [BattleMode] {
-        DOUBLES_ONLY
-    }
-    fn reset(&mut self) {
-        self.move_used_bitmap = 0;
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let bk = ctx.sim.battle_key;
@@ -190,9 +173,6 @@ impl Bot for HeuristicBot {
     fn name(&self) -> &'static str {
         HEURISTIC
     }
-    fn reset(&mut self) {
-        self.state = HeuristicState::default();
-    }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         Action::Single(heuristic::decide(
             ctx.sim,
@@ -215,9 +195,6 @@ pub struct OverrideBot {
 impl Bot for OverrideBot {
     fn name(&self) -> &'static str {
         OVERRIDE
-    }
-    fn reset(&mut self) {
-        self.state = OverrideState::default();
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         Action::Single(override_cpu::decide(
@@ -293,9 +270,6 @@ impl Bot for SearchBot {
             2 => SEARCH_D2,
             _ => SEARCH,
         }
-    }
-    fn reset(&mut self) {
-        self.history.clear();
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let mut stall_veto = None;

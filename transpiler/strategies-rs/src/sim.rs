@@ -137,8 +137,6 @@ pub struct Sim {
     /// so the CPU can look up per-mon config by identity (the engine only
     /// tracks slots). Empty when the caller doesn't supply ids (config is inert).
     team_ids: (Vec<u32>, Vec<u32>),
-    /// BATTLE_MODE_SINGLES/DOUBLES/MULTI — drives execute_turn vs execute_slot_turn.
-    pub battle_mode: u8,
     /// Per-battle fork counter (keys are map identities scoped to THIS
     /// world, so no cross-Sim coordination is needed).
     fork_counter: u64,
@@ -283,7 +281,7 @@ impl Sim {
         let sk = Engine::_getStorageKey(&mut world, battle_key);
         let ts = world.Engine.battleConfig.get_mut(&sk).teamSizes;
         let team_sizes = ((ts & 0x0f) as usize, (ts >> 4) as usize);
-        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode, fork_counter: 0, forks_made: 0 }
+        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), fork_counter: 0, forks_made: 0 }
     }
 
     /// winnerIndex off the live battle data (2 = battle still running).

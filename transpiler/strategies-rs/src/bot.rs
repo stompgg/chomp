@@ -51,12 +51,6 @@ impl InfoMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BattleMode {
-    Singles,
-    Doubles,
-}
-
 /// One turn's submission: a single move, or one per active slot in doubles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -80,8 +74,6 @@ pub struct DecisionCtx<'a> {
     pub sim: &'a mut Sim,
     /// Which physical side this bot pilots.
     pub seat: Seat,
-    /// Which mode this game is.
-    pub mode: BattleMode,
     /// Singles position snapshot. `None` in doubles, where a single active pair
     /// cannot describe the board — doubles bots read `sim` directly.
     pub view: Option<&'a BattleView>,
@@ -127,14 +119,6 @@ impl Default for BotConfig {
 pub trait Bot: Send {
     /// Registry name; also the label in result tables.
     fn name(&self) -> &'static str;
-
-    /// Modes this bot can pilot. Tables skip it for the rest.
-    fn modes(&self) -> &'static [BattleMode] {
-        &[BattleMode::Singles]
-    }
-
-    /// Clear per-game state. Called once before each game.
-    fn reset(&mut self) {}
 
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
 }
