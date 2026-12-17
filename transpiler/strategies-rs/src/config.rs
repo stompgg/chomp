@@ -66,13 +66,11 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("countdown-doubles", DoublesSparse(Some(Style::Arch(Countdown)))),
         ("fieldlord-doubles", DoublesSparse(Some(Style::Arch(FieldLord)))),
         // Doubles-native personas: joint rules over the doubles Hell (`duo.rs`).
-        ("packhunter", DoublesDuo(crate::duo::Duo::PackHunter)),
         ("splitter", DoublesDuo(crate::duo::Duo::Splitter)),
         ("bodyguard", DoublesDuo(crate::duo::Duo::Bodyguard)),
         ("rotation", DoublesDuo(crate::duo::Duo::Rotation)),
         ("tempo", DoublesDuo(crate::duo::Duo::Tempo)),
         ("opener", DoublesDuo(crate::duo::Duo::Opener)),
-        ("hexduo", DoublesDuo(crate::duo::Duo::HexDuo)),
     ]
 };
 

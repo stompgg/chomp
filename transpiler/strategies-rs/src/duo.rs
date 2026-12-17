@@ -5,7 +5,6 @@
 //! [`extend_joints`]. Leads and forced switches play the plain search (the Opener mixes its leads),
 //! and a rule that finds nothing to prefer plays the search's pick.
 //!
-//! * Pack Hunter: both slots converge on one target, first where only their combined damage KOs.
 //! * Splitter: the two attacks go to different targets, keeping both opponents under threat.
 //! * Bodyguard: the hurt slot guards, heals or leaves while its partner hits (or debuffs) the
 //!   opposing mon that threatens it most, or supports it directly (Sanctify, Gilded Recovery).
@@ -13,7 +12,6 @@
 //! * Tempo: plays the turn order: Time Flip when its side is slower, priority (or, under a flip,
 //!   anti-priority) moves, and KOs that land before the target acts.
 //! * Opener: mixes its lead pair among the near-best, then hits hardest on turns 1-3.
-//! * Hex Duo: one slot statuses an opponent while its partner cashes in on a statused one.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -28,17 +26,15 @@ use crate::plans::{roles_of, Role};
 use crate::roster::addr_of;
 use crate::shared::{build_damage_calc_context, estimate_damage_meta};
 use crate::sim::Sim;
-use crate::view::{decode_meta, is_statused, mon_status_class, move_slot, skips_turn, turn_id, Mv, Seat, Side, SWITCH_MOVE_INDEX};
+use crate::view::{decode_meta, move_slot, turn_id, Mv, Seat, Side, SWITCH_MOVE_INDEX};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Duo {
-    PackHunter,
     Splitter,
     Bodyguard,
     Rotation,
     Tempo,
     Opener,
-    HexDuo,
 }
 
 impl Duo {
@@ -55,17 +51,10 @@ impl Duo {
         fn count(t: &[crate::plans::Lanes], pred: &dyn Fn(&str) -> bool) -> usize {
             t.iter().flat_map(|l| l.iter().flatten()).filter(|n| pred(n)).count()
         }
-        fn mons(t: &[crate::plans::Lanes], pred: &dyn Fn(&str) -> bool) -> usize {
-            t.iter().filter(|l| l.iter().flatten().any(|n| pred(n))).count()
-        }
-        let status = |n: &str| roles_of(n).any(|r| matches!(r, Role::Status(_, c) if c >= 50));
-        let cash = |n: &str| roles_of(n).any(|r| matches!(r, Role::CashIn(_)));
         let score: Option<SetScore> = match self {
             // Time Flip, plus as many priority moves as fit.
             Duo::Tempo => Some(Box::new(move |t| if count(t, &|n| n == "Time Flip") > 0 { 1 + count(t, &|n| PRIORITY_MOVES.contains(&n)) } else { 0 })),
             Duo::Bodyguard => Some(Box::new(move |t| count(t, &|n| ["Sanctify", "Gilded Recovery", "Big Bellow"].contains(&n)))),
-            // A primer and a cash-in on different mons.
-            Duo::HexDuo => Some(Box::new(move |t| if mons(t, &cash) > 0 && mons(t, &|n| status(n) || cash(n)) >= 2 { mons(t, &status) + mons(t, &cash) } else { 0 })),
             _ => None,
         };
         score
@@ -74,7 +63,7 @@ impl Duo {
     /// (delta, cat), as for the orderings.
     fn band(self) -> (f64, f64) {
         match self {
-            Duo::PackHunter | Duo::Splitter | Duo::Tempo | Duo::Opener => (20.0, 120.0),
+            Duo::Splitter | Duo::Tempo | Duo::Opener => (20.0, 120.0),
             _ => (40.0, 120.0),
         }
     }
@@ -109,8 +98,6 @@ struct Read {
     target: Option<usize>,
     priority: u32,
     damaging: bool,
-    status_chance: u32,
-    cash_in: bool,
     guard: bool,
     debuff: bool,
     pivot: bool,
@@ -128,7 +115,6 @@ struct Board {
     mine: [Option<usize>; 2],
     /// Opposing absolute slot -> its mon, when standing.
     theirs: [Option<(usize, usize)>; 2],
-    opp_status: [u8; 2],
     time_flip: bool,
     turn: u64,
 }
@@ -141,12 +127,10 @@ impl Board {
         let live = |abs: usize| slots[abs] != EMPTY_LANE && ko[abs >> 1] & (1 << slots[abs]) == 0;
         let mine = side_slots(side).map(|a| live(a).then_some(slots[a] as usize));
         let theirs = side_slots(1 - side).map(|a| live(a).then_some((a, slots[a] as usize)));
-        let obs = Seat { cpu: 1 };
-        let opp_status = theirs.map(|t| t.map_or(0, |(_, m)| mon_status_class(sim, obs, bk, 1 - side, m)));
         let sk = sim.storage_key(bk);
         let (effects, _) = chomp_engine::Engine::_getEffectsForTarget(&mut sim.world, sk, U256::from(2u64), U256::from(2u64));
         let tf = addr_of("TimeFlip");
-        Board { side, slots, teams, mine, theirs, opp_status, time_flip: effects.iter().any(|e| e.effect == tf), turn: turn_id(sim, bk) }
+        Board { side, slots, teams, mine, theirs, time_flip: effects.iter().any(|e| e.effect == tf), turn: turn_id(sim, bk) }
     }
 
     fn own(&self, mon: usize) -> &crate::view::MonSnap {
@@ -160,10 +144,6 @@ impl Board {
     /// The opposing slot index (0 / 1) holding absolute slot `abs`.
     fn opp_index(&self, abs: usize) -> Option<usize> {
         self.theirs.iter().position(|t| t.is_some_and(|(a, _)| a == abs))
-    }
-
-    fn opp_statused(&self, abs: usize) -> bool {
-        self.opp_index(abs).is_some_and(|i| is_statused(self.opp_status[i]))
     }
 }
 
@@ -215,8 +195,6 @@ fn read_move(sim: &mut Sim, bk: B256, b: &Board, s: usize, m: Mv) -> Read {
         if let Some(n) = base.name {
             for x in roles_of(n) {
                 match x {
-                    Role::Status(_, c) => r.status_chance += c as u32,
-                    Role::CashIn(_) => r.cash_in = true,
                     Role::Guard => r.guard = true,
                     Role::Debuff => r.debuff = true,
                     Role::SelfPivot => r.pivot = true,
@@ -314,16 +292,7 @@ fn slot_pref(duo: Duo, b: &Board, f: &Facts, s: usize, r: &Read) -> Pref {
 /// has nothing to say.
 fn rate(duo: Duo, b: &Board, f: &Facts, a: &Read, c: &Read) -> (bool, Pref) {
     let pair = |x: Pref, y: Pref| if x <= y { x } else { y };
-    let hp = |abs: usize| b.opp(b.slots[abs] as usize).hp;
     match duo {
-        Duo::PackHunter => match (a.base.attack, a.target, c.base.attack, c.target) {
-            (Some(x), Some(t), Some(y), Some(u)) if t == u => {
-                let need = hp(t);
-                let rank = if x + y >= need && x < need && y < need { 0 } else if x + y >= need { 1 } else { 2 };
-                (false, (rank, Reverse(x + y)))
-            }
-            _ => (false, NEUTRAL),
-        },
         Duo::Splitter => match (a.base.attack, a.target, c.base.attack, c.target) {
             (Some(x), Some(t), Some(y), Some(u)) if t != u => {
                 let share = |d: i64, abs: usize| (1000 * d / b.opp(b.slots[abs] as usize).max_hp.max(1)).min(1000);
@@ -363,31 +332,6 @@ fn rate(duo: Duo, b: &Board, f: &Facts, a: &Read, c: &Read) -> (bool, Pref) {
             }
         }
         Duo::Tempo | Duo::Opener => (false, pair(slot_pref(duo, b, f, 0, a), slot_pref(duo, b, f, 1, c))),
-        Duo::HexDuo => {
-            let primes = |r: &Read| r.status_chance >= 50 && r.target.is_some_and(|t| !b.opp_statused(t));
-            let cashes = |r: &Read, s: usize, other: &Read| match r.target {
-                Some(t) if b.opp_statused(t) => r.cash_in || r.base.attack.is_some(),
-                // The partner's status lands first: a hit on the same target cashes it this turn.
-                Some(t) if primes(other) && other.target == Some(t) => {
-                    let o = 1 - s;
-                    let partner_first = b.mine[o].is_some_and(|m| acts_first(b, m, other, b.slots[t] as usize))
-                        && b.mine[s].is_some_and(|m| !acts_first(b, m, r, b.slots[t] as usize));
-                    partner_first && (r.cash_in || r.base.attack.is_some())
-                }
-                _ => false,
-            };
-            let skips = |r: &Read| r.target.is_some_and(|t| b.opp_index(t).is_some_and(|i| skips_turn(b.opp_status[i], b.opp(b.slots[t] as usize))));
-            let dmg = a.base.attack.unwrap_or(0) + c.base.attack.unwrap_or(0);
-            if (primes(a) && cashes(c, 1, a)) || (primes(c) && cashes(a, 0, c)) {
-                (false, (0, Reverse(dmg)))
-            } else if (a.cash_in && cashes(a, 0, c)) || (c.cash_in && cashes(c, 1, a)) || skips(a) || skips(c) {
-                (false, (1, Reverse(dmg)))
-            } else if primes(a) || primes(c) {
-                (false, (2, Reverse(dmg)))
-            } else {
-                (false, NEUTRAL)
-            }
-        }
     }
 }
 
