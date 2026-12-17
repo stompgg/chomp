@@ -12,8 +12,6 @@
 //! * Tempo: plays the turn order: Time Flip when its side is slower, priority (or, under a flip,
 //!   anti-priority) moves, and KOs that land before the target acts.
 //! * Opener: mixes its lead pair among the near-best, then hits hardest on turns 1-3.
-//! * Cycler: each slot plays its next move lane after the last one it played, never a repeat
-//!   where the band allows.
 //! * Stacker: one slot stacks stat boosts while its partner hits or debuffs that slot's biggest
 //!   threat, then the stacked slot sweeps.
 //! * Late Bloomer: attrition first (guard when hurt, status the unstatused, rest when spent), then
@@ -41,7 +39,6 @@ pub enum Duo {
     Rotation,
     Tempo,
     Opener,
-    Cycler,
     Stacker,
     LateBloomer,
 }
@@ -77,9 +74,6 @@ impl Duo {
     fn band(self) -> (f64, f64) {
         match self {
             Duo::Splitter | Duo::Tempo | Duo::Opener => (20.0, 120.0),
-            Duo::Cycler => (15.0, 120.0),
-            // Wide: stacking three boosts gives up more than the orderings' 40 allows.
-            Duo::Stacker => (70.0, 120.0),
             _ => (40.0, 120.0),
         }
     }
@@ -109,11 +103,9 @@ const STACK_MOVES: [&str; 5] = ["Triple Think", "Deadlift", "Get Slippery", "Loo
 /// Below this HP share the Stacker stops stacking and sweeps.
 const STACK_HP: f64 = 0.5;
 /// Boosts the Stacker stacks before sweeping.
-const STACK_TARGET: u8 = 3;
+const STACK_TARGET: u8 = 2;
 /// The Late Bloomer's first cash-out turn.
 const LATE_TURN: u64 = 6;
-/// What a slot played: (its mon, move lane / switch / rest).
-type Key = (u32, u8);
 const NEUTRAL: Pref = (9, Reverse(0));
 
 /// What a rule reads about one slot's submission.
@@ -130,7 +122,6 @@ struct Read {
     time_flip: bool,
     /// A self-mon payload naming this own mon (Sanctify, Gilded Recovery).
     names_own: Option<usize>,
-    key: Key,
     status_chance: u32,
     setup: bool,
     stack: bool,
@@ -220,7 +211,7 @@ fn matchup(sim: &mut Sim, bk: B256, b: &Board, mon: usize) -> f64 {
 fn read_move(sim: &mut Sim, bk: B256, b: &Board, s: usize, m: Mv) -> Read {
     let Some(me) = b.mine[s] else { return Read::default() };
     let base = slot_row_base(sim, bk, b.side, me, m, &b.slots, &b.teams);
-    let mut r = Read { base, key: (me as u32, m.move_index), ..Default::default() };
+    let mut r = Read { base, ..Default::default() };
     if m.move_index < 4 {
         let obs = Seat { cpu: 1 };
         if let Some(w) = move_slot(sim, obs, bk, b.side, me, m.move_index as usize) {
@@ -269,29 +260,15 @@ struct Facts {
     best_gain: [f64; 2],
     /// Tempo: own actives slower than the opposing ones (summed speed).
     slower: bool,
-    /// Cycler: each own slot's recent actions, most recent last.
-    recent: [Vec<Key>; 2],
     /// Stacker: the stacking slot, its boosts this stint, and the opposing slot threatening it most.
     stacker: Option<(usize, u8, Option<usize>)>,
-    /// Cycler: each own slot's next affordable lane after the one it last played.
-    next_lane: [u8; 2],
 }
 
 fn facts(sim: &mut Sim, bk: B256, b: &Board, duo: Duo, opts: &[Vec<Mv>; 2], mem: &Memory) -> Facts {
     let mut f = Facts {
         ward: None, gains: [HashMap::new(), HashMap::new()], best_gain: [0.0; 2], slower: false,
-        recent: mem.recent.clone(), stacker: None, next_lane: [u8::MAX; 2],
+        stacker: None,
     };
-    if duo == Duo::Cycler {
-        for (s, opt) in opts.iter().enumerate() {
-            let (Some(me), Some(&last)) = (b.mine[s], mem.recent[s].last()) else { continue };
-            if last.0 != me as u32 || last.1 >= 4 {
-                continue;
-            }
-            let lanes: Vec<u8> = opt.iter().filter(|m| m.move_index < 4).map(|m| m.move_index).collect();
-            f.next_lane[s] = (1..=4).map(|d| (last.1 + d) % 4).find(|l| lanes.contains(l)).unwrap_or(u8::MAX);
-        }
-    }
     match duo {
         Duo::Bodyguard => {
             let hurt = (0..2).filter_map(|s| b.mine[s].map(|m| (s, frac(b.own(m).hp, b.own(m).max_hp)))).filter(|&(_, h)| h < WARD_HP);
@@ -437,21 +414,6 @@ fn rate(duo: Duo, b: &Board, f: &Facts, a: &Read, c: &Read) -> (bool, Pref) {
             }
         }
         Duo::Tempo | Duo::Opener | Duo::LateBloomer => (false, pair(slot_pref(duo, b, f, 0, a), slot_pref(duo, b, f, 1, c))),
-        Duo::Cycler => {
-            // Rank per slot: 0 its next lane after the last one it played (moves only, same mon),
-            // 1 anything it did not just play, 2 a repeat.
-            let rank = |s: usize, r: &Read| -> u8 {
-                let Some(&last) = f.recent[s].last() else { return 1 };
-                if last == r.key {
-                    2
-                } else if last.0 == r.key.0 && last.1 < 4 && r.key.1 < 4 && r.key.1 == f.next_lane[s] {
-                    0
-                } else {
-                    1
-                }
-            };
-            (false, (rank(0, a) + rank(1, c), Reverse(0)))
-        }
         Duo::Stacker => {
             let Some((s, stacks, threat)) = f.stacker else { return (false, NEUTRAL) };
             let (st, partner) = if s == 0 { (a, c) } else { (c, a) };
@@ -488,16 +450,11 @@ fn extend_joints(sim: &mut Sim, jv: &mut JointValues, rated: &[Rated], gate: f64
     }
 }
 
-/// What a duo rule remembers across turns: each own slot's recent actions (Cycler) and its
-/// stint's mon and boosts (Stacker).
+/// What a duo rule remembers across turns: each own slot's stint's mon and boosts (Stacker).
 #[derive(Clone, Default)]
 struct Memory {
-    recent: [Vec<Key>; 2],
     stint: [(u32, u8); 2],
 }
-
-/// Recent actions kept per slot (the Cycler reads the last).
-const RECENT: usize = 1;
 
 /// A doubles-native persona over doubles-sparse-shipped.
 pub struct DuoBot {
@@ -509,10 +466,10 @@ pub struct DuoBot {
 
 impl DuoBot {
     pub fn new(duo: Duo) -> Self {
-        DuoBot { duo, bitmap: 0, stall: Default::default(), mem: Memory { recent: [Vec::new(), Vec::new()], stint: [(u32::MAX, 0); 2] } }
+        DuoBot { duo, bitmap: 0, stall: Default::default(), mem: Memory { stint: [(u32::MAX, 0); 2] } }
     }
 
-    /// Book a normal turn's picks: each slot's action, and a boost into its stint.
+    /// Book a normal turn's picks: a boost into its slot's stint.
     fn remember(&mut self, sim: &mut Sim, bk: B256, side: u8, picks: [Mv; 2]) {
         let slots = active_slots(sim, bk);
         let obs = Seat { cpu: 1 };
@@ -520,11 +477,6 @@ impl DuoBot {
             let mon = slots[side_slots(side)[s]];
             if mon == EMPTY_LANE {
                 continue;
-            }
-            let r = &mut self.mem.recent[s];
-            r.push((mon, m.move_index));
-            if r.len() > RECENT {
-                r.remove(0);
             }
             if self.mem.stint[s].0 != mon {
                 self.mem.stint[s] = (mon, 0);
@@ -577,9 +529,7 @@ impl Bot for DuoBot {
             if rated.iter().all(|(_, (fb, p))| !fb && *p >= NEUTRAL) {
                 return jv.hell;
             }
-            if duo != Duo::Cycler {
-                extend_joints(sim, jv, &rated, delta.max(cat));
-            }
+            extend_joints(sim, jv, &rated, delta.max(cat));
             let rows = jv.rows.clone();
             let (forbid, pref): (Vec<bool>, Vec<Pref>) = rows
                 .iter()

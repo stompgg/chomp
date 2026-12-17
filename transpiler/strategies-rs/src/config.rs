@@ -79,7 +79,6 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("rotation", DoublesDuo(crate::duo::Duo::Rotation)),
         ("tempo", DoublesDuo(crate::duo::Duo::Tempo)),
         ("opener", DoublesDuo(crate::duo::Duo::Opener)),
-        ("cycler", DoublesDuo(crate::duo::Duo::Cycler)),
         ("stacker", DoublesDuo(crate::duo::Duo::Stacker)),
         ("latebloomer", DoublesDuo(crate::duo::Duo::LateBloomer)),
     ]
