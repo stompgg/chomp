@@ -22,6 +22,7 @@ use chomp_rt::{Address, B256, U256};
 
 use crate::bot::{Action, Bot, BotConfig, DecisionCtx};
 use crate::bots;
+use crate::game::run_batch;
 use crate::jsrng::{derive, random_salt, JsRng, STREAM_P0, STREAM_P1, STREAM_SALT};
 use crate::heuristic::better_cpu_config;
 use crate::roster::{input_type_of, target_spec_of, InputType, TargetSpec};
@@ -1204,39 +1205,17 @@ pub fn play_doubles_game_hooked(
     DoublesOutcome { winner_side: if fw != 2 { Some(fw) } else { None }, turns: spec.max_turns }
 }
 
-fn run_one_doubles(spec: &DoublesSpec, book: &HashMap<String, Address>) -> DoublesOutcome {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| play_doubles_game(spec, book)))
-        .unwrap_or(DoublesOutcome { winner_side: None, turns: 0 }) // engine panic → counted as a draw
-}
-
 /// Run a batch of independent doubles games, optionally across threads (each game owns its whole
-/// world). Results come back in spec order.
+/// world). Results come back in spec order; an engine panic counts as a draw.
 pub fn run_doubles_games(
     specs: &[DoublesSpec],
     book: &HashMap<String, Address>,
     threads: usize,
 ) -> Vec<DoublesOutcome> {
-    if threads <= 1 || specs.len() <= 1 {
-        return specs.iter().map(|s| run_one_doubles(s, book)).collect();
-    }
-    let n = threads.min(specs.len());
-    let mut slots: Vec<Option<DoublesOutcome>> = Vec::with_capacity(specs.len());
-    slots.resize_with(specs.len(), || None);
-    let slots = std::sync::Mutex::new(slots);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..n {
-            scope.spawn(|| loop {
-                let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if idx >= specs.len() {
-                    break;
-                }
-                let r = run_one_doubles(&specs[idx], book);
-                slots.lock().unwrap()[idx] = Some(r);
-            });
-        }
-    });
-    slots.into_inner().unwrap().into_iter().map(|r| r.expect("slot filled")).collect()
+    run_batch(specs, threads, |s| play_doubles_game(s, book))
+        .into_iter()
+        .map(|r| r.unwrap_or(DoublesOutcome { winner_side: None, turns: 0 }))
+        .collect()
 }
 
 // ── Diagnostic: per-turn trace of one mon's doubles game ────────────────────
@@ -1590,49 +1569,30 @@ mod pilot_tests {
 
 /// One instrumented doubles game, with the same engine-panic guard as the plain runner (a panic
 /// yields an empty record, counted as a draw, rather than taking down the batch).
-fn run_one_doubles_instrumented(spec: &DoublesSpec, book: &HashMap<String, Address>) -> DoublesInstr {
-    catch_unwind(AssertUnwindSafe(|| play_doubles_game_instrumented(spec, book, None))).unwrap_or_else(|_| {
-        DoublesInstr {
-            winner_side: None,
-            turns: 0,
-            p0_ids: spec.p0_ids.clone(),
-            p1_ids: spec.p1_ids.clone(),
-            active_turns_p0: vec![0; spec.p0_ids.len()],
-            active_turns_p1: vec![0; spec.p1_ids.len()],
-            kos: Vec::new(),
-            kos_shared: 0,
-            kos_incidental: 0,
-            rows: Vec::new(),
-            tracked_active_turns: 0,
-        }
-    })
-}
-
-/// Instrumented counterpart of [`run_doubles_games`]; results come back in spec order.
+/// Instrumented counterpart of [`run_doubles_games`]; results come back in spec order, and an
+/// engine panic counts as a draw with no recorded activity.
 pub fn run_doubles_games_instrumented(
     specs: &[DoublesSpec],
     book: &HashMap<String, Address>,
     threads: usize,
 ) -> Vec<DoublesInstr> {
-    if threads <= 1 || specs.len() <= 1 {
-        return specs.iter().map(|s| run_one_doubles_instrumented(s, book)).collect();
-    }
-    let n = threads.min(specs.len());
-    let mut slots: Vec<Option<DoublesInstr>> = Vec::with_capacity(specs.len());
-    slots.resize_with(specs.len(), || None);
-    let slots = std::sync::Mutex::new(slots);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..n {
-            scope.spawn(|| loop {
-                let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if idx >= specs.len() {
-                    break;
-                }
-                let r = run_one_doubles_instrumented(&specs[idx], book);
-                slots.lock().unwrap()[idx] = Some(r);
-            });
-        }
-    });
-    slots.into_inner().unwrap().into_iter().map(|r| r.expect("slot filled")).collect()
+    run_batch(specs, threads, |s| play_doubles_game_instrumented(s, book, None))
+        .into_iter()
+        .zip(specs)
+        .map(|(r, spec)| {
+            r.unwrap_or_else(|_| DoublesInstr {
+                winner_side: None,
+                turns: 0,
+                p0_ids: spec.p0_ids.clone(),
+                p1_ids: spec.p1_ids.clone(),
+                active_turns_p0: vec![0; spec.p0_ids.len()],
+                active_turns_p1: vec![0; spec.p1_ids.len()],
+                kos: Vec::new(),
+                kos_shared: 0,
+                kos_incidental: 0,
+                rows: Vec::new(),
+                tracked_active_turns: 0,
+            })
+        })
+        .collect()
 }

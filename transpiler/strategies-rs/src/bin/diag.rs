@@ -13,14 +13,13 @@
 
 use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use chomp_engine::Enums::MoveClass;
 use chomp_strategies::arena::build_specs_full;
 use chomp_strategies::bot::BotConfig;
 use chomp_strategies::bots;
 use chomp_strategies::evaluator::{features_ext, Weights, DEFAULT_WEIGHTS, N_FEATURES};
-use chomp_strategies::game::{play_game_hooked, rollout_from, GameSpec};
+use chomp_strategies::game::{play_game_hooked, rollout_from, run_batch, GameSpec};
 use chomp_strategies::roster::{self, load_roster, Roster};
 use chomp_strategies::sim::Sim;
 use chomp_strategies::study::{seat_pilot, HellCfg, Pilot};
@@ -80,20 +79,9 @@ fn build(roster: &Roster, hell: &HellCfg, opps: &[Pilot], games: usize, seed: u3
     out
 }
 
-fn par<T: Send, R: Send>(items: Vec<T>, threads: usize, f: impl Fn(T) -> R + Sync) -> Vec<R> {
-    let n = items.len();
-    let q: Mutex<Vec<(usize, T)>> = Mutex::new(items.into_iter().enumerate().rev().collect());
-    let res: Mutex<Vec<Option<R>>> = Mutex::new((0..n).map(|_| None).collect());
-    std::thread::scope(|sc| {
-        for _ in 0..threads {
-            sc.spawn(|| loop {
-                let Some((i, it)) = q.lock().unwrap().pop() else { break };
-                let r = f(it);
-                res.lock().unwrap()[i] = Some(r);
-            });
-        }
-    });
-    res.into_inner().unwrap().into_iter().map(|r| r.unwrap()).collect()
+/// `run_batch`, re-raising a game's panic: a diagnostic should not silently drop games.
+fn par<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    run_batch(items, threads, f).into_iter().map(|r| r.unwrap_or_else(|e| panic!("{e}"))).collect()
 }
 
 // ── patterns ────────────────────────────────────────────────────────────────
@@ -120,7 +108,7 @@ struct Pat {
 
 fn patterns(roster: &Roster, specs: Vec<(GameSpec, u8, usize)>, threads: usize, nopp: usize, labels: &[String]) {
     let book = roster::address_book();
-    let res = par(specs, threads, |(spec, hseat, oi)| {
+    let res = par(&specs, threads, |&(ref spec, hseat, oi)| {
         let mut p = Pat::default();
         let hs = Seat { cpu: hseat };
         let os = Seat { cpu: 1 - hseat };
@@ -276,7 +264,7 @@ fn collect_rows(specs: Vec<(GameSpec, u8, usize)>, threads: usize) -> Vec<Row> {
     let book = roster::address_book();
     let all: Weights = [1.0; N_FEATURES];
     let items: Vec<(usize, (GameSpec, u8, usize))> = specs.into_iter().enumerate().collect();
-    let res = par(items, threads, |(gi, (spec, _hseat, _))| {
+    let res = par(&items, threads, |&(gi, (ref spec, _hseat, _))| {
         let mut rows: Vec<([f64; N_FEATURES], u8, u32, u32)> = Vec::new();
         let out = play_game_hooked(&spec, &book, false, |sim, t, mv, _| {
             if mv[0].is_none() || mv[1].is_none() {
@@ -458,7 +446,7 @@ fn fit(rows: Vec<Row>, l2: f64) {
 fn regret(roster: &Roster, specs: Vec<(GameSpec, u8, usize)>, threads: usize, rollouts: u32, sample: u32, labels: &[String], rollout_bot: &'static str) {
     let book = roster::address_book();
     let rb = rollout_bot;
-    let res = par(specs, threads, |(spec, hseat, oi)| {
+    let res = par(&specs, threads, |&(ref spec, hseat, oi)| {
         let hs = Seat { cpu: hseat };
         let hids = if hseat == 0 { spec.p0_ids.clone() } else { spec.p1_ids.clone() };
         let mut recs: Vec<String> = Vec::new();
@@ -531,9 +519,11 @@ fn regret(roster: &Roster, specs: Vec<(GameSpec, u8, usize)>, threads: usize, ro
 
 fn list(specs: &[(GameSpec, u8, usize)], threads: usize, labels: &[String]) {
     let book = roster::address_book();
-    let items: Vec<(usize, GameSpec, u8, usize)> = specs.iter().enumerate().map(|(i, (s, h, o))| (i, s.clone(), *h, *o)).collect();
-    let res = par(items, threads, |(i, spec, hseat, oi)| {
-        let out = play_game_hooked(&spec, &book, false, |_, _, _, _| {});
+    let idx: Vec<usize> = (0..specs.len()).collect();
+    let res = par(&idx, threads, |&i| {
+        let (spec, hseat, oi) = &specs[i];
+        let (hseat, oi) = (*hseat, *oi);
+        let out = play_game_hooked(spec, &book, false, |_, _, _, _| {});
         let r = match out.winner_seat { Some(s) if s == hseat => "W", Some(_) => "L", None => "D" };
         (i, oi, r, out.turns)
     });

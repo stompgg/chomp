@@ -485,16 +485,16 @@ impl<N: Fn(u32) -> String, M: Fn(u32, u8) -> String> TurnHooks for Narrator<'_, 
     }
 }
 
-/// Run each spec through `play`, serial or across `threads` scoped workers (each game owns its
-/// whole world, so parallelism is trivially safe). Results come back in spec order; a panicking
-/// game yields `Err` instead of poisoning the batch. The one home for the scheduling + panic-string
-/// extraction that every `run_games_*` variant shares.
-pub fn run_batch<T: Send>(
-    specs: &[GameSpec],
+/// Run each item through `play`, serial or across `threads` scoped workers (each game owns its
+/// whole world, so parallelism is trivially safe). Results come back in item order; a panicking
+/// game yields `Err` instead of poisoning the batch. The crate's one thread pool: every batch
+/// runner (singles, doubles, the diagnostics) schedules through it.
+pub fn run_batch<S: Sync, T: Send>(
+    specs: &[S],
     threads: usize,
-    play: impl Fn(&GameSpec) -> T + Sync,
+    play: impl Fn(&S) -> T + Sync,
 ) -> Vec<Result<T, String>> {
-    let run_one = |spec: &GameSpec| -> Result<T, String> {
+    let run_one = |spec: &S| -> Result<T, String> {
         catch_unwind(AssertUnwindSafe(|| play(spec))).map_err(|e| {
             e.downcast_ref::<String>()
                 .cloned()
