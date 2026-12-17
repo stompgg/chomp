@@ -828,17 +828,7 @@ fn search_side_moves_inner(
 
     // Turn 0: SEARCH the lead pair (was hardcoded mons 0/1) — maximin over both sides' send-ins.
     if turn_id(sim, bk) == 0 {
-        let lead_pairs = |n: usize| -> Vec<(SlotMove, SlotMove)> {
-            let mut v = Vec::new();
-            for i in 0..n as u16 {
-                for j in 0..n as u16 {
-                    if i != j {
-                        v.push((sw(i), sw(j)));
-                    }
-                }
-            }
-            v
-        };
+        let lead_pairs = |n: usize| switch_pairs(&(0..n as u16).collect::<Vec<_>>(), &(0..n as u16).collect::<Vec<_>>());
         let my = lead_pairs(team_size_of(sim, cpu_side));
         let mut opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
         return maximin(sim, bk, cpu_side, w, &my, &mut opp, depth.saturating_sub(1), (sw(0), sw(1)));
@@ -858,21 +848,11 @@ fn search_side_moves_inner(
         }
         let b0 = if m0 { legal_benches(ts, cpu_ko, &slots, a0) } else { vec![] };
         let b1 = if m1 { legal_benches(ts, cpu_ko, &slots, a1) } else { vec![] };
-        let mut combos: Vec<(SlotMove, SlotMove)> = Vec::new();
-        match (m0, m1) {
-            (true, true) => {
-                for &x in &b0 {
-                    for &y in &b1 {
-                        if x != y {
-                            combos.push((sw(x), sw(y)));
-                        }
-                    }
-                }
-            }
-            (true, false) => combos.extend(b0.iter().map(|&x| (sw(x), NO_OP_MOVE))),
-            (false, true) => combos.extend(b1.iter().map(|&y| (NO_OP_MOVE, sw(y)))),
-            (false, false) => {}
-        }
+        let mut combos: Vec<(SlotMove, SlotMove)> = match (m0, m1) {
+            (true, true) => switch_pairs(&b0, &b1),
+            (true, false) => b0.iter().map(|&x| (sw(x), NO_OP_MOVE)).collect(),
+            _ => b1.iter().map(|&y| (NO_OP_MOVE, sw(y))).collect(),
+        };
         if combos.is_empty() {
             combos.push((NO_OP_MOVE, NO_OP_MOVE));
         }
@@ -901,6 +881,12 @@ fn search_side_moves_inner(
         return my[top[0].1];
     }
     maximin(sim, bk, cpu_side, w, &my, &mut opp, depth - 1, my.first().copied().unwrap_or((NO_OP_MOVE, NO_OP_MOVE)))
+}
+
+/// Both slots switching: every (x, y) of `xs` × `ys` sending in two different mons, in order.
+fn switch_pairs(xs: &[u16], ys: &[u16]) -> Vec<Joint> {
+    let sw = |i: u16| SlotMove { move_index: SWITCH, extra_data: i };
+    xs.iter().flat_map(|&x| ys.iter().filter(move |&&y| y != x).map(move |&y| (sw(x), sw(y)))).collect()
 }
 
 /// Joint maximin argmax of `my` against `opp`, each child searched `depth` more plies. Ties keep
