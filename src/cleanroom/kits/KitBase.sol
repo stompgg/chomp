@@ -22,7 +22,9 @@ abstract contract KitBase {
         uint256[8] w;
     }
 
-    fallback() external {
+    /// @dev Payable only to drop the compiler's CALLVALUE check (15 gas a call): the kernel reaches a
+    ///      bundle by STATICCALL, which carries no value.
+    fallback() external payable {
         uint256 c;
         assembly ("memory-safe") {
             c := calldataload(0)
