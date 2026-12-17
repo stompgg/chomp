@@ -13,7 +13,8 @@ import {FrameLib} from "./FrameLib.sol";
 ///         never writes battle storage; its only reads are the PvP shell's lazy loads (STATIC words
 ///         in FrameLib.ensureStatic / ensureStaticS, effect buckets in ensureBucket). Mechanics are
 ///         in-lane attacks, kernel built-ins (Burn, Frostbite, stamina regen) or Tier-1 kit resolvers
-///         reached by STATICCALL with the frame as calldata, returning commands the kernel applies.
+///         in the battle's roster version (its kit bundle), reached by STATICCALL with the frame as
+///         calldata, returning commands the kernel applies.
 /// @dev Turn sequencing, hook order, KO timing and every rng derivation mirror the legacy Engine's
 ///      singles path (_executeInternal / _handleMove / _handleSwitch / _runEffectsCore /
 ///      _dealDamageInternal / _addEffectInternal), so the two agree on state after every entry.

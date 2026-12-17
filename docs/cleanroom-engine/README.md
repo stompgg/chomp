@@ -45,9 +45,9 @@ FOUNDRY_GAS_SNAPSHOT_EMIT=false forge test --match-path "test/cleanroom/*Gas*.t.
 
 | Suite | Shape | Legacy | Clean room |
 |---|---|---:|---:|
-| `CleanroomCorpusGas` | singles PvE: one stateless tx per game | 2,276,334 / game | 666,521 / game |
-| `CleanroomDoublesCorpusGas` | doubles PvE: one stateless tx per game | 2,890,798 / game | 1,100,205 / game |
-| `CleanroomPvpCorpusGas` | singles PvP: signed start, one unsigned tx per turn | 121,428 / turn | 92,909 / turn |
+| `CleanroomCorpusGas` | singles PvE: one stateless tx per game | 2,192,047 / game | 724,258 / game |
+| `CleanroomDoublesCorpusGas` | doubles PvE: one stateless tx per game | 2,890,798 / game | 1,083,278 / game |
+| `CleanroomPvpCorpusGas` | singles PvP: signed start, one unsigned tx per turn | 121,428 / turn | 84,083 / turn |
 
 Measured 2026-12-17 (std gas; the suites also log MegaETH prices). The single-game suites break one
 shape down further:

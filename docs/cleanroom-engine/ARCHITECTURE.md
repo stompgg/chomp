@@ -29,7 +29,7 @@ PvP shell  ----> |  SinglesKernel.turn(frame)      TwoSlotKernel.turn(frame)    
 CPU shell  ----> |  ResolverCall.invoke(frame, kit, call) -> staticcall               |
 (stateless)      +---------------------------------------------------------------------+
                          |                                   |
-                  FrameLib accessors                 kit contracts (one per mon)
+                  FrameLib accessors                 kits (one bundle per roster version)
                   (shared with resolvers,            pure resolvers: frame in, commands out
                    transpiled to Rust/TS)
 ```
@@ -224,14 +224,15 @@ eagerly (they are all in memory anyway) in the CPU shell.
 |---|---|---|---:|
 | 0a | In-lane standard attack | a move record in the mon's `STATIC_M` word | ~0.3-0.6k |
 | 0b | Descriptor program: up to six 32-bit micro-ops (attack with riders: recoil, drain, self or target boost, status, stamina) | `descriptors[id]`, one word; the core statuses are kernel constants | ~0.5-1.0k, +2.1k cold per distinct id per tx |
-| 1 | Pure resolver in the mon's kit contract | address derived from the kit id | ~0.8-1.5k, +2.6k cold per kit per tx |
+| 1 | Pure resolver in the mon's kit | the battle's roster version (one contract: kit bundle + rows, 13.11) | ~0.6-1.2k; the roster is the turn's one cold account |
 | 2 | Callback mechanic | registered address | ~3-10k plus frame flush and reload |
 
 Mechanic id is 16 bits: kit id 10, local id 6 (the split is argued in 13.10). Kit 0 is the kernel's built-in set (the core
 statuses, stamina regen). A kit id names one immutable piece of code: a new code version of a
-mon's kit gets a new kit id (section 13). A kit contract is deployed through the registry with
-a CREATE3-style scheme, so its address is two keccaks from the kit id and no id-to-address
-SLOAD exists.
+mon's kit gets a new kit id (section 13). Kit code is published inside a roster version: one
+contract per version holding a bundle of every kit the version's records name, dispatched on the
+kit id, followed by the version's rows (13.11). The roster's address is two keccaks from
+(catalog, version), so no id-to-address SLOAD exists.
 
 ### 3.2 Resolver ABI
 
@@ -884,8 +885,8 @@ dropped. The widest genuine payload in the roster is a turn id (16 bits) plus a 
 
 ### 13.1 Rules
 
-1. **A kit id names immutable code.** Kit contracts are never upgraded or destroyed. A new
-   code version of a mon's kit is a new kit id and a new contract.
+1. **A kit id names immutable code.** Kit code is never upgraded or destroyed. A new code
+   version of a mon's kit is a new kit id, shipped in a new roster version's bundle (13.11).
 2. **A mon points at kit ids through its move lanes and ability id.** There is no separate
    "current version" lookup at battle time: the id in the lane is the code.
 3. **Local ids are permanent per mon.** A move, ability or private effect keeps its 6-bit
@@ -953,7 +954,8 @@ is paid only by the moves that need it.
 
 - **PvP:** the STATIC words written at start hold exact kit ids. Effect instances carry the id
   of the kit that created them. A battle therefore runs on the code it started with, whatever
-  the registry says later. Old kit contracts stay deployed for this reason.
+  the registry says later. The battle pins its roster version, which holds the kit code too
+  (13.11), so it runs that code whatever versions are published later.
 - **CPU:** one transaction, so the catalog cannot change mid-battle.
 - **Descriptors and params words** are the only registry data a running PvP battle reads by
   id, so both are write-once. A retune writes a new one and repoints the record; the battle's
@@ -990,24 +992,23 @@ is paid only by the moves that need it.
    local-id dispatcher, and emits the catalog words and descriptor words from the CSVs.
 2. For each mon it compares the kit's bytecode hash with the deployed kit the registry points
    at. Unchanged code means a data-only update: one or two registry writes.
-3. Changed code: allocate the next kit id, `publishKit(kitId, initcode)` through the registry
-   (which deploys at the derived address and records the code hash), then write words A and B.
+3. Changed code: allocate the next kit id, regenerate the bundle with the new kit under it, and
+   publish a new roster version (bundle runtime code + rows naming the new id; 13.11).
 4. Ids, addresses and hashes are generated into the TS and Rust constants in the same run.
 
 ### 13.8 Publishing: first-party only for now
 
-- `publishKit` is owner-gated. Only first-party kits exist.
+- `publishRoster` (kit code included) is owner-gated. Only first-party kits exist.
 - The registry records the code hash per kit id, and kits declare their tier at publish, so
   the mechanism a later third-party programme would need is already there. Opening it is a
   policy change plus a decision on how kit ids are rationed (13.10).
 
 ### 13.9 Gas impact
 
-- A kit address is a cold account (2,600) the first time a Tier 1 mechanic from that kit runs
-  in a transaction. A typical PvP singles turn touches at most two; a CPU game at most eight
-  plus shared kits. In-lane attacks and descriptors never touch a kit.
-- Deriving the address is two hashes (~200 gas) per call, or once per kit per transaction if
-  the shell caches it in memory.
+- Superseded by 13.11: kit code is in the roster version, the one account a turn already
+  touches for its STATIC decodes, so kits add no cold account. In-lane attacks and descriptors
+  never call a kit.
+- Deriving the roster address is two hashes once per transaction.
 - Versioning adds no per-turn cost: no version word, no id-to-address read.
 - Battle start reads two or three catalog words per mon (about 20-24 cold reads, ~42-50k, for
   two teams), plus a params word for each selected kind-3 move.
@@ -1041,6 +1042,44 @@ With numeric tuning now pure data, logic versions per mon should be few.
   17-bit id (11 / 6) now, paying those two bits up front, not 11 / 5.
 
 ---
+
+### 13.11 Kit code lives in the roster version (2026-12-17)
+
+Supersedes the per-kit CREATE3 deployment of 3.1, 13.7 and 13.9.
+
+- **One contract per roster version:** `[KitBundle runtime code | row n-1 | ... | row 0 | row count]`
+  (TeamDescLib, published by `CleanroomCatalog.publishRoster`). A battle pins its version in P0,
+  so it pins its kit code with its rows. A rebalance is a new version with new rows; a kit upgrade
+  is a new version whose bundle holds the new code under a new kit id and whose records name that
+  id. Versions in flight and old replays keep theirs (`RosterVersioning.t.sol`).
+- **Data placement:** the rows follow the code and are found from the end of the contract, so the
+  bundle can be any length. A roster handle is the address with row 0's code offset in bits 160+
+  (one EXTCODESIZE per transaction, which is also the cold touch); EXTCODECOPY and STATICCALL take
+  address operands mod 2^160, so the handle is used as the address. Row r is at row0 - r * ROW_BYTES.
+- **Dispatch:** the kernel puts the kit id in CALL bits 246-255 (`Cmd.withKit`) and STATICCALLs the
+  frame's roster handle. The bundle (`kits/KitBundle.sol`, generated from `kits/KitIds.sol`) is a
+  binary tree of `k < mid` tests over the kit ids, about four per call, with a bound check only on
+  its rightmost path. Solidity has no computed jump, so a jump table would need hand-written entry
+  code that addresses compiler-internal labels.
+- **Composition:** kits are abstract contracts with `_resolve<Mon>(c, o)`, inlined into the bundle.
+  The fallback allocates the one output buffer and passes it down: a resolver that returned its own
+  `Out` cost a second allocation and zeroing per call (about 180 gas a call more than a standalone
+  kit, which is why an earlier bundle made CPU games 2.9% worse). Now a call costs about 90 gas more
+  than a standalone kit (the dispatch tree), against 2,600 per distinct kit a transaction no
+  longer pays cold.
+- **Cross-kit calls:** a kit asking another kit's hook (Xmon's dynamic-stamina query) STATICCALLs its
+  own address: same bundle, warm.
+- **Bundle parameters:** a bundle is published from its runtime code, so kits have no immutables or
+  constructors. Per-bundle values are virtual pure functions (Tinderclaws' rng domain); the tests'
+  `ParityKitBundle` overrides them for the legacy parity anchor.
+- **Gas** (default profile, std / Mega; before = per-kit contracts): PvP corpus 88,551 / 134,459 to
+  84,083 / 129,990 per turn; doubles PvP corpus 145,544 / 215,587 to 138,009 / 208,046 per turn;
+  singles CPU corpus 738,160 to 724,258 per game; doubles CPU corpus 1,097,151 to 1,083,278 per
+  game; PvP starts +144 (the handle's offset arithmetic in eight decodes).
+- **Both paths:** CPU games (stateless) and PvP use the same mechanism. Across the corpora, a CPU
+  game touches 4-9 distinct kits (singles mean 7.0, doubles 7.4) over 47-315 kit calls, and every
+  game got cheaper; a PvP turn touches 0-5 (mean 1.7: 0 in 6% of turns, 1 in 36%, 2 in 42%, 3 in
+  14%, 4+ in 2%).
 
 ## 14. Where exact parity costs gas
 
@@ -1108,7 +1147,9 @@ avoided, but its address dependence can be pinned without forking any logic:
 - The new Tinderclaws resolver hashes an immutable `RNG_DOMAIN` where the old contract hashes
   `address(this)`.
 - Production sets `RNG_DOMAIN` to the mechanic id. The anchor test deploys the kit with
-  `RNG_DOMAIN` equal to the address the old Tinderclaws has in the same test.
+  `RNG_DOMAIN` equal to the address the old Tinderclaws has in the same test. (Since 13.11 it is
+  a bundle parameter, `EmbursaKit._tinderclawsRngDomain`, which the tests' `ParityKitBundle`
+  overrides.)
 - Everything else in the turn rng (the salts) is unchanged, so the two engines must agree on
   every mon's state after every entry.
 

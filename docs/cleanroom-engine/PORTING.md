@@ -6,12 +6,21 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
 
 ## The model in one page
 
-- **A kit is one contract per mon** holding its moves, ability and private effects behind a local-id
-  dispatcher (`_resolve(c)`). The kernel reaches it only by STATICCALL. Calldata is the CALL word
-  followed by the 69-word (2208-byte) frame (and, for OnComputeOrder, one extra word; layouts in
-  `FrameLib`). A kit is a **pure function
-  of the frame**: it never calls the engine and never reads storage. It returns a header and up to
-  seven commands.
+- **A kit is one abstract contract per mon** holding its moves, ability and private effects behind a
+  local-id dispatcher (`_resolve<Mon>(c, o)`, writing into the output buffer `o`). Kits are composed
+  into the generated `kits/KitBundle.sol`, which dispatches on the CALL word's kit id (`Cmd.callKit`).
+  A roster version is one contract: the bundle's runtime code followed by the version's rows
+  (`CleanroomCatalog.publishRoster`), so a battle pins its kit code with its version. The kernel
+  reaches a kit only by STATICCALL to the battle's roster. Calldata is the CALL word followed by the
+  69-word (2208-byte) frame (and, for OnComputeOrder, one extra word; layouts in `FrameLib`). A kit
+  is a **pure function of the frame**: it never calls the engine and never reads storage. It returns
+  a header and up to seven commands.
+- **One namespace per bundle.** Every kit's private constants and helpers share the bundle's
+  namespace: give generic names a mon prefix (`MOLT_HP_DENOM`, `_rubikidHit`).
+- **Asking another kit.** A kit that needs another mechanic's hook answer STATICCALLs its own bundle
+  (`address()`) with the CALL word addressed by `Cmd.withKit(call, mechId)`: every kit a version's
+  records name is in that version's bundle (Xmon's `_dynamicStamina`). It is a nested call, not an
+  internal one, because resolvers read their CALL word from calldata.
 - **Ids.** Kit id = mon id + 1 (`RosterData.kitOf`). Moves take local ids 1..n in `moves.csv` order.
   The ability takes n + 1, and private effects and markers take n + 2 onward. Mechanic id =
   kit << 6 | local. Kits name the ids they dispatch on in `kits/KitIds.sol`, the single hand-written
@@ -121,8 +130,10 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
     forced-switch turn).
 - **Rng parity.** Copy every legacy hash input byte for byte. `abi.encode` with a string literal is
   dynamic (offset, length, padded bytes); see the Carrot Harvest kit. Where legacy hashes
-  `address(this)`, give the kit an immutable `RNG_DOMAIN` set in tests to the legacy contract's
-  address (see `EmbursaKit`, and pass it in `CleanroomReplayBase._publishKits`).
+  `address(this)`, give the kit a virtual pure bundle parameter that returns its mechanic id, and
+  override it with the legacy contract's address in `test/cleanroom/ParityKitBundle.sol` (see
+  `EmbursaKit._tinderclawsRngDomain`). A bundle is published from its runtime code, so kits cannot
+  have immutables or constructors.
 
 ## Doubles (2-slot)
 
@@ -207,9 +218,12 @@ Each one is out of reach of normal play, and none is worth widening a CORE lane 
 1. Read the legacy move, ability and effect contracts and the Engine paths they call. Note every
    storage read between writes and every KV key.
 2. Write `src/cleanroom/kits/<Mon>Kit.sol` (extend `KitBase`).
-3. Publish it in `CleanroomReplayBase._publishKits` (`t.publishKit(kitId, creationCode)`). The
-   differentials draw every species and every pool position, so a new mon's moves are in play once
-   its rows are in `moves.csv` and `RosterData` is regenerated.
+3. Name its kit id in `kits/KitIds.sol` (kit id = mon id + 1) and run
+   `python3 processing/cleanroom/generateRoster.py`: it regenerates `RosterData` and
+   `kits/KitBundle.sol`, which picks the kit up from `KitIds` (`<NAME> = k` maps to `<Name>Kit` with
+   `_resolve<Name>`). The test rosters publish that bundle. The differentials draw every species and
+   every pool position, so a new mon's moves are in play once its rows are in `moves.csv` and the
+   generator has run.
 4. Prove it against the legacy Engine with the mon in every game:
 
    ```bash
