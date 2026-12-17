@@ -32,8 +32,6 @@ The interface is one method:
 ```rust
 pub trait Bot: Send {
     fn name(&self) -> &'static str;
-    fn modes(&self) -> &'static [BattleMode] { &[BattleMode::Singles] }
-    fn reset(&mut self) {}
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
 }
 ```
@@ -44,7 +42,6 @@ pub trait Bot: Send {
 |---|---|
 | `ctx.sim` | the live battle — fork it and play hypotheticals forward |
 | `ctx.seat` | which side you're piloting |
-| `ctx.mode` | `Singles` or `Doubles` |
 | `ctx.view` | position snapshot (singles only; `None` in doubles — read `ctx.sim`) |
 | `ctx.peek` | the opponent's move, or `None` in blind mode |
 | `ctx.rng` | your private random stream |
@@ -116,8 +113,9 @@ decision, so it gets fewer, and `doubles-search-d2` (200 drafts, ±6.8%) is indi
 ./bench.sh run --bot doubles-hard --mode doubles
 ```
 
-Two active mons per side; your bot returns `Action::Slots([move, move])` and declares
-`modes()` as `Doubles`. Doubles is the mode the shipped CPU actually plays, so improvements
+Two active mons per side; your bot returns `Action::Slots([move, move])` (`ctx.view` is
+`None`, which is how a bot tells the modes apart). A bot is built fresh for every game, so
+per-game state needs no reset. Doubles is the mode the shipped CPU actually plays, so improvements
 there transfer most directly.
 
 ## Measuring mons, not just bots
