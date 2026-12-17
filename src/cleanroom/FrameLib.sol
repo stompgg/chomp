@@ -173,8 +173,9 @@ library FrameLib {
     uint256 internal constant DYNAMIC_STAMINA = 7;
     /// @dev MOVES limb bit set once that slot has acted (or is acting) this turn.
     uint256 internal constant ACTED_BIT = 44;
-    /// @dev Kind-1 move or ability capability: the kit reads arbitrary party members' STATIC words, so
-    ///      the PvP shell loads all of them before the HOOK_MOVE / HOOK_ABILITY call. Params bit 11.
+    /// @dev Kind-1 move or ability capability: the kit reads arbitrary party members' STATIC_S words
+    ///      (max HP, stats, types, base stamina), so the PvP shell loads all eight before the HOOK_MOVE /
+    ///      HOOK_ABILITY call. Params bit 11.
     uint256 internal constant CAP_ALL_STATICS = 1 << 11;
 
     // ---- effect instance (64 bits): id 16 | steps 12 @16 | target 5 @28 | data 30 @34 ----
@@ -706,17 +707,18 @@ library FrameLib {
         return word(f, W_STATIC_M + l);
     }
 
-    /// @dev Lazy STATIC load for the PvP shell (the CPU shell marks every lane loaded).
+    /// @dev Lazy STATIC load for the PvP shell (the CPU shell marks every lane loaded): both words, or
+    ///      only STATIC_M when ensureStaticS already loaded STATIC_S.
     function ensureStatic(uint256 f, uint256 l) internal view {
         uint256 d = word(f, W_DIRTY);
         if ((d >> (LOADED_S_SHIFT + l)) & 1 != 0) {
             return;
         }
         uint256 region = word(f, W_REGION);
-        uint256 s = rload(region, R_STATIC_S + l);
-        uint256 m = rload(region, R_STATIC_M + l);
-        setWordRaw(f, W_STATIC_S + l, s);
-        setWordRaw(f, W_STATIC_M + l, m);
+        if ((d >> (LOADED_S_ONLY_SHIFT + l)) & 1 == 0) {
+            setWordRaw(f, W_STATIC_S + l, rload(region, R_STATIC_S + l));
+        }
+        setWordRaw(f, W_STATIC_M + l, rload(region, R_STATIC_M + l));
         setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_SHIFT + l)));
     }
 

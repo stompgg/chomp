@@ -406,7 +406,7 @@ library SinglesKernel {
             uint256 id = FrameLib.recId(rec);
             if (FrameLib.recParams(rec) & FrameLib.CAP_ALL_STATICS != 0) {
                 for (uint256 i; i < 8; ++i) {
-                    f.ensureStatic(i);
+                    f.ensureStaticS(i);
                 }
             }
             uint256 call = Cmd.packCall(Cmd.HOOK_MOVE, id & 63, l, Cmd.sideSlot(l), targetBits, payload, 0, rec);
@@ -538,7 +538,7 @@ library SinglesKernel {
             } else if (kind == 1) {
                 if (FrameLib.recParams(rec) & FrameLib.CAP_ALL_STATICS != 0) {
                     for (uint256 i; i < 8; ++i) {
-                        f.ensureStatic(i);
+                        f.ensureStaticS(i);
                     }
                 }
                 uint256 call = Cmd.packCall(
@@ -944,6 +944,8 @@ library SinglesKernel {
     }
 
     /// @dev Adds slot j's instance to its bucket's step index (tombstones and markers add nothing).
+    ///      The spread is _idxSpread's, open-coded: this is the append hot path, and solar emits
+    ///      worse code for the shared helper here.
     /// @custom:solar-inline always
     function _idxSet(uint256 f, uint256 b, uint256 j, uint256 inst) internal pure {
         unchecked {
@@ -953,8 +955,6 @@ library SinglesKernel {
             }
             uint256 ip = f + FrameLib.IDX_OFFSET + (b << 5);
             assembly ("memory-safe") {
-                // Spread step bit s to bit 16s, a nibble at a time: v * (1 + 2^15 + 2^30 + 2^45) puts
-                // copies of v 15 apart (no overlap), so bit k of copy k lands on 16k.
                 let m := 0x200040008001
                 let k := 0x0001000100010001
                 let sp := or(
@@ -966,15 +966,39 @@ library SinglesKernel {
         }
     }
 
+    /// @dev An instance's step-index column (bit 16s per step s it listens at), 0 for a tombstone or
+    ///      a marker.
+    /// @custom:solar-inline always
+    function _idxSpread(uint256 inst) internal pure returns (uint256 sp) {
+        unchecked {
+            uint256 steps = (inst >> 16) & 0x7FF;
+            if (inst & FrameLib.TOMB_BIT != 0) {
+                steps = 0;
+            }
+            assembly ("memory-safe") {
+                // Spread step bit s to bit 16s, a nibble at a time: v * (1 + 2^15 + 2^30 + 2^45) puts
+                // copies of v 15 apart (no overlap), so bit k of copy k lands on 16k.
+                let m := 0x200040008001
+                let k := 0x0001000100010001
+                sp := or(
+                    and(mul(and(steps, 0xF), m), k),
+                    or(shl(64, and(mul(and(shr(4, steps), 0xF), m), k)), shl(128, and(mul(shr(8, steps), m), k)))
+                )
+            }
+        }
+    }
+
+    /// @dev A bucket's step index from its first `len` slots.
     function _rebuildIdx(uint256 f, uint256 b, uint256 len) internal pure {
         unchecked {
+            uint256 base = b * FrameLib.BUCKET_SLOTS;
+            uint256 idx;
+            for (uint256 j; j < len; ++j) {
+                idx |= _idxSpread(f.effectAt(base + j)) << j;
+            }
             uint256 ip = f + FrameLib.IDX_OFFSET + (b << 5);
             assembly ("memory-safe") {
-                mstore(ip, 0)
-            }
-            uint256 base = b * FrameLib.BUCKET_SLOTS;
-            for (uint256 j; j < len; ++j) {
-                _idxSet(f, b, j, f.effectAt(base + j));
+                mstore(ip, idx)
             }
         }
     }
@@ -1144,16 +1168,19 @@ library SinglesKernel {
             if ((d >> (FrameLib.LOADED_E_SHIFT + b)) & 1 != 0) {
                 return;
             }
-            uint256 n = FrameLib.bucketWordsOf(f.word(FrameLib.W_P1), b);
-            uint256 src = f.word(FrameLib.W_REGION) + FrameLib.R_EFFECT + 3 * b;
-            uint256 dst = f + ((FrameLib.W_EFFECT + 3 * b) << 5);
-            assembly ("memory-safe") {
-                for { let k := 0 } lt(k, n) { k := add(k, 1) } {
-                    mstore(add(dst, shl(5, k)), sload(add(src, k)))
-                }
-            }
             f.setWordRaw(FrameLib.W_DIRTY, d | (uint256(1) << (FrameLib.LOADED_E_SHIFT + b)));
-            rebuildBucket(f, b);
+            uint256 n = FrameLib.bucketWordsOf(f.word(FrameLib.W_P1), b);
+            if (n != 0) {
+                // An empty bucket's length, union and step index are already zero: nothing to rebuild.
+                uint256 src = f.word(FrameLib.W_REGION) + FrameLib.R_EFFECT + 3 * b;
+                uint256 dst = f + ((FrameLib.W_EFFECT + 3 * b) << 5);
+                assembly ("memory-safe") {
+                    for { let k := 0 } lt(k, n) { k := add(k, 1) } {
+                        mstore(add(dst, shl(5, k)), sload(add(src, k)))
+                    }
+                }
+                rebuildBucket(f, b);
+            }
             if (b < 8) {
                 // A mon's STATIC_S word loads with its bucket, so whatever reaches a bench mon (damage
                 // and its KO test, an OnUpdateMonState pass with it as subject) can read max HP.
@@ -1162,11 +1189,34 @@ library SinglesKernel {
         }
     }
 
-    /// @notice Recomputes a bucket's length and step union from its words. Run when a bucket is loaded
-    ///         and after a removal.
+    /// @notice Recomputes a bucket's length, step union and step index from its words in one pass
+    ///         (_rebuildUnions and _rebuildIdx together). Run when a bucket is loaded or compacted.
     function rebuildBucket(uint256 f, uint256 b) internal pure {
-        _rebuildUnions(f, b);
-        _rebuildIdx(f, b, _len(f, b));
+        unchecked {
+            uint256 base = b * FrameLib.BUCKET_SLOTS;
+            uint256 len = FrameLib.bucketWordsOf(f.word(FrameLib.W_P1), b) << 2;
+            while (len > 0 && FrameLib.instId(f.effectAt(base + len - 1)) == 0) {
+                --len;
+            }
+            uint256 steps;
+            uint256 idx;
+            for (uint256 j; j < len; ++j) {
+                uint256 inst = f.effectAt(base + j);
+                if (inst & 0xFFFF != 0) {
+                    steps |= (inst >> 16) & 0x7FF;
+                }
+                idx |= _idxSpread(inst) << j;
+            }
+            // Lane unions sit at TMP_UNION_SHIFT + 12b; the global bucket's (b = 8) follows them.
+            uint256 ush = FrameLib.TMP_UNION_SHIFT + 12 * b;
+            uint256 lsh = FrameLib.TMP_LEN_SHIFT + (b << 2);
+            uint256 tmp = f.word(FrameLib.W_TMP) & ~((uint256(0xFFF) << ush) | (uint256(0xF) << lsh));
+            f.setWordRaw(FrameLib.W_TMP, tmp | (steps << ush) | (len << lsh));
+            uint256 ip = f + FrameLib.IDX_OFFSET + (b << 5);
+            assembly ("memory-safe") {
+                mstore(ip, idx)
+            }
+        }
     }
 
     /// @dev Length and step union of a bucket from its words (the step index is left alone).
@@ -1715,7 +1765,7 @@ library SinglesKernel {
                 return (f.word(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7))
                     & ((uint256(1) << (5 * FrameLib.EFFSTAT_BITS)) - 1);
             }
-            f.ensureStatic(l);
+            f.ensureStaticS(l);
             return _foldAll(f, l);
         }
     }
@@ -1842,7 +1892,7 @@ library SinglesKernel {
             if (slot != FrameLib.NO_SLOT) {
                 return FrameLib.effStatOf(f.word(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7), k);
             }
-            f.ensureStatic(l);
+            f.ensureStaticS(l);
             return FrameLib.effStatOf(_foldAll(f, l), k);
         }
     }
