@@ -303,18 +303,19 @@ abstract contract CleanroomShellBase is EIP712 {
         }
     }
 
-    /// @dev The turn record: one log with no topics and 39 bytes of data,
-    ///      `handle 5 | turn id 2 | word 32` (big-endian), where `word` is the turn as the ring stores it
-    ///      (singles: p0 move 8 | p0 extra 16 | p0 salt 104 | p1 move 8 | p1 extra 16 | p1 salt 104 from
-    ///      the low bits; doubles: side 0's word | side 1's << 128, each slot0 move 8 | slot0 extra 16
-    ///      | slot1 move 8 | slot1 extra 16 | salt 80). Every move, payload and salt of every turn is in
-    ///      it, so a battle replays from logs alone; the engine emits no other topic-less log. Being
-    ///      anonymous and topic-free, it costs 4,125 x 2 less per turn on MegaETH than an indexed event.
+    /// @dev The turn record: one anonymous log whose only topic is the battle handle (so a client can
+    ///      filter one battle's turns with eth_getLogs), and 34 bytes of data, `turn id 2 | word 32`
+    ///      (big-endian), where `word` is the turn as the ring stores it (singles: p0 move 8 | p0 extra
+    ///      16 | p0 salt 104 | p1 move 8 | p1 extra 16 | p1 salt 104 from the low bits; doubles: side
+    ///      0's word | side 1's << 128, each slot0 move 8 | slot0 extra 16 | slot1 move 8 | slot1 extra
+    ///      16 | salt 80). Every move, payload and salt of every turn is in it, so a battle replays from
+    ///      logs alone. The engine's other events are non-anonymous with at least one indexed field (two
+    ///      topics), so a one-topic log from the engine is always a turn record.
     function _emitTurn(uint256 handle, uint256 turnId, uint256 word) internal {
         assembly ("memory-safe") {
-            mstore(0x00, or(shl(216, handle), shl(200, turnId)))
-            mstore(0x07, word)
-            log0(0x00, 39)
+            mstore(0x00, shl(240, turnId))
+            mstore(0x02, word)
+            log1(0x00, 34, handle)
         }
     }
 

@@ -522,14 +522,15 @@ per side: `turnId 16 | slot0 move 8 | slot0 extra 16 | slot1 move 8 | slot1 extr
 Both are ordinary (non-anonymous) events so stock ABI decoders work. An anonymous one-topic
 form would save 4.1k Mega per turn and is not recommended.
 
-**Implemented (2026-12-17): a topic-free turn record and compact entries.** Each turn emits one
-log with no topics and 39 data bytes, `handle 5 | turn id 2 | turn word 32` (big-endian), the turn
-word being what the ring stores: singles `p0 move 8 | p0 extra 16 | p0 salt 104 | p1 ...` from the
-low bits, doubles `side0 | side1 << 128`. The engines emit no other topic-free log, so a decoder
-takes every such log from the engine (`CleanroomShellBase._emitTurn`;
-`CleanroomPvpEventReplay` replays corpus games from them alone). Against the two-topic events it
-saves about 650 std / 7.6k Mega per singles turn and 930 / 10.4k per doubles turn; filtering a
-battle's logs by topic is no longer possible (filter on the first five data bytes).
+**Implemented (2026-12-17): a one-topic turn record and compact entries.** Each turn emits one
+anonymous log whose only topic is the battle handle, with 34 data bytes `turn id 2 | turn word 32`
+(big-endian), the turn word being what the ring stores: singles `p0 move 8 | p0 extra 16 | p0 salt
+104 | p1 ...` from the low bits, doubles `side0 | side1 << 128`. A client filters one battle's turns
+with `eth_getLogs` on topic0 = handle; the engines' other events are non-anonymous with an indexed
+field (two topics), so any one-topic log from the engine is a turn record
+(`CleanroomShellBase._emitTurn`; `CleanroomPvpEventReplay` replays corpus games from them alone).
+Against the earlier two-topic events it saves one topic per turn (4,125 Mega); a fully topic-free
+record would save another 4.1k Mega but loses per-battle filtering.
 `submitTurnCompact` / `submitSlotTurnCompact` take `selector | region index 3 | committer side 16 |
 revealer side 16 | r 32 | vs 32` (103 bytes), the side being the ABI entry's 128-bit side word; the
 handle's generation is the region's, which the signature binds. The signed structs are unchanged.

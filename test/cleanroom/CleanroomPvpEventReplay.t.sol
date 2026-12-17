@@ -7,8 +7,8 @@ import {CleanroomDoublesBase} from "./CleanroomDoublesBase.sol";
 import {DoublesHarness} from "./DoublesHarness.sol";
 import {Vm} from "forge-std/Vm.sol";
 
-/// @notice The turn record (CleanroomShellBase._emitTurn: a topic-free log, handle 5 | turn id 2 | turn
-///         word 32) is enough to replay a battle. Corpus games are played as production PvP battles
+/// @notice The turn record (CleanroomShellBase._emitTurn: one anonymous log, topic = handle, data turn id 2
+///         | turn word 32) is enough to replay a battle. Corpus games are played as production PvP battles
 ///         (signed start, one signed submit-and-execute per turn) while the logs are recorded; the
 ///         records alone are then decoded and replayed (odd games submit through the compact entries), and the replay must reach the same state and
 ///         winner. Singles replays through the PvP shell in a second region (the harness's unsigned
@@ -33,7 +33,7 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
     {
         uint256 n;
         for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter == engine && logs[i].topics.length == 0) {
+            if (logs[i].emitter == engine && logs[i].topics.length == 1) {
                 n++;
             }
         }
@@ -42,19 +42,17 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
         words = new uint256[](n);
         n = 0;
         for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != engine || logs[i].topics.length != 0) {
+            if (logs[i].emitter != engine || logs[i].topics.length != 1) {
                 continue;
             }
             bytes memory d = logs[i].data;
-            require(d.length == 39, "record length");
-            uint256 head;
+            require(d.length == 34, "record length");
             uint256 w;
             assembly {
-                head := mload(add(d, 0x20))
-                w := mload(add(d, 0x27))
+                w := mload(add(d, 0x22))
             }
-            handles[n] = head >> 216;
-            turnIds[n] = (head >> 200) & 0xFFFF;
+            handles[n] = uint256(logs[i].topics[0]);
+            turnIds[n] = uint256(uint8(d[0])) << 8 | uint8(d[1]);
             words[n] = w;
             n++;
         }
