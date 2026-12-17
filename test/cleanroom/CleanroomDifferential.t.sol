@@ -62,6 +62,11 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
         for (uint256 i; i < 4; i++) {
             uint256 r = _rand(seed, 100 + side * 10 + i);
             uint256 monId = species[r % species.length];
+            // CLEANROOM_DIFF_FOCUS = mon id + 1 puts that species in slot 0 of both teams.
+            uint256 focus = vm.envOr("CLEANROOM_DIFF_FOCUS", uint256(0));
+            if (focus != 0 && i == 0) {
+                monId = focus - 1;
+            }
             (MonStats memory stats, uint256[] memory words, uint256[] memory abilities) = gachaReg.getMonData(monId);
             uint256[] memory pool = RosterData.pool(monId);
             // Up to four distinct allowed positions, in a random order.

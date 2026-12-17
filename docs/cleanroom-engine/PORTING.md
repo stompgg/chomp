@@ -1,0 +1,117 @@
+# Porting a mon to the clean-room engine
+
+How to re-express a legacy mon (`src/mons/<mon>/`) as a clean-room kit and prove it equivalent.
+The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` and
+`kits/KitBase.sol` first, then an existing kit (`EmbursaKit`, `InutiaKit`, `StatusKit`).
+
+## The model in one page
+
+- **A kit is one contract per mon** holding its moves, ability and private effects behind a local-id
+  dispatcher (`_resolve(c)`). The kernel reaches it only by STATICCALL. Calldata is the CALL word
+  followed by the 61-word frame (and, for OnComputeOrder, one extra word). A kit is a **pure function
+  of the frame**: it never calls the engine and never reads storage. It returns a header and up to
+  seven commands.
+- **Ids.** Kit id = mon id + 1 (`RosterData.kitOf`). Moves take local ids 1..n in `moves.csv` order.
+  The ability takes n + 1, and private effects and markers take n + 2 onward. The constants are
+  generated in `src/cleanroom/RosterData.sol`; private ids go in `kits/KitIds.sol`. Mechanic id =
+  kit << 6 | local.
+- **Records.** `RosterData.pool(monId)` holds every move's record, generated from the CSV:
+  - kind 0 is an in-lane attack (moves with a `.json`; no kit code);
+  - kind 1 is a kit mechanic;
+  - priority 7 is dynamic (the kit answers `HOOK_MOVE_ORDER` with `_setInflight(priority)`);
+  - stamina 7 is dynamic (the kit answers `HOOK_MOVE_STAMINA` with `_setInflight(cost)`).
+
+  A kit reads its own tunables from `Cmd.callRecord(c)`: power, accuracy, effect chance, type,
+  class.
+- **Abilities.** A legacy inline singleton ability (registry word tagged `1 << 248`) becomes a
+  kind-0 ability record: the kernel registers the instance itself, with the legacy steps, and never
+  calls `activateOnSwitch`. Any other ability is kind 1: the kernel calls `HOOK_ABILITY` on
+  switch-in.
+- **Lanes and targets.**
+  - lane = side * 4 + mon;
+  - effect targets: 0-7 a mon lane, 16 global, 17 + side a side marker;
+  - absolute slot = side * 2 (singles);
+  - the implied target is `_oppSlot(self)` and the opposing active is `_oppLane(self)`.
+- **Effect instances.** id 16 | steps 12 | target 5 | data 30. Each target holds up to 12 instances
+  (one legacy per-mon list each; side markers share the global bucket).
+  - Data is 30 bits. Legacy code that stores wide words must pack them: drop what the frame already
+  has (max HP, addresses).
+  - **Markers** are instances with steps 0, never invoked. Use them for every legacy
+    `setGlobalKV`/`getGlobalKV`. A per-mon key becomes a lane marker; a per-side key a side marker;
+    a per-battle key a global marker. Read them with `_findEffect(id, target)`. Write them with
+    `Cmd.effectUpsert` (set), `effectRemove` (zero) or `effectEdit`.
+  - Legacy KV reads of a key never written return 0; a missing marker is the same.
+- **Hooks.** `Cmd.callHook(c)`:
+  - `HOOK_MOVE` (payload = the move's 12-bit extraData);
+  - `HOOK_ABILITY`;
+  - `HOOK_MOVE_ORDER`;
+  - `HOOK_MOVE_STAMINA`;
+  - `HOOK_STEP_BASE + step` for effect steps (`Cmd.STEP_*`).
+
+  `Cmd.callSelfLane(c)` is the effect's owner lane (local effects), or the subject mon for global
+  effects (the switching mon at switch-in/out, the acting side's active at AfterMove; 15 = none
+  for round-level global passes). `Cmd.callData(c)` is the instance data. `Cmd.callPrior(c)` (int32)
+  carries:
+  - the damage dealt, for AfterDamage;
+  - the in-flight damage, for PreDamage;
+  - the value added, for OnUpdateMonState (whose payload is the state-variable id, legacy
+    `MonStateIndexName`);
+  - the last ATTACK's damage, for a Move continuation.
+- **Return header.**
+  - `_setData(o, d)` writes new instance data;
+  - `_removeSelf(o)` removes the instance (on OnApply: refuse to apply, which is the legacy
+    `shouldApply` false);
+  - `_setInflight(o, v)` sets the PreDamage value, priority or stamina;
+  - `_setContinuation(o, k)` makes the kernel apply the commands, then call `HOOK_MOVE` again with
+    continuation k and the prior result (use it when legacy code reads the result of its own
+    attack);
+  - `_returnWord(o, w)` returns the transformed order word, for OnComputeOrder.
+- **Commands** (`Cmd.*`). Each fires the hooks the legacy call fired:
+  - `attack`: legacy `dispatchStandardAttack` / `dispatchCustomAttack`. Explicit attacker lane and
+    target slot; effect id + chance for a status rider.
+  - `damage`: `dealDamage`.
+  - `hpDelta`, `stamina`, `setSkip`, `setKo`: `updateMonState` for Hp / Stamina / ShouldSkipTurn /
+    IsKnockedOut.
+  - `boostAdd`, `boostRemove`, `boostClear`: `addStatBoost`, `removeStatBoost`,
+    `clearAllStatBoosts`. Sources are keyed by the issuing mechanic id, so the move and the effect
+    that legacy implemented as one contract must share one id.
+  - `effectAdd`, `effectUpsert`, `effectRemove`, `effectEdit`: `addEffect`, `editEffect`,
+    `removeEffect`. A status is `effectAdd(Cmd.BURN..BLESSED, 0, lane, 0)`; exclusivity and
+    escalation are the kernel's.
+  - `statusClear(lane, class)`: `clearMonStatus`. The kit decides from the frame whether it
+    succeeds, because the status nibble is in CORE.
+  - `switchMon`: `switchActiveMonForSlot`.
+  - `setMove`: `setMoveForSlot`.
+- **Reading state.**
+  - `_lane(l)` gives HP delta (`FrameLib.hpDeltaOf`, signed; overheal is positive), stamina, status
+    class, KO and skip.
+  - `_staticS(l)` gives base stats, types, max HP and mon id. If a move reads a party member other
+    than the two actives (benched STATIC words), add it to `CAP_ALL_STATICS` in
+    `processing/cleanroom/generateRoster.py`.
+  - The submitted moves are `_moveLimb(slot)` (index 8 | extraData 16; 125 switch, 126 rest); the
+    acted-this-turn bits are at `FrameLib.ACTED_BIT`.
+  - Turn id, flag and winner are in CORE; effective stats in EFFSTAT; the rng in RNG (0 on a
+    forced-switch turn).
+- **Rng parity.** Copy every legacy hash input byte for byte. `abi.encode` with a string literal is
+  dynamic (offset, length, padded bytes); see the Carrot Harvest kit. Where legacy hashes
+  `address(this)`, give the kit an immutable `RNG_DOMAIN` set in tests to the legacy contract's
+  address (see `EmbursaKit`, and pass it in `CleanroomReplayBase._setUpCleanroom`).
+
+## Procedure
+
+1. Read the legacy move, ability and effect contracts and the Engine paths they call. Note every
+   storage read between writes and every KV key.
+2. Write `src/cleanroom/kits/<Mon>Kit.sol` (extend `KitBase`).
+3. Publish it in `CleanroomReplayBase._setUpCleanroom` (`cr.publishKit(kitId, creationCode)`) and
+   enable its ported pool positions in `CleanroomDifferential._allowed`.
+4. Prove it against the legacy Engine with the mon in every game:
+
+   ```bash
+   CLEANROOM_DIFF_FOCUS=<monId+1> FOUNDRY_PROFILE=fast forge test --match-path test/cleanroom/CleanroomDifferential.t.sol --fuzz-runs 3000
+   ```
+
+   Reproduce a failure with `CLEANROOM_DIFF_SEED=<seed>` and `-vvvv`; the legacy call trace shows
+   what ran. Then run without the focus at 3,000 runs.
+5. Do not change the kernel, `FrameLib` or `Cmd` unless a legacy primitive truly has no
+   equivalent. If one is missing, make the smallest general change (no mon-specific kernel code),
+   keep the replay and the differential green, and report it.
