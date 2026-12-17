@@ -334,10 +334,17 @@ library Cmd {
         }
     }
 
-    /// @dev SET_MOVE: side 1 @8 | move limb 24 (index 8 | extraData 16) @16. Rewrites the side's
-    ///      submitted move for the rest of the turn (Sleep turning a move into a rest).
+    /// @dev SET_MOVE: side 1 @8 | slot index 1 @9 | move limb 24 (index 8 | extraData 16) @16. Rewrites
+    ///      the slot's submitted move for the rest of the turn (Sleep turning a move into a rest).
     function setMove(uint256 side, uint256 moveIndex, uint256 extraData) internal pure returns (uint256) {
         return OP_SET_MOVE | (side << 8) | ((moveIndex | (extraData << 8)) << 16);
+    }
+
+    /// @custom:solar-inline always
+    function setMoveSlot(uint256 absSlot, uint256 moveIndex, uint256 extraData) internal pure returns (uint256) {
+        unchecked {
+            return OP_SET_MOVE | ((absSlot >> 1) << 8) | ((absSlot & 1) << 9) | ((moveIndex | (extraData << 8)) << 16);
+        }
     }
 
     /// @dev SET_SKIP / SET_KO: lane 4 @8 | value 1 @12 (legacy updateMonState(ShouldSkipTurn / IsKnockedOut)).

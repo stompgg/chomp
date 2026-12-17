@@ -68,7 +68,12 @@ library FrameLib {
 
     // ---- P0 / P1 ----
     uint256 internal constant GEN_SHIFT = 160;
+    /// @dev P0 bits 176-177: battle mode (0 singles, 1 doubles). Doubles uses all four slot lanes.
+    uint256 internal constant MODE_SHIFT = 176;
     uint256 internal constant START_SHIFT = 178;
+    /// @dev An empty active slot lane (a doubles slot before its turn-0 send-in).
+    uint256 internal constant EMPTY_SLOT = 0xF;
+    uint256 internal constant NO_SLOT = 0xFF;
     uint256 internal constant ACTIVES_SHIFT = 160;
 
     // ---- STATIC_S ----
@@ -518,6 +523,46 @@ library FrameLib {
         unchecked {
             uint256 sh = ACTIVES_SHIFT + (side << 3);
             setWord(f, W_P1, (word(f, W_P1) & ~(uint256(0xF) << sh)) | (mon << sh));
+        }
+    }
+
+    /// @custom:solar-inline always
+    function twoSlot(uint256 f) internal pure returns (bool) {
+        unchecked {
+            return (word(f, W_P0) >> MODE_SHIFT) & 3 != 0;
+        }
+    }
+
+    /// @notice The active mon of an absolute slot (side * 2 + slot index), EMPTY_SLOT when vacant.
+    /// @custom:solar-inline always
+    function activeAt(uint256 f, uint256 slot) internal pure returns (uint256) {
+        unchecked {
+            return (word(f, W_P1) >> (ACTIVES_SHIFT + (slot << 2))) & 0xF;
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setActiveAt(uint256 f, uint256 slot, uint256 mon) internal pure {
+        unchecked {
+            uint256 sh = ACTIVES_SHIFT + (slot << 2);
+            setWord(f, W_P1, (word(f, W_P1) & ~(uint256(0xF) << sh)) | (mon << sh));
+        }
+    }
+
+    /// @notice The absolute slot lane `l` (side * 4 + mon) is active in, or NO_SLOT. Singles only
+    ///         consults slot side * 2, so its unused slot-1 nibbles never alias a mon.
+    function slotOfLane(uint256 f, uint256 l) internal pure returns (uint256) {
+        unchecked {
+            uint256 side = l >> 2;
+            uint256 mon = l & 3;
+            uint256 p1 = word(f, W_P1) >> (ACTIVES_SHIFT + (side << 3));
+            if (p1 & 0xF == mon) {
+                return side << 1;
+            }
+            if (twoSlot(f) && (p1 >> 4) & 0xF == mon) {
+                return (side << 1) | 1;
+            }
+            return NO_SLOT;
         }
     }
 
