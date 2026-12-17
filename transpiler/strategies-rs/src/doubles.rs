@@ -79,21 +79,12 @@ pub fn side_ko_bitmap(sim: &mut Sim, bk: B256, side: u8) -> u32 {
     u64::try_from(Engine::getKOBitmap(&mut sim.world, bk, U256::from(side))).unwrap_or(0) as u32
 }
 
-/// First legal switch-in for a slot: lowest non-KO'd roster mon not already held by the ally slot.
+/// First legal switch-in for a slot: lowest non-KO'd roster mon held by neither of the side's slots
+/// (a "switch" to the slot's own mon burns the action for nothing). Matches munch's `legalBenches`.
 fn first_legal_bench(team_size: usize, cpu_ko: u32, slots: &[u32; 4], abs_slot: usize) -> i32 {
-    let side = abs_slot >> 1;
-    let ally_abs = side * 2 + (1 - (abs_slot & 1));
-    let ally_mon = slots[ally_abs];
-    for i in 0..team_size as u32 {
-        if cpu_ko & (1 << i) != 0 {
-            continue; // KO'd
-        }
-        if i == ally_mon {
-            continue; // already active in the ally slot
-        }
-        return i as i32;
-    }
-    -1
+    (0..team_size as u32)
+        .find(|&i| cpu_ko & (1 << i) == 0 && i != slots[abs_slot] && i != slots[abs_slot ^ 1])
+        .map_or(-1, |i| i as i32)
 }
 
 /// Every affordable damaging (move, target-slot) for `my_mon` on `cpu_side`, with estimated
@@ -870,6 +861,15 @@ mod pilot_tests {
     /// Every mon must be able to take a real action in doubles. A move whose hand-written
     /// `getMeta()` quotes `basePower: 0` used to be dropped from the option set, which left a mon
     /// with an all-custom kit (Iblivion) with nothing to pick and resting every turn of every game.
+    #[test]
+    fn first_legal_bench_skips_both_of_the_sides_slots() {
+        // Same cases as munch's sim-tests/doubles-candidates.test.ts.
+        let slots = [0, 1, 2, 1]; // slot 3 holds mon 1, its ally (slot 2) mon 2
+        assert_eq!(first_legal_bench(4, 0b0001, &slots, 3), 3, "skips the slot's own mon and the ally's");
+        assert_eq!(first_legal_bench(4, 0b1101, &slots, 3), -1, "an exhausted bench rests");
+        assert_eq!(first_legal_bench(4, 0, &[0, 1, 9, 9], 0), 2, "a lead slot never offers itself");
+    }
+
     #[test]
     fn every_mon_can_act_in_doubles() {
         let (roster, matches) = field(240);
