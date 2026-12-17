@@ -16,10 +16,7 @@ use crate::evaluator::Weights;
 use crate::heuristic::{self, HeuristicState};
 use crate::jsrng::JsRng;
 use crate::sim::Sim;
-use crate::view::{
-    calculate_valid_moves, mon_current_hp, mon_current_stamina, mon_max_hp,
-    BattleView, Mv, Seat, VCPU,
-};
+use crate::view::{calculate_valid_moves, BattleView, Mv, Seat};
 
 /// Read-only position facts a `when` predicate can gate on.
 #[derive(Clone, Copy)]
@@ -37,12 +34,10 @@ pub struct OverrideRule {
     pub when: Option<fn(&OverrideCtx) -> bool>,
     /// Fire at most N times per game (TS `once` == Some(1)).
     pub max_uses: Option<u32>,
-    /// Force a specific extraData target; None = the engine-picked target.
-    pub extra_data: Option<u16>,
 }
 
 const fn rule(mv: u8, when: Option<fn(&OverrideCtx) -> bool>, max_uses: Option<u32>) -> OverrideRule {
-    OverrideRule { mv, when, max_uses, extra_data: None }
+    OverrideRule { mv, when, max_uses }
 }
 
 fn aurox_iron_wall(c: &OverrideCtx) -> bool {
@@ -107,14 +102,6 @@ pub struct OverrideState {
     pub fallback: HeuristicState,
 }
 
-fn build_ctx(sim: &mut Sim, seat: Seat, bk: chomp_rt::B256, active_idx: usize) -> OverrideCtx {
-    let cur_hp = mon_current_hp(sim, seat, bk, VCPU, active_idx);
-    let max_hp = mon_max_hp(sim, seat, bk, VCPU, active_idx);
-    OverrideCtx {
-        hp_frac: if max_hp > 0 { cur_hp as f64 / max_hp as f64 } else { 0.0 },
-        stamina: mon_current_stamina(sim, seat, bk, VCPU, active_idx),
-    }
-}
 
 pub fn decide(
     sim: &mut Sim,
@@ -131,11 +118,15 @@ pub fn decide(
     let pm = pm.unwrap_or_else(|| crate::nopeek::worst_reply(sim, seat, view, w));
 
     let active_idx = view.cpu_active;
-    if let Some(script) = script_for(mon_max_hp(sim, seat, bk, VCPU, active_idx)) {
+    let me = &view.p1[active_idx];
+    if let Some(script) = script_for(me.max_hp) {
         // Affordable slots, each with a valid target (rng draws here AND
         // again in the fallback — the TS double-enumeration).
         let valid = calculate_valid_moves(sim, seat, bk, rng);
-        let mut ctx: Option<OverrideCtx> = None;
+        let ctx = OverrideCtx {
+            hp_frac: if me.max_hp > 0 { me.hp as f64 / me.max_hp as f64 } else { 0.0 },
+            stamina: me.stamina(),
+        };
 
         for (i, r) in script.iter().enumerate() {
             let key = (active_idx, i);
@@ -148,17 +139,11 @@ pub fn decide(
             let Some(affordable) = valid.moves.iter().find(|m| m.move_index == r.mv) else {
                 continue; // not castable this turn (stamina / forced-switch / etc.)
             };
-            if let Some(pred) = r.when {
-                let c = *ctx.get_or_insert_with(|| build_ctx(sim, seat, bk, active_idx));
-                if !pred(&c) {
-                    continue;
-                }
+            if r.when.is_some_and(|pred| !pred(&ctx)) {
+                continue;
             }
             st.uses.insert(key, fired + 1);
-            return Mv {
-                move_index: affordable.move_index,
-                extra_data: r.extra_data.unwrap_or(affordable.extra_data),
-            };
+            return *affordable;
         }
     }
 
