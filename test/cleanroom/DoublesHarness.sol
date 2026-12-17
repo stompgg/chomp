@@ -33,6 +33,31 @@ contract DoublesHarness is CleanroomDoublesEngine {
         _save(f);
     }
 
+    /// @notice A whole stateless doubles game over catalog teams from raw wire-word pairs: the winner,
+    ///         the turns run and the final frame.
+    function previewRaw(address p0, address cpu, uint256 teamIndices, uint256[] calldata entries)
+        external
+        returns (uint256 winnerPlusOne, uint256 n, uint256[69] memory out)
+    {
+        uint256 f = _statelessFrame(p0, cpu, catalog.getMatchWords(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16));
+        (winnerPlusOne, n) = _run(f, entries);
+        for (uint256 i; i < FrameLib.FRAME_WORDS; ++i) {
+            out[i] = f.word(i);
+        }
+    }
+
+    /// @notice previewRaw for a packed game (playDoublesPacked's format).
+    function previewPacked(address p0, address cpu, uint256 teamIndices, bytes calldata packed)
+        external
+        returns (uint256 winnerPlusOne, uint256 n, uint256[69] memory out)
+    {
+        uint256 f = _statelessFrame(p0, cpu, catalog.getMatchWords(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16));
+        (winnerPlusOne, n) = _runPacked(f, packed);
+        for (uint256 i; i < FrameLib.FRAME_WORDS; ++i) {
+            out[i] = f.word(i);
+        }
+    }
+
     function frame() external view returns (uint256[69] memory out) {
         out = saved;
     }

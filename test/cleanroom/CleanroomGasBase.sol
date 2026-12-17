@@ -21,6 +21,11 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
     /// @dev The MegaETH-priced gas of the last `_tx`.
     uint256 lastMega;
 
+    /// @dev Nonzero: the generators use seeded salts instead of random ones. Turn t's p0 / side-0 salt
+    ///      is saltSeed << 16 | (t + 1) and the p1 / side-1 salt is 0, so the raw, seeded and packed CPU
+    ///      formats (and legacy) all play the same game.
+    uint256 saltSeed;
+
     function setUp() public virtual {
         _setUpLegacy();
         _setUpCleanroom();
@@ -124,7 +129,7 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
             bool turn0 = st.turnId == 0;
             uint256 m0 = _pick(r, st, 0, turn0 || st.flag == 0, CORPUS_SWITCH_PCT, CORPUS_REST_PCT);
             uint256 m1 = _pick(r >> 128, st, 1, turn0 || st.flag == 1, CORPUS_SWITCH_PCT, CORPUS_REST_PCT);
-            uint256 entry = _entry(m0, m1, r);
+            uint256 entry = saltSeed == 0 ? _entry(m0, m1, r) : _seededSaltEntry(m0, m1, t);
             _corpusStep(key, entry);
             buf[n++] = entry;
             if (legacy.getBattleContext(key).winnerIndex != 2) {
@@ -138,6 +143,11 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
             legacy.forfeit(key);
         }
         entries = _prefix(buf, n);
+    }
+
+    /// @dev A (p0 | p1) wire entry with entry t's seeded salts (see saltSeed).
+    function _seededSaltEntry(uint256 m0, uint256 m1, uint256 t) internal view returns (uint256) {
+        return m0 | (((saltSeed << 16) | (t + 1)) << 24) | (m1 << 128);
     }
 
     /// @dev The generator's legacy start and per-turn step; a suite may measure them.
@@ -154,6 +164,24 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         out = new uint256[](n);
         for (uint256 i; i < n; i++) {
             out[i] = buf[i];
+        }
+    }
+
+    /// @dev `e` with a trailing p0 forfeit wire word (move 0xFF).
+    function _withForfeit(uint256[] memory e) internal pure returns (uint256[] memory out) {
+        out = new uint256[](e.length + 1);
+        for (uint256 i; i < e.length; i++) {
+            out[i] = e[i];
+        }
+        out[e.length] = 0xFF;
+    }
+
+    /// @dev Calldata gas of `cd` alone: std (16 / 4 per nonzero / zero byte) and MegaETH (176 / 44).
+    function _cdCost(bytes memory cd) internal pure returns (uint256 std, uint256 mega) {
+        for (uint256 i; i < cd.length; i++) {
+            bool z = cd[i] == bytes1(0);
+            std += z ? 4 : 16;
+            mega += z ? 44 : 176;
         }
     }
 

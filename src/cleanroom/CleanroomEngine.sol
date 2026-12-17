@@ -8,6 +8,7 @@ import {ECDSA} from "../lib/ECDSA.sol";
 import {CleanroomCatalog} from "./CleanroomCatalog.sol";
 import {CleanroomShellBase} from "./CleanroomShellBase.sol";
 import {FrameLib} from "./FrameLib.sol";
+import {PackedEntries} from "./PackedEntries.sol";
 import {SinglesKernel} from "./SinglesKernel.sol";
 import {TeamDescLib} from "./TeamDescLib.sol";
 
@@ -130,6 +131,56 @@ contract CleanroomEngine is CleanroomShellBase {
         uint256 i;
         (winnerPlusOne, i) = _runRaw(f, entries, entries.length / RAW_ENTRY_BYTES);
         _settleCpuRegistry(f, cpu, teamIndex, winnerPlusOne, i, cpuConfig, 0);
+    }
+
+    /// @notice Packed-entry twin of playCpuGame: `packed` is an 8-byte seed then a bit-packed stream of
+    ///         fixed 5-bit side codes with implicit per-turn salts (PackedEntries).
+    function playCpuGamePacked(address cpu, uint256 teamIndices, bytes calldata packed)
+        external
+        returns (uint256 winnerPlusOne)
+    {
+        uint256 f = _cpuFrame(msg.sender, cpu, teamIndices);
+        uint256 i;
+        (winnerPlusOne, i) = _runPackedFixed(f, packed);
+        _settleCpu(f, winnerPlusOne, i, teamIndices, PackedEntries.seedOf(packed));
+    }
+
+    /// @notice playCpuGamePacked without ABI encoding: after the selector, calldata is
+    ///         `cpu 20 | teamIndices 4 | packed` (no argument words, offset, length or padding).
+    function playCpuGamePackedCompact() external returns (uint256 winnerPlusOne) {
+        address cpu;
+        uint256 teamIndices;
+        assembly ("memory-safe") {
+            cpu := shr(96, calldataload(4))
+            teamIndices := shr(224, calldataload(24))
+        }
+        bytes calldata packed = msg.data[28:];
+        uint256 f = _cpuFrame(msg.sender, cpu, teamIndices);
+        uint256 i;
+        (winnerPlusOne, i) = _runPackedFixed(f, packed);
+        _settleCpu(f, winnerPlusOne, i, teamIndices, PackedEntries.seedOf(packed));
+    }
+
+    /// @notice Prefix-code variant of playCpuGamePacked (PackedEntries singles prefix codes).
+    function playCpuGamePackedPrefix(address cpu, uint256 teamIndices, bytes calldata packed)
+        external
+        returns (uint256 winnerPlusOne)
+    {
+        uint256 f = _cpuFrame(msg.sender, cpu, teamIndices);
+        uint256 i;
+        (winnerPlusOne, i) = _runPackedPrefix(f, packed);
+        _settleCpu(f, winnerPlusOne, i, teamIndices, PackedEntries.seedOf(packed));
+    }
+
+    /// @notice Packed-entry twin of playCpuGameRegistry (fixed 5-bit side codes).
+    function playCpuGameRegistryPacked(address cpu, uint256 teamIndex, uint256 cpuConfig, bytes calldata packed)
+        external
+        returns (uint256 winnerPlusOne)
+    {
+        uint256 f = _statelessFrame(msg.sender, cpu, registry.getPackedMatch(msg.sender, teamIndex, cpu, cpuConfig));
+        uint256 i;
+        (winnerPlusOne, i) = _runPackedFixed(f, packed);
+        _settleCpuRegistry(f, cpu, teamIndex, winnerPlusOne, i, cpuConfig, PackedEntries.seedOf(packed));
     }
 
     /// @dev Stashes the final frame for the registry's callbacks, runs its battle-end rewards, emits.
@@ -331,6 +382,92 @@ contract CleanroomEngine is CleanroomShellBase {
                 ++i;
                 break;
             }
+        }
+    }
+
+    /// @dev Runs fixed-width packed turns (10 bits: p0 code 5 | p1 code 5, then any escapes) until game
+    ///      over, a forfeit or the stream runs out. Same results and entry count as _runSeeded with salts
+    ///      1, 2, 3, ... The turn counter lives in the salt word's low 16 bits.
+    function _runPackedFixed(uint256 f, bytes calldata packed) internal returns (uint256 winnerPlusOne, uint256 i) {
+        unchecked {
+            (uint256 salt, uint256 cur, uint256 end) = PackedEntries.cursors(packed);
+            uint256 salt0 = salt;
+            while (cur + 10 <= end) {
+                uint256 v = PackedEntries.readAt(cur, 10);
+                cur += 10;
+                (uint256 l0, uint256 l1, uint256 special) = PackedEntries.fixedPair(v);
+                if (special != 0) {
+                    uint256 c0 = v >> 5;
+                    uint256 c1 = v & 31;
+                    if (c0 >> 2 == 6 || c1 >> 2 == 6) {
+                        winnerPlusOne = 2;
+                        break;
+                    }
+                    if (c0 >= 28) {
+                        if (cur + 24 > end) {
+                            break;
+                        }
+                        l0 = PackedEntries.escapeLimb(PackedEntries.readAt(cur, 24));
+                        cur += 24;
+                    }
+                    if (c1 >= 28) {
+                        if (cur + 24 > end) {
+                            break;
+                        }
+                        l1 = PackedEntries.escapeLimb(PackedEntries.readAt(cur, 24));
+                        cur += 24;
+                    }
+                }
+                uint256 rng;
+                if (f.storedFlag() == FrameLib.FLAG_BOTH_ACT) {
+                    rng = PackedEntries.saltRng(salt);
+                }
+                ++salt;
+                winnerPlusOne = SinglesKernel.turn(f, l0, l1, rng);
+                if (winnerPlusOne != 0) {
+                    break;
+                }
+            }
+            // A forfeit or a short stream stops before the increment; a finished turn counts.
+            i = salt - salt0;
+        }
+    }
+
+    /// @dev Prefix-code twin of _runPackedFixed: p0's code then p1's, each 3 to 29 bits.
+    function _runPackedPrefix(uint256 f, bytes calldata packed) internal returns (uint256 winnerPlusOne, uint256 i) {
+        unchecked {
+            (uint256 salt, uint256 cur, uint256 end) = PackedEntries.cursors(packed);
+            uint256 salt0 = salt;
+            while (true) {
+                (uint256 l0, uint256 n0) = PackedEntries.prefixSide(cur);
+                if (cur + n0 > end) {
+                    break;
+                }
+                cur += n0;
+                if (l0 == PackedEntries.FORFEIT_LIMB) {
+                    winnerPlusOne = 2;
+                    break;
+                }
+                (uint256 l1, uint256 n1) = PackedEntries.prefixSide(cur);
+                if (cur + n1 > end) {
+                    break;
+                }
+                cur += n1;
+                if (l1 == PackedEntries.FORFEIT_LIMB) {
+                    winnerPlusOne = 2;
+                    break;
+                }
+                uint256 rng;
+                if (f.storedFlag() == FrameLib.FLAG_BOTH_ACT) {
+                    rng = PackedEntries.saltRng(salt);
+                }
+                ++salt;
+                winnerPlusOne = SinglesKernel.turn(f, l0, l1, rng);
+                if (winnerPlusOne != 0) {
+                    break;
+                }
+            }
+            i = salt - salt0;
         }
     }
 
