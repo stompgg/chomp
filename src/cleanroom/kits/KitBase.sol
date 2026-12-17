@@ -7,7 +7,7 @@ import {FrameLib} from "../FrameLib.sol";
 /// @title KitBase
 /// @notice Base for a mon kit: one contract per mon holding its moves, ability and private effects
 ///         behind a local-id dispatcher (ARCHITECTURE.md 3.1-3.2). Reached only by the kernel's
-///         STATICCALL with raw calldata [CALL word | 50 frame words]; returns [header | commands].
+///         STATICCALL with raw calldata [CALL word | 69 frame words]; returns [header | commands].
 /// @dev Resolvers are pure functions of the frame. They never call the engine.
 abstract contract KitBase {
     error UnknownMechanic(uint256 localId, uint256 hook);
@@ -134,7 +134,7 @@ abstract contract KitBase {
     /// @dev The extra calldata word after the frame (the order word for OnComputeOrder hooks).
     function _extra() internal pure returns (uint256 v) {
         assembly ("memory-safe") {
-            v := calldataload(add(0x20, 1952))
+            v := calldataload(add(0x20, 2208))
         }
     }
 

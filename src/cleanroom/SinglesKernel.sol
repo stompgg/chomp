@@ -219,9 +219,9 @@ library SinglesKernel {
                     0
                 );
                 assembly ("memory-safe") {
-                    mstore(add(f, 1952), order) // FRAME_BYTES: the extra calldata word
+                    mstore(add(f, 2208), order) // FRAME_BYTES: the extra calldata word
                 }
-                (, uint256 out) = _invokeLen(f, id, call, 2016);
+                (, uint256 out) = _invokeLen(f, id, call, 2272);
                 assembly ("memory-safe") {
                     order := mload(add(out, 0x20))
                 }
@@ -827,6 +827,12 @@ library SinglesKernel {
             _append(f, FrameLib.packInstance(cls, steps, l, data));
             ln = f.lane(l);
             f.setLane(l, (ln & ~(FrameLib.STATUS_MASK << FrameLib.STATUS_SHIFT)) | (cls << FrameLib.STATUS_SHIFT));
+            // A fresh application carries its debuff again (legacy onApply adds a new boost source).
+            uint256 p1 = f.word(FrameLib.W_P1);
+            uint256 off = uint256(1) << (FrameLib.DEBUFF_OFF_SHIFT + l);
+            if (p1 & off != 0) {
+                f.setWord(FrameLib.W_P1, p1 & ~off);
+            }
             _refreshIfActive(f, l);
         }
     }
@@ -1316,10 +1322,21 @@ library SinglesKernel {
         }
     }
 
-    /// @dev clearAllStatBoosts: drops every source on the mon, perm and temp.
+    /// @dev clearAllStatBoosts: drops every source on the mon, perm and temp, including the Burn /
+    ///      Frostbite debuff implied by its status (legacy kept it as the status's Perm boost source).
     function _boostClear(uint256 f, uint256 l) internal {
         unchecked {
             uint256 before = _boostListeners(f, l);
+            bool implied;
+            {
+                uint256 status = FrameLib.statusOf(f.lane(l));
+                uint256 p1 = f.word(FrameLib.W_P1);
+                uint256 off = uint256(1) << (FrameLib.DEBUFF_OFF_SHIFT + l);
+                if ((status == Cmd.BURN || status == Cmd.FROSTBITE) && p1 & off == 0) {
+                    implied = true;
+                    f.setWord(FrameLib.W_P1, p1 | off);
+                }
+            }
             uint256 n = f.boostCount();
             uint256 kept = n;
             uint256 j;
@@ -1333,8 +1350,10 @@ library SinglesKernel {
                     f.setBoostAt(j, f.boostAt(kept));
                 }
             }
-            if (kept != n) {
-                f.setBoostCount(kept);
+            if (kept != n || implied) {
+                if (kept != n) {
+                    f.setBoostCount(kept);
+                }
                 _refreshIfActive(f, l);
                 _fireBoostHooks(f, l, before);
             }
@@ -1460,11 +1479,15 @@ library SinglesKernel {
     /// @notice StatBoostLib aggregation for all five stats of lane l in one pass over the sources:
     ///         base * prod(factor^count) / 100^(sum of counts), at least 1, capped at 16 bits. A burned
     ///         mon carries Burn's implied /50% attack factor, a frostbitten one Frostbite's /50%
-    ///         special-attack factor (each exactly the legacy per-source boost it replaces).
+    ///         special-attack factor (each exactly the legacy per-source boost it replaces),
+    ///         unless clearAllStatBoosts dropped it (P1 DEBUFF_OFF bit).
     function _foldAll(uint256 f, uint256 l) internal pure returns (uint256 w) {
         uint256 s = f.word(FrameLib.W_STATIC_S + l);
         uint256 n = f.boostCount();
         uint256 status = FrameLib.statusOf(f.lane(l));
+        if ((f.word(FrameLib.W_P1) >> (FrameLib.DEBUFF_OFF_SHIFT + l)) & 1 != 0) {
+            status = 0; // the implied debuff was cleared
+        }
         bool burned = status == Cmd.BURN;
         bool frostbitten = status == Cmd.FROSTBITE;
         assembly ("memory-safe") {
@@ -1564,10 +1587,10 @@ library SinglesKernel {
     ///      reserved for the CALL word). The return buffer is bump-allocated; callers release it
     ///      once its commands are applied (calls nest LIFO).
     function _invoke(uint256 f, uint256 mechId, uint256 callWord) internal view returns (uint256 hdr, uint256 out) {
-        return _invokeLen(f, mechId, callWord, 1984);
+        return _invokeLen(f, mechId, callWord, 2240);
     }
 
-    /// @dev `len`: calldata bytes from the CALL word (1984 = CALL + frame; 2016 adds the extra word).
+    /// @dev `len`: calldata bytes from the CALL word (2240 = CALL + frame; 2272 adds the extra word).
     function _invokeLen(uint256 f, uint256 mechId, uint256 callWord, uint256 len)
         internal
         view
@@ -1600,7 +1623,7 @@ library SinglesKernel {
         uint256 slot;
         uint256 e;
         assembly ("memory-safe") {
-            slot := add(add(f, 1984), shl(5, and(kitId, 7))) // after the frame and the extra word
+            slot := add(add(f, 2240), shl(5, and(kitId, 7))) // after the frame and the extra word
             e := mload(slot)
         }
         if (e >> 160 == kitId + 1) {

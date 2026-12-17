@@ -466,7 +466,7 @@ contract CleanroomEngine is EIP712 {
     // =========================================================================================
     // Storage-backed PvP shell
     // Region words: 0 P0 | 1 P1 | 2 CORE | 3 end hook | 8-15 STATIC_S | 24-31 STATIC_M | 40-66 EFFECT
-    // buckets (3 words each, bucket b at 40 + 3b) | 80-87 BOOST | 96-111 staged-turn ring
+    // buckets (3 words each, bucket b at 40 + 3b) | 80-95 BOOST | 96-111 staged-turn ring
     // =========================================================================================
 
     /// @notice Signs a PvP start: p0 signs, p1 submits. `nonce` must equal offerNonces[p0].
@@ -848,8 +848,8 @@ contract CleanroomEngine is EIP712 {
         assembly ("memory-safe") {
             let p := mload(0x40)
             f := add(p, 0x20)
-            mstore(0x40, add(f, 2240)) // frame 1952 + extra calldata word + kit cache 256
-            codecopy(p, codesize(), 2272)
+            mstore(0x40, add(f, 2496)) // frame 2208 + extra calldata word + kit cache 256
+            codecopy(p, codesize(), 2528)
         }
     }
 }

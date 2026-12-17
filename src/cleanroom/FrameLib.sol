@@ -10,7 +10,9 @@ pragma solidity ^0.8.0;
 ///      Frame words (word offsets from the frame pointer):
 ///        0  CORE      volatile state: eight 24-bit mon lanes + turnId / elapsed / flags / counts
 ///        1  P0        p0 address 160 | generation 16 | mode 2 | start timestamp 40
-///        2  P1        p1 address 160 | actives 16 (four 4-bit slot lanes)
+///        2  P1        p1 address 160 | actives 16 (four 4-bit slot lanes) | end-hook rule bit @176
+///                     | implied-debuff-off 8 @184
+///                     | bucket word counts 18 @208
 ///        3  MOVES     one 64-bit limb per absolute slot (singles: slots 0 and 2)
 ///        4-5 EFFSTAT  effective (boosted) stats of each side's active mon
 ///        6  RNG       the turn rng
@@ -22,8 +24,8 @@ pragma solidity ^0.8.0;
 ///              then global (which also holds the side-marker targets). A bucket is one legacy
 ///              per-mon (or global) list; its word count lives in P1 so a PvP turn loads only the
 ///              buckets it touches.
-///        53-60 BOOST (2 sources/word)
-///      Kits receive [CALL word | the 61 frame words] as raw calldata.
+///        53-68 BOOST (2 sources/word, 31 sources)
+///      Kits receive [CALL word | the 69 frame words] as raw calldata.
 library FrameLib {
     // ---- word indices ----
     uint256 internal constant W_CORE = 0;
@@ -39,14 +41,14 @@ library FrameLib {
     uint256 internal constant W_STATIC_M = 18;
     uint256 internal constant W_EFFECT = 26;
     uint256 internal constant W_BOOST = 53;
-    uint256 internal constant FRAME_WORDS = 61;
-    uint256 internal constant FRAME_BYTES = 1952;
+    uint256 internal constant FRAME_WORDS = 69;
+    uint256 internal constant FRAME_BYTES = 2208;
     uint256 internal constant BUCKETS = 9;
     uint256 internal constant BUCKET_SLOTS = 12; // three words
     uint256 internal constant GLOBAL_BUCKET = 8;
     /// @dev P1 bits holding each bucket's live word count (2 bits per bucket).
     uint256 internal constant BUCKET_WORDS_SHIFT = 208;
-    uint256 internal constant MAX_BOOSTS = 15;
+    uint256 internal constant MAX_BOOSTS = 31;
 
     // ---- CORE ----
     // Mon lane (24 bits): hpDelta 15 (signed: damage negative, overheal positive) | stamina 4
@@ -64,7 +66,7 @@ library FrameLib {
     uint256 internal constant ELAPSED_SHIFT = 112; // limb 1
     uint256 internal constant FLAG_SHIFT = 176; // limb 2: switch flag 8
     uint256 internal constant WINNER_SHIFT = 184; // limb 2: winner+1 (0 = none)
-    uint256 internal constant BCOUNT_SHIFT = 246; // limb 3: boost sources 4
+    uint256 internal constant BCOUNT_SHIFT = 240; // limb 3: boost sources 5 (250-255: the PvP shell's staged turns)
 
     // ---- P0 / P1 ----
     uint256 internal constant GEN_SHIFT = 160;
@@ -75,6 +77,10 @@ library FrameLib {
     uint256 internal constant EMPTY_SLOT = 0xF;
     uint256 internal constant NO_SLOT = 0xFF;
     uint256 internal constant ACTIVES_SHIFT = 160;
+    /// @dev P1 bit per lane: the lane's Burn / Frostbite stat debuff (implied by the status nibble) has
+    ///      been dropped by clearAllStatBoosts, as legacy dropped the status's boost source. A fresh
+    ///      status application clears it.
+    uint256 internal constant DEBUFF_OFF_SHIFT = 184;
 
     // ---- STATIC_S ----
     uint256 internal constant S_SPEED_SHIFT = 64;
@@ -200,7 +206,7 @@ library FrameLib {
     /// @custom:solar-inline always
     function boostCountOf(uint256 core) internal pure returns (uint256) {
         unchecked {
-            return (core >> BCOUNT_SHIFT) & 0xF;
+            return (core >> BCOUNT_SHIFT) & 0x1F;
         }
     }
 
@@ -507,7 +513,7 @@ library FrameLib {
     /// @custom:solar-inline always
     function setBoostCount(uint256 f, uint256 n) internal pure {
         unchecked {
-            setCore(f, (core(f) & ~(uint256(0xF) << BCOUNT_SHIFT)) | (n << BCOUNT_SHIFT));
+            setCore(f, (core(f) & ~(uint256(0x1F) << BCOUNT_SHIFT)) | (n << BCOUNT_SHIFT));
         }
     }
 
