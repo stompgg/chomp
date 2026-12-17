@@ -29,8 +29,11 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
 
     /// @dev Pool positions with a ported implementation, per species. Grows as kits land.
     function _allowed(uint256 monId) internal pure returns (uint256) {
+        if (monId == 0) {
+            return 0x1F; // Ghouliath: all five
+        }
         if (monId == 1) {
-            return 0x0E; // Inutia: Initialize, Big Bite, Hit And Dip
+            return 0x1F; // Inutia: all five
         }
         if (monId == 4) {
             return 0x0E; // Gorillax: Pound Ground, Blow, Throw Pebble
