@@ -5,12 +5,21 @@ pragma solidity ^0.8.0;
 ///         kernel's built-in set (statuses, whose id equals their status class).
 library KitIds {
     // Kit id = mon id + 1 (RosterData.kitOf); local ids follow moves.csv order, the ability next.
+    uint256 internal constant GHOULIATH = 1;
     uint256 internal constant INUTIA = 2;
     uint256 internal constant GORILLAX = 5;
     uint256 internal constant SOFABBI = 6;
     uint256 internal constant PENGYM = 7;
     uint256 internal constant EMBURSA = 8;
 
+    // Ghouliath
+    uint256 internal constant ETERNAL_GRUDGE = (GHOULIATH << 6) | 1;
+    uint256 internal constant INFERNAL_FLAME = (GHOULIATH << 6) | 2;
+    uint256 internal constant WITHER_AWAY = (GHOULIATH << 6) | 3;
+    uint256 internal constant GRAVE_AFFLICTION = (GHOULIATH << 6) | 5;
+    uint256 internal constant RISE_FROM_THE_GRAVE = (GHOULIATH << 6) | 6;
+    uint256 internal constant RISE_FROM_THE_GRAVE_USED = (GHOULIATH << 6) | 7;
+    uint256 internal constant RISE_FROM_THE_GRAVE_REVIVE = (GHOULIATH << 6) | 8;
     // Embursa
     uint256 internal constant HONEY_BRIBE = (EMBURSA << 6) | 1;
     uint256 internal constant SET_ABLAZE = (EMBURSA << 6) | 2;
