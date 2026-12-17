@@ -841,31 +841,7 @@ fn search_side_moves_inner(
         };
         let my = lead_pairs(team_size_of(sim, cpu_side));
         let mut opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
-        let mut k = NO_KILLERS;
-        let mut best = (sw(0), sw(1));
-        let mut best_val = f64::NEG_INFINITY;
-        for &mine in &my {
-            let mut worst = f64::INFINITY;
-            let mut refute = 0usize;
-            for (j, &theirs) in opp.iter().enumerate() {
-                let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-                let v = search_value(sim, child, cpu_side, depth.saturating_sub(1), w, best_val, worst, &mut k);
-                sim.dispose_fork(child);
-                if v < worst {
-                    worst = v;
-                    refute = j;
-                }
-                if worst <= best_val {
-                    break; // this pair can no longer win the argmax
-                }
-            }
-            opp[..=refute].rotate_right(1);
-            if worst > best_val {
-                best_val = worst;
-                best = mine;
-            }
-        }
-        return best;
+        return maximin(sim, bk, cpu_side, w, &my, &mut opp, depth.saturating_sub(1), (sw(0), sw(1)));
     }
 
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
@@ -924,25 +900,33 @@ fn search_side_moves_inner(
         let (_, top) = guide_matrix(sim, bk, cpu_side, w, &my, &opp, 1);
         return my[top[0].1];
     }
+    maximin(sim, bk, cpu_side, w, &my, &mut opp, depth - 1, my.first().copied().unwrap_or((NO_OP_MOVE, NO_OP_MOVE)))
+}
+
+/// Joint maximin argmax of `my` against `opp`, each child searched `depth` more plies. Ties keep
+/// the earliest row (`fallback` when `my` is empty). A row stops once its running min cannot beat
+/// the best row (argmax-invariant prune), and the reply that refuted it is tried first against the
+/// next.
+fn maximin(
+    sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW, my: &[Joint], opp: &mut [Joint], depth: u32, fallback: Joint,
+) -> Joint {
     let mut k = NO_KILLERS;
-    let mut best = my.first().copied().unwrap_or((NO_OP_MOVE, NO_OP_MOVE));
-    let mut best_val = f64::NEG_INFINITY;
-    for &mine in &my {
+    let (mut best, mut best_val) = (fallback, f64::NEG_INFINITY);
+    for &mine in my {
         let mut worst = f64::INFINITY;
         let mut refute = 0usize;
         for (j, &theirs) in opp.iter().enumerate() {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, depth - 1, w, best_val, worst, &mut k);
+            let v = search_value(sim, child, cpu_side, depth, w, best_val, worst, &mut k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
                 refute = j;
             }
             if worst <= best_val {
-                break; // this joint can no longer win the argmax — prune
+                break;
             }
         }
-        // The reply that refuted this joint is tried first against the next.
         opp[..=refute].rotate_right(1);
         if worst > best_val {
             best_val = worst;
