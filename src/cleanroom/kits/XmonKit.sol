@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {DEFAULT_CRIT_RATE, DEFAULT_VOL, SWITCH_MOVE_INDEX} from "../../Constants.sol";
+import {MoveClass, Type} from "../../Enums.sol";
 import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
@@ -11,8 +13,6 @@ import {KitIds} from "./KitIds.sol";
 ///         global RoundEnd follow-up), Invoke Taboo (move plus its mon-local effect, one id as in the
 ///         legacy contract) and the inline Dreamcatcher ability.
 contract XmonKit is KitBase {
-    uint256 private constant COSMIC = 13;
-    uint256 private constant SPECIAL = 1;
     uint256 private constant SOMNI_DURATION = 4;
     uint256 private constant OLD_VENGEANCE_POWER = 30;
     /// @dev keccak256 of the CREATE3 proxy initcode (SinglesKernel.PROXY_INITCODE_HASH).
@@ -48,26 +48,11 @@ contract XmonKit is KitBase {
                     return _somniphobiaCast(o, self);
                 }
                 if (id == KitIds.OLD_VENGEANCE) {
-                    uint256 rec = Cmd.callRecord(c);
                     uint256 slot = _oppSlot(self);
                     if (slot == FrameLib.NO_SLOT) {
                         return o; // legacy: no chosen target, no move
                     }
-                    _push(
-                        o,
-                        Cmd.attack(
-                            self,
-                            slot,
-                            FrameLib.recPower(rec),
-                            FrameLib.recAccuracy(rec),
-                            10,
-                            FrameLib.recType(rec),
-                            FrameLib.recClass(rec),
-                            5,
-                            0,
-                            0
-                        )
-                    );
+                    _push(o, _recAttack(self, slot, Cmd.callRecord(c), 0, 0));
                     // Armed as a global so it fires even if the caster leaves the field: target slot 3
                     // | caster side 1 @3 | caster mon 3 @4.
                     _push(
@@ -87,8 +72,8 @@ contract XmonKit is KitBase {
                     if (tSlot == FrameLib.NO_SLOT) {
                         return o; // legacy: no chosen target, no move
                     }
-                    uint256 idx = _moveLimb(tSlot) & 0xFF;
-                    if (idx < 125) {
+                    uint256 idx = _moveIndex(tSlot);
+                    if (idx < SWITCH_MOVE_INDEX) {
                         _push(
                             o,
                             Cmd.effectUpsert(
@@ -103,18 +88,16 @@ contract XmonKit is KitBase {
                 }
             } else if (
                 id == KitIds.SOMNIPHOBIA
-                    && (
-                        hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_UPDATE_STATE
-                            || hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT
-                            || (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END && self < 8)
-                    )
+                    && (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_UPDATE_STATE
+                        || hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT
+                        || (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END && self < 8))
             ) {
                 // The per-mon punisher: the Somniphobia id on a lane target (the coordinator is the
                 // global instance). One id for both, as legacy's one contract, so a damage source
                 // check (Alchemize) sees the punisher's hits as Somniphobia's.
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_UPDATE_STATE) {
                     // `self` is the mon whose stamina changed (the holder's side).
-                    if (Cmd.callPayload(c) == Cmd.VAR_STAMINA && int32(uint32(Cmd.callPrior(c))) > 0) {
+                    if (Cmd.callPayload(c) == Cmd.VAR_STAMINA && _prior(c) > 0) {
                         (bool exists, uint256 data) = _findEffect(KitIds.SOMNIPHOBIA, FrameLib.TARGET_GLOBAL);
                         uint256 lane = exists ? _somniLane(data, side ^ 1) : 0;
                         if (lane != 0) {
@@ -171,8 +154,8 @@ contract XmonKit is KitBase {
                 return _oldVengeanceFollowUp(o, Cmd.callData(c));
             } else if (id == KitIds.INVOKE_TABOO) {
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
-                    uint256 ownSlot = _slotOfMon(side, self & 3);
-                    if (ownSlot != FrameLib.NO_SLOT && _moveLimb(ownSlot) & 0xFF == Cmd.callData(c)) {
+                    uint256 ownSlot = _ownSlot(self);
+                    if (ownSlot != FrameLib.NO_SLOT && _moveIndex(ownSlot) == Cmd.callData(c)) {
                         _push(o, Cmd.effectAdd(Cmd.SLEEP, 0, self, 0));
                     }
                     return o;
@@ -183,12 +166,8 @@ contract XmonKit is KitBase {
                 }
             } else if (id == KitIds.DREAMCATCHER && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_UPDATE_STATE) {
                 // Heal max HP / 16 (capped at full) whenever the changed mon gains stamina.
-                if (Cmd.callPayload(c) == Cmd.VAR_STAMINA && int32(uint32(Cmd.callPrior(c))) > 0) {
-                    int256 heal = int256(FrameLib.maxHpOf(_staticS(self)) / 16);
-                    int256 existing = FrameLib.hpDeltaOf(_lane(self));
-                    if (existing + heal > 0) {
-                        heal = -existing;
-                    }
+                if (Cmd.callPayload(c) == Cmd.VAR_STAMINA && _prior(c) > 0) {
+                    int256 heal = _cappedHeal(self, int256(FrameLib.maxHpOf(_staticS(self)) / 16));
                     if (heal > 0) {
                         _push(o, Cmd.hpDelta(self, heal));
                     }
@@ -205,40 +184,14 @@ contract XmonKit is KitBase {
         unchecked {
             uint256 side = self >> 2;
             if (Cmd.callContinuation(c) == 0) {
-                uint256 rec = Cmd.callRecord(c);
-                _push(
-                    o,
-                    Cmd.attack(
-                        self,
-                        _oppSlot(self),
-                        FrameLib.recPower(rec),
-                        FrameLib.recAccuracy(rec),
-                        10,
-                        FrameLib.recType(rec),
-                        FrameLib.recClass(rec),
-                        5,
-                        0,
-                        0
-                    )
-                );
-                // keccak256(abi.encode(rng, side, "STAMINA_STEAL")).
-                uint256 r = _rng();
-                uint256 h;
-                assembly ("memory-safe") {
-                    let p := mload(0x40)
-                    mstore(p, r)
-                    mstore(add(p, 0x20), side)
-                    mstore(add(p, 0x40), 0x60)
-                    mstore(add(p, 0x60), 13)
-                    mstore(add(p, 0x80), "STAMINA_STEAL")
-                    h := keccak256(p, 0xa0)
-                }
+                _push(o, _recAttack(self, _oppSlot(self), Cmd.callRecord(c), 0, 0));
+                uint256 h = _hashTag2(_rng(), side, "STAMINA_STEAL", 13);
                 if (h % 100 < 50) {
                     _setContinuation(o, 1);
                 }
                 return o;
             }
-            if (int32(uint32(Cmd.callPrior(c))) > 0) {
+            if (_prior(c) > 0) {
                 uint256 opp = _oppLane(self);
                 if (FrameLib.staminaOf(_lane(opp)) >= 1) {
                     _push(o, Cmd.stamina(opp, -1));
@@ -322,25 +275,24 @@ contract XmonKit is KitBase {
             uint256 r = _rng();
             uint256 attacker = (casterSide << 2) | casterMon;
             for (uint256 i; i < hits; ++i) {
-                uint256 h;
-                assembly ("memory-safe") {
-                    let p := mload(0x40)
-                    mstore(p, r)
-                    mstore(add(p, 0x20), casterSide)
-                    mstore(add(p, 0x40), casterMon)
-                    mstore(add(p, 0x60), i)
-                    mstore(add(p, 0x80), 0xa0)
-                    mstore(add(p, 0xa0), 13)
-                    mstore(add(p, 0xc0), "OLD_VENGEANCE")
-                    let hitRng := keccak256(p, 0xe0)
-                    // The damage hash: keccak256(abi.encode(hitRng, attackerSide)).
-                    mstore(p, hitRng)
-                    mstore(add(p, 0x20), casterSide)
-                    h := keccak256(p, 0x40)
-                }
+                uint256 hitRng = _hashTag4(r, casterSide, casterMon, i, "OLD_VENGEANCE", 13);
                 _push(
                     o,
-                    Cmd.withRolls(Cmd.attack(attacker, slot, OLD_VENGEANCE_POWER, 100, 10, COSMIC, SPECIAL, 5, 0, 0), h)
+                    Cmd.withRolls(
+                        Cmd.attack(
+                            attacker,
+                            slot,
+                            OLD_VENGEANCE_POWER,
+                            100,
+                            DEFAULT_VOL,
+                            uint256(Type.Cosmic),
+                            uint256(MoveClass.Special),
+                            DEFAULT_CRIT_RATE,
+                            0,
+                            0
+                        ),
+                        _hash2(hitRng, casterSide) // the damage hash: keccak(abi.encode(hitRng, attackerSide))
+                    )
                 );
             }
             return o;

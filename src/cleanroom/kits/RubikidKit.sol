@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {
+    DEFAULT_CRIT_RATE,
+    DEFAULT_VOL,
+    NO_OP_MOVE_INDEX,
+    SWITCH_MOVE_INDEX,
+    SWITCH_PRIORITY
+} from "../../Constants.sol";
+import {MoveClass, Type} from "../../Enums.sol";
+import {TargetLib} from "../../lib/TargetLib.sol";
 import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
@@ -11,14 +20,9 @@ import {KitIds} from "./KitIds.sol";
 ///         correct call; its once-per-switch-in marker is its own id) and Alchemize. Brain Scramble is
 ///         an in-lane attack.
 contract RubikidKit is KitBase {
-    uint256 private constant SWITCH = 125;
-    uint256 private constant NO_OP = 126;
-    uint256 private constant SWITCH_PRIORITY = 6;
     uint256 private constant TIME_FLIP_DURATION = 4;
     uint256 private constant PREORDAIN_POWER = 30;
     uint256 private constant DEBUFF_PERCENT = 25;
-    uint256 private constant COSMIC = 13;
-    uint256 private constant PHYSICAL = 0;
 
     uint256 private constant CALL_MOVE = 0;
     uint256 private constant CALL_SWAP = 1;
@@ -33,22 +37,7 @@ contract RubikidKit is KitBase {
             uint256 hook = Cmd.callHook(c);
             uint256 self = Cmd.callSelfLane(c);
             if (id == KitIds.COLOR_LAUNCH && hook == Cmd.HOOK_MOVE) {
-                uint256 rec = Cmd.callRecord(c);
-                _push(
-                    o,
-                    Cmd.attack(
-                        self,
-                        _oppSlot(self),
-                        FrameLib.recPower(rec),
-                        FrameLib.recAccuracy(rec),
-                        10,
-                        FrameLib.recType(rec),
-                        FrameLib.recClass(rec),
-                        5,
-                        0,
-                        0
-                    )
-                );
+                _push(o, _recAttack(self, _oppSlot(self), Cmd.callRecord(c), 0, 0));
                 return o;
             }
             if (id == KitIds.TIME_FLIP) {
@@ -75,11 +64,11 @@ contract RubikidKit is KitBase {
                     // Mirror every non-exempt slot's priority and flip its slower-first bit.
                     uint256 order = _extra();
                     for (uint256 s; s < 4; ++s) {
-                        uint256 sh = s << 6;
-                        if ((order >> (sh + 49)) & 1 == 0) {
-                            uint256 p = (order >> (sh + 32)) & 0xFFFF;
-                            order = (order & ~(uint256(0xFFFF) << (sh + 32))) | ((SWITCH_PRIORITY - 1 - p) << (sh + 32));
-                            order ^= uint256(1) << (sh + 48);
+                        if (!TargetLib.orderExempt(order, s)) {
+                            order = TargetLib.withOrderPriority(
+                                order, s, SWITCH_PRIORITY - 1 - TargetLib.orderPriority(order, s)
+                            );
+                            order ^= uint256(1) << (s * TargetLib.ORDER_LANE_BITS + TargetLib.ORDER_SLOWER_FIRST_BIT);
                         }
                     }
                     _returnWord(o, order);
@@ -142,8 +131,9 @@ contract RubikidKit is KitBase {
                     return o;
                 }
                 _push(o, Cmd.effectAdd(KitIds.PREORDAIN, 1 << Cmd.STEP_SWITCH_OUT, self, 0));
-                uint256 idx = _moveLimb(oppSlot) & 0xFF;
-                uint256 actual = idx == SWITCH ? CALL_SWAP : (idx == NO_OP ? CALL_REST : CALL_MOVE);
+                uint256 idx = _moveIndex(oppSlot);
+                uint256 actual =
+                    idx == SWITCH_MOVE_INDEX ? CALL_SWAP : (idx == NO_OP_MOVE_INDEX ? CALL_REST : CALL_MOVE);
                 _push(o, _hit(self, oppSlot));
                 if (Cmd.callPayload(c) == actual) {
                     _setContinuation(o, 1 + (actual << 2) + _activeAt(oppSlot));
@@ -172,18 +162,13 @@ contract RubikidKit is KitBase {
                     )
                 );
             } else if (called == CALL_SWAP) {
-                // SwitchTargetLib.findRandomNonKOed over the side's window [0, 4), mixing the defender side;
-                // 2-slot also excludes the defender's partner.
-                uint256 offset = _hash2(_rng(), defSide);
-                uint256 core = _core();
-                uint256 ally = _twoSlot() ? _activeAt(oppSlot ^ 1) : FrameLib.EMPTY_SLOT;
-                for (uint256 i; i < 4; ++i) {
-                    uint256 cand = (i + offset) % 4;
-                    if (cand != defMon && cand != ally && !FrameLib.isKo(FrameLib.laneOf(core, (defSide << 2) | cand))) {
-                        _push(o, Cmd.switchMon(defSide, oppSlot & 1, cand));
-                        _push(o, _hit(self, oppSlot));
-                        break;
-                    }
+                // SwitchTargetLib.findRandomNonKOed over the defender side; 2-slot also excludes the
+                // defender's partner.
+                (uint256 mon, bool found) =
+                    _randomNonKo(defSide, defMon, _twoSlot() ? _allyAt(oppSlot) : FrameLib.EMPTY_SLOT);
+                if (found) {
+                    _push(o, Cmd.switchMon(defSide, oppSlot & 1, mon));
+                    _push(o, _hit(self, oppSlot));
                 }
             } else {
                 if (FrameLib.staminaOf(_lane(defLane)) == 0) {
@@ -197,7 +182,18 @@ contract RubikidKit is KitBase {
     }
 
     function _hit(uint256 self, uint256 slot) private pure returns (uint256) {
-        return Cmd.attack(self, slot, PREORDAIN_POWER, 100, 10, COSMIC, PHYSICAL, 5, 0, 0);
+        return Cmd.attack(
+            self,
+            slot,
+            PREORDAIN_POWER,
+            100,
+            DEFAULT_VOL,
+            uint256(Type.Cosmic),
+            uint256(MoveClass.Physical),
+            DEFAULT_CRIT_RATE,
+            0,
+            0
+        );
     }
 
     /// @dev Alchemize's AfterDamage: once per turn, when the hit came from the committed move of the
@@ -208,10 +204,7 @@ contract RubikidKit is KitBase {
             uint256 data = Cmd.callData(c);
             uint256 turnTag = FrameLib.turnIdOf(_core()) + 1;
             uint256 side = self >> 2;
-            if (
-                int32(uint32(Cmd.callPrior(c))) <= 0 || data >> 8 == turnTag
-                    || !_fromOpposingMove(side, Cmd.callSource(c))
-            ) {
+            if (_prior(c) <= 0 || data >> 8 == turnTag || !_fromOpposingMove(side, Cmd.callSource(c))) {
                 return o;
             }
             (, uint256 bases) = _findEffect(KitIds.ALCHEMIZE_BASES, self);
@@ -243,7 +236,7 @@ contract RubikidKit is KitBase {
                 }
             }
             uint256 misses = data & 0xFF;
-            uint256 roll = _alchemizeRoll(_rng(), side, self & 3);
+            uint256 roll = _hashTag3(_rng(), side, self & 3, "ALCHEMIZE", 9);
             uint256 threshold = misses == 0 ? 2 : (misses == 1 ? 3 : 6);
             if (roll % 6 < threshold) {
                 uint256 pick = (eligible >> ((((roll >> 8) % count)) << 2)) & 0xF;
@@ -269,7 +262,7 @@ contract RubikidKit is KitBase {
                 if (mon == FrameLib.EMPTY_SLOT) {
                     continue;
                 }
-                uint256 idx = _moveLimb(slot) & 0xFF;
+                uint256 idx = _moveIndex(slot);
                 if (idx >= 4) {
                     continue; // switch, rest, or no decision
                 }
@@ -283,20 +276,6 @@ contract RubikidKit is KitBase {
                 }
             }
             return false;
-        }
-    }
-
-    /// @dev keccak256(abi.encode(rng, side, mon, "ALCHEMIZE")).
-    function _alchemizeRoll(uint256 r, uint256 side, uint256 mon) private pure returns (uint256 h) {
-        assembly ("memory-safe") {
-            let p := mload(0x40)
-            mstore(p, r)
-            mstore(add(p, 0x20), side)
-            mstore(add(p, 0x40), mon)
-            mstore(add(p, 0x60), 0x80)
-            mstore(add(p, 0x80), 9)
-            mstore(add(p, 0xa0), "ALCHEMIZE")
-            h := keccak256(p, 0xc0)
         }
     }
 }

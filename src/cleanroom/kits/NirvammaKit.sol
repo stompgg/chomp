@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {DEFAULT_CRIT_RATE, DEFAULT_VOL, NO_OP_MOVE_INDEX} from "../../Constants.sol";
+import {MoveClass, Type} from "../../Enums.sol";
 import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
@@ -12,13 +14,6 @@ import {KitIds} from "./KitIds.sol";
 ///         ability, kind 0: PreDamage halves damage from the latched source, AfterDamage latches the
 ///         first damaging source). Scary Numbers is in-lane.
 contract NirvammaKit is KitBase {
-    uint256 private constant MATH = 11;
-    uint256 private constant FIRE = 4;
-    uint256 private constant ICE = 6;
-    uint256 private constant LIGHTNING = 8;
-    uint256 private constant PHYSICAL = 0;
-    uint256 private constant NO_OP = 126;
-
     // Hard Reset instance data: caster side 1 | own team fired 1 | opposing team fired 1.
     uint256 private constant CASTER_BIT = 0x1;
     uint256 private constant OWN_FIRED_BIT = 0x2;
@@ -34,7 +29,7 @@ contract NirvammaKit is KitBase {
             if (hook == Cmd.HOOK_MOVE) {
                 uint256 rec = Cmd.callRecord(c);
                 if (id == KitIds.HARD_RESET) {
-                    if (!_hasHardReset(side)) {
+                    if (!_hasGlobalWhere(KitIds.HARD_RESET, CASTER_BIT, side)) {
                         _push(
                             o, Cmd.effectAdd(KitIds.HARD_RESET, 1 << Cmd.STEP_AFTER_MOVE, FrameLib.TARGET_GLOBAL, side)
                         );
@@ -57,7 +52,21 @@ contract NirvammaKit is KitBase {
                     if (bp > 999) {
                         bp = 999;
                     }
-                    _push(o, Cmd.attack(self, _oppSlot(self), bp, 100, 10, MATH, PHYSICAL, 5, 0, 0));
+                    _push(
+                        o,
+                        Cmd.attack(
+                            self,
+                            _oppSlot(self),
+                            bp,
+                            100,
+                            DEFAULT_VOL,
+                            uint256(Type.Math),
+                            uint256(MoveClass.Physical),
+                            DEFAULT_CRIT_RATE,
+                            0,
+                            0
+                        )
+                    );
                     _push(o, Cmd.effectRemove(KitIds.CHRONOFFENSE_MARKER, self));
                     return o;
                 }
@@ -76,7 +85,7 @@ contract NirvammaKit is KitBase {
                             return o;
                         }
                     }
-                    uint256 moveType = mode == 0 ? FIRE : (mode == 1 ? ICE : LIGHTNING);
+                    Type moveType = mode == 0 ? Type.Fire : (mode == 1 ? Type.Ice : Type.Lightning);
                     uint256 status = mode == 0 ? Cmd.BURN : (mode == 1 ? Cmd.FROSTBITE : Cmd.ZAP);
                     _push(
                         o,
@@ -85,10 +94,10 @@ contract NirvammaKit is KitBase {
                             _oppSlot(self),
                             FrameLib.recPower(rec),
                             100,
-                            10,
-                            moveType,
-                            PHYSICAL,
-                            5,
+                            DEFAULT_VOL,
+                            uint256(moveType),
+                            uint256(MoveClass.Physical),
+                            DEFAULT_CRIT_RATE,
                             status,
                             FrameLib.recEffectChance(rec)
                         )
@@ -117,13 +126,12 @@ contract NirvammaKit is KitBase {
                 uint256 source = _compactSource(Cmd.callSource(c));
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_PRE_DAMAGE) {
                     if (data == source) {
-                        int256 running = int256(int32(uint32(Cmd.callPrior(c))));
-                        _setInflight(o, uint256(running / 2) & 0xFFFFFFFF);
+                        _setInflight(o, uint256(_prior(c) / 2) & 0xFFFFFFFF);
                     }
                     return o;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
-                    if (int32(uint32(Cmd.callPrior(c))) > 0 && data == 0) {
+                    if (_prior(c) > 0 && data == 0) {
                         _setData(o, source);
                     }
                     return o;
@@ -144,7 +152,7 @@ contract NirvammaKit is KitBase {
             // The subject is the acting mon when the pass began; like the legacy hook context its slot
             // stays fixed for the whole pass, even after an earlier instance switched that mon out.
             uint256 restSlot = _twoSlot() ? Cmd.callSelfSlot(c) : side << 1;
-            if (_moveLimb(restSlot) & 0x7F != NO_OP) {
+            if (_moveLimb(restSlot) & 0x7F != NO_OP_MOVE_INDEX) {
                 return o;
             }
             bool isOwnTeam = side == (ed & CASTER_BIT);
@@ -161,11 +169,7 @@ contract NirvammaKit is KitBase {
                         return o;
                     }
                 }
-                int256 curHp = FrameLib.hpDeltaOf(ln);
-                int256 heal = int256(FrameLib.maxHpOf(s)) / HP_DENOM;
-                if (curHp + heal > 0) {
-                    heal = -curHp;
-                }
+                int256 heal = _capHeal(FrameLib.hpDeltaOf(ln), int256(FrameLib.maxHpOf(s)) / HP_DENOM);
                 if (heal > 0) {
                     _push(o, Cmd.hpDelta(self, heal));
                 }
@@ -193,41 +197,14 @@ contract NirvammaKit is KitBase {
         }
     }
 
-    /// @dev SwitchTargetLib.findRandomNonKOed over the side's four mons from offset
-    ///      keccak(rng, side), excluding the current mon and the ally lane's mon (singles has none).
+    /// @dev Force the subject out of `slot` to a random living teammate (SwitchTargetLib.findRandomNonKOed,
+    ///      excluding the subject and its ally).
     function _forceSwap(Out memory o, uint256 side, uint256 current, uint256 slot) private pure {
         unchecked {
-            uint256 offset = _hash2(_rng(), side);
-            uint256 ally = _twoSlot() ? _activeAt(slot ^ 1) : FrameLib.EMPTY_SLOT;
-            for (uint256 i; i < 4; ++i) {
-                uint256 candidate = (i + offset) % 4;
-                if (candidate != current && candidate != ally && !FrameLib.isKo(_lane((side << 2) | candidate))) {
-                    _push(o, Cmd.switchMon(side, slot & 1, candidate));
-                    return;
-                }
+            (uint256 mon, bool found) = _randomNonKo(side, current, _twoSlot() ? _allyAt(slot) : FrameLib.EMPTY_SLOT);
+            if (found) {
+                _push(o, Cmd.switchMon(side, slot & 1, mon));
             }
-        }
-    }
-
-    /// @dev Whether the global bucket holds a Hard Reset instance cast by `side`.
-    function _hasHardReset(uint256 side) private pure returns (bool) {
-        unchecked {
-            uint256 b = FrameLib.GLOBAL_BUCKET;
-            uint256 n = FrameLib.bucketWordsOf(_w(FrameLib.W_P1), b);
-            for (uint256 k; k < n; ++k) {
-                uint256 w = _w(FrameLib.W_EFFECT + 3 * b + k);
-                for (uint256 j; j < 4; ++j) {
-                    uint256 inst = w >> (j << 6);
-                    if (
-                        FrameLib.instId(inst) == KitIds.HARD_RESET
-                            && FrameLib.instTarget(inst) == FrameLib.TARGET_GLOBAL
-                            && FrameLib.instData(inst) & CASTER_BIT == side
-                    ) {
-                        return true;
-                    }
-                }
-            }
-            return false;
         }
     }
 

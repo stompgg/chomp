@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {DEFAULT_CRIT_RATE, DEFAULT_VOL} from "../../Constants.sol";
+import {MoveClass, Type} from "../../Enums.sol";
 import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
@@ -11,11 +13,8 @@ import {KitIds} from "./KitIds.sol";
 ///         switch-out effect share one id as in the legacy contract), Nine Nine Nine (the per-side
 ///         crit-turn KV), Overflow, and Savior Complex (once-per-game side marker).
 contract EkinekiKit is KitBase {
-    uint256 private constant CRIT_DEFAULT = 5;
     uint256 private constant CRIT_999 = 90;
     uint256 private constant SNEAK_STAMINA = 2;
-    uint256 private constant LIQUID = 3;
-    uint256 private constant SPECIAL = 1;
     uint256 private constant SAVIOR_BIT = 1 << 16;
 
     function _resolve(uint256 c) internal pure override returns (Out memory o) {
@@ -27,40 +26,15 @@ contract EkinekiKit is KitBase {
             if (hook == Cmd.HOOK_MOVE) {
                 uint256 rec = Cmd.callRecord(c);
                 if (id == KitIds.BUBBLE_BOP) {
-                    uint256 crit = _critRate(side);
-                    uint256 hit = Cmd.attack(
-                        self,
-                        _oppSlot(self),
-                        FrameLib.recPower(rec),
-                        FrameLib.recAccuracy(rec),
-                        10,
-                        FrameLib.recType(rec),
-                        FrameLib.recClass(rec),
-                        crit,
-                        0,
-                        0
-                    );
+                    uint256 hit = _recAttackCrit(self, _oppSlot(self), rec, _critRate(side), 0, 0);
                     _push(o, hit);
-                    // The second hit's damage hash: keccak(abi.encode(secondHitRng, side)).
-                    _push(o, Cmd.withRolls(hit, _hash2(_secondHitRng(_rng()), side)));
+                    // The second hit's damage hash: keccak(abi.encode(secondHitRng, side)), where
+                    // secondHitRng = keccak(abi.encode(rng, "SECOND_HIT")).
+                    _push(o, Cmd.withRolls(hit, _hash2(_hashTag1(_rng(), "SECOND_HIT", 10), side)));
                     return o;
                 }
                 if (id == KitIds.OVERFLOW) {
-                    _push(
-                        o,
-                        Cmd.attack(
-                            self,
-                            _oppSlot(self),
-                            FrameLib.recPower(rec),
-                            FrameLib.recAccuracy(rec),
-                            10,
-                            FrameLib.recType(rec),
-                            FrameLib.recClass(rec),
-                            _critRate(side),
-                            0,
-                            0
-                        )
-                    );
+                    _push(o, _recAttackCrit(self, _oppSlot(self), rec, _critRate(side), 0, 0));
                     return o;
                 }
                 if (id == KitIds.NINE_NINE_NINE) {
@@ -119,19 +93,7 @@ contract EkinekiKit is KitBase {
         unchecked {
             (, uint256 d) = _findEffect(KitIds.EKINEKI_SIDE_MARKER, FrameLib.TARGET_SIDE0 + side);
             uint256 boostTurn = d & 0xFFFF;
-            return boostTurn > 0 && boostTurn == FrameLib.turnIdOf(_core()) ? CRIT_999 : CRIT_DEFAULT;
-        }
-    }
-
-    /// @dev keccak256(abi.encode(rng, "SECOND_HIT")): the word, the string's offset, length and bytes.
-    function _secondHitRng(uint256 r) private pure returns (uint256 h) {
-        assembly ("memory-safe") {
-            let p := mload(0x40)
-            mstore(p, r)
-            mstore(add(p, 0x20), 0x40)
-            mstore(add(p, 0x40), 10)
-            mstore(add(p, 0x60), "SECOND_HIT")
-            h := keccak256(p, 0x80)
+            return boostTurn > 0 && boostTurn == FrameLib.turnIdOf(_core()) ? CRIT_999 : DEFAULT_CRIT_RATE;
         }
     }
 
@@ -141,16 +103,20 @@ contract EkinekiKit is KitBase {
     ///      misses), volatility 10.
     function _sneakAttack(uint256 self, uint256 defLane, uint256 power, uint256 side) private pure returns (uint256) {
         unchecked {
-            uint256 r = _rng();
-            uint256 h;
-            assembly ("memory-safe") {
-                mstore(0x00, r)
-                h := keccak256(0x00, 0x20)
-            }
             return Cmd.withRolls(
-                Cmd.attack(self, defLane, power, 100, 10, LIQUID, SPECIAL, _critRate(side), 0, 0)
-                    | Cmd.ATTACK_TARGET_LANE,
-                h
+                Cmd.attack(
+                    self,
+                    defLane,
+                    power,
+                    100,
+                    DEFAULT_VOL,
+                    uint256(Type.Liquid),
+                    uint256(MoveClass.Special),
+                    _critRate(side),
+                    0,
+                    0
+                ) | Cmd.ATTACK_TARGET_LANE,
+                _hash1(_rng())
             );
         }
     }

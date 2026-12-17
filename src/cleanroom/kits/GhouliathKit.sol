@@ -37,15 +37,10 @@ contract GhouliathKit is KitBase {
                     bool wither = id == KitIds.WITHER_AWAY;
                     _push(
                         o,
-                        Cmd.attack(
+                        _recAttack(
                             self,
                             _oppSlot(self),
-                            FrameLib.recPower(rec),
-                            FrameLib.recAccuracy(rec),
-                            10,
-                            FrameLib.recType(rec),
-                            FrameLib.recClass(rec),
-                            5,
+                            rec,
                             wither ? Cmd.PANIC : Cmd.BURN,
                             wither ? 100 : FrameLib.recEffectChance(rec)
                         )
@@ -108,7 +103,7 @@ contract GhouliathKit is KitBase {
                 uint256 lane = data & 7;
                 if (turnsLeft == 1) {
                     // Revive, then shift HP to exactly 1.
-                    int256 cur = int256(data >> 5) + FrameLib.hpDeltaOf(_lane(lane));
+                    int256 cur = int256(data >> 5) + _hpDelta(lane);
                     _push(o, Cmd.setKo(lane, false));
                     _push(o, Cmd.hpDelta(lane, 1 - cur));
                     _removeSelf(o);
@@ -118,14 +113,6 @@ contract GhouliathKit is KitBase {
                 return o;
             }
             revert UnknownMechanic(id, hook);
-        }
-    }
-
-    /// @dev Legacy getMonCurrentValue(Hp), floored at 0 (a live mon's is always positive).
-    function _currentHp(uint256 l) private pure returns (uint256) {
-        unchecked {
-            int256 cur = int256(FrameLib.maxHpOf(_staticS(l))) + FrameLib.hpDeltaOf(_lane(l));
-            return cur > 0 ? uint256(cur) : 0;
         }
     }
 }
