@@ -74,8 +74,7 @@ contract PengymKit is KitBase {
             }
             uint256 oppSide = tSlot >> 1;
             uint256 oppMon = _activeAt(tSlot);
-            (uint256 target, bool found) =
-                _randomNonKo(oppSide, oppMon, _twoSlot() ? _allyAt(tSlot) : FrameLib.EMPTY_SLOT);
+            (uint256 target, bool found) = _randomNonKo(oppSide, oppMon, _allyAt(tSlot));
             if (Cmd.callContinuation(c) == 0) {
                 _push(o, _recAttack(self, tSlot, Cmd.callRecord(c), 0, 0));
                 if (found) {

@@ -38,7 +38,7 @@ contract MalalienKit is KitBase {
                     // Arms if either opposing occupant has fallen (singles: just the one).
                     uint256 oppSide = 1 - (self >> 2);
                     uint256 m0 = _activeAt(oppSide << 1);
-                    uint256 m1 = _twoSlot() ? _activeAt((oppSide << 1) | 1) : FrameLib.EMPTY_SLOT;
+                    uint256 m1 = _activeAt((oppSide << 1) | 1);
                     if (
                         (m1 != FrameLib.EMPTY_SLOT && FrameLib.isKo(_lane((oppSide << 2) | m1)))
                             || (m0 != FrameLib.EMPTY_SLOT && FrameLib.isKo(_lane((oppSide << 2) | m0)))

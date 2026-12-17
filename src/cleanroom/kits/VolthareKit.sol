@@ -174,12 +174,9 @@ contract VolthareKit is KitBase {
         }
     }
 
-    /// @dev The side's slot-1 active (2-slot), NO_LANE when vacant or in singles.
+    /// @dev The side's slot-1 active, NO_LANE when vacant (always in singles).
     function _partnerLane(uint256 side) private pure returns (uint256) {
         unchecked {
-            if (!_twoSlot()) {
-                return NO_LANE;
-            }
             uint256 mon = _activeAt((side << 1) | 1);
             return mon == FrameLib.EMPTY_SLOT ? NO_LANE : (side << 2) | mon;
         }

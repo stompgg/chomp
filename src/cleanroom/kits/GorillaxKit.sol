@@ -30,7 +30,7 @@ contract GorillaxKit is KitBase {
                     // Legacy priority(): any opposing slot that chose a switch.
                     uint256 oppSide = 1 - (self >> 2);
                     bool anySwitch = _moveIndex(oppSide << 1) == SWITCH_MOVE_INDEX
-                        || (_twoSlot() && _moveIndex((oppSide << 1) | 1) == SWITCH_MOVE_INDEX);
+                        || _moveIndex((oppSide << 1) | 1) == SWITCH_MOVE_INDEX;
                     _setInflight(o, anySwitch ? SWITCH_PRIORITY + 1 : DEFAULT_PRIORITY);
                     return o;
                 }

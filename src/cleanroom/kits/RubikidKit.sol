@@ -164,8 +164,7 @@ contract RubikidKit is KitBase {
             } else if (called == CALL_SWAP) {
                 // SwitchTargetLib.findRandomNonKOed over the defender side; 2-slot also excludes the
                 // defender's partner.
-                (uint256 mon, bool found) =
-                    _randomNonKo(defSide, defMon, _twoSlot() ? _allyAt(oppSlot) : FrameLib.EMPTY_SLOT);
+                (uint256 mon, bool found) = _randomNonKo(defSide, defMon, _allyAt(oppSlot));
                 if (found) {
                     _push(o, Cmd.switchMon(defSide, oppSlot & 1, mon));
                     _push(o, _hit(self, oppSlot));
@@ -210,7 +209,7 @@ contract RubikidKit is KitBase {
             (, uint256 bases) = _findEffect(KitIds.ALCHEMIZE_BASES, self);
             uint256 core = _core();
             uint256 active = _activeAt(side << 1);
-            uint256 partner = _twoSlot() ? _activeAt((side << 1) | 1) : FrameLib.EMPTY_SLOT;
+            uint256 partner = _activeAt((side << 1) | 1);
             uint256 benched;
             uint256 benchedCount;
             uint256 eligible;
@@ -255,8 +254,7 @@ contract RubikidKit is KitBase {
     function _fromOpposingMove(uint256 side, uint256 source) private pure returns (bool) {
         unchecked {
             uint256 opp = 1 - side;
-            uint256 slots = _twoSlot() ? 2 : 1;
-            for (uint256 k; k < slots; ++k) {
+            for (uint256 k; k < 2; ++k) {
                 uint256 slot = (opp << 1) | k;
                 uint256 mon = _activeAt(slot);
                 if (mon == FrameLib.EMPTY_SLOT) {

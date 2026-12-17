@@ -226,8 +226,7 @@ contract XmonKit is KitBase {
             }
             // Tag every on-field opposing mon (the coordinator's switch-in hook covers later arrivals).
             uint256 oppSide = side ^ 1;
-            uint256 slots = _twoSlot() ? 2 : 1;
-            for (uint256 k; k < slots; ++k) {
+            for (uint256 k; k < 2; ++k) {
                 uint256 mon = _activeAt((oppSide << 1) | k);
                 if (mon == FrameLib.EMPTY_SLOT) {
                     continue;

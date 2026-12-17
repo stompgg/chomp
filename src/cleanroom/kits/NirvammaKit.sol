@@ -151,7 +151,7 @@ contract NirvammaKit is KitBase {
             }
             // The subject is the acting mon when the pass began; like the legacy hook context its slot
             // stays fixed for the whole pass, even after an earlier instance switched that mon out.
-            uint256 restSlot = _twoSlot() ? Cmd.callSelfSlot(c) : side << 1;
+            uint256 restSlot = Cmd.callSelfSlot(c);
             if (_moveLimb(restSlot) & 0x7F != NO_OP_MOVE_INDEX) {
                 return o;
             }
@@ -201,7 +201,7 @@ contract NirvammaKit is KitBase {
     ///      excluding the subject and its ally).
     function _forceSwap(Out memory o, uint256 side, uint256 current, uint256 slot) private pure {
         unchecked {
-            (uint256 mon, bool found) = _randomNonKo(side, current, _twoSlot() ? _allyAt(slot) : FrameLib.EMPTY_SLOT);
+            (uint256 mon, bool found) = _randomNonKo(side, current, _allyAt(slot));
             if (found) {
                 _push(o, Cmd.switchMon(side, slot & 1, mon));
             }
