@@ -200,7 +200,14 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
             vm.prank(p0);
             cr.executePvpTurn(handle, entry);
             st = _legacySnapshot(key);
-            _assertSame(st, _frameSnapshot(cr.pvpFrame(handle)), t, "diff");
+            ReplaySnapshot memory crs = _frameSnapshot(cr.pvpFrame(handle));
+            if (vm.envOr("CLEANROOM_DIFF_LOG", false)) {
+                console.log("  after: legacy actives / clean room actives", st.actives[0] * 10 + st.actives[1], crs.actives[0] * 10 + crs.actives[1]);
+                for (uint256 l; l < 8; l++) {
+                    console.log("  after lane hp+1e5/stamina/status legacy | clean room", l, uint256(st.hpDelta[l] + 100000) * 1000 + uint256(st.stamina[l]) * 10 + st.status[l], uint256(crs.hpDelta[l] + 100000) * 1000 + uint256(crs.stamina[l]) * 10 + crs.status[l]);
+                }
+            }
+            _assertSame(st, crs, t, "diff");
         }
     }
 }

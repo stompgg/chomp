@@ -108,7 +108,7 @@ contract NirvammaKit is KitBase {
                     return o;
                 }
             } else if (id == KitIds.HARD_RESET && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
-                return _hardResetAfterMove(o, self, Cmd.callData(c));
+                return _hardResetAfterMove(o, c, self, Cmd.callData(c));
             } else if (id == KitIds.ADAPTOR) {
                 uint256 data = Cmd.callData(c);
                 uint256 source = _compactSource(Cmd.callSource(c));
@@ -131,48 +131,70 @@ contract NirvammaKit is KitBase {
     }
 
     /// @dev Legacy HardReset.onAfterMove, for the acting side's active at the start of the pass.
-    function _hardResetAfterMove(Out memory o, uint256 self, uint256 ed) private pure returns (Out memory) {
+    ///      Legacy reads state between its writes (current HP after the stamina write, which can fire
+    ///      OnUpdateMonState damage; KO states after the heal / damage), so each write that a later
+    ///      read can observe ends a phase: continuation 1 = after the stamina write, 2 = after the
+    ///      HP write (the swap and the data update come last).
+    function _hardResetAfterMove(Out memory o, uint256 c, uint256 self, uint256 ed)
+        private
+        pure
+        returns (Out memory)
+    {
         unchecked {
             uint256 side = self >> 2;
             uint256 mon = self & 3;
-            // The subject is the side's active when the pass began; like the legacy hook context it
-            // stays fixed for the whole pass, even after an earlier instance switched that mon out.
-            if (_moveLimb(side << 1) & 0x7F != NO_OP) {
-                return o;
-            }
+            uint256 phase = Cmd.callContinuation(c);
             bool isOwnTeam = side == (ed & CASTER_BIT);
-            uint256 s = _staticS(self);
-            uint256 ln = _lane(self);
-            if (isOwnTeam && ed & OWN_FIRED_BIT == 0) {
-                int256 cur = int256(FrameLib.staminaOf(ln)) - int256(FrameLib.baseStaminaOf(s));
-                if (cur < -1) {
-                    _push(o, Cmd.stamina(self, 2));
-                } else if (cur < 0) {
-                    _push(o, Cmd.stamina(self, 1));
+            if (phase == 0) {
+                // The subject is the side's active when the pass began; like the legacy hook context
+                // it stays fixed for the whole pass, even after an earlier instance switched that mon out.
+                if (_moveLimb(side << 1) & 0x7F != NO_OP) {
+                    return o;
                 }
-                int256 curHp = FrameLib.hpDeltaOf(ln);
-                int256 heal = int256(FrameLib.maxHpOf(s)) / HP_DENOM;
-                if (curHp + heal > 0) {
-                    heal = -curHp;
+                if (isOwnTeam ? ed & OWN_FIRED_BIT != 0 : ed & OPP_FIRED_BIT != 0) {
+                    return o;
                 }
-                if (heal > 0) {
-                    _push(o, Cmd.hpDelta(self, heal));
-                }
-                _forceSwap(o, side, mon);
-                ed |= OWN_FIRED_BIT;
-            } else if (!isOwnTeam && ed & OPP_FIRED_BIT == 0) {
-                if (FrameLib.staminaOf(ln) > 0) {
+                uint256 ln = _lane(self);
+                if (isOwnTeam) {
+                    int256 cur = int256(FrameLib.staminaOf(ln)) - int256(FrameLib.baseStaminaOf(_staticS(self)));
+                    if (cur < -1) {
+                        _push(o, Cmd.stamina(self, 2));
+                    } else if (cur < 0) {
+                        _push(o, Cmd.stamina(self, 1));
+                    }
+                } else if (FrameLib.staminaOf(ln) > 0) {
                     _push(o, Cmd.stamina(self, -1));
                 }
-                uint256 dmg = FrameLib.maxHpOf(s) / uint256(HP_DENOM);
-                if (dmg > 0) {
-                    _push(o, Cmd.damage(self, dmg));
+                if (o.w[0] & 7 != 0) {
+                    _setContinuation(o, 1);
+                    return o;
                 }
-                _forceSwap(o, side, mon);
-                ed |= OPP_FIRED_BIT;
-            } else {
-                return o;
+                phase = 1;
             }
+            if (phase == 1) {
+                uint256 s = _staticS(self);
+                if (isOwnTeam) {
+                    int256 curHp = FrameLib.hpDeltaOf(_lane(self));
+                    int256 heal = int256(FrameLib.maxHpOf(s)) / HP_DENOM;
+                    if (curHp + heal > 0) {
+                        heal = -curHp;
+                    }
+                    if (heal > 0) {
+                        _push(o, Cmd.hpDelta(self, heal));
+                    }
+                } else {
+                    uint256 dmg = FrameLib.maxHpOf(s) / uint256(HP_DENOM);
+                    if (dmg > 0) {
+                        _push(o, Cmd.damage(self, dmg));
+                    }
+                }
+                if (o.w[0] & 7 != 0) {
+                    _setContinuation(o, 2);
+                    return o;
+                }
+            }
+            _forceSwap(o, side, mon);
+            ed |= isOwnTeam ? OWN_FIRED_BIT : OPP_FIRED_BIT;
             if (ed & (OWN_FIRED_BIT | OPP_FIRED_BIT) == OWN_FIRED_BIT | OPP_FIRED_BIT) {
                 _removeSelf(o);
             } else {

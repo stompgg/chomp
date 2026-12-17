@@ -732,6 +732,15 @@ library SinglesKernel {
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
             _applyCommands(f, out, Cmd.hdrCount(hdr), id);
             _release(out);
+            // A continuation re-invokes the same hook after the commands applied (legacy code that
+            // reads state its own writes changed). Only the final header's data / remove / in-flight
+            // take effect; the prior result is the hook's own.
+            while (Cmd.hdrContinuation(hdr) != 0) {
+                call = (call & ~(uint256(0xF) << 127)) | (Cmd.hdrContinuation(hdr) << 127);
+                (hdr, out) = _invoke(f, id, call);
+                _applyCommands(f, out, Cmd.hdrCount(hdr), id);
+                _release(out);
+            }
             _exitEffectRng(f, savedRng);
             if (step == Cmd.STEP_ON_REMOVE) {
                 return;
@@ -1349,6 +1358,8 @@ library SinglesKernel {
             }
             int256 d = FrameLib.hpDeltaOf(ln) - int256(dmg);
             ln = FrameLib.withHpDelta(ln, d);
+            // Damage can reach a bench mon, whose STATIC word the PvP shell has not loaded yet.
+            f.ensureStatic(l);
             if (d + int256(FrameLib.maxHpOf(f.staticS(l))) <= 0) {
                 f.setLane(l, ln | FrameLib.KO_BIT);
                 f.setKoOccurred(true);
@@ -1423,6 +1434,8 @@ library SinglesKernel {
     function _updateStateHook(uint256 f, uint256 l, uint256 stateVar, uint256 value) internal {
         unchecked {
             if (_laneListens(f, l, Cmd.STEP_UPDATE_STATE)) {
+                // The hooks' subject is the changed mon, which may be benched: load its STATIC word.
+                f.ensureStatic(l);
                 uint256 activeLane = _pipelineLane(f, l);
                 _runEffects(f, activeLane, Cmd.STEP_UPDATE_STATE, l, (stateVar << 32) | (value & 0xFFFFFFFF));
             }
