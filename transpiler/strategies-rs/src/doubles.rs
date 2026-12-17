@@ -1341,7 +1341,7 @@ pub fn play_doubles_game_instrumented(
         tracked_active_turns: 0,
     };
 
-    let (mut bm0, mut bm1) = (0u32, 0u32);
+    let mut bots_pair = [doubles_bot(spec, 0), doubles_bot(spec, 1)];
     for t in 0..spec.max_turns {
         let w = sim.winner_index();
         if w != 2 {
@@ -1350,16 +1350,8 @@ pub fn play_doubles_game_instrumented(
             return out;
         }
         let bk = sim.battle_key;
-        let (p0a, p0b) = if spec.p0_search_depth > 0 {
-            search_side_moves(&mut sim, bk, 0, spec.p0_search_depth, &spec.p0_eval, &mut bm0)
-        } else {
-            pick_side_moves(&mut sim, bk, 0, spec.p0_difficulty, &mut rng0)
-        };
-        let (p1a, p1b) = if spec.p1_search_depth > 0 {
-            search_side_moves(&mut sim, bk, 1, spec.p1_search_depth, &spec.p1_eval, &mut bm1)
-        } else {
-            pick_side_moves(&mut sim, bk, 1, spec.p1_difficulty, &mut rng1)
-        };
+        let [p0a, p0b] = decide_side(&mut sim, &mut *bots_pair[0], 0, &mut rng0);
+        let [p1a, p1b] = decide_side(&mut sim, &mut *bots_pair[1], 1, &mut rng1);
 
         // Slot occupancy + KO state before the turn — the victim's slot must be read pre-execute,
         // since a KO'd slot may already have been vacated by the time we look.
