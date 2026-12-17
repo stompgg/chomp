@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-/// @notice Mechanic ids for the milestone-1 kits: kit id 10 bits | local id 6 bits. Kit 0 is the
+/// @notice Mechanic ids for the clean-room kits: kit id 10 bits | local id 6 bits. Kit 0 is the
 ///         kernel's built-in set (statuses, whose id equals their status class).
 library KitIds {
     // Kit id = mon id + 1 (RosterData.kitOf); local ids follow moves.csv order, the ability next.

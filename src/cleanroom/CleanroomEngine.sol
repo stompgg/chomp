@@ -11,16 +11,6 @@ import {CleanroomCatalog} from "./CleanroomCatalog.sol";
 import {FrameLib} from "./FrameLib.sol";
 import {SinglesKernel} from "./SinglesKernel.sol";
 
-/// @title CleanroomEngine
-/// @notice Milestone-1 clean-room engine: the singles kernel behind its two shells
-///         (ARCHITECTURE.md sections 4, 5 and 9).
-///         - Stateless CPU shell: start, every entry and settlement in one transaction on a memory
-///           frame; no battle storage is read or written, one event is emitted.
-///         - Storage-backed PvP shell (no signatures yet): a battle lives in a fixed region at
-///           REGION_BASE + index * 96; a turn loads the few words it touches, runs the kernel and
-///           commits only dirty words. Regions are client-chosen and reclaimable.
-///         Kits are deployed CREATE3-style from their kit id, so the kernel derives their address
-///         with two hashes and no storage read.
 /// @notice The team and reward surface a production CPU game needs from the game layer
 ///         (GachaTeamRegistry): packed team words in, the battle-end summary out.
 interface ICleanroomRegistry {
@@ -31,6 +21,17 @@ interface ICleanroomRegistry {
     function onBattleEnd(bytes32 battleKey) external;
 }
 
+/// @title CleanroomEngine
+/// @notice Clean-room singles engine: the singles kernel behind its two shells
+///         (ARCHITECTURE.md sections 4, 5 and 9).
+///         - Stateless CPU shell: start, every entry and settlement in one transaction on a memory
+///           frame; no battle storage is read or written, one event is emitted.
+///         - Storage-backed PvP shell: a signed start puts a battle in a fixed region at
+///           REGION_BASE + index * REGION_WORDS (layout FrameLib.R_*); a dual-signed turn loads the
+///           few words it touches, runs the kernel and commits only dirty words. Regions are
+///           client-chosen and reclaimable.
+///         Kits are deployed CREATE3-style from their kit id, so the kernel derives their address
+///         with two hashes and no storage read.
 contract CleanroomEngine is EIP712 {
     using FrameLib for uint256;
 
@@ -432,7 +433,7 @@ contract CleanroomEngine is EIP712 {
         for (uint256 m; m < 4; ++m) {
             cpuMons |= ((f.word(FrameLib.W_STATIC_S + 4 + m) >> FrameLib.S_MON_ID_SHIFT) & 0xFF) << (m << 3);
         }
-        // Reward and progression hooks (out of milestone scope) would run here on the final frame.
+        // The catalog path grants no rewards; playCpuGameRegistry runs the registry's battle-end hook.
         emit CpuBattle(
             msg.sender,
             (winnerPlusOne - 1) | (entriesRun << 1) | ((teamIndices & 0xFFFF) << 17) | (cpuMons << 33) | (ko << 97)

@@ -8,7 +8,8 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
 
 - **A kit is one contract per mon** holding its moves, ability and private effects behind a local-id
   dispatcher (`_resolve(c)`). The kernel reaches it only by STATICCALL. Calldata is the CALL word
-  followed by the 61-word frame (and, for OnComputeOrder, one extra word). A kit is a **pure function
+  followed by the 69-word (2208-byte) frame (and, for OnComputeOrder, one extra word; layouts in
+  `FrameLib`). A kit is a **pure function
   of the frame**: it never calls the engine and never reads storage. It returns a header and up to
   seven commands.
 - **Ids.** Kit id = mon id + 1 (`RosterData.kitOf`). Moves take local ids 1..n in `moves.csv` order.
@@ -78,8 +79,14 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
   - `_returnWord(o, w)` returns the transformed order word, for OnComputeOrder.
 - **Commands** (`Cmd.*`). Each fires the hooks the legacy call fired:
   - `attack`: legacy `dispatchStandardAttack` / `dispatchCustomAttack`. Explicit attacker lane and
-    target slot; effect id + chance for a status rider. OR in `Cmd.ATTACK_RNG_WORD` and push the rng
-    as the next word when legacy passes its own rng (Bubble Bop's second hit).
+    target slot; effect id + chance for a status rider. The kernel hashes the damage rolls as
+    `keccak(abi.encode(rng, attackerSide))`. When legacy's damage hash differs (it passes its own rng:
+    Bubble Bop's second hit, Preemptive Shock; Storm's per-slot `keccak(keccak(rng, side), slot)`;
+    a hash with no attacker mix, `keccak(abi.encode(rng))`), compute that hash in the kit and wrap
+    the command in `Cmd.withRolls(cmd, hash)`; a pre-rolled attack carries no effect rider. OR in
+    `Cmd.ATTACK_TARGET_LANE` and pass a lane as the target to hit a benched mon or the attacker
+    itself (Sneak Attack, Rock Pull's self-hit): the kernel's damage formula and stat fold apply,
+    so never re-implement them in a kit.
   - `damage`: `dealDamage`.
   - `hpDelta`, `stamina`, `setSkip`, `setKo`: `updateMonState` for Hp / Stamina / ShouldSkipTurn /
     IsKnockedOut.
@@ -92,7 +99,7 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
   - `statusClear(lane, class)`: `clearMonStatus`. The kit decides from the frame whether it
     succeeds, because the status nibble is in CORE.
   - `switchMon`: `switchActiveMonForSlot`.
-  - `setMove`: `setMoveForSlot`.
+  - `setMoveSlot`: `setMoveForSlot`.
 - **Reading state.**
   - `_lane(l)` gives HP delta (`FrameLib.hpDeltaOf`, signed; overheal is positive), stamina, status
     class, KO and skip.
@@ -100,9 +107,10 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
     lazily: both of a mon's words when it is active or switches in, and its STATIC_S word whenever
     its effect bucket loads. A bucket loads when the mon takes damage, is the subject of an
     OnUpdateMonState pass (the changed mon, possibly benched) or gets an effect. A word that is not
-    loaded reads as 0 (max HP 0, base stamina 0), with no error. If a move reads a party member other than these (benched STATIC
-    words), add it to `CAP_ALL_STATICS` in
-    `processing/cleanroom/generateRoster.py`.
+    loaded reads as 0 (max HP 0, base stamina 0), with no error. If a move or ability reads a party
+    member other than these (benched STATIC_S words), add it to `CAP_ALL_STATICS` in
+    `processing/cleanroom/generateRoster.py`: the PvP shell then loads every STATIC_S word (not
+    STATIC_M) before the call.
   - The submitted moves are `_moveLimb(slot)` (index 8 | extraData 16; 125 switch, 126 rest); the
     acted-this-turn bits are at `FrameLib.ACTED_BIT`.
   - Turn id, flag and winner are in CORE; effective stats in EFFSTAT; the rng in RNG (0 on a
@@ -119,8 +127,8 @@ both modes; put 2-slot behaviour behind `_twoSlot()` where singles semantics dif
 
 - **Lanes and slots.** 4 mons per side (lane = side * 4 + mon), absolute slot = side * 2 + slot index.
   Legacy doubles starts with mon 0 in each side's slot 0 and slot 1 empty. `_activeAt(slot)` is a
-  slot's mon (`EMPTY_SLOT` when vacant; in singles the slot-1 lanes are not meaningful, so guard
-  slot-1 reads with `_twoSlot()`). A kit's own slot is `_slotOfMon(side, mon)`: use it for
+  slot's mon (`EMPTY_SLOT` when vacant; singles keeps its slot-1 lanes `EMPTY_SLOT` for good, so a
+  slot-1 read needs no `_twoSlot()` guard). A kit's own slot is `_slotOfMon(side, mon)`: use it for
   `Cmd.switchMon(side, slot & 1, mon)`, `Cmd.setMoveSlot(slot, ...)`, `_moveLimb(slot)` and the
   slot's EFFSTAT half (`W_EFFSTAT + side`, shifted by `(slot & 1) << 7`). Never assume slot 0 or
   `_active(side)`.
@@ -143,7 +151,8 @@ both modes; put 2-slot behaviour behind `_twoSlot()` where singles semantics dif
   caster see it (Honey Bribe heals the target after the self heal).
 - **Pass actives.** Legacy builds one actives word per effect pass, so a hook's slot of its subject
   is fixed for the pass even after an earlier hook switched that mon out. 2-slot effect hooks get
-  that slot as `Cmd.callSelfSlot(c)` (the subject's slot when the pass began).
+  that slot as `Cmd.callSelfSlot(c)` (the subject's slot when the pass began; side * 2 when the
+  subject was benched, and always in singles).
 - **Rng.** Odd slots run their move and its commands on `keccak(rng, slot, "SLOT_ACTION")`; effect
   hooks and abilities fired during the action see the turn rng (legacy `tempRNG`).
 - **Pipelines.** PreDamage, AfterDamage and OnUpdateMonState run on the changed mon's own list, so

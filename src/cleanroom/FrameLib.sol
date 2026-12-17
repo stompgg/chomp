@@ -695,8 +695,10 @@ library FrameLib {
         }
     }
 
-    /// @dev STATIC words are read without a loaded check: the CPU shell loads every lane and the PvP
-    ///      shell loads a lane (ensureStatic) when it becomes active or a kit asks for all of them.
+    /// @dev STATIC words are read without a loaded check: the CPU shell loads every lane. The PvP shell
+    ///      loads both of a lane's words (ensureStatic) when it becomes active, and its STATIC_S word
+    ///      alone (ensureStaticS) when its bucket loads, a lane-target attack or a bench fold reaches it,
+    ///      or a CAP_ALL_STATICS kit is called.
     /// @custom:solar-inline always
     function staticS(uint256 f, uint256 l) internal pure returns (uint256) {
         return word(f, W_STATIC_S + l);

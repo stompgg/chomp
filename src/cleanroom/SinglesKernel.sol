@@ -7,11 +7,13 @@ import {Cmd} from "./Cmd.sol";
 import {FrameLib} from "./FrameLib.sol";
 
 /// @title SinglesKernel
-/// @notice Milestone-1 clean-room singles kernel (ARCHITECTURE.md sections 1, 3 and 6). Pure over an
-///         in-memory frame: it never touches battle storage (the PvP shell's lazy STATIC load is the
-///         only SLOAD, behind FrameLib.ensureStatic). Mechanics are in-lane attacks, kernel built-ins
-///         (Burn, stamina regen) or Tier-1 kit resolvers reached by STATICCALL with the frame as
-///         calldata, returning commands the kernel applies.
+/// @notice Clean-room battle kernel (ARCHITECTURE.md sections 1, 3 and 6): the singles turn driver
+///         and everything below an action that both modes share (attacks, effects, commands, boosts,
+///         switches; TwoSlotKernel drives 2-slot turns over it). It works on an in-memory frame and
+///         never writes battle storage; its only reads are the PvP shell's lazy loads (STATIC words
+///         in FrameLib.ensureStatic / ensureStaticS, effect buckets in ensureBucket). Mechanics are
+///         in-lane attacks, kernel built-ins (Burn, Frostbite, stamina regen) or Tier-1 kit resolvers
+///         reached by STATICCALL with the frame as calldata, returning commands the kernel applies.
 /// @dev Turn sequencing, hook order, KO timing and every rng derivation mirror the legacy Engine's
 ///      singles path (_executeInternal / _handleMove / _handleSwitch / _runEffectsCore /
 ///      _dealDamageInternal / _addEffectInternal), so the two agree on state after every entry.
@@ -1246,9 +1248,8 @@ library SinglesKernel {
     ///      tombstones, so marker churn ahead of a long-lived instance would otherwise fill a bucket that
     ///      legacy (unbounded lists, KV markers) never fills. Order-preserving, so passes and lookups see
     ///      exactly the legacy sequence. Vacated slots become tombstones (stored words stay nonzero).
-    /// @dev End-of-turn compaction, only when some bucket holds 8+ slots (a length nibble with its top
-    ///      bit set) and a removal from a long bucket left a tombstone since the last one. Invisible to
-    ///      the game: order-preserving.
+    ///      Runs only when some bucket holds 8+ slots (a length nibble with its top bit set) and a
+    ///      removal from a long bucket left a tombstone since the last compaction (TMP_TOMB_BIT).
     /// @custom:solar-inline always
     function _maybeCompact(uint256 f) internal pure {
         unchecked {
@@ -1309,7 +1310,8 @@ library SinglesKernel {
     }
 
     /// @dev A lane's step union is only known once its bucket is loaded (the PvP shell loads a bench
-    ///      mon's bucket lazily), so load it first: damage and state changes can reach bench mons.
+    ///      mon's bucket lazily): where damage or a state change can reach a bench mon, the caller
+    ///      loads it first (_ensureLoaded).
     /// @custom:solar-inline always
     function _laneListens(uint256 f, uint256 l, uint256 step) internal view returns (bool) {
         unchecked {
