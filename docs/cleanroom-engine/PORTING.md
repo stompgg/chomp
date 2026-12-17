@@ -68,10 +68,20 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
     `shouldApply` false);
   - `_setInflight(o, v)` sets the PreDamage value, priority or stamina;
   - `_setContinuation(o, k)` makes the kernel apply the commands, then call the same hook again
+<<<<<<< HEAD
     with continuation k and the prior result (the last ATTACK's damage). Use it when legacy code
     reads the result of its own attack, or reads state after a write that can fire other hooks (Hard
     Reset reads HP after its stamina change, which Dreamcatcher may have healed). It works for
     `HOOK_MOVE` and for effect step hooks; an effect's data and removal come from the last header;
+=======
+    with continuation k (`Cmd.callContinuation`). For `HOOK_MOVE` the prior result becomes the last
+    ATTACK's damage (use it when legacy code reads the result of its own attack). Effect hooks keep
+    their own prior result and instance data, and only the final call's data / remove / in-flight
+    take effect. Use a continuation whenever legacy code **reads state after one of its own writes
+    could have changed it**: a write fires hooks (a stamina gain fires Somniphobia's punisher, a heal
+    fires Dreamcatcher), so a value computed from the frame before the write is stale. Hard Reset
+    (Nirvamma kit) is the model: stamina, then HP, then the swap, one phase each;
+>>>>>>> worktree-agent-ad50facb61835834a
   - `_returnWord(o, w)` returns the transformed order word, for OnComputeOrder.
 - **Commands** (`Cmd.*`). Each fires the hooks the legacy call fired:
   - `attack`: legacy `dispatchStandardAttack` / `dispatchCustomAttack`. Explicit attacker lane and
@@ -93,8 +103,12 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
 - **Reading state.**
   - `_lane(l)` gives HP delta (`FrameLib.hpDeltaOf`, signed; overheal is positive), stamina, status
     class, KO and skip.
-  - `_staticS(l)` gives base stats, types, max HP and mon id. If a move reads a party member other
-    than the two actives (benched STATIC words), add it to `CAP_ALL_STATICS` in
+  - `_staticS(l)` gives base stats, types, max HP and mon id. The PvP shell loads STATIC words
+    lazily: both of a mon's words when it is active or switches in, and its STATIC_S word whenever
+    its effect bucket loads. A bucket loads when the mon takes damage, is the subject of an
+    OnUpdateMonState pass (the changed mon, possibly benched) or gets an effect. A word that is not
+    loaded reads as 0 (max HP 0, base stamina 0), with no error. If a move reads a party member other than these (benched STATIC
+    words), add it to `CAP_ALL_STATICS` in
     `processing/cleanroom/generateRoster.py`.
   - The submitted moves are `_moveLimb(slot)` (index 8 | extraData 16; 125 switch, 126 rest); the
     acted-this-turn bits are at `FrameLib.ACTED_BIT`.
@@ -105,6 +119,7 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
   `address(this)`, give the kit an immutable `RNG_DOMAIN` set in tests to the legacy contract's
   address (see `EmbursaKit`, and pass it in `CleanroomReplayBase._setUpCleanroom`).
 
+<<<<<<< HEAD
 ## Doubles (2-slot)
 
 `TwoSlotKernel` drives doubles turns over the same applier, effects and damage code. A kit serves
@@ -154,6 +169,34 @@ CLEANROOM_DIFF_FOCUS=<monId+1> FOUNDRY_PROFILE=fast forge test --match-path test
 
 `CLEANROOM_DIFF_LOG=true` with `-vv` prints each turn's per-slot active, move, extra and record and
 both engines' HP, stamina, status and stat deltas after it.
+=======
+## Representational limits
+
+The frame is narrower than legacy storage in a few places. These are the known non-equivalences.
+Each one is out of reach of normal play, and none is worth widening a CORE lane for:
+
+- **HP delta: 15 signed bits** (`FrameLib.HP_MIN` / `HP_MAX`, -16384..16383). Max HP fits in 12
+  bits, so only a KO'd mon's overkill leaves the lane: one hit over about 16,000 (legacy caps a hit
+  at int32 max). The lane saturates at HP_MIN, and later HP changes to that KO'd mon (Dreamcatcher's
+  heal on a stamina gain, a heal cap) apply from HP_MIN, not from the true value. Revives (Rise From
+  The Grave sets HP to 1) and heal caps are relative to the current value, so they reach the same
+  result. The difference shows only in a KO'd mon's stored HP. There is one exception: a mechanic
+  that reads a KO'd mon's absolute HP (Equilibrium against an opposing active KO'd earlier in the
+  same turn) after a hit of more than 16,000. The differential exempts a KO'd lane's HP once legacy
+  leaves the range, until a revive. A lane that dips past HP_MIN and comes back within one turn is
+  not exempted; that needs a hit that lands within one heal of the edge.
+- **Effective stats: 24 bits per stat** (`FrameLib.EFFSTAT_BITS`; legacy clamps a boosted stat at
+  int32 max). Five stats take 120 bits, so the two slots of a side still share one EFFSTAT word. The
+  lane was 16 bits, which 15 Deadlifts saturated (attack 212 times 1.5^15). At 24 bits it takes 28
+  (`test_deadliftStacking`). 32-bit lanes (160 bits per slot) would not fit two slots per word.
+- **Stamina: 4 bits per lane**, clamped to 0..15. Legacy keeps a signed 32-bit delta. To pass 15, a
+  mon has to bank about ten stamina over its base (base stamina is 5). Regen, rest and Hard Reset
+  stop at base. The uncapped sources are small and random: Carrot Harvest (+1 on half of Sofabbi's
+  round ends), Vital Siphon's steal, Alchemize (benched mates, past base only once all of them are
+  at base), Gilded Recovery and Post Workout (+1 with a status clear). And every move spends stamina.
+  CORE has no spare bits (eight 24-bit lanes plus turn, elapsed, flag, winner and boost count fill
+  all four limbs), so a wider lane means a new frame word and a second read on every stamina access.
+>>>>>>> worktree-agent-ad50facb61835834a
 
 ## Procedure
 

@@ -1134,6 +1134,11 @@ library SinglesKernel {
             }
             f.setWordRaw(FrameLib.W_DIRTY, d | (uint256(1) << (FrameLib.LOADED_E_SHIFT + b)));
             rebuildBucket(f, b);
+            if (b < 8) {
+                // A mon's STATIC_S word loads with its bucket, so whatever reaches a bench mon (damage
+                // and its KO test, an OnUpdateMonState pass with it as subject) can read max HP.
+                f.ensureStaticS(b);
+            }
         }
     }
 
@@ -1688,7 +1693,8 @@ library SinglesKernel {
         unchecked {
             uint256 slot = f.slotOfLane(l);
             if (slot != FrameLib.NO_SLOT) {
-                return (f.word(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7)) & ((uint256(1) << 80) - 1);
+                return (f.word(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7))
+                    & ((uint256(1) << (5 * FrameLib.EFFSTAT_BITS)) - 1);
             }
             f.ensureStatic(l);
             return _foldAll(f, l);
@@ -1704,7 +1710,7 @@ library SinglesKernel {
             }
             uint256 afterW = _currentFold(f, l);
             for (uint256 k; k < 5; ++k) {
-                int256 d = int256((afterW >> (k << 4)) & 0xFFFF) - int256((before >> (k << 4)) & 0xFFFF);
+                int256 d = int256(FrameLib.effStatOf(afterW, k)) - int256(FrameLib.effStatOf(before, k));
                 if (d != 0) {
                     _updateStateHook(f, l, k == 4 ? Cmd.VAR_SPEED : Cmd.VAR_ATTACK + k, uint256(d));
                 }
@@ -1814,17 +1820,18 @@ library SinglesKernel {
                 return FrameLib.effStatOf(f.word(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7), k);
             }
             f.ensureStatic(l);
-            return (_foldAll(f, l) >> (k << 4)) & 0xFFFF;
+            return FrameLib.effStatOf(_foldAll(f, l), k);
         }
     }
 
     /// @notice Boosted value of stat k for lane l (test and view helper; the base argument is unused).
     function foldStat(uint256 f, uint256 l, uint256 k, uint256) internal pure returns (uint256) {
-        return (_foldAll(f, l) >> (k << 4)) & 0xFFFF;
+        return FrameLib.effStatOf(_foldAll(f, l), k);
     }
 
     /// @notice StatBoostLib aggregation for all five stats of lane l in one pass over the sources:
-    ///         base * prod(factor^count) / 100^(sum of counts), at least 1, capped at 16 bits. A burned
+    ///         base * prod(factor^count) / 100^(sum of counts), at least 1, capped at 24 bits (legacy
+    ///         caps at int32 max; see PORTING.md, "Representational limits"). A burned
     ///         mon carries Burn's implied /50% attack factor, a frostbitten one Frostbite's /50%
     ///         special-attack factor (each exactly the legacy per-source boost it replaces),
     ///         unless clearAllStatBoosts dropped it (P1 DEBUFF_OFF bit).
@@ -1859,7 +1866,8 @@ library SinglesKernel {
             let n2 := and(shr(38, s), 0xFFF)
             let n3 := and(shr(50, s), 0xFFF)
             let n4 := and(shr(64, s), 0xFFF)
-            w := or(or(n0, shl(16, n1)), or(or(shl(32, n2), shl(48, n3)), shl(64, n4)))
+            // One 24-bit lane per stat (FrameLib.EFFSTAT_BITS).
+            w := or(or(n0, shl(24, n1)), or(or(shl(48, n2), shl(72, n3)), shl(96, n4)))
             if or(n, or(burned, frostbitten)) {
                 // num_k accumulates base * prod(factor^count), t_k the summed counts.
                 let t0 := 0
@@ -1924,14 +1932,14 @@ library SinglesKernel {
                     let d := exp(100, t)
                     if iszero(d) { d := 1 }
                     v := div(num, d)
-                    if gt(v, 0xFFFF) { v := 0xFFFF }
+                    if gt(v, 0xFFFFFF) { v := 0xFFFFFF }
                     if iszero(v) { v := 1 }
                 }
-                if t0 { w := or(and(w, not(0xFFFF)), fin(n0, t0)) }
-                if t1 { w := or(and(w, not(shl(16, 0xFFFF))), shl(16, fin(n1, t1))) }
-                if t2 { w := or(and(w, not(shl(32, 0xFFFF))), shl(32, fin(n2, t2))) }
-                if t3 { w := or(and(w, not(shl(48, 0xFFFF))), shl(48, fin(n3, t3))) }
-                if t4 { w := or(and(w, not(shl(64, 0xFFFF))), shl(64, fin(n4, t4))) }
+                if t0 { w := or(and(w, not(0xFFFFFF)), fin(n0, t0)) }
+                if t1 { w := or(and(w, not(shl(24, 0xFFFFFF))), shl(24, fin(n1, t1))) }
+                if t2 { w := or(and(w, not(shl(48, 0xFFFFFF))), shl(48, fin(n2, t2))) }
+                if t3 { w := or(and(w, not(shl(72, 0xFFFFFF))), shl(72, fin(n3, t3))) }
+                if t4 { w := or(and(w, not(shl(96, 0xFFFFFF))), shl(96, fin(n4, t4))) }
             }
         }
     }
