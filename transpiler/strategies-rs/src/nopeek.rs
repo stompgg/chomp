@@ -1,9 +1,12 @@
-//! No-peek pilot family + the my-action × their-action grid (measure.md, ruled 2026-07-08).
+//! One-ply pilots over the my-action × their-action grid: greedy and the no-peek family.
 //!
-//! Today's greedy/hard (and the p1 seat) see the opponent's revealed move. A *no-peek* pilot
-//! decides from public state only: it scores each of its actions against the opponent's *plausible*
-//! replies, aggregated by expectation (mean) or worst-case (min). The same grid is the yomi
-//! substrate — yomi tension is the value of knowing the reply (EVPI over that grid).
+//! Each pilot scores its actions on the forward model + evaluator against the opponent's replies:
+//! the revealed one when it has it (greedy), else every legal reply, aggregated by expectation
+//! (mean: `nopeek`, and blind `greedy`) or worst case (min: `nopeek-wc`). With one reply the mean
+//! is that reply's score exactly, so greedy is the same pilot handed the reveal. The grid is also
+//! the yomi substrate: yomi tension is the value of knowing the reply (EVPI over it).
+//!
+//! GREEDY keeps the arena's shape: one fixed salt (0), default weights, ties broken uniformly.
 
 use crate::evaluator::Weights;
 use crate::jsrng::JsRng;
@@ -13,12 +16,14 @@ use crate::view::{calculate_valid_moves, pick_uniform, BattleView, Mv, Seat, NO_
 
 const SALT: u128 = 0;
 
-/// My candidates, the opponent's plausible replies (None = opponent doesn't act this turn), and the
-/// score grid[my][opp] from MY seat's perspective. Compute-heavy: |my| × |opp| forks.
+/// My candidates, the opponent's replies (None = opponent doesn't act this turn; `reveal` = the one
+/// it committed, else every legal reply), and the score grid[my][opp] from MY seat's perspective.
+/// Compute-heavy: |my| × |opp| forks.
 pub fn action_grid(
     sim: &mut Sim,
     seat: Seat,
     view: &BattleView,
+    reveal: Option<Mv>,
     rng: &mut JsRng,
     fc: &mut ForkCache,
 ) -> (Vec<Mv>, Vec<Option<Mv>>, Vec<Vec<f64>>) {
@@ -27,7 +32,11 @@ pub fn action_grid(
     let my: Vec<Mv> = mv.moves.iter().chain(mv.switches.iter()).chain(mv.no_op.iter()).copied().collect();
 
     // The opponent acts unless I'm on a forced-switch turn (virtual switch_flag == 1 = CPU-only).
-    let opp_options: Vec<Option<Mv>> = if view.switch_flag != 1 {
+    let opp_options: Vec<Option<Mv>> = if view.switch_flag == 1 {
+        vec![None]
+    } else if let Some(pm) = reveal {
+        vec![Some(pm)]
+    } else {
         let opp_seat = Seat { cpu: 1 - seat.cpu };
         let ov = calculate_valid_moves(sim, opp_seat, bk, rng);
         let v: Vec<Mv> = ov.moves.iter().chain(ov.switches.iter()).chain(ov.no_op.iter()).copied().collect();
@@ -36,8 +45,6 @@ pub fn action_grid(
         } else {
             v.into_iter().map(Some).collect()
         }
-    } else {
-        vec![None]
     };
 
     let mut grid = vec![vec![f64::NEG_INFINITY; opp_options.len()]; my.len()];
@@ -54,10 +61,10 @@ pub fn action_grid(
 /// Each candidate's aggregate score over the opponent's replies (mean, or min when `worst_case`)
 /// and the pick: the best aggregate, ties broken uniformly on `rng`.
 fn scored_agg(
-    sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights, worst_case: bool,
+    sim: &mut Sim, seat: Seat, view: &BattleView, reveal: Option<Mv>, rng: &mut JsRng, w: &Weights, worst_case: bool,
 ) -> (Mv, Vec<(Mv, f64)>) {
     let mut fc = ForkCache::new(*w);
-    let (my, _opp, grid) = action_grid(sim, seat, view, rng, &mut fc);
+    let (my, _opp, grid) = action_grid(sim, seat, view, reveal, rng, &mut fc);
     fc.dispose_all(sim);
     if my.is_empty() {
         return (Mv { move_index: NO_OP_INDEX, extra_data: 0 }, Vec::new());
@@ -88,18 +95,20 @@ fn scored_agg(
     (pick, scored)
 }
 
-fn decide_agg(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights, worst_case: bool) -> Mv {
-    scored_agg(sim, seat, view, rng, w, worst_case).0
+/// Greedy: the best 1-ply response to the revealed move, or blind (no reveal) the best mean over the
+/// opponent's replies.
+pub fn decide_greedy(sim: &mut Sim, seat: Seat, view: &BattleView, reveal: Option<Mv>, rng: &mut JsRng, w: &Weights) -> Mv {
+    scored_agg(sim, seat, view, reveal, rng, w, false).0
 }
 
 /// No-peek greedy, expectation variant: maximize the mean score over the opponent's replies.
 pub fn decide_expect(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights) -> Mv {
-    decide_agg(sim, seat, view, rng, w, false)
+    scored_agg(sim, seat, view, None, rng, w, false).0
 }
 
 /// No-peek greedy, worst-case variant: maximin over the opponent's replies (a counter-play pilot).
 pub fn decide_worst(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, w: &Weights) -> Mv {
-    decide_agg(sim, seat, view, rng, w, true)
+    scored_agg(sim, seat, view, None, rng, w, true).0
 }
 
 /// Blind stand-in for a revealed move, for pilots whose logic branches on one (heuristic,

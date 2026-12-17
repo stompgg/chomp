@@ -4,7 +4,6 @@
 use crate::bot::{Action, Bot, DecisionCtx};
 use crate::doubles::{self, Difficulty, DoublesEvalW, SparseCfg};
 use crate::evaluator::Weights;
-use crate::greedy;
 use crate::heuristic::{self, HeuristicState};
 use crate::nopeek;
 use crate::override_cpu::{self, OverrideState};
@@ -72,7 +71,7 @@ pub struct GreedyBot {
 
 impl Bot for GreedyBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        Action::Single(greedy::decide(ctx.sim, ctx.seat, ctx.singles_view(), ctx.peek, ctx.rng, &self.weights))
+        Action::Single(nopeek::decide_greedy(ctx.sim, ctx.seat, ctx.singles_view(), ctx.peek, ctx.rng, &self.weights))
     }
 }
 

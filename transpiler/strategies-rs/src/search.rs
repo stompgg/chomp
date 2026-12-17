@@ -719,39 +719,9 @@ fn decide_inner(
     }
 
     if opts.beam_k > 0 && depth >= 2 {
-        // A row at or below the K-th best completed row can never enter the beam (the stable
-        // sort keeps the earlier of equal rows), so its guidance value only needs to be a bound.
-        let beam_k = opts.beam_k.max(1);
-        let mut top_vals: Vec<f64> = Vec::with_capacity(beam_k + 1);
-        let mut guided: Vec<(usize, f64)> = Vec::with_capacity(my.len());
-        // The reply that refuted a row is tried first against the next (as interior nodes do), so
-        // the argmax-invariant row prune fires sooner. Values are unchanged.
-        let mut opp = root.opp.clone();
-        for (i, a) in my.iter().enumerate() {
-            let bound = if top_vals.len() >= beam_k { top_vals[beam_k - 1] } else { f64::NEG_INFINITY };
-            let worst = guide_row(sim, seat, key, w, depth, opts, *a, &mut opp, root.blind_for(i), bound, &mut k);
-            if worst > bound {
-                top_vals.push(worst);
-                top_vals.sort_by(|a, b| b.total_cmp(a));
-                top_vals.truncate(beam_k);
-            }
-            guided.push((i, worst));
-        }
-        let guided = beam_order(my, guided, beam_k, opts.rest_first);
-
-        let mut best = my[guided[0].0].unwrap_or(REST_MV);
-        let mut best_val = f64::NEG_INFINITY;
-        for &(i, _) in &guided {
-            let worst = deep_row(sim, seat, key, w, depth, opts, my[i], &mut opp, root.blind_for(i), best_val, &mut k);
-            if worst > best_val {
-                best_val = worst;
-                if let Some(m) = my[i] {
-                    best = m;
-                }
-            }
-        }
+        let rv = beam_values(sim, seat, key, w, depth, opts, root, 0.0);
         sim.set_fork_counter(saved_fc);
-        return best;
+        return rv.rows[rv.hell];
     }
 
     // Pure maximin argmax (strict >: ties keep the earliest candidate — deterministic), with the
@@ -858,14 +828,28 @@ fn root_values<'w>(
     if view.switch_flag != 2 || opts.beam_k == 0 || depth < 2 {
         return None;
     }
-    let key = view.bk;
-    let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
     let root = root_rows(sim, seat, view, pm, peek, opts);
-    let my = &root.my;
-    let mut opp = root.opp.clone();
-    if my.len() < 2 {
+    if root.my.len() < 2 {
         return None; // one legal row: the shipped search returns it without valuing
     }
+    Some(beam_values(sim, seat, view.bk, w, depth, opts, root, band))
+}
+
+/// The shipped beam over `root`: every row's guidance value (depth-1 shape; exact above the
+/// `beam_k`-th best minus `band`, else an upper bound), then the beam rows deepened to full depth
+/// (exact above the running best minus `band`). `hell` is the beam's pick; `band` 0 is exactly the
+/// shipped search.
+#[allow(clippy::too_many_arguments)]
+fn beam_values<'w>(
+    sim: &mut Sim, seat: Seat, key: B256, w: &'w Weights, depth: u32, opts: &SearchOpts, root: Root, band: f64,
+) -> RootValues<'w> {
+    let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
+    let my = &root.my;
+    // The reply that refuted a row is tried first against the next (as interior nodes do), so the
+    // argmax-invariant row prune fires sooner. Values are unchanged.
+    let mut opp = root.opp.clone();
+    // A row at or below the K-th best completed row can never enter the beam (the stable sort
+    // keeps the earlier of equal rows), so its guidance value only needs to be a bound.
     let beam_k = opts.beam_k.max(1);
     let mut top_vals: Vec<f64> = Vec::with_capacity(beam_k + 1);
     let mut guide = Vec::with_capacity(my.len());
@@ -893,7 +877,7 @@ fn root_values<'w>(
     }
     let rows = my.iter().map(|m| m.unwrap_or(REST_MV)).collect();
     let Root { blind, blind_rows, .. } = root;
-    Some(RootValues { seat, key, w, depth, opts: *opts, opp, blind, blind_rows, k, rows, guide, deep, hell, extra: 0 })
+    RootValues { seat, key, w, depth, opts: *opts, opp, blind, blind_rows, k, rows, guide, deep, hell, extra: 0 }
 }
 
 /// [`decide_with`], except that on a free beam decision `policy` picks the row from the root

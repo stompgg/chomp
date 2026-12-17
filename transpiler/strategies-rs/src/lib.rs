@@ -36,7 +36,6 @@ pub mod draft;
 pub mod evaluator;
 pub mod events;
 pub mod game;
-pub mod greedy;
 pub mod heuristic;
 pub mod jsrng;
 pub mod native;
