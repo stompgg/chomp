@@ -70,8 +70,6 @@ pub struct Turn {
     pub t: u32,
     /// The engine's switch flag at decision time (singles 0/1/2; 2-slot `0x80 | mask` or 2).
     pub flag: u8,
-    /// Copies of the two seat streams before either decides (draw from a copy to stay unperturbed).
-    pub rngs: [JsRng; 2],
     /// Physical p0 / p1 submissions (None = that side does not act this turn).
     pub moves: [Option<Action>; 2],
     pub salts: [u128; 2],
@@ -86,27 +84,12 @@ impl Turn {
 
 /// The turn loop's event stream. Every hook defaults to doing nothing, so an observer implements
 /// only what it records. A hook may fork the live state but must restore `sim.battle_key` and
-/// dispose what it creates (the fork counter is restored after [`Observer::after_execute`]);
-/// only [`Observer::decide`] may draw from a seat's stream.
+/// dispose what it creates (the fork counter is restored after [`Observer::after_execute`]).
+/// Observers never see the seat streams, so watching a game cannot change it.
 pub trait Observer {
-    /// Top of every turn, before the winner check (so also on the turn that finds the game over).
-    fn turn_start(&mut self, _sim: &mut Sim, _turn: &Turn) {}
     /// After the winner check, before either seat decides. May write live state the pilots
     /// should see this turn.
     fn before_decide(&mut self, _sim: &mut Sim, _turn: &Turn) {}
-    /// Intervene in side `side`'s decision: `Some` replaces the bot's answer. Runs with exactly
-    /// the reveal the match's peek seat entitles the side to.
-    fn decide(
-        &mut self,
-        _sim: &mut Sim,
-        _turn: &Turn,
-        _side: usize,
-        _bot: &mut dyn Bot,
-        _peek: Option<Mv>,
-        _rng: &mut JsRng,
-    ) -> Option<Action> {
-        None
-    }
     /// After both sides decide and the salts are drawn, before the turn executes.
     fn before_execute(&mut self, _sim: &mut Sim, _turn: &Turn) {}
     /// After the turn executes.
@@ -115,23 +98,6 @@ pub trait Observer {
 
 /// No observation: the plain game.
 impl Observer for () {}
-
-/// Observers compose as tuples: each hook runs left to right; the first intervention wins.
-macro_rules! tuple_observer {
-    ($($n:tt $t:ident),+) => {
-        impl<$($t: Observer),+> Observer for ($($t,)+) {
-            fn turn_start(&mut self, sim: &mut Sim, turn: &Turn) { $(self.$n.turn_start(sim, turn);)+ }
-            fn before_decide(&mut self, sim: &mut Sim, turn: &Turn) { $(self.$n.before_decide(sim, turn);)+ }
-            fn decide(&mut self, sim: &mut Sim, turn: &Turn, side: usize, bot: &mut dyn Bot, peek: Option<Mv>, rng: &mut JsRng) -> Option<Action> {
-                $(if let Some(a) = self.$n.decide(sim, turn, side, bot, peek, rng) { return Some(a); })+
-                None
-            }
-            fn before_execute(&mut self, sim: &mut Sim, turn: &Turn) { $(self.$n.before_execute(sim, turn);)+ }
-            fn after_execute(&mut self, sim: &mut Sim, turn: &Turn) { $(self.$n.after_execute(sim, turn);)+ }
-        }
-    };
-}
-tuple_observer!(0 A, 1 B);
 
 /// A closure on [`Observer::before_execute`] — the common one-off instrumentation.
 pub struct OnExecute<F>(pub F);
@@ -179,8 +145,7 @@ fn run_turns(
     let singles = sim.mode() == BattleMode::Singles;
     let first = if peek_seat == Some(0) { 1usize } else { 0usize };
     for t in 0..max_turns {
-        let mut turn = Turn { t, flag: 0, rngs: rngs.seats, moves: [None; 2], salts: [0; 2] };
-        obs.turn_start(sim, &turn);
+        let mut turn = Turn { t, flag: 0, moves: [None; 2], salts: [0; 2] };
         let winner = sim.winner_index();
         if winner != 2 {
             return Outcome { winner: Some(winner), turns: t };
@@ -196,13 +161,7 @@ fn run_turns(
                 continue;
             }
             let peek = if side != first && peek_seat == Some(side as u8) { turn.mv(first) } else { None };
-            let bot = &mut *bots[side];
-            let rng = &mut rngs.seats[side];
-            let action = match obs.decide(sim, &turn, side, bot, peek, rng) {
-                Some(a) => a,
-                None => ask(sim, side, bot, peek, rng),
-            };
-            turn.moves[side] = Some(action);
+            turn.moves[side] = Some(ask(sim, side, &mut *bots[side], peek, &mut rngs.seats[side]));
         }
 
         // Salt only for an acting side, p0 before p1.

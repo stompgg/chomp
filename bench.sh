@@ -56,7 +56,7 @@ find_profdata() {
   exit 1
 }
 
-# Profile-guided build: instrument, train on a mixed bench/analyze workload, rebuild with the profile.
+# Profile-guided build: instrument, train on a mixed bench workload, rebuild with the profile.
 pgo() {
   need python3
   need cargo
@@ -78,8 +78,8 @@ pgo() {
   "$bin/bench" --bot doubles-sparse-shipped --mode doubles --games 40 --seed 0x5eed2 --threads "$jobs" >/dev/null
   "$bin/bench" --bot greedy --games 200 --seed 0x5eed3 --threads "$jobs" >/dev/null
   "$bin/bench" --bot heuristic --games 200 --seed 0x5eed4 --threads "$jobs" >/dev/null
-  "$bin/analyze" --games 400 --seed 0x5eed5 --threads "$jobs" >/dev/null
-  "$bin/analyze" --games 100 --mode doubles --seed 0x5eed6 --threads "$jobs" >/dev/null
+  "$bin/bench" --bot override --vs heuristic,greedy --games 200 --seed 0x5eed5 --threads "$jobs" >/dev/null
+  "$bin/bench" --bot doubles-hard --mode doubles --games 100 --seed 0x5eed6 --threads "$jobs" >/dev/null
   "$profdata" merge -o "$dir/merged.profdata" "$dir/profraw"
 
   echo "==> building profile-optimized binaries"

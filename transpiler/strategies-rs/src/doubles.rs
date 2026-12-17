@@ -1030,15 +1030,18 @@ fn sparse_inner(
 mod pilot_tests {
     use super::*;
     use crate::bot::BattleMode;
-    use crate::draft::{basket, doubles_pilots};
+    use crate::config::Pilot;
+    use crate::draft::basket;
     use crate::bot::Action;
     use crate::game::{play, Observer, Turn};
-    use crate::probe::{run, KoTally};
     use crate::roster::{self, load_roster};
 
     fn field(n: usize) -> (crate::roster::Roster, Vec<crate::game::Match>) {
         let roster = load_roster(&crate::cli::chomp_root());
-        let m = basket(&roster, BattleMode::Doubles, n, 0xbeefcafe, 10_000, &doubles_pilots(0), true);
+        // The difficulty tiers, physical [p0, p1].
+        let tiers = [["hard", "hard"], ["medium", "hard"], ["easy", "hard"], ["medium", "medium"], ["easy", "medium"], ["easy", "easy"]];
+        let pairs: Vec<[Pilot; 2]> = tiers.iter().map(|p| p.map(|t| Pilot::named(&format!("doubles-{t}")))).collect();
+        let m = basket(&roster, BattleMode::Doubles, n, 0xbeefcafe, 10_000, &pairs, true);
         (roster, m)
     }
 
@@ -1076,30 +1079,6 @@ mod pilot_tests {
             });
             assert!(acted, "{} never used a move in {} doubles appearances", mon.name, appearances.len());
         }
-    }
-
-    /// KO attribution must stay conservative and well-covered: every KO lands in exactly one of
-    /// credited / co-kill / incidental, and the co-kill replay must recover the bulk of the turns
-    /// where both slots aimed at the same victim.
-    #[test]
-    fn ko_attribution_is_covered_and_conserved() {
-        let (_, matches) = field(300);
-        let recs = run(&matches, &roster::address_book(), 1, KoTally::new);
-        let (mut credited, mut total) = (0u32, 0u32);
-        for (m, r) in matches.iter().zip(&recs) {
-            let (_, rec) = r.as_ref().expect("no panics");
-            credited += rec.kos.len() as u32;
-            total += rec.kos.len() as u32 + rec.shared + rec.incidental;
-            // A credited KO names a killer on the crediting side and a victim on the other.
-            for ko in &rec.kos {
-                let k = ko.killer_seat as usize;
-                assert!(m.ids[k].contains(&ko.killer_id), "killer not on the crediting side");
-                assert!(m.ids[1 - k].contains(&ko.victim_id), "victim not on the opposing side");
-            }
-        }
-        assert!(total > 0, "no KOs observed — widen the sample");
-        let coverage = credited as f64 / total as f64;
-        assert!(coverage > 0.6, "KO attribution coverage fell to {:.0}% — co-kill replay regressed", coverage * 100.0);
     }
 
     /// The probe must actually price a zero-quote move: Iblivion's kit is entirely hand-written

@@ -8,11 +8,9 @@ use chomp_rt::Address;
 use crate::bot::{BattleMode, InfoMode};
 use crate::cli::{arg, arg_u, chomp_root, has, threads};
 use crate::draft::{apply_info_mode, field, rotation};
-use crate::probe::{run, Probe};
 use crate::roster::{address_book, load_roster, Roster};
 use crate::sim::Field;
-use crate::game::{Match, Outcome, Pilot};
-use crate::probe::run_plain;
+use crate::game::{play, run_batch, Match, Outcome, Pilot};
 
 /// A declarative experiment over the random field (or one-mon drafts): pilots come per call,
 /// reducers fold what [`Study::run`] returns.
@@ -66,12 +64,9 @@ impl Study {
         m
     }
 
-    pub fn run<'m, P: Probe>(&self, matches: &'m [Match], make: impl Fn(&'m Match) -> P + Sync) -> Vec<Result<(Outcome, P::Rec), String>> {
-        run(matches, &self.book, self.threads, make)
-    }
-
+    /// Every match played, in match order; a panicking game is `Err`.
     pub fn outcomes(&self, matches: &[Match]) -> Vec<Result<Outcome, String>> {
-        run_plain(matches, &self.book, self.threads)
+        run_batch(matches, self.threads, |m| play(m, &self.book, &mut ()))
     }
 }
 
@@ -134,14 +129,3 @@ pub fn bench(st: &Study, cand: Pilot, opp: Pilot) -> BenchRow {
     row
 }
 
-/// Mean and standard error of the mean of `d` (sample variance). Empty gives (0, 0); a single
-/// value has no spread estimate, so its error is 0.
-pub fn mean_se(d: &[f64]) -> (f64, f64) {
-    let m = d.iter().sum::<f64>() / d.len().max(1) as f64;
-    if d.len() < 2 {
-        return (m, 0.0);
-    }
-    let n = d.len() as f64;
-    let var = d.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n - 1.0);
-    (m, (var / n).sqrt())
-}

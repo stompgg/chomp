@@ -11,19 +11,6 @@ use crate::roster::{Roster, RosterMon};
 
 pub const TEAM_SIZE: usize = 4;
 
-/// The baseline singles basket, physical [p0, p1]; consecutive entries swap seats so a pair's
-/// peek edge cancels when aggregated.
-pub const STRAT_PAIRS: &[[&str; 2]] = &[
-    ["heuristic", "heuristic"], ["greedy", "heuristic"], ["heuristic", "greedy"],
-    ["greedy", "greedy"], ["greedy", "override"], ["heuristic", "override"],
-];
-
-/// The doubles difficulty basket, physical [p0, p1] — separates the tiers.
-pub const DIFF_PAIRS: &[[&str; 2]] = &[
-    ["doubles-hard", "doubles-hard"], ["doubles-medium", "doubles-hard"], ["doubles-easy", "doubles-hard"],
-    ["doubles-medium", "doubles-medium"], ["doubles-easy", "doubles-medium"], ["doubles-easy", "doubles-easy"],
-];
-
 /// xorshift32 in [0,1) — a faithful port of workload.ts:makeWrand (the `>> 17` step is JS's signed
 /// ToInt32 shift, hence the i32 cast).
 pub struct Wrand {
@@ -152,19 +139,6 @@ pub fn rotation(drafts: Vec<Draft>, seed_base: u32, mode: BattleMode, pairs: &[[
 /// [`field`] drafts rotated through `pairs` — the standard batch most tools run.
 pub fn basket(roster: &Roster, mode: BattleMode, n: usize, wseed: u32, seed_base: u32, pairs: &[[Pilot; 2]], rotate: bool) -> Vec<Match> {
     rotation(field(roster, n, wseed, rotate), seed_base, mode, pairs)
-}
-
-/// The doubles basket's pilots: the difficulty tiers, or (`depth` ≥ 1) the full-width doubles
-/// search at that depth on every seat.
-pub fn doubles_pilots(depth: u32) -> Vec<[Pilot; 2]> {
-    let mut search = Pilot::named("doubles-search");
-    search.cfg.search_depth = depth;
-    if depth == 0 { named(DIFF_PAIRS) } else { vec![[search; 2]; DIFF_PAIRS.len()] }
-}
-
-/// Registry-named pairs as pilots with default tuning.
-pub fn named(pairs: &[[&str; 2]]) -> Vec<[Pilot; 2]> {
-    pairs.iter().map(|p| p.map(Pilot::named)).collect()
 }
 
 /// A fixed team for one seat: mon ids plus a pinned 4-move loadout per mon (on-chain CPU teams pin

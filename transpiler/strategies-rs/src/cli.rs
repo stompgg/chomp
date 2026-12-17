@@ -36,30 +36,3 @@ pub fn chomp_root() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".."))
 }
 
-/// The pilot a flag names (a config name or override spec, see [`crate::config`]), else `default`;
-/// exits with the config error on a bad spec.
-pub fn pilot(args: &[String], flag: &str, default: &str) -> crate::config::Pilot {
-    let spec = arg(args, flag).unwrap_or_else(|| default.to_string());
-    crate::config::parse(&spec).unwrap_or_else(|e| {
-        eprintln!("{flag}: {e}");
-        std::process::exit(2)
-    })
-}
-
-/// Print a mon × mon grid: labels cut to 6 characters, `·` on the diagonal, `cell(row, col)`
-/// right-aligned in 7 columns elsewhere.
-pub fn print_grid(labels: &[String], cell: impl Fn(usize, usize) -> String) {
-    let short = |s: &str| s.chars().take(6).collect::<String>();
-    print!("{:<9}", "");
-    for l in labels {
-        print!("{:>7}", short(l));
-    }
-    println!();
-    for (i, l) in labels.iter().enumerate() {
-        print!("{:<9}", short(l));
-        for j in 0..labels.len() {
-            print!("{:>7}", if i == j { "·".to_string() } else { cell(i, j) });
-        }
-        println!();
-    }
-}
