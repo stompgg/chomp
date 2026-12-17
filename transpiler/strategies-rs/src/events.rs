@@ -7,7 +7,7 @@
 //! singles):
 //!
 //! ```json
-//! {"game":0,"seed":10000,"mode":"singles","turn":2,"pilots":["greedy","heuristic"],
+//! {"game":0,"seed":10000,"mode":"singles","turn":2,"flag":2,"pilots":["greedy","heuristic"],
 //!  "before":[{"side":0,"slot":0,"mon":0,"hp":207,"stamina":4,"status":0,"boosted":false}, ...],
 //!  "actions":[{"side":0,"slot":0,"move":1,"name":"Infernal Flame"}, {"side":1,"slot":0,"switch":11},
 //!             {"side":1,"slot":1,"rest":true}],
@@ -15,11 +15,15 @@
 //!  "switches":[{"side":1,"slot":0,"from":10,"to":11}], "fields":["Overclock"]}
 //! ```
 //!
+//! - `flag`: the Engine's switch flag at the decision (2 = a free turn for both sides; singles 0 / 1 =
+//!   only that side switches; doubles `0x80 | mask` = only the masked slots switch).
 //! - `before`: the actives before the turn (global mon id, HP, stamina, status class as
 //!   `Engine::getMonStatusClass` reports it, and whether its stat boosts are net positive). On
 //!   turn 0 (the lead pick) the actives are team slot 0.
 //! - `actions`: each acting slot's choice: a move lane (and the move's name), a switch target (mon
-//!   id) or a rest. A side missing here did not act (a forced-switch turn).
+//!   id) or a rest. A side missing here did not act (a forced-switch turn). In doubles a move whose
+//!   target nibble names slots also carries `"target":[abs, ...]`, the absolute slots it names
+//!   (`side * 2 + slot`).
 //! - `damage`: every mon whose HP fell during the turn, and by how much (negative = healed).
 //! - `kos`: the mons knocked out this turn. `switches`: the actives that changed.
 //! - `fields`: the battlefield effects up before the turn, by contract name.
@@ -101,7 +105,7 @@ impl Observer for EventLog<'_> {
         let mode = if self.m.mode == BattleMode::Singles { "singles" } else { "doubles" };
         let [p0, p1] = self.m.pilots.map(|p| p.name);
         let o = &mut String::new();
-        let _ = write!(o, r#"{{"game":{},"seed":{},"mode":"{mode}","turn":{},"pilots":[{},{}],"before":["#, self.game, self.m.seed, turn.t, json_str(p0), json_str(p1));
+        let _ = write!(o, r#"{{"game":{},"seed":{},"mode":"{mode}","turn":{},"flag":{},"pilots":[{},{}],"before":["#, self.game, self.m.seed, turn.t, turn.flag, json_str(p0), json_str(p1));
         let mut sep = "";
         for side in 0..2 {
             for slot in 0..self.lanes() {
@@ -138,7 +142,14 @@ impl Observer for EventLog<'_> {
                         let i = pre.actives[side][slot] as usize;
                         let word = self.m.teams[side].get(i).and_then(|mon| mon.moves.get(lane as usize)).copied();
                         let name = word.and_then(crate::roster::move_name_of).unwrap_or("?");
-                        format!(r#""move":{lane},"name":{}"#, json_str(name))
+                        let nibble = mv.extra_data >> 12;
+                        let target = if self.lanes() == 2 && nibble != 0 {
+                            let abs: Vec<String> = (0..4).filter(|a| nibble & (1 << a) != 0).map(|a| a.to_string()).collect();
+                            format!(r#","target":[{}]"#, abs.join(","))
+                        } else {
+                            String::new()
+                        };
+                        format!(r#""move":{lane},"name":{}{target}"#, json_str(name))
                     }
                 };
                 let _ = write!(o, r#"{sep}{{"side":{side},"slot":{slot},{what}}}"#);

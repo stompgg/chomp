@@ -92,8 +92,9 @@ builder, falling back to plain Hell on teams outside every set.
 ## Measuring
 
 The metrics were computed by `bin/trajlab.rs`, since retired (git history has it, before "Arena:
-retire analyze, trace and trajlab"). They are now a script over `bench --events` logs. The log's
-turn lines carry everything a family reads: actives with status and boost, actions with move names,
+retire analyze, trace and trajlab"). They are now `scripts/persona_metrics.py` (standard library
+only) over `bench --events` logs. The log's turn lines carry everything a family reads: the switch
+flag, actives with status and boost, actions with move names (and in doubles the target slots),
 per-mon HP loss, KOs and fields, plus each game's teams with max HP. A run is a persona and Hell
 playing the same drafts, pilots peeking (`--info cand`), with Hell again on another `--seed-base` as
 the floor:
@@ -101,6 +102,7 @@ the floor:
     bench --bot clockwork --vs search-shipped,greedy,heuristic --info cand --team set:clockwork --games 300 --events cand.jsonl
     bench --bot search-shipped --vs search-shipped,greedy,heuristic --info cand --team set:clockwork --games 300 --events base.jsonl
     bench --bot search-shipped --vs search-shipped,greedy,heuristic --info cand --team set:clockwork --games 300 --seed-base 20000 --events floor.jsonl
+    python3 scripts/persona_metrics.py cand.jsonl base.jsonl floor.jsonl   # --pair a.jsonl b.jsonl for two personas
 
 `--team set:PERSONA` seats the candidate on the persona's team set (one role-filling team per game,
 `draft::persona_team_set`, the same teams for every pilot at a seed) against the drafted opponent;
@@ -119,12 +121,24 @@ and both sides acting):
 * **arc**: HP advantage vs Hell at turns 3-15 (a ramping CPU trails early, leads late);
 * **win**: paired per draft against Hell replaying the candidate's own salts.
 
-Distances get a permutation null (candidate and floor games exchanged per draft), means a paired
-bootstrap. A persona is **distinct** when a family is significant AND above its practical minimum
+Distances get a permutation null, means a paired bootstrap, both with the draft as the unit (a
+draft's games against the different opponents share the game seed, so they are not independent;
+exchanging single games made two runs of the same doubles pilot read as distinct). The candidate
+and Hell share game seeds, so the script measures both from the floor (TVD(candidate, floor) minus
+TVD(Hell, floor), candidate and Hell exchanged per draft): measured from Hell directly, a doubles
+persona that leaves the opening alone read as LESS distinct than the floor. Pooled distributions
+weigh every game equally (a stalled game repeating one pair for 200 turns otherwise dominates).
+The board abstraction no longer carries the own active's acquired effects (not in the log), and the
+statused opposing mons are those last seen active with a status. A persona is **distinct** when a family is significant AND above its practical minimum
 (boards / combos 0.03, breadths 0.25 per game, swing 0.02, hits 0.25 per game). Pairs of personas are
 tested the same way; a pair failing both boards and combos is **redundant**. The results below were
 measured with trajlab, which played every draft from both seats on salted game seeds; bench plays each
 draft once, alternating the candidate's seat, so its numbers are comparable but not identical.
+
+Script validation (300 drafts x 3 opponents: search-shipped, greedy, heuristic): Ramp passes exactly
+the families below, Brawler too; Countdown passes its five plus payoff hits (+0.28 / game); Trickster
+on its set passes combo breadth and also combos (+0.047, p = 0.002), which trajlab had below its
+minimum; on random drafts it plays Hell exactly.
 
 ## Results
 
