@@ -121,4 +121,8 @@ pub trait Bot: Send {
     fn name(&self) -> &'static str;
 
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
+
+    /// Both seats' submitted moves for the turn about to execute (`None` = didn't act) and its
+    /// switch flag. Called after both seats decided, so it is history for the next decision.
+    fn observe(&mut self, _own: Option<Mv>, _opp: Option<Mv>, _flag: u8) {}
 }

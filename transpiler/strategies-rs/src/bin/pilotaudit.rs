@@ -13,8 +13,7 @@ use chomp_strategies::cli::{arg, arg_u, chomp_root};
 use std::collections::BTreeMap;
 use std::ops::AddAssign;
 
-use chomp_engine::Engine;
-use chomp_rt::{B256, U256};
+use chomp_rt::B256;
 use chomp_strategies::arena::build_specs_with;
 use chomp_strategies::audit::signature;
 use chomp_strategies::bots;
@@ -23,13 +22,11 @@ use chomp_strategies::roster::{self, load_roster};
 use chomp_strategies::sim::HypoMove;
 use chomp_strategies::study::{seat_pilot, HellCfg, Pilot};
 use chomp_strategies::view::{
-    active_mon_indices, ko_bitmap, mon_current_stamina, mon_skip_turn, move_slot, slot_is_damaging, Seat,
+    active_mon_indices, ko_bitmap, mon_current_stamina, move_slot, skips_turn, slot_is_damaging, Seat,
     NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP,
 };
 
 const OBS: Seat = Seat { cpu: 1 };
-const SLEEP_CLASS: u64 = 3;
-const ZAP_CLASS: u64 = 5;
 
 /// One move's uses and wasted uses, the latter split by cause.
 #[derive(Default)]
@@ -149,14 +146,7 @@ fn main() {
                     continue;
                 }
                 e.wasted += 1;
-                let status = u64::try_from(Engine::getMonStatusClass(
-                    &mut sim.world,
-                    bk,
-                    U256::from(side as u64),
-                    U256::from(active as u64),
-                ))
-                .unwrap_or(0);
-                if mon_skip_turn(sim, OBS, bk, vp, active) || status == SLEEP_CLASS || status == ZAP_CLASS {
+                if skips_turn(sim, OBS, bk, vp, active) {
                     e.skipped += 1;
                 } else if died {
                     e.died += 1;

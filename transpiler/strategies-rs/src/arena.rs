@@ -55,6 +55,117 @@ pub fn build_team_mon(m: &RosterMon) -> Mon {
     Mon { stats: m.stats.clone(), ability: m.ability, moves }
 }
 
+/// A fixed team for one seat: mon ids plus a pinned 4-move loadout per mon (on-chain CPU teams pin
+/// any loadout via `moveSelections`; unlock levels don't apply).
+#[derive(Clone)]
+pub struct FixedTeam {
+    pub ids: Vec<u32>,
+    pub mons: Vec<Mon>,
+}
+
+/// A random team for a team set: `TEAM_SIZE` distinct mons, each with a loadout of any 4 of its
+/// catalog moves (kept in catalog order; on-chain CPU teams pin any loadout, unlock levels aside).
+/// The loadouts maximise `score` (e.g. how many of a persona's plans the team supports), ties going
+/// to the fewest moves off the default loadout. None if no loadout scores above zero.
+pub fn role_team(
+    roster: &Roster, rng: &mut crate::jsrng::JsRng, score: &dyn Fn(&[crate::plans::Lanes]) -> usize,
+) -> Option<FixedTeam> {
+    let mut pool: Vec<&RosterMon> = roster.mons.iter().collect();
+    let mut picked: Vec<&RosterMon> = Vec::new();
+    while picked.len() < TEAM_SIZE && !pool.is_empty() {
+        let i = crate::view::pick_uniform(pool.len(), rng)?;
+        picked.push(pool.swap_remove(i));
+    }
+    // Per mon: every 4-move loadout as (catalog indices, moves off the default loadout).
+    let options: Vec<Vec<(Vec<usize>, usize)>> = picked
+        .iter()
+        .map(|m| {
+            let n = m.catalog.len();
+            if n <= 4 {
+                return vec![((0..n).collect(), 0)];
+            }
+            let mut out = Vec::new();
+            let mut idx: Vec<usize> = (0..4).collect();
+            loop {
+                out.push((idx.clone(), idx.iter().filter(|&&i| i >= 4).count()));
+                // Next combination in lexicographic order.
+                let Some(k) = (0..4).rev().find(|&k| idx[k] < n - 4 + k) else { break };
+                idx[k] += 1;
+                for j in k + 1..4 {
+                    idx[j] = idx[j - 1] + 1;
+                }
+            }
+            out
+        })
+        .collect();
+    let lanes_of = |m: &RosterMon, ix: &[usize]| -> crate::plans::Lanes {
+        let mut l = [None; 4];
+        for (k, &i) in ix.iter().enumerate() {
+            l[k] = roster::move_name_of(m.catalog[i].word);
+        }
+        l
+    };
+    let mut best: Option<(usize, usize, Vec<usize>)> = None; // (score, swaps, choice per mon)
+    let mut choice = vec![0usize; picked.len()];
+    loop {
+        let team: Vec<crate::plans::Lanes> =
+            picked.iter().enumerate().map(|(i, m)| lanes_of(m, &options[i][choice[i]].0)).collect();
+        let sc = score(&team);
+        let sw: usize = (0..picked.len()).map(|i| options[i][choice[i]].1).sum();
+        if sc > 0 && best.as_ref().is_none_or(|(bs, bw, _)| sc > *bs || (sc == *bs && sw < *bw)) {
+            best = Some((sc, sw, choice.clone()));
+        }
+        // Odometer over the per-mon options.
+        let Some(k) = (0..choice.len()).find(|&k| choice[k] + 1 < options[k].len()) else { break };
+        choice[k] += 1;
+        for c in choice.iter_mut().take(k) {
+            *c = 0;
+        }
+    }
+    let (_, _, choice) = best?;
+    let ids = picked.iter().map(|m| m.id).collect();
+    let mons = picked
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let mut moves: Vec<_> = options[i][choice[i]].0.iter().map(|&j| m.catalog[j].word).collect();
+            while moves.len() < 4 {
+                moves.push(*moves.last().unwrap());
+            }
+            Mon { stats: m.stats.clone(), ability: m.ability, moves }
+        })
+        .collect();
+    Some(FixedTeam { ids, mons })
+}
+
+/// A persona's team set: one role-filling team (`role_team`, scored by how many of the persona's
+/// plans it supports) per draft, reproducible from `wseed`.
+pub fn persona_team_set(roster: &Roster, persona: crate::plans::Persona, drafts: usize, wseed: u32) -> Vec<FixedTeam> {
+    let score = |t: &[crate::plans::Lanes]| persona.support(t).len();
+    (0..drafts)
+        .map(|d| {
+            (0..10_000u32)
+                .find_map(|k| role_team(roster, &mut crate::jsrng::derive(wseed ^ 0x5e75, (d as u32) * 10_000 + k), &score))
+                .expect("set: no role-filling team")
+        })
+        .collect()
+}
+
+/// Seat `team` on `seat` and give the other seat the draft's p0 team, so both orientations of a
+/// seat-swapped pair face the same opposing draft.
+pub fn seat_fixed_team(spec: &mut GameSpec, seat: u8, team: &FixedTeam) {
+    let (opp_team, opp_ids) = (spec.p0_team.clone(), spec.p0_ids.clone());
+    if seat == 0 {
+        spec.p0_team = team.mons.clone();
+        spec.p0_ids = team.ids.clone();
+        spec.p1_team = opp_team;
+        spec.p1_ids = opp_ids;
+    } else {
+        spec.p1_team = team.mons.clone();
+        spec.p1_ids = team.ids.clone();
+    }
+}
+
 /// Stamp the information mode across a batch of specs.
 ///
 /// Rotation counts occurrences of each matchup rather than raw spec index:

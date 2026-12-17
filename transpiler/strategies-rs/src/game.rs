@@ -239,6 +239,8 @@ fn run_turns(
         let fc = sim.fork_counter();
         hooks.before_execute(sim, t, moves, [p0_salt, p1_salt]);
         sim.set_fork_counter(fc);
+        seats[0].bot.observe(p0_move, p1_move, flag);
+        seats[1].bot.observe(p1_move, p0_move, flag);
         sim.execute_turn(
             p0_move.map(|m| m.move_index).unwrap_or(NO_OP_INDEX),
             p0_salt,

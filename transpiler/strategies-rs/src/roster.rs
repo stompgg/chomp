@@ -247,6 +247,14 @@ fn parse_target_spec(s: &str) -> TargetSpec {
     }
 }
 
+// Catalog word → move name, filled once by load_roster (plan CPUs identify their pieces by name).
+static MOVE_NAME_BY_WORD: OnceLock<std::collections::HashMap<U256, String>> = OnceLock::new();
+
+/// The move name for an equipped move word (None for words outside the loaded roster).
+pub fn move_name_of(word: U256) -> Option<&'static str> {
+    MOVE_NAME_BY_WORD.get().and_then(|m| m.get(&word)).map(|s| s.as_str())
+}
+
 static TARGET_SPEC_BY_ADDR: OnceLock<std::collections::HashMap<Address, TargetSpec>> = OnceLock::new();
 
 /// The target domain for a deployed move's address (defaults to AnyOtherSlot for unknown moves —
@@ -421,6 +429,7 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
         );
     }
     mons.sort_by_key(|m| m.id);
+    let _ = MOVE_NAME_BY_WORD.set(mons.iter().flat_map(|m| m.catalog.iter().map(|c| (c.word, c.name.clone()))).collect());
     Roster { mons }
 }
 

@@ -1,0 +1,154 @@
+//! The persona base: a tolerance band over the PEEKING shipped Hell search.
+//!
+//! Each free decision runs the shipped search once and keeps every root row's value
+//! (`search::decide_styled`). A persona's rule then marks rows forbidden and orders the rest, and
+//! [`band_pick`]:
+//! 1. drops the forbidden rows. If the shipped pick is forbidden, the better of up to 2 allowed rows
+//!    (the best by guidance) within the catastrophe margin `cat` of it becomes the reference; if
+//!    neither is, nothing is forbidden this turn;
+//! 2. walks the allowed rows in preference order (ties by guidance value) and plays the first one
+//!    more preferred than the reference within `delta` of it (at most 3 extra deepens).
+//!
+//! A pick therefore costs at most `delta` against the shipped pick, or `cat + delta` when the
+//! shipped pick is forbidden.
+//!
+//! Preference is an ordering, not a score blend, so the search cannot absorb it. `delta = 0`
+//! plays Hell (up to exact ties). The shipped beam deepens only its top rows; a candidate outside
+//! the beam is deepened on demand (only when its guidance value is within max(`delta`, `cat`) of
+//! the best), so every value the band compares is a full-depth value.
+//!
+//! The personas: role orderings (`archetypes.rs`) and multi-turn plans (`plans.rs`).
+
+use std::cmp::Reverse;
+
+use chomp_engine::Enums::MoveClass;
+
+use crate::bot::DecisionCtx;
+use crate::bots::SearchBot;
+use crate::search::{decide_styled, RootValues};
+use crate::shared::{build_damage_calc_context, estimate_damage_meta};
+use crate::sim::Sim;
+use crate::turn_order::{singles_first, First};
+use crate::view::{decode_meta, mon_current_hp, move_slot, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP};
+
+/// Allowed rows deepened to find the best allowed value when the shipped pick is forbidden.
+const ALLOWED_PROBES: usize = 2;
+/// Extra rows the preference walk may deepen per decision.
+const WALK_PROBES: u32 = 3;
+
+/// What every persona reads about a root row of the CPU's active: its lane / switch target / rest,
+/// the move's name, and for a damaging move the deterministic damage estimate against `front` (the
+/// mon that will be in front: the peeked switch target when the opponent is switching), whether it
+/// knocks `front` out and, for a KO, whether it acts before `opp` (the Engine's turn order).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RowBase {
+    pub lane: Option<u8>,
+    pub switch_to: Option<usize>,
+    pub rest: bool,
+    pub name: Option<&'static str>,
+    pub attack: Option<i64>,
+    pub ko: bool,
+    pub first: bool,
+}
+
+pub(crate) fn row_bases(sim: &mut Sim, seat: Seat, view: &BattleView, front: usize, opp: Mv, rows: &[Mv]) -> Vec<RowBase> {
+    let bk = view.bk;
+    let me = view.cpu_active;
+    let def_hp = mon_current_hp(sim, seat, bk, VOPP, front);
+    let mut dctx = None;
+    rows.iter()
+        .map(|m| {
+            let mut r = RowBase::default();
+            match m.move_index {
+                SWITCH_MOVE_INDEX => r.switch_to = Some(m.extra_data as usize),
+                NO_OP_INDEX => r.rest = true,
+                i if i < 4 => {
+                    r.lane = Some(i);
+                    let Some(slot) = move_slot(sim, seat, bk, VCPU, me, i as usize) else { return r };
+                    r.name = crate::roster::move_name_of(slot);
+                    let meta = decode_meta(sim, seat, bk, VCPU, me, slot);
+                    if matches!(meta.moveClass, MoveClass::Physical | MoveClass::Special) {
+                        let ctx = dctx.get_or_insert_with(|| build_damage_calc_context(sim, seat, bk, VCPU, me, VOPP, front));
+                        let dmg = estimate_damage_meta(ctx, &meta);
+                        (r.attack, r.ko) = (Some(dmg), dmg >= def_hp);
+                        r.first = r.ko && singles_first(sim, seat, bk, *m, opp) == First::Cpu;
+                    }
+                }
+                _ => {}
+            }
+            r
+        })
+        .collect()
+}
+
+/// A row's preference: lower sorts first (more preferred).
+pub(crate) type Pref = (u8, Reverse<i64>);
+
+/// The tolerance band (module docs): the chosen row.
+pub(crate) fn band_pick(sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], pref: &[Pref], delta: f64, cat: f64) -> usize {
+    let n = rv.rows.len();
+    let g_best = rv.guide_best();
+    let gate = delta.max(cat);
+    let worth = |rv: &RootValues, i: usize| rv.guide[i] >= g_best - gate;
+    let b = rv.hell_value();
+    let mut allowed: Vec<bool> = forbid.iter().map(|f| !f).collect();
+    let (mut ref_i, mut ref_v) = (rv.hell, b);
+    if !allowed[rv.hell] {
+        let mut order: Vec<usize> = (0..n).filter(|&i| allowed[i] && worth(rv, i)).collect();
+        order.sort_by(|&a, &c| rv.guide[c].total_cmp(&rv.guide[a]));
+        let mut best: Option<(usize, f64)> = None;
+        for i in order.into_iter().take(ALLOWED_PROBES) {
+            let v = rv.deepen(sim, i, b - cat);
+            if v > b - cat && best.is_none_or(|(_, bv)| v > bv) {
+                best = Some((i, v));
+            }
+        }
+        match best {
+            Some((i, v)) => (ref_i, ref_v) = (i, v),
+            None => allowed = vec![true; n], // the catastrophe margin: nothing is forbidden this turn
+        }
+    }
+    let mut order: Vec<usize> = (0..n).filter(|&i| allowed[i]).collect();
+    order.sort_by(|&a, &c| pref[a].cmp(&pref[c]).then(rv.guide[c].total_cmp(&rv.guide[a])));
+    let mut probes = 0u32;
+    for i in order {
+        if i == ref_i || pref[i] >= pref[ref_i] {
+            break; // nothing left is preferred over the reference row
+        }
+        if !worth(rv, i) {
+            continue;
+        }
+        if probes >= WALK_PROBES {
+            break;
+        }
+        let before = rv.extra;
+        let v = rv.deepen(sim, i, ref_v - delta);
+        probes += rv.extra - before;
+        if v > ref_v - delta {
+            return i;
+        }
+    }
+    ref_i
+}
+
+/// One free decision through the band: the shipped search on `inner` values the root, `rule` turns
+/// the root rows into (forbid, preference) per row (None = play the shipped pick), and
+/// [`band_pick`] chooses. Guidance is exact only within `delta`: rows outside it come back as upper
+/// bounds, which `band_pick` gates safely and deepens on demand (a guidance band of `cat` cost about
+/// 0.1-0.2 ms per decision for the same picks in nearly every position).
+pub(crate) fn band_decide(
+    inner: &mut SearchBot, ctx: &mut DecisionCtx<'_>, delta: f64, cat: f64,
+    rule: &mut dyn FnMut(&mut Sim, &RootValues) -> Option<(Vec<bool>, Vec<Pref>)>,
+) -> Mv {
+    let view = ctx.singles_view();
+    let (pm, peek, opts) = inner.prepare(ctx);
+    let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
+        match rule(sim, rv) {
+            Some((forbid, pref)) => band_pick(sim, rv, &forbid, &pref, delta, cat),
+            None => rv.hell,
+        }
+    };
+    let mv = decide_styled(ctx.sim, ctx.seat, view, pm, &inner.weights, inner.depth, peek, ctx.rng, &opts, delta, &mut policy);
+    inner.record(mv);
+    mv
+}

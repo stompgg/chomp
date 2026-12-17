@@ -29,6 +29,20 @@ pub const SEARCH_D2: &str = "search-d2";
 /// The singles Hell CPU exactly as munch ships it — pinned depth AND beam shape, so a config
 /// sweep can't quietly turn it back into the full-width ideal that no player ever faces.
 pub const SEARCH_SHIPPED: &str = "search-shipped";
+/// Persona CPUs: a tolerance band over the peeking shipped search (`persona.rs`). Role orderings
+/// (`archetypes.rs`):
+pub const SWEEPER: &str = "sweeper";
+pub const BRAWLER: &str = "brawler";
+pub const HEXER: &str = "hexer";
+pub const FORTRESS: &str = "fortress";
+pub const COUNTDOWN: &str = "countdown";
+pub const FIELDLORD: &str = "fieldlord";
+/// Plan personas (`plans.rs`): multi-turn plans through the same band.
+pub const TRICKSTER: &str = "trickster";
+pub const STORMCALLER: &str = "stormcaller";
+pub const CLOCKWORK: &str = "clockwork";
+/// Weak early, strong late: every plan family with a shrinking opening budget, then the Brawler.
+pub const RAMP: &str = "ramp";
 pub const DOUBLES_SEARCH_D1: &str = "doubles-search-d1";
 pub const DOUBLES_SEARCH_D2: &str = "doubles-search-d2";
 pub const DOUBLES_EASY: &str = "doubles-easy";
@@ -39,9 +53,11 @@ pub const DOUBLES_SPARSE: &str = "doubles-sparse";
 pub const DOUBLES_SPARSE_LEAN: &str = "doubles-sparse-lean";
 pub const DOUBLES_SPARSE_SHIPPED: &str = "doubles-sparse-shipped";
 
-/// Every registered bot, in ladder order (weakest first).
+/// Every registered singles bot: the ladder (weakest first), then the persona CPUs.
 pub const NAMES: &[&str] =
-    &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED];
+    &[RANDOM, EXAMPLE, GREEDY, HEURISTIC, OVERRIDE, NOPEEK, NOPEEK_WC, SEARCH, SEARCH_D1, SEARCH_D2, SEARCH_SHIPPED,
+      BRAWLER, SWEEPER, TRICKSTER, STORMCALLER, CLOCKWORK, RAMP,
+      HEXER, FORTRESS, COUNTDOWN, FIELDLORD];
 
 /// Registered doubles bots, weakest first.
 pub const DOUBLES_NAMES: &[&str] = &[
@@ -234,14 +250,21 @@ impl Bot for NoPeekBot {
 }
 
 /// Simultaneous-move maximin search over the evaluator.
+#[derive(Clone)]
 pub struct SearchBot {
-    weights: Weights,
-    depth: u32,
+    pub(crate) weights: Weights,
+    pub(crate) depth: u32,
     peek: bool,
     mixed: bool,
-    opts: crate::search::SearchOpts,
+    pub(crate) opts: crate::search::SearchOpts,
     /// Position signatures of recent decisions and the action taken at each.
     history: Vec<(u64, Mv)>,
+}
+
+impl SearchBot {
+    pub fn new(weights: Weights, depth: u32, peek: bool, mixed: bool, opts: crate::search::SearchOpts) -> Self {
+        SearchBot { weights, depth, peek, mixed, opts, history: Vec::new() }
+    }
 }
 
 /// Cheap position signature: actives, every mon's HP and both actives' stamina.
@@ -263,15 +286,11 @@ fn position_sig(ctx: &mut DecisionCtx<'_>) -> u64 {
     h
 }
 
-impl Bot for SearchBot {
-    fn name(&self) -> &'static str {
-        match self.depth {
-            1 => SEARCH_D1,
-            2 => SEARCH_D2,
-            _ => SEARCH,
-        }
-    }
-    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
+impl SearchBot {
+    /// Per-decision prelude shared with the persona CPUs: loop-breaker history, revealed-move streak.
+    /// Returns the revealed move (placeholder when blind), whether to peek at the root, and the
+    /// decision's search options.
+    pub(crate) fn prepare(&mut self, ctx: &mut DecisionCtx<'_>) -> (Mv, bool, crate::search::SearchOpts) {
         let mut stall_veto = None;
         if self.opts.stall_break > 0 {
             // A position that keeps recurring (any cycle period) within the recent window is a
@@ -294,23 +313,31 @@ impl Bot for SearchBot {
         }
         let pm = ctx.peek.unwrap_or_else(|| Mv { move_index: 0, extra_data: 0 });
         let opts = crate::search::SearchOpts { stall_veto, ..self.opts };
-        let mv = search::decide_with(
-            ctx.sim,
-            ctx.seat,
-            ctx.singles_view(),
-            pm,
-            &self.weights,
-            self.depth,
-            // Peek-at-root needs a revealed move: in blind play `pm` is a placeholder (slot 0), and
-            // best-responding to it would plan against a move the opponent never committed.
-            self.peek && ctx.peek.is_some(),
-            self.mixed,
-            ctx.rng,
-            &opts,
-        );
+        // Peek-at-root needs a revealed move: in blind play `pm` is a placeholder (slot 0), and
+        // best-responding to it would plan against a move the opponent never committed.
+        (pm, self.peek && ctx.peek.is_some(), opts)
+    }
+
+    /// Record the action taken at the position `prepare` saw (the loop breaker's history).
+    pub(crate) fn record(&mut self, mv: Mv) {
         if let Some(last) = self.history.last_mut() {
             last.1 = mv;
         }
+    }
+}
+
+impl Bot for SearchBot {
+    fn name(&self) -> &'static str {
+        match self.depth {
+            1 => SEARCH_D1,
+            2 => SEARCH_D2,
+            _ => SEARCH,
+        }
+    }
+    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
+        let (pm, peek, opts) = self.prepare(ctx);
+        let mv = search::decide_with(ctx.sim, ctx.seat, ctx.singles_view(), pm, &self.weights, self.depth, peek, self.mixed, ctx.rng, &opts);
+        self.record(mv);
         Action::Single(mv)
     }
 }
@@ -321,8 +348,12 @@ impl Bot for SearchBot {
 /// bot's evaluator instead of playing it. That is the pre-trait behaviour and
 /// it lets a spec turn any named seat into a search over that seat's weights.
 pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
-    let pinned =
-        matches!(name, SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2);
+    let pinned = matches!(
+        name,
+        SEARCH_D1 | SEARCH_D2 | SEARCH_SHIPPED | DOUBLES_SEARCH_D1 | DOUBLES_SEARCH_D2 | SWEEPER | BRAWLER
+            | TRICKSTER | STORMCALLER | CLOCKWORK | RAMP
+            | HEXER | FORTRESS | COUNTDOWN | FIELDLORD
+    );
     if cfg.search_depth >= 1 && name != RANDOM && !pinned && !DOUBLES_NAMES.contains(&name) {
         return Some(Box::new(SearchBot {
             weights: cfg.weights,
@@ -350,6 +381,15 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             opts: crate::search::MUNCH_SINGLES,
             history: Vec::new(),
         })),
+        SWEEPER | BRAWLER | HEXER | FORTRESS | COUNTDOWN | FIELDLORD => {
+            use crate::archetypes::{ArchBot, ARCHES};
+            let a = ARCHES.iter().find(|(_, n)| *n == name).expect("archetype").0;
+            Some(Box::new(ArchBot::new(parse(name).expect("registered"), a)))
+        }
+        TRICKSTER | STORMCALLER | CLOCKWORK | RAMP => {
+            use crate::plans::{persona_by_name, PlanBot};
+            Some(Box::new(PlanBot::new(parse(name).expect("registered"), persona_by_name(name))))
+        }
         SEARCH_D1 | SEARCH_D2 => Some(Box::new(SearchBot {
             weights: w,
             depth: if name == SEARCH_D1 { 1 } else { 2 },
