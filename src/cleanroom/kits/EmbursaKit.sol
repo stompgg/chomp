@@ -23,10 +23,13 @@ abstract contract EmbursaKit is KitBase {
     uint256 private constant MAX_BRIBE_LEVEL = 3;
 
     /// @dev Tinderclaws' self-burn roll hashes this where the legacy contract hashed address(this)
-    ///      (ARCHITECTURE.md 15.1): the mainnet Tinderclaws deployment, the parity anchor's address. A
-    ///      constant, not an immutable, so a bundle's runtime code is fixed by its source and a roster
-    ///      version can be published from `type(KitBundle).runtimeCode`.
-    uint256 private constant RNG_DOMAIN = uint256(uint160(0x5856b784dF1C4B70f03260aa405D856761d2feD3));
+    ///      (ARCHITECTURE.md 15.1): the mechanic id in production. A bundle parameter, not an
+    ///      immutable, so a bundle's runtime code is fixed by its source and a roster version is
+    ///      published from `type(Bundle).runtimeCode`; the parity anchor's bundle overrides it with the
+    ///      legacy contract's address (test/cleanroom/ParityKitBundle.sol).
+    function _tinderclawsRngDomain() internal pure virtual returns (uint256) {
+        return KitIds.TINDERCLAWS;
+    }
 
     /// @custom:solar-inline always
     function _resolveEmbursa(uint256 c, Out memory o) internal pure {
@@ -98,7 +101,7 @@ abstract contract EmbursaKit is KitBase {
                     if (idx == NO_OP_MOVE_INDEX) {
                         _push(o, Cmd.statusClear(self, Cmd.BURN));
                     } else if (idx != SWITCH_MOVE_INDEX) {
-                        uint256 r = _hash4(_rng(), self >> 2, self & 3, RNG_DOMAIN);
+                        uint256 r = _hash4(_rng(), self >> 2, self & 3, _tinderclawsRngDomain());
                         if (r % 3 == 2) {
                             _push(o, Cmd.effectAdd(Cmd.BURN, 0, self, 0));
                         }

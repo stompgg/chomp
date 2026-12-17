@@ -10,6 +10,7 @@ import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {KitBundle} from "../../src/cleanroom/kits/KitBundle.sol";
 import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
 import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
+import {ParityKitBundle} from "./ParityKitBundle.sol";
 
 /// @notice A kit upgrade as it ships: a new bundle holding the new kit code under a new kit id (here Get
 ///         Slippery v2, x2 attack and speed instead of x1.5), and a new roster version whose records
@@ -17,7 +18,7 @@ import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
 /// @dev Test sentinel: this bundle's copy of kit 14's Get Slippery gives x3. A real upgrade never
 ///      changes an existing kit id's code; here it makes any old-version battle that ran on this
 ///      bundle (instead of its own version's) show up as x3.
-contract UpgradedGlobBundle is KitBundle {
+contract UpgradedGlobBundle is ParityKitBundle {
     uint256 internal constant GLOB_V2 = 17;
 
     function _resolve(uint256 c, Out memory o) internal view override {
@@ -133,5 +134,15 @@ contract RosterVersioningTest is CleanroomReplayBase {
             }
             assertEq(fa[i], fc[i], "pinned battle matches a fresh v1 battle");
         }
+    }
+
+    /// @dev The production bundle (no parity parameters) publishes and serves kit calls.
+    function test_productionBundleRuns() public {
+        catalog.publishRoster(4, type(KitBundle).runtimeCode, RosterData.roster());
+        uint256 h = _start(4, 4);
+        _turn(h, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 1);
+        _turn(h, _slipperySlot(), NO_OP_MOVE_INDEX, 2);
+        uint256 atk = FrameLib.baseStatOf(RosterData.baseStatic(GLOB_MON), 0);
+        assertEq(_attackDelta(h), int256(atk / 2), "Get Slippery x1.5");
     }
 }

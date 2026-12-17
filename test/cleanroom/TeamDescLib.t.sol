@@ -6,7 +6,7 @@ import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
-import {KitBundle} from "../../src/cleanroom/kits/KitBundle.sol";
+import {ParityKitBundle} from "./ParityKitBundle.sol";
 import {LegacyReplayBase} from "./LegacyReplayBase.sol";
 
 /// @notice Compact team descriptors against the registry they replace: for every row of the current
@@ -24,7 +24,7 @@ contract TeamDescLibTest is LegacyReplayBase {
     function setUp() public {
         _setUpLegacy();
         catalog = new CleanroomCatalog();
-        address r = catalog.publishRoster(1, type(KitBundle).runtimeCode, RosterData.roster());
+        address r = catalog.publishRoster(1, type(ParityKitBundle).runtimeCode, RosterData.roster());
         roster = TeamDescLib.open(r);
         gachaReg.setCleanroomRoster(r);
         address[] memory w = new address[](1);

@@ -9,7 +9,7 @@ import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {RosterLib} from "../../src/cleanroom/RosterLib.sol";
 import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
-import {KitBundle} from "../../src/cleanroom/kits/KitBundle.sol";
+import {ParityKitBundle} from "./ParityKitBundle.sol";
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {defaultBattle} from "../abstract/SlotWire.sol";
 import {CleanroomHarness} from "./CleanroomHarness.sol";
@@ -30,8 +30,8 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
 
     function _setUpCleanroom() internal {
         catalog = new CleanroomCatalog();
-        catalog.publishRoster(V_CSV, type(KitBundle).runtimeCode, RosterData.roster());
-        catalog.publishRoster(V_REPLAY, type(KitBundle).runtimeCode, _replayRoster());
+        catalog.publishRoster(V_CSV, type(ParityKitBundle).runtimeCode, RosterData.roster());
+        catalog.publishRoster(V_REPLAY, type(ParityKitBundle).runtimeCode, _replayRoster());
         catalog.setCurrentRoster(V_CSV);
         cr = new CleanroomHarness(catalog);
         cpu = p1;

@@ -3,7 +3,7 @@ pragma solidity ^0.8.0;
 
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
-import {KitBundle} from "../../src/cleanroom/kits/KitBundle.sol";
+import {ParityKitBundle} from "./ParityKitBundle.sol";
 import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {ReplayData} from "./ReplayData.sol";
@@ -21,7 +21,7 @@ contract CleanroomEquivalenceTest is CleanroomReplayBase {
     /// @dev A roster version is one contract: the KitBundle runtime, then its rows.
     function test_rosterHoldsKitCode() public view {
         address r = catalog.rosterAddress(V_CSV);
-        bytes memory kit = type(KitBundle).runtimeCode;
+        bytes memory kit = type(ParityKitBundle).runtimeCode;
         assertGt(r.code.length, kit.length);
         assertEq(keccak256(_slice(r.code, kit.length)), keccak256(kit));
         assertEq(TeamDescLib.rowCount(TeamDescLib.open(r)), RosterData.SPECIES);
