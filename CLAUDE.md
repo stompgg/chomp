@@ -248,6 +248,9 @@ Every battle runs in one of three modes (a `uint8` in `BattleConfig.battleMode`,
      un-acted live slot with the highest (locked priority, live speed, fresh jitter). KO'd actives
      don't act, and KOs never cancel remaining actions — only game-over returns early. Empty lanes
      act only on turn 0 (send-ins).
+   - **Order hooks**: `OnComputeOrder` effects (e.g. Time Flip) rewrite the turn's priorities and
+     speed direction once per full turn, before the singles comparison / when 2-slot priorities lock
+     (see Effect System). Switches are exempt.
    - **Effects** run at their lifecycle hooks (RoundStart, PreDamage, AfterDamage, AfterMove,
      RoundEnd, …); `PreDamage` lets mon-local effects mutate the in-flight damage via
      `getPreDamage` / `setPreDamage`.
@@ -330,6 +333,20 @@ run at:
 - `OnApply` (0x01), `RoundStart` (0x02), `RoundEnd` (0x04), `OnRemove` (0x08)
 - `OnMonSwitchIn` (0x10), `OnMonSwitchOut` (0x20)
 - `AfterDamage` (0x40), `AfterMove` (0x80), `OnUpdateMonState` (0x100), `PreDamage` (0x200)
+- `OnComputeOrder` (step 10) has no low bit (bit 10 is the status class): subscribe with
+  `ORDER_HOOK_REQUEST` (`0x0400_0000`, its context bit). The Engine stores the subscription at
+  `ORDER_HOOK_STORED_BIT` (0x4000, HAS_REAPPLY's add-time-only position), so it shows in the per-mon
+  step lanes, and sets `ORDER_HOOKS_FLAG` in `BattleConfig.inlineRegenFlags`; a turn without the flag
+  skips the pass, and the first pass that finds no subscriber clears it.
+
+`OnComputeOrder` runs once per full turn when the order is fixed (singles: before the priority
+comparison; 2-slot: when priorities lock, using lock-time speeds), on global effects in list order and
+then the actives' mon-local effects in absolute-slot order. It is a read-only (STATICCALL)
+`onComputeOrder(engine, battleKey, extraData, targetIndex, monIndex, activesPacked, order)` returning
+the transformed word; each effect sees the previous one's output. `order` has one 64-bit lane per
+absolute slot (`TargetLib.order*` helpers): speed bits 0-31 (read-only), priority bits 32-47,
+slower-first bit 48, exempt bit 49 (switch, empty slot or switch-tier action — outputs ignored).
+Non-exempt priorities are clamped below `SWITCH_PRIORITY`. Keep state (countdowns) in the other hooks.
 
 `PreDamage` runs before damage is applied — subscribed effects read the in-flight value via
 `engine.getPreDamage()` and mutate it via `engine.setPreDamage(int32)`, composing in effect-array

@@ -1,9 +1,10 @@
 //! Turn order, answered by the transpiled Engine's own scheduler functions, never re-derived.
 //!
-//! Singles calls `Engine::_computePriorityPlayerIndex` and 2-slot battles call
-//! `_lockSlotPriorities` + `_pickNextSlot`, with the candidate moves staged in the turn
-//! transients exactly as `_executeInternal` sees them (so move-reading priorities like Rock
-//! Pull's resolve against the hypothetical turn). Every touched transient is restored, so
+//! Singles calls `Engine::_hookedPriorityPlayerIndex` and 2-slot battles call
+//! `_lockSlotPriorities` + `_applyOrderHooks` + `_pickNextSlot`, with the candidate moves staged in
+//! the turn transients exactly as `_executeInternal` sees them (so move-reading priorities like Rock
+//! Pull's resolve against the hypothetical turn). The hooked forms run every OnComputeOrder effect
+//! and equal the plain ones when none changes the order. Every touched transient is restored, so
 //! answers are side-effect free. Call between transactions (no write context set).
 
 use chomp_engine::Engine;
@@ -30,7 +31,7 @@ pub fn priority_player(sim: &mut Sim, bk: B256, p0: Mv, p1: Mv, rng: U256) -> u8
     w.Engine._turnP0Packed = t0;
     w.Engine._turnP1Packed = t1;
     let lane = U256::from(0xFF_FFFFu64);
-    let r = Engine::_computePriorityPlayerIndex(w, sk, bk, bk, rng, (t0 >> 104) & lane, (t1 >> 104) & lane);
+    let (r, _) = Engine::_hookedPriorityPlayerIndex(w, sk, bk, bk, rng, (t0 >> 104) & lane, (t1 >> 104) & lane);
     (w.Engine._turnP0Packed, w.Engine._turnP1Packed) = saved;
     r.to::<u8>()
 }
@@ -75,6 +76,7 @@ pub fn slot_picker(sim: &mut Sim, bk: B256, side0_packed: U256, side1_packed: U2
     w.Engine._turnP0Packed = Engine::_packSideTurn(side0_packed);
     w.Engine._turnP1Packed = Engine::_packSideTurn(side1_packed);
     let locked = Engine::_lockSlotPriorities(w, bk, sk, bk);
+    let (locked, _) = Engine::_applyOrderHooks(w, bk, sk, bk, locked);
     (w.Engine._turnP0Packed, w.Engine._turnP1Packed) = saved;
     let turn_zero = w.Engine.battleData.get(&bk).turnId == 0;
     SlotPicker { locked, speeds: U256::ZERO, acted: U256::ZERO, rng, pick: 0, turn_zero }

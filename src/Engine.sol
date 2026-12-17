@@ -386,10 +386,13 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     newRegenFlags |= INLINE_REGEN_REST;
                 } else {
                     uint32 metadata = effect.getStepsBitmap();
+                    if (metadata & ORDER_HOOK_REQUEST != 0) {
+                        newRegenFlags |= ORDER_HOOKS_FLAG;
+                    }
                     _writeEffectInstance(
                         config.globalEffects[stored],
                         effect,
-                        uint16(metadata),
+                        _storedSteps(metadata),
                         data[i],
                         uint16(metadata >> EFFECT_CONTEXT_SHIFT)
                     );
@@ -1326,7 +1329,17 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
             // Calculate the priority and non-priority player indices. Use the internal helper
             // with already-resolved config/battle/moves to skip redundant storage re-resolution.
-            priorityPlayerIndex = _computePriorityPlayerIndex(config, battle, battleKey, rng, p0TurnMove, p1TurnMove);
+            if (inlineRegenFlags & ORDER_HOOKS_FLAG == 0) {
+                priorityPlayerIndex =
+                    _computePriorityPlayerIndex(config, battle, battleKey, rng, p0TurnMove, p1TurnMove);
+            } else {
+                bool subscribed;
+                (priorityPlayerIndex, subscribed) =
+                    _hookedPriorityPlayerIndex(config, battle, battleKey, rng, p0TurnMove, p1TurnMove);
+                if (!subscribed) {
+                    config.inlineRegenFlags &= ~ORDER_HOOKS_FLAG;
+                }
+            }
             uint256 otherPlayerIndex = 1 - priorityPlayerIndex;
 
             // Run beginning of round effects. Skip the global-list call when there are no global
@@ -1793,13 +1806,20 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 );
             }
             if (!removeAfterRun) {
+                // Stored form: an OnComputeOrder subscriber is marked at ORDER_HOOK_STORED_BIT, in
+                // place of the add-time-only HAS_REAPPLY_BIT.
+                uint16 storedSteps = stepsBitmap & ~HAS_REAPPLY_BIT;
+                if (effectMetadata & ORDER_HOOK_REQUEST != 0) {
+                    storedSteps |= ORDER_HOOK_STORED_BIT;
+                    config.inlineRegenFlags |= ORDER_HOOKS_FLAG;
+                }
                 // INVARIANT: every player-effect add folds its bitmap into this mon's exact lane. A
                 // missed update would silently skip a live hook. This is the sole player-effect add
                 // chokepoint (stat boosts use their own store).
                 // Global effects (targetIndex == 2) are gated by globalEffectsLength instead.
                 if (targetIndex != 2) {
                     uint256 stepLaneShift = _effectStepLaneShift(targetIndex, monIndex);
-                    config.playerEffectStepsByMon |= uint256(stepsBitmap) << stepLaneShift;
+                    config.playerEffectStepsByMon |= uint256(storedSteps) << stepLaneShift;
                     // INVARIANT: status lane nonzero ⇔ exactly one class-bearing entry on the
                     // mon; the only clears are _removeEffectAtSlot + startBattle's reset.
                     uint256 statusClass = (stepsBitmap >> STATUS_CLASS_SHIFT) & STATUS_CLASS_MASK;
@@ -1815,7 +1835,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     // Global effects use simple sequential indexing
                     uint256 effectIndex = config.globalEffectsLength;
                     EffectInstance storage effectSlot = config.globalEffects[effectIndex];
-                    _writeEffectInstance(effectSlot, effect, stepsBitmap, extraDataToUse, hookContextBitmap);
+                    _writeEffectInstance(effectSlot, effect, storedSteps, extraDataToUse, hookContextBitmap);
                     config.globalEffectsLength = uint8(effectIndex + 1);
                     // Set dirty bit 0 for global effects
                     effectsDirtyBitmap |= 1;
@@ -1824,7 +1844,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     uint256 monEffectCount = _getMonEffectCount(config.packedP0EffectsCount, monIndex);
                     uint256 slotIndex = _getEffectSlotIndex(monIndex, monEffectCount);
                     EffectInstance storage effectSlot = config.p0Effects[slotIndex];
-                    _writeEffectInstance(effectSlot, effect, stepsBitmap, extraDataToUse, hookContextBitmap);
+                    _writeEffectInstance(effectSlot, effect, storedSteps, extraDataToUse, hookContextBitmap);
                     config.packedP0EffectsCount =
                         uint88(_setMonEffectCount(config.packedP0EffectsCount, monIndex, monEffectCount + 1));
                     // Set dirty bit (1 + monIndex) for P0 effects
@@ -1833,7 +1853,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     uint256 monEffectCount = _getMonEffectCount(config.packedP1EffectsCount, monIndex);
                     uint256 slotIndex = _getEffectSlotIndex(monIndex, monEffectCount);
                     EffectInstance storage effectSlot = config.p1Effects[slotIndex];
-                    _writeEffectInstance(effectSlot, effect, stepsBitmap, extraDataToUse, hookContextBitmap);
+                    _writeEffectInstance(effectSlot, effect, storedSteps, extraDataToUse, hookContextBitmap);
                     config.packedP1EffectsCount =
                         uint88(_setMonEffectCount(config.packedP1EffectsCount, monIndex, monEffectCount + 1));
                     // Set dirty bit (9 + monIndex) for P1 effects
@@ -1991,6 +2011,15 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
+    /// @dev The stored form of an effect's lifecycle bits: an OnComputeOrder subscriber is marked at
+    ///      ORDER_HOOK_STORED_BIT, in place of the add-time-only HAS_REAPPLY_BIT.
+    function _storedSteps(uint32 metadata) private pure returns (uint16 steps) {
+        steps = uint16(metadata) & ~HAS_REAPPLY_BIT;
+        if (metadata & ORDER_HOOK_REQUEST != 0) {
+            steps |= ORDER_HOOK_STORED_BIT;
+        }
+    }
+
     function _writeEffectInstance(
         EffectInstance storage effectInstance,
         IEffect effect,
@@ -2003,8 +2032,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // OnApply has already run before installation. Do not persist an OnApply-only request as
         // the broad capability flag, which would make multi-hook statuses build unused contexts.
         bool usesResolver = hookContextBitmap & EFFECT_RESOLVER_METADATA_BIT != 0;
-        uint16 storedContextBitmap =
-            hookContextBitmap & ~uint16((1 << uint8(EffectStep.OnApply)) | EFFECT_RESOLVER_METADATA_BIT);
+        // The OnComputeOrder request is its subscription (see _storedSteps), not a capability.
+        uint16 storedContextBitmap = hookContextBitmap
+            & ~uint16(
+                (1 << uint8(EffectStep.OnApply)) | (1 << uint8(EffectStep.OnComputeOrder))
+                    | EFFECT_RESOLVER_METADATA_BIT
+            );
         uint256 header = uint256(uint160(address(effect))) | (uint256(stepsBitmap) << 160) | (encoded << 176)
             | (usesResolver ? EFFECT_RESOLVER_FLAG : 0) | (storedContextBitmap != 0 ? EFFECT_HOOK_CONTEXT_FLAG : 0);
         assembly ("memory-safe") {
@@ -4102,6 +4135,133 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return rng % 2;
     }
 
+    /// @dev _computePriorityPlayerIndex with the turn's OnComputeOrder hooks applied (equal to it when
+    ///      no hook changes the word), plus whether any subscriber is left in the battle.
+    function _hookedPriorityPlayerIndex(
+        BattleConfig storage config,
+        BattleData storage battle,
+        bytes32 battleKey,
+        uint256 rng,
+        uint256 p0TurnMove,
+        uint256 p1TurnMove
+    ) private view returns (uint256 first, bool subscribed) {
+        uint256 m0 = _unpackActiveMonIndex(battle.activeMonIndex, 0);
+        uint256 m1 = _unpackActiveMonIndex(battle.activeMonIndex, 1);
+        // Slots 1 and 3 are empty in singles: switch-tier, so exempt.
+        uint256 locked = (SWITCH_PRIORITY << 32) | (SWITCH_PRIORITY << 96);
+        for (uint256 p; p < 2;) {
+            uint8 stored = uint8(p == 0 ? p0TurnMove : p1TurnMove) & MOVE_INDEX_MASK;
+            locked |= _getMovePriority(
+                config,
+                battleKey,
+                p,
+                stored >= SWITCH_MOVE_INDEX ? stored : stored - MOVE_INDEX_OFFSET,
+                p == 0 ? m0 : m1
+            ) << (p << 6);
+            unchecked {
+                ++p;
+            }
+        }
+        uint256 order;
+        (order, subscribed) = _orderWord(config, battleKey, TargetLib.singlesActives(m0, m1), locked);
+        uint256 k0 = _orderKey(order);
+        uint256 k1 = _orderKey(order >> (2 * TargetLib.ORDER_LANE_BITS));
+        if (k0 != k1) {
+            first = k0 > k1 ? 0 : 1;
+        } else {
+            first = rng % 2;
+        }
+    }
+
+    /// @dev One OnComputeOrder lane; a switch-tier action (switches, empty slots) is exempt.
+    function _orderLane(uint256 priority, uint256 speed) private pure returns (uint256 lane) {
+        lane = speed | (priority < 0xFFFF ? priority : 0xFFFF) << TargetLib.ORDER_PRIORITY_SHIFT;
+        if (priority >= SWITCH_PRIORITY) {
+            lane |= uint256(1) << TargetLib.ORDER_EXEMPT_BIT;
+        }
+    }
+
+    /// @dev Singles ranking key of the low lane: priority, then speed (inverted when slower-first).
+    function _orderKey(uint256 lane) private pure returns (uint256) {
+        uint256 speed = uint32(lane);
+        if ((lane >> TargetLib.ORDER_SLOWER_FIRST_BIT) & 1 != 0) {
+            speed = type(uint32).max - speed;
+        }
+        return (uint256(uint16(lane >> TargetLib.ORDER_PRIORITY_SHIFT)) << 32) | speed;
+    }
+
+    /// @dev Runs every OnComputeOrder subscriber on `order`: global effects in list order, then the
+    ///      actives' mon-local effects in absolute-slot order. Exempt lanes keep their inputs, speeds are
+    ///      read-only, and priorities stay below SWITCH_PRIORITY. `subscribed` = any subscriber in the
+    ///      battle, benched mons included.
+    function _runOrderHooks(BattleConfig storage config, bytes32 battleKey, uint256 activesPacked, uint256 order)
+        private
+        view
+        returns (uint256 out, bool subscribed)
+    {
+        out = order;
+        uint256 lanes = config.playerEffectStepsByMon;
+        bool local = lanes & (EFFECT_STEP_LANE_ONES * ORDER_HOOK_STORED_BIT) != 0;
+        // List 0 is the global list, lists 1-4 the mon-local lists of absolute slots 0-3.
+        for (uint256 l; l < 5;) {
+            uint256 target = 2;
+            uint256 mon;
+            uint256 count;
+            if (l == 0) {
+                count = config.globalEffectsLength;
+            } else if (local) {
+                mon = TargetLib.activeAt(activesPacked, l - 1);
+                target = (l - 1) >> 1;
+                if (
+                    mon != EMPTY_ACTIVE_LANE
+                        && (lanes >> _effectStepLaneShift(target, mon)) & ORDER_HOOK_STORED_BIT != 0
+                ) {
+                    count = target == 0
+                        ? _getMonEffectCount(config.packedP0EffectsCount, mon)
+                        : _getMonEffectCount(config.packedP1EffectsCount, mon);
+                }
+            }
+            for (uint256 j; j < count;) {
+                EffectInstance storage eff = target == 2
+                    ? config.globalEffects[j]
+                    : (target == 0
+                            ? config.p0Effects[_getEffectSlotIndex(mon, j)]
+                            : config.p1Effects[_getEffectSlotIndex(mon, j)]);
+                if (address(eff.effect) != TOMBSTONE_ADDRESS && eff.stepsBitmap & ORDER_HOOK_STORED_BIT != 0) {
+                    subscribed = true;
+                    out = eff.effect
+                        .onComputeOrder(
+                            IEngine(address(this)), battleKey, _effectData(eff), target, mon, activesPacked, out
+                        );
+                }
+                unchecked {
+                    ++j;
+                }
+            }
+            unchecked {
+                ++l;
+            }
+        }
+        subscribed = subscribed || local;
+        for (uint256 s; s < 4;) {
+            uint256 shift = s * TargetLib.ORDER_LANE_BITS;
+            uint256 lane = (order >> shift) & type(uint64).max;
+            if ((lane >> TargetLib.ORDER_EXEMPT_BIT) & 1 == 0) {
+                uint256 hooked = out >> shift;
+                uint256 priority = uint16(hooked >> TargetLib.ORDER_PRIORITY_SHIFT);
+                if (priority >= SWITCH_PRIORITY) {
+                    priority = SWITCH_PRIORITY - 1;
+                }
+                lane = uint32(lane) | (priority << TargetLib.ORDER_PRIORITY_SHIFT)
+                    | (hooked & (uint256(1) << TargetLib.ORDER_SLOWER_FIRST_BIT));
+            }
+            out = (out & ~(uint256(type(uint64).max) << shift)) | (lane << shift);
+            unchecked {
+                ++s;
+            }
+        }
+    }
+
     /// @custom:solar-inline always
     function _getMovePriority(
         BattleConfig storage config,
@@ -4476,6 +4636,13 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         bool turnZero = battle.turnId == 0;
         uint256 lockedPriorities = _lockSlotPriorities(battleKey, config, battle);
         uint8 inlineRegenFlags = config.inlineRegenFlags;
+        if (inlineRegenFlags & ORDER_HOOKS_FLAG != 0) {
+            bool subscribed;
+            (lockedPriorities, subscribed) = _applyOrderHooks(battleKey, config, battle, lockedPriorities);
+            if (!subscribed) {
+                config.inlineRegenFlags &= ~ORDER_HOOKS_FLAG;
+            }
+        }
 
         // RoundStart: global pass, then per-slot lists in current speed order (D29).
         uint256 gLen = config.globalEffectsLength;
@@ -4630,6 +4797,58 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
+    /// @dev Above the four 32-bit priority lanes of a locked-priorities word: one 32-bit speed XOR lane
+    ///      per slot, set for a slot an OnComputeOrder hook ranked slower-first.
+    uint256 private constant REVERSED_SPEED_SHIFT = 128;
+
+    /// @dev The OnComputeOrder word for locked priorities (4 x 32-bit lanes) and the actives' current
+    ///      speeds, after every hook.
+    function _orderWord(BattleConfig storage config, bytes32 battleKey, uint256 actives, uint256 locked)
+        private
+        view
+        returns (uint256 order, bool subscribed)
+    {
+        for (uint256 s; s < 4;) {
+            uint256 mon = TargetLib.activeAt(actives, s);
+            uint256 speed;
+            if (mon != EMPTY_ACTIVE_LANE) {
+                int32 spdDelta = _getMonState(config, s >> 1, mon).speedDelta;
+                int256 spd = int256(uint256(_getTeamMon(config, s >> 1, mon).stats.speed))
+                    + (spdDelta == CLEARED_MON_STATE_SENTINEL ? int256(0) : int256(spdDelta));
+                speed = spd <= 0 ? 0 : (spd < int256(uint256(type(uint32).max)) ? uint256(spd) : type(uint32).max);
+            }
+            order |= _orderLane((locked >> (s << 5)) & 0xFFFFFFFF, speed) << (s * TargetLib.ORDER_LANE_BITS);
+            unchecked {
+                ++s;
+            }
+        }
+        return _runOrderHooks(config, battleKey, actives, order);
+    }
+
+    /// @dev The locked priorities with the turn's OnComputeOrder hooks applied (lock-time speeds), plus
+    ///      whether any subscriber is left in the battle.
+    function _applyOrderHooks(bytes32 battleKey, BattleConfig storage config, BattleData storage battle, uint256 locked)
+        private
+        view
+        returns (uint256 out, bool subscribed)
+    {
+        uint256 order;
+        (order, subscribed) = _orderWord(config, battleKey, _buildActivesWord(battle), locked);
+        for (uint256 s; s < 4;) {
+            uint256 prio = (locked >> (s << 5)) & 0xFFFFFFFF;
+            if (!TargetLib.orderExempt(order, s)) {
+                prio = TargetLib.orderPriority(order, s);
+                if (TargetLib.orderSlowerFirst(order, s)) {
+                    out |= uint256(type(uint32).max) << (REVERSED_SPEED_SHIFT + (s << 5));
+                }
+            }
+            out |= prio << (s << 5);
+            unchecked {
+                ++s;
+            }
+        }
+    }
+
     /// @dev Greedy pick: the un-acted live slot with the highest (locked priority, current
     ///      speed, per-pick jitter). Returns NO_SLOT when no candidate remains. Empty lanes only
     ///      participate on turn 0 (send-ins, speed 0); KO'd actives never act (D7).
@@ -4675,6 +4894,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                             int256 spd = int256(uint256(_getTeamMon(config, side, mon).stats.speed))
                                 + (spdDelta == CLEARED_MON_STATE_SENTINEL ? int256(0) : int256(spdDelta));
                             speed = spd > 0 ? uint256(spd) : 0;
+                            if (lockedPriorities > type(uint128).max) {
+                                speed ^= uint32(lockedPriorities >> (REVERSED_SPEED_SHIFT + (s << 5)));
+                            }
                             newSpeeds = (newSpeeds & ~(uint256(type(uint64).max) << shift)) | (speed << shift);
                         } else {
                             speed = uint64(newSpeeds >> shift);
