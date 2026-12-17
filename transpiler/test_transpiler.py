@@ -6,6 +6,7 @@ Run from the repo root with: python3 -m pytest transpiler/test_transpiler.py
                          or: python3 -m transpiler.test_transpiler
 """
 
+import re
 import sys
 import os
 # Add parent directory to path for proper imports - MUST be before other imports
@@ -39,13 +40,22 @@ def _ts(source: str, registry=None, keep=None, **generator_kwargs) -> str:
     return TypeScriptCodeGenerator(registry, **generator_kwargs).generate(ast)
 
 
-def _rust(source: str, contract: str = 'Toy') -> str:
-    """Transpile the single-contract `source` to Rust."""
+def _rust(source: str, contract: str = 'Toy', **world) -> str:
+    """Transpile the single-contract `source` to Rust; `world` goes to configure_world."""
     ast = _parse(source)
     symbols = RustSymbols.build({contract: ast})
-    symbols.configure_world([contract], {}, [], included_containers={contract})
+    symbols.configure_world([contract], {}, [], included_containers={contract}, **world)
     symbols.compute_needs_world()
     return RustCodeGenerator(symbols, contract).generate(ast)
+
+def _shape(literal):
+    """Regex for generated code with its counter-numbered temporaries (`__co3`, `__sl1`) and Yul
+    loop labels (`'yul2l`) left free, so a harmless renumbering doesn't fail a test."""
+    rx = re.escape(literal)
+    rx = re.sub(r"__([a-z]+)\d+", lambda m: "__" + m.group(1) + r"\d+", rx)
+    rx = re.sub(r"'yul\d+([a-z])", lambda m: r"'yul\d+" + m.group(1), rx)
+    return rx
+
 
 
 class TestAbiEncodeFunctionReturnTypes(unittest.TestCase):
@@ -293,77 +303,26 @@ class TestYulTranspiler(unittest.TestCase):
             with self.subTest(op=op, a=a, b=b):
                 self.assertEqual(int(g), want)
 
-    def test_for_loop(self):
-        """Test Yul for loop transpilation."""
-        yul_code = '''
-            for { let i := 0 } lt(i, 10) { i := add(i, 1) } {
-                sstore(i, i)
-            }
-        '''
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('while (', result)
-        self.assertIn('let i =', result)
+    # Statement-level lowering: each snippet must produce every listed fragment.
+    STATEMENTS = {
+        'for { let i := 0 } lt(i, 10) { i := add(i, 1) } { sstore(i, i) }': ['while (', 'let i ='],
+        'switch x case 0 { sstore(0, 1) } case 1 { sstore(0, 2) } default { sstore(0, 3) }': ['if (', 'else'],
+        'mstore(0x00, 42)': ['no-op'],
+        'let x := 0xff': ['0xffn'],
+        'let x': ['let x = 0n'],
+        'let sender := caller()': ['_msgSender()'],
+        'revert(0, 0)': ['throw new Error'],
+        'for { let i := 0 } lt(i, 10) { i := add(i, 1) } { if eq(i, 5) { break } if eq(i, 3) { continue } }':
+            ['break;', 'continue;'],
+    }
 
-    def test_switch_case(self):
-        """Test Yul switch/case transpilation."""
-        yul_code = '''
-            switch x
-            case 0 { sstore(0, 1) }
-            case 1 { sstore(0, 2) }
-            default { sstore(0, 3) }
-        '''
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('if (', result)
-        self.assertIn('else', result)
-
-    def test_mstore_mload_noop(self):
-        """Test that mstore/mload are no-ops for simulation."""
-        yul_code = 'mstore(0x00, 42)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('no-op', result.lower() if 'no-op' in result else result)
-
-    def test_hex_literals(self):
-        """Test hex literal parsing and generation."""
-        yul_code = 'let x := 0xff'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('0xffn', result)
-
-    def test_let_without_value(self):
-        """Test let declaration without initial value."""
-        yul_code = 'let x'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('let x = 0n', result)
-
-    def test_context_functions(self):
-        """Test caller, callvalue, address transpilation."""
-        yul_code = 'let sender := caller()'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('_msgSender()', result)
-
-    def test_revert_generates_throw(self):
-        """Test that revert() generates throw."""
-        yul_code = 'revert(0, 0)'
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('throw new Error', result)
-
-    def test_break_continue(self):
-        """Test break and continue statements."""
-        yul_code = '''
-            for { let i := 0 } lt(i, 10) { i := add(i, 1) } {
-                if eq(i, 5) { break }
-                if eq(i, 3) { continue }
-            }
-        '''
-        result = self.transpiler.transpile(yul_code)
-        self.assertIn('break;', result)
-        self.assertIn('continue;', result)
-
-    def test_known_constants_prefix(self):
-        """Test that known constants get Constants. prefix."""
-        transpiler_with_constants = type(self.transpiler)(known_constants={'MY_CONST'})
-        yul_code = 'let x := MY_CONST'
-        result = transpiler_with_constants.transpile(yul_code)
-        self.assertIn('Constants.MY_CONST', result)
+    def test_statement_lowering(self):
+        for yul, needles in self.STATEMENTS.items():
+            with self.subTest(yul=yul):
+                out = YulTranspiler().transpile(yul)
+                for needle in needles:
+                    self.assertIn(needle, out)
+        self.assertIn('Constants.MY_CONST', YulTranspiler(known_constants={'MY_CONST'}).transpile('let x := MY_CONST'))
 
 
 class TestWholeSlotAccess(unittest.TestCase):
@@ -491,11 +450,11 @@ class TestRustYulLowering(unittest.TestCase):
 
     def test_slot_read_compare_and_write_use_the_source_names(self):
         fn = self._fn('clear')
-        self.assertIn('let w: U256 = { let __sl1 = &world.Toy.cells[rt::usize(k)]; '
-                      'U256::from(__sl1.a) | (U256::from(__sl1.b as u32) << 32usize)', fn)
+        self.assertRegex(fn, _shape('let w: U256 = { let __sl1 = &world.Toy.cells[rt::usize(k)]; '
+                                    'U256::from(__sl1.a) | (U256::from(__sl1.b as u32) << 32usize)'))
         self.assertIn('if (!(w.is_zero() | (w == SENTINEL))) {', fn)
-        self.assertIn('let __sv2 = SENTINEL; let __sp3 = &mut world.Toy.cells[rt::usize(k)]; '
-                      '__sp3.a = rt::mask_bits(__sv2, 32)', fn)
+        self.assertRegex(fn, _shape('let __sv2 = SENTINEL; let __sp3 = &mut world.Toy.cells[rt::usize(k)]; '
+                                    '__sp3.a = rt::mask_bits(__sv2, 32)'))
         self.assertNotIn('let at', fn)  # a slot alias is resolved statically
 
     def test_buffer_packer_follows_renamed_variables(self):
@@ -515,7 +474,7 @@ class TestRustYulLowering(unittest.TestCase):
             'out.truncate(rt::usize(size));',
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, fn)
+                self.assertRegex(fn, _shape(needle))
         for engine_name in ('numTurns', 'winner', 'entries', 'payload', '__p'):
             self.assertNotIn(engine_name, fn)
 
@@ -646,15 +605,7 @@ class TestRustDenseMappings(unittest.TestCase):
     """
 
     def _rust(self):
-        from transpiler.codegen_rs.generator import RustCodeGenerator
-        from transpiler.codegen_rs.symbols import RustSymbols
-
-        ast = Parser(Lexer(self.SRC).tokenize()).parse()
-        symbols = RustSymbols.build({'Toy': ast})
-        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'},
-                                dense_mappings=['uint256  =>  Eff'])
-        symbols.compute_needs_world()
-        return RustCodeGenerator(symbols, 'Toy').generate(ast)
+        return _rust(self.SRC, dense_mappings=['uint256  =>  Eff'])
 
     def test_configured_type_is_dense_in_fields_and_params(self):
         out = self._rust()
@@ -689,14 +640,7 @@ class TestRustSlotHandles(unittest.TestCase):
     """
 
     def _rust(self):
-        from transpiler.codegen_rs.generator import RustCodeGenerator
-        from transpiler.codegen_rs.symbols import RustSymbols
-
-        ast = Parser(Lexer(self.SRC).tokenize()).parse()
-        symbols = RustSymbols.build({'Toy': ast})
-        symbols.configure_world(['Toy'], {}, [], included_containers={'Toy'})
-        symbols.compute_needs_world()
-        return RustCodeGenerator(symbols, 'Toy').generate(ast)
+        return _rust(self.SRC)
 
     def test_entry_resolved_once_then_indexed(self):
         out = self._rust()
@@ -749,110 +693,46 @@ class TestRustKeccakOfEncode(unittest.TestCase):
         self.assertIn('rt::keccak256(&rt::abi_encode_packed(', out)
 
 
-class TestYulTokenizer(unittest.TestCase):
-    """Test the Yul tokenizer."""
+class TestYulTokenizerAndParser(unittest.TestCase):
+    """The Yul tokenizer and parser on their own."""
 
-    def test_tokenize_basic(self):
+    TOKENS = {
+        'let x := 42': [('keyword', 'let'), ('identifier', 'x'), ('symbol', ':='), ('number', '42')],
+        '0xFF': [('hex', '0xFF')],
+        'add(1, 2)': [('identifier', 'add'), ('symbol', '('), ('number', '1'), ('symbol', ','),
+                      ('number', '2'), ('symbol', ')')],
+        'x.slot': [('identifier', 'x'), ('symbol', '.'), ('identifier', 'slot')],
+        'let x := 1 // comment\nlet y := 2': [('keyword', 'let'), ('identifier', 'x'), ('symbol', ':='),
+                                              ('number', '1'), ('keyword', 'let'), ('identifier', 'y'),
+                                              ('symbol', ':='), ('number', '2')],
+    }
+
+    def test_tokenize(self):
         from transpiler.parser.yul import YulTokenizer
-        tokenizer = YulTokenizer('let x := 42')
-        tokens = tokenizer.tokenize()
-        self.assertEqual(len(tokens), 4)
-        self.assertEqual(tokens[0].value, 'let')
-        self.assertEqual(tokens[0].type, 'keyword')
-        self.assertEqual(tokens[1].value, 'x')
-        self.assertEqual(tokens[1].type, 'identifier')
-        self.assertEqual(tokens[2].value, ':=')
-        self.assertEqual(tokens[2].type, 'symbol')
-        self.assertEqual(tokens[3].value, '42')
-        self.assertEqual(tokens[3].type, 'number')
+        for code, want in self.TOKENS.items():
+            with self.subTest(code=code):
+                self.assertEqual([(t.type, t.value) for t in YulTokenizer(code).tokenize()], want)
+        (tok,) = YulTokenizer('hex"3d_60_2d"').tokenize()
+        self.assertEqual(tok.type, 'hex')
+        self.assertIn('3d602d', tok.value)
 
-    def test_tokenize_hex(self):
-        from transpiler.parser.yul import YulTokenizer
-        tokenizer = YulTokenizer('0xFF')
-        tokens = tokenizer.tokenize()
-        self.assertEqual(tokens[0].type, 'hex')
-        self.assertEqual(tokens[0].value, '0xFF')
-
-    def test_tokenize_function_call(self):
-        from transpiler.parser.yul import YulTokenizer
-        tokenizer = YulTokenizer('add(1, 2)')
-        tokens = tokenizer.tokenize()
-        self.assertEqual(len(tokens), 6)  # add ( 1 , 2 )
-        self.assertEqual(tokens[0].value, 'add')
-        self.assertEqual(tokens[0].type, 'identifier')
-
-    def test_tokenize_dot_access(self):
-        from transpiler.parser.yul import YulTokenizer
-        tokenizer = YulTokenizer('x.slot')
-        tokens = tokenizer.tokenize()
-        self.assertEqual(len(tokens), 3)  # x . slot
-        self.assertEqual(tokens[1].value, '.')
-
-    def test_tokenize_comments(self):
-        from transpiler.parser.yul import YulTokenizer
-        tokenizer = YulTokenizer('let x := 1 // comment\nlet y := 2')
-        tokens = tokenizer.tokenize()
-        # Comments should be skipped: let x := 1 let y := 2
-        self.assertEqual(tokens[0].value, 'let')
-        self.assertEqual(tokens[4].value, 'let')  # tokens: let(0) x(1) :=(2) 1(3) let(4)
-
-    def test_tokenize_hex_string(self):
-        from transpiler.parser.yul import YulTokenizer
-        tokenizer = YulTokenizer('hex"3d_60_2d"')
-        tokens = tokenizer.tokenize()
-        self.assertEqual(len(tokens), 1)
-        self.assertEqual(tokens[0].type, 'hex')
-        self.assertIn('3d602d', tokens[0].value)
-
-
-class TestYulParser(unittest.TestCase):
-    """Test the Yul parser."""
-
-    def test_parse_let_with_slot(self):
-        from transpiler.parser.yul import YulTokenizer, YulParser, YulLet, YulSlotAccess
-        tokens = YulTokenizer('let slot := myVar.slot').tokenize()
-        ast = YulParser(tokens).parse()
-        self.assertEqual(len(ast.statements), 1)
-        self.assertIsInstance(ast.statements[0], YulLet)
-        self.assertEqual(ast.statements[0].name, 'slot')
-        self.assertIsInstance(ast.statements[0].value, YulSlotAccess)
-
-    def test_parse_nested_calls(self):
-        from transpiler.parser.yul import YulTokenizer, YulParser, YulLet, YulFunctionCall
-        tokens = YulTokenizer('let x := add(mul(1, 2), 3)').tokenize()
-        ast = YulParser(tokens).parse()
-        self.assertEqual(len(ast.statements), 1)
-        let_stmt = ast.statements[0]
-        self.assertIsInstance(let_stmt, YulLet)
-        call = let_stmt.value
-        self.assertIsInstance(call, YulFunctionCall)
-        self.assertEqual(call.name, 'add')
-        self.assertEqual(len(call.arguments), 2)
-        self.assertIsInstance(call.arguments[0], YulFunctionCall)
-        self.assertEqual(call.arguments[0].name, 'mul')
-
-    def test_parse_if(self):
-        from transpiler.parser.yul import YulTokenizer, YulParser, YulIf
-        tokens = YulTokenizer('if iszero(x) { sstore(0, 1) }').tokenize()
-        ast = YulParser(tokens).parse()
-        self.assertEqual(len(ast.statements), 1)
-        self.assertIsInstance(ast.statements[0], YulIf)
-
-    def test_parse_for(self):
-        from transpiler.parser.yul import YulTokenizer, YulParser, YulFor
-        tokens = YulTokenizer('for { let i := 0 } lt(i, 10) { i := add(i, 1) } { }').tokenize()
-        ast = YulParser(tokens).parse()
-        self.assertEqual(len(ast.statements), 1)
-        self.assertIsInstance(ast.statements[0], YulFor)
-
-    def test_parse_switch(self):
-        from transpiler.parser.yul import YulTokenizer, YulParser, YulSwitch
-        tokens = YulTokenizer('switch x case 0 { } case 1 { } default { }').tokenize()
-        ast = YulParser(tokens).parse()
-        self.assertEqual(len(ast.statements), 1)
-        switch = ast.statements[0]
-        self.assertIsInstance(switch, YulSwitch)
-        self.assertEqual(len(switch.cases), 3)
+    def test_parse(self):
+        from transpiler.parser.yul import (YulFor, YulFunctionCall, YulIf, YulLet, YulParser,
+                                           YulSlotAccess, YulSwitch, YulTokenizer)
+        parse = lambda code: YulParser(YulTokenizer(code).tokenize()).parse().statements
+        (let,) = parse('let slot := myVar.slot')
+        self.assertIsInstance(let, YulLet)
+        self.assertEqual(let.name, 'slot')
+        self.assertIsInstance(let.value, YulSlotAccess)
+        (let,) = parse('let x := add(mul(1, 2), 3)')
+        self.assertIsInstance(let.value, YulFunctionCall)
+        self.assertEqual((let.value.name, len(let.value.arguments)), ('add', 2))
+        self.assertEqual(let.value.arguments[0].name, 'mul')
+        self.assertIsInstance(parse('if iszero(x) { sstore(0, 1) }')[0], YulIf)
+        self.assertIsInstance(parse('for { let i := 0 } lt(i, 10) { i := add(i, 1) } { }')[0], YulFor)
+        (sw,) = parse('switch x case 0 { } case 1 { } default { }')
+        self.assertIsInstance(sw, YulSwitch)
+        self.assertEqual(len(sw.cases), 3)
 
 
 class TestYulFrontEnd(unittest.TestCase):
@@ -942,8 +822,9 @@ class TestMappingDetection(unittest.TestCase):
 
         output = _ts(source, registry)
 
-        # Should compile without errors and handle mapping access
-        self.assertIn('balances[', output)
+        # A public mapping becomes a private record behind a generated getter.
+        self.assertIn('balances(key: string): bigint {', output)
+        self.assertIn('return this._balances[user];', output)
 
 
 class TestDiagnostics(unittest.TestCase):
@@ -1235,8 +1116,7 @@ class TestOperatorPrecedence(unittest.TestCase):
 
         output = _ts(source)
 
-        self.assertIn('?', output)
-        self.assertIn(':', output)
+        self.assertIn('return (a > b ? a : b);', output)
 
 
 class TestTypeCastGeneration(unittest.TestCase):
@@ -1354,8 +1234,8 @@ class TestTypeCastGeneration(unittest.TestCase):
 
         output = _ts(source)
 
-        # Should produce something for the address cast
-        self.assertIn('getAddr', output)
+        self.assertIn('return `0x${((x & 0xffffffffffffffffffffffffffffffffffffffffn)).toString(16).padStart(40, "0")}`;',
+                      output)
 
 
 class TestLowLevelCallDetection(unittest.TestCase):
@@ -1606,38 +1486,24 @@ class TestCalldataSlices(unittest.TestCase):
         '''
         return _ts(source)
 
-    def test_slice_parses_without_error(self):
-        """The exact construct that crashed discovery must now parse and transpile."""
-        out = self._gen('return data[off:off + 19];')
-        self.assertIn('.slice(', out)
+    # body -> (fragments that must appear, fragments that must not)
+    CASES = {
+        'return data[off:off + 19];': (['.slice('], []),  # the construct that crashed discovery
+        'return data[2:5];': (['data.slice(2n, 5n)'], []),
+        'return data[3:];': (['data.slice(3n)'], ['slice(3n,']),
+        'return data[:4];': (['data.slice(0, 4n)'], []),
+        'return data[:];': (['data.slice(0)'], []),
+        'uint8 x = uint8(data[0]); return data;': (['data[0]'], ['data[0].slice']),  # plain index
+    }
 
-    def test_bounded_slice(self):
-        out = self._gen('return data[2:5];')
-        self.assertIn('data.slice(2n, 5n)', out)
-
-    def test_open_ended_start(self):
-        """`arr[start:]` -> slice(start)."""
-        out = self._gen('return data[3:];')
-        self.assertIn('data.slice(3n)', out)
-        self.assertNotIn('slice(3n,', out)
-
-    def test_open_ended_end(self):
-        """`arr[:end]` -> slice(0, end)."""
-        out = self._gen('return data[:4];')
-        self.assertIn('data.slice(0, 4n)', out)
-
-    def test_full_slice(self):
-        """`arr[:]` -> slice(0)."""
-        out = self._gen('return data[:];')
-        self.assertIn('data.slice(0)', out)
-
-    def test_plain_index_unaffected(self):
-        """A regular subscript must still be IndexAccess, not a slice."""
-        out = self._gen('return data[0:1];')  # sanity: slice path
-        self.assertIn('.slice(', out)
-        plain = self._gen('uint8 x = uint8(data[0]); return data;')
-        self.assertIn('data[0]', plain)
-        self.assertNotIn('data[0].slice', plain)
+    def test_slices(self):
+        for body, (present, absent) in self.CASES.items():
+            with self.subTest(body=body):
+                out = self._gen(body)
+                for s in present:
+                    self.assertIn(s, out)
+                for s in absent:
+                    self.assertNotIn(s, out)
 
 
 class TestNumberTyping(unittest.TestCase):
