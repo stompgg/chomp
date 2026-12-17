@@ -10,7 +10,7 @@ import {Vm} from "forge-std/Vm.sol";
 /// @notice The turn record (CleanroomShellBase._emitTurn: a topic-free log, handle 5 | turn id 2 | turn
 ///         word 32) is enough to replay a battle. Corpus games are played as production PvP battles
 ///         (signed start, one signed submit-and-execute per turn) while the logs are recorded; the
-///         records alone are then decoded and replayed, and the replay must reach the same state and
+///         records alone are then decoded and replayed (odd games submit through the compact entries), and the replay must reach the same state and
 ///         winner. Singles replays through the PvP shell in a second region (the harness's unsigned
 ///         turn); doubles through the stateless doubles shell, compared with the PvP region's state.
 contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
@@ -86,7 +86,11 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
             for (uint256 i; i < e.length && cr.results(h) == 0; i++) {
                 (uint256 packed, bytes32 r, bytes32 vs) = _signed(i, bytes32(h), e[i], "CleanroomEngine", address(cr));
                 vm.prank(i % 2 == 0 ? p0 : p1);
-                cr.submitTurnAndExecute(h, packed, r, vs);
+                if (g % 2 == 0) {
+                    cr.submitTurnAndExecute(h, packed, r, vs);
+                } else {
+                    _callOrBubble(address(cr), _compactTurnCd(LIVE_REGION, packed, r, vs)); // the compact entry
+                }
             }
             (uint256[] memory hs, uint256[] memory ids, uint256[] memory words) =
                 _records(vm.getRecordedLogs(), address(cr));
@@ -159,7 +163,11 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
                     P1_PK
                 );
                 vm.prank(i % 2 == 0 ? p0 : p1);
-                dce.submitSlotTurnAndExecute(h, c, rv, r, vs);
+                if (g % 2 == 0) {
+                    dce.submitSlotTurnAndExecute(h, c, rv, r, vs);
+                } else {
+                    _callOrBubble(address(dce), _compactSlotTurnCd(LIVE_REGION, c, rv, r, vs));
+                }
             }
             (uint256[] memory hs, uint256[] memory ids, uint256[] memory words) =
                 _records(vm.getRecordedLogs(), address(dce));

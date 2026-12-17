@@ -11,7 +11,7 @@ import {console} from "forge-std/console.sol";
 ///         24; the seeds, teams and scripts of CleanroomDoublesCorpusGasTest) each played as a production
 ///         PvP battle, one signed transaction per turn, on both engines. Legacy: SignedMatchmaker.startGame
 ///         (p0-signed, built-in dual-signed manager), then submitSlotTurnMovesAndExecute per turn. Clean
-///         room: startDoublesPvpSigned, then submitSlotTurnAndExecute per turn. The committer alternates by
+///         room: startDoublesPvpSigned, then the compact submitSlotTurnCompact per turn. The committer alternates by
 ///         turn parity and the revealer signs, as in production. Both run on recycled storage (one
 ///         unmeasured warm-up game each). Reports per turn, per start and per game, std and Mega, and
 ///         checks both engines agree on every winner. Self-contained: other suites may measure on it.
@@ -97,9 +97,7 @@ contract CleanroomDoublesPvpCorpusGasTest is CleanroomDoublesBase {
         for (uint256 i; i * 2 < e.length && dce.results(handle) == 0; i++) {
             (uint256 c, uint256 rv, bytes32 r, bytes32 vs) =
                 _sign("CleanroomDoublesEngine", address(dce), bytes32(handle), i, e[2 * i], e[2 * i + 1]);
-            t.turns += _tx(
-                i % 2 == 0 ? p0 : p1, address(dce), abi.encodeCall(dce.submitSlotTurnAndExecute, (handle, c, rv, r, vs))
-            );
+            t.turns += _tx(i % 2 == 0 ? p0 : p1, address(dce), _compactSlotTurnCd(PVP_REGION, c, rv, r, vs));
             t.turnsMega += lastMega;
             t.n++;
         }

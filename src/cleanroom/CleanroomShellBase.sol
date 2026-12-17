@@ -340,10 +340,24 @@ abstract contract CleanroomShellBase is EIP712 {
 
     /// @dev A frame over the region's header words, boost words and actives (the mode's load).
     function _loadPvp(uint256 handle) internal view returns (uint256 f, uint256 region) {
-        f = _newFrame();
         uint256 hdr;
         uint256 state;
         (region, hdr, state) = _regionHeader(handle);
+        f = _loadFrame(region, hdr, state);
+    }
+
+    /// @dev _loadPvp for a compact entry, which names only the region: the handle carries the region's
+    ///      current generation. Needs no stale check: the turn signature binds the full handle, so a
+    ///      signature for an earlier battle in the region does not verify.
+    function _loadPvpAt(uint256 regionIndex) internal view returns (uint256 f, uint256 region, uint256 handle) {
+        region = REGION_BASE + regionIndex * REGION_WORDS;
+        uint256 hdr = FrameLib.rload(region, FrameLib.R_HDR);
+        handle = (regionIndex << HANDLE_INDEX_SHIFT) | ((hdr >> FrameLib.GEN_SHIFT) & GEN_MASK);
+        f = _loadFrame(region, hdr, FrameLib.rload(region, FrameLib.R_STATE));
+    }
+
+    function _loadFrame(uint256 region, uint256 hdr, uint256 state) internal view returns (uint256 f) {
+        f = _newFrame();
         (uint256 core, uint256 p1Vol) = FrameLib.unpackState(state);
         (uint256 p0Word, uint256 p1Stable) = FrameLib.hdrFrameWords(hdr);
         f.setWordRaw(FrameLib.W_CORE, core);

@@ -172,8 +172,7 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         uint256 h = _handle();
         for (uint256 i; i < e.length && cr.results(h) == 0; i++) {
             (uint256 packed, bytes32 r, bytes32 vs) = _signedTurn("CleanroomEngine", address(cr), bytes32(h), i, e[i]);
-            t.turns +=
-                _tx(i % 2 == 0 ? p0 : p1, address(cr), abi.encodeCall(cr.submitTurnAndExecute, (h, packed, r, vs)));
+            t.turns += _tx(i % 2 == 0 ? p0 : p1, address(cr), _compactTurnCd(PVP_REGION, packed, r, vs));
             t.turnsMega += lastMega;
             t.n++;
         }
@@ -185,8 +184,9 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
     }
 
     /// @notice The same corpus games as production PvP on both engines: signed start, then one signed
-    ///         submit-and-execute per turn (legacy built-in dual-signed manager), so calldata, the turn event
-    ///         and signature recovery are in the measure.
+    ///         submit-and-execute per turn (legacy: built-in dual-signed manager; clean room: the compact
+    ///         submitTurnCompact entry), so calldata, the turn record and signature recovery are in the
+    ///         measure.
     function test_pvpCorpusGasSigned() public {
         _approveMatchmaker(address(legacyMaker));
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));

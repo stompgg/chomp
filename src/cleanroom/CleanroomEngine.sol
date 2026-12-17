@@ -544,6 +544,35 @@ contract CleanroomEngine is CleanroomShellBase {
         winnerPlusOne = _drainThenRun(f, region, handle, packed);
     }
 
+    /// @notice submitTurnAndExecute without ABI encoding: after the selector, calldata is exactly
+    ///         `region index 3 | committer half 16 | revealer half 16 | r 32 | vs 32` (99 bytes,
+    ///         big-endian), a half being submitTurnAndExecute's 128-bit side (salt 104 | extra 16 |
+    ///         move 8, so its bytes are salt 13 | extra 2 | move 1). The handle's generation is the
+    ///         region's current one; the revealer signs the same DualSignedReveal.
+    function submitTurnCompact() external returns (uint256 winnerPlusOne) {
+        uint256 index;
+        uint256 c;
+        uint256 rv;
+        bytes32 r;
+        bytes32 vs;
+        assembly ("memory-safe") {
+            if iszero(eq(calldatasize(), 103)) {
+                revert(0, 0)
+            }
+            index := shr(232, calldataload(4))
+            c := shr(128, calldataload(7))
+            rv := shr(128, calldataload(23))
+            r := calldataload(39)
+            vs := calldataload(71)
+        }
+        (uint256 f, uint256 region, uint256 handle) = _loadPvpAt(index);
+        (uint256 hdr, uint256 state) = _loadedHeader(f);
+        (uint256 packed, uint256 turnId) =
+            _validateTurn(handle, hdr, state, c | (rv << 128), r, vs);
+        _emitTurn(handle, turnId, packed);
+        winnerPlusOne = _drainThenRun(f, region, handle, packed);
+    }
+
     /// @notice Stages a signed turn without executing it (one ring word); executeBuffered or the
     ///         next submitTurnAndExecute runs it.
     function submitTurn(uint256 handle, uint256 packedMoves, bytes32 r, bytes32 vs) external {

@@ -2,6 +2,7 @@
 pragma solidity ^0.8.0;
 
 import {Mon, MonStats} from "../../src/Structs.sol";
+import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
 import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
 import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {BatchHelper} from "../abstract/BatchHelper.sol";
@@ -96,6 +97,25 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         (bytes32 r, bytes32 vs) =
             _signTypedCompact(P0_PK, _domainSeparatorFor("CleanroomEngine", address(cr)), structHash);
         return abi.encodeCall(cr.startPvpSigned, (region, o, r, vs));
+    }
+
+    /// @dev Calldata of CleanroomEngine.submitTurnCompact for a committer-first packed turn (as
+    ///      submitTurnAndExecute takes it) in region `index`.
+    function _compactTurnCd(uint256 index, uint256 packed, bytes32 r, bytes32 vs) internal pure returns (bytes memory) {
+        return abi.encodePacked(
+            CleanroomEngine.submitTurnCompact.selector, uint24(index), uint128(packed), uint128(packed >> 128), r, vs
+        );
+    }
+
+    /// @dev Calldata of CleanroomDoublesEngine.submitSlotTurnCompact in region `index`.
+    function _compactSlotTurnCd(uint256 index, uint256 committer, uint256 revealer, bytes32 r, bytes32 vs)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return abi.encodePacked(
+            CleanroomDoublesEngine.submitSlotTurnCompact.selector, uint24(index), uint128(committer), uint128(revealer), r, vs
+        );
     }
 
     /// @dev Random team of four species (repeats allowed) with their default move sets (the first four
