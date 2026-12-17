@@ -87,8 +87,6 @@ pub struct DecisionCtx<'a> {
     pub sim: &'a mut Sim,
     /// Which physical side this bot pilots.
     pub seat: Seat,
-    /// Which mode this game is.
-    pub mode: BattleMode,
     /// Singles position snapshot. `None` in doubles, where a single active pair
     /// cannot describe the board — doubles bots read `sim` directly.
     pub view: Option<&'a BattleView>,

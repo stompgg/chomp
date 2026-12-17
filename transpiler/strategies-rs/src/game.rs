@@ -127,7 +127,7 @@ pub fn ask(sim: &mut Sim, side: usize, bot: &mut dyn Bot, peek: Option<Mv>, rng:
     let seat = Seat { cpu: side as u8 };
     let mode = sim.mode();
     let view = (mode == BattleMode::Singles).then(|| capture_view(sim, seat, sim.battle_key));
-    let mut ctx = DecisionCtx { sim, seat, mode, view: view.as_ref(), peek, rng };
+    let mut ctx = DecisionCtx { sim, seat, view: view.as_ref(), peek, rng };
     bot.decide(&mut ctx)
 }
 
