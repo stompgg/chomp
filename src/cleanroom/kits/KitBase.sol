@@ -36,39 +36,41 @@ abstract contract KitBase {
 
     /// @custom:solar-inline always
     function _push(Out memory o, uint256 cmd) internal pure {
-        unchecked {
-            uint256 n = o.w[0] & 7;
-            o.w[n + 1] = cmd;
-            o.w[0] = (o.w[0] & ~uint256(7)) | (n + 1);
+        assembly ("memory-safe") {
+            let w := mload(o) // the struct's single member: a pointer to the uint256[8]
+            let h := mload(w)
+            let n := add(and(h, 7), 1)
+            mstore(add(w, shl(5, n)), cmd)
+            mstore(w, or(and(h, not(7)), n))
+        }
+    }
+
+    /// @custom:solar-inline always
+    function _orHeader(Out memory o, uint256 bits) private pure {
+        assembly ("memory-safe") {
+            let w := mload(o)
+            mstore(w, or(mload(w), bits))
         }
     }
 
     /// @custom:solar-inline always
     function _setData(Out memory o, uint256 data) internal pure {
-        unchecked {
-            o.w[0] |= Cmd.hdrNewData(data);
-        }
+        _orHeader(o, Cmd.hdrNewData(data));
     }
 
     /// @custom:solar-inline always
     function _removeSelf(Out memory o) internal pure {
-        unchecked {
-            o.w[0] |= Cmd.HDR_REMOVE;
-        }
+        _orHeader(o, Cmd.HDR_REMOVE);
     }
 
     /// @custom:solar-inline always
     function _setInflight(Out memory o, uint256 v) internal pure {
-        unchecked {
-            o.w[0] |= Cmd.hdrInflightValue(v);
-        }
+        _orHeader(o, Cmd.hdrInflightValue(v));
     }
 
     /// @custom:solar-inline always
     function _setContinuation(Out memory o, uint256 cont) internal pure {
-        unchecked {
-            o.w[0] |= Cmd.hdrContinue(cont);
-        }
+        _orHeader(o, Cmd.hdrContinue(cont));
     }
 
     // ---- frame readers (calldata) ----

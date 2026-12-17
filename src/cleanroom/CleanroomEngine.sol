@@ -845,13 +845,14 @@ contract CleanroomEngine is EIP712 {
     // =========================================================================================
 
     /// @dev A zeroed frame with one reserved word before it for the kit CALL word, one after it for
-    ///      a hook's extra calldata word (the OnComputeOrder order word), then the kit address cache.
+    ///      a hook's extra calldata word (the OnComputeOrder order word), then the step index
+    ///      (SinglesKernel.IDX_OFFSET) and the kit address cache (SinglesKernel.KIT_CACHE_OFFSET).
     function _newFrame() internal pure returns (uint256 f) {
         assembly ("memory-safe") {
             let p := mload(0x40)
             f := add(p, 0x20)
-            mstore(0x40, add(f, 2496)) // frame 2208 + extra calldata word + kit cache 256
-            codecopy(p, codesize(), 2528)
+            mstore(0x40, add(f, 3840)) // frame 2208 + extra word + spare + step index (9 words) + kit cache (32)
+            codecopy(p, codesize(), 3872)
         }
     }
 }

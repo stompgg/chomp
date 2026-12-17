@@ -36,15 +36,22 @@ library SinglesKernel {
     uint256 internal constant GLOBAL_UNION_SHIFT = 112;
     uint256 internal constant LEN_SHIFT = 128;
     uint256 internal constant INFLIGHT_SHIFT = 192; // TMP: in-flight PreDamage value (int32)
-    /// @dev TMP bit 1: a 2-slot odd-slot action rng is live in W_RNG; effect hooks see the turn rng,
-    ///      stashed at TURN_RNG_OFFSET past the frame (legacy: moves get actionRng, effects tempRNG).
-    uint256 internal constant ACTION_RNG_BIT = 2;
-    uint256 internal constant TURN_RNG_OFFSET = 2496;
+    /// @dev Step index past the frame: one word per bucket, bit 16 * step + j set while slot j of the
+    ///      bucket holds a live instance listening at `step`. Memory only; rebuilt with the bucket.
+    uint256 internal constant IDX_OFFSET = 2528;
+    /// @dev Kit address cache past the step index: one word per kit id (< 32).
+    uint256 internal constant KIT_CACHE_OFFSET = 2816;
+    /// @dev Bit 0 of every 16-bit step lane (12 lanes).
+    uint256 internal constant IDX_COLUMN = 0x000100010001000100010001000100010001000100010001;
     /// @dev A bucket longer than this (its third word in use) is compacted at the end of the turn.
     uint256 internal constant COMPACT_AT = 8;
     /// @dev TMP: effect passes (and OnRemove dispatches) in progress. They hold bucket indices, so a
     ///      full bucket is compacted only at depth 0.
     uint256 internal constant DEPTH_SHIFT = 164;
+    /// @dev TMP: lanes holding at least one boost source (8 bits @172), valid while bit 180 is set.
+    ///      Adds keep it current; removals invalidate it and the next fold rebuilds it.
+    uint256 internal constant SRC_LANES_SHIFT = 172;
+    uint256 internal constant SRC_LANES_VALID = uint256(1) << 180;
 
     error GameAlreadyOver();
     error KitCallFailed();
@@ -107,7 +114,10 @@ library SinglesKernel {
             if (w != 0) {
                 return w;
             }
-            _compactBuckets(f);
+            // Compact only when some bucket holds 8+ slots (a length nibble with its top bit set).
+            if ((f.word(FrameLib.W_TMP) >> LEN_SHIFT) & 0x888888888 != 0) {
+                _compactBuckets(f);
+            }
             uint256 c = f.core();
             c = (c & ~((uint256(0xFFFF) << FrameLib.TURN_SHIFT) | (uint256(0xFF) << FrameLib.FLAG_SHIFT)))
                 | ((tid + 1) << FrameLib.TURN_SHIFT) | (flag << FrameLib.FLAG_SHIFT);
@@ -293,6 +303,10 @@ library SinglesKernel {
             uint256 mon = f.active(side);
             uint256 l = (side << 2) | mon;
             uint256 ln = f.lane(l);
+            // Rest by a live, unskipped mon after turn 0: nothing happens (regen runs in AfterMove).
+            if (idx == NO_OP && ln & (FrameLib.SKIP_BIT | FrameLib.KO_BIT) == 0 && f.turnId() != 0) {
+                return flag;
+            }
             if (ln & FrameLib.SKIP_BIT != 0) {
                 f.setLane(l, ln & ~FrameLib.SKIP_BIT);
                 uint256 stored = f.storedFlag();
@@ -370,11 +384,22 @@ library SinglesKernel {
     }
 
     function _runMoveResolver(uint256 f, uint256 l, uint256 rec, uint256 payload) internal {
-        _runMoveResolverAt(f, l, rec, payload, _impliedTarget(l >> 2));
+        _runMoveResolverAt(f, l, rec, payload, _impliedTarget(l >> 2), f.rng());
     }
 
-    function _runMoveResolverAt(uint256 f, uint256 l, uint256 rec, uint256 payload, uint256 targetBits) internal {
+    /// @param moveRng The move's rng (2-slot odd slots: the legacy actionRng). The kit sees it in the
+    ///        frame during its own calls and the move's ATTACK commands roll on it; effect hooks fired
+    ///        by those commands keep the turn rng.
+    function _runMoveResolverAt(
+        uint256 f,
+        uint256 l,
+        uint256 rec,
+        uint256 payload,
+        uint256 targetBits,
+        uint256 moveRng
+    ) internal {
         unchecked {
+            uint256 turnRng = f.rng();
             uint256 id = FrameLib.recId(rec);
             if (FrameLib.recParams(rec) & FrameLib.CAP_ALL_STATICS != 0) {
                 for (uint256 i; i < 8; ++i) {
@@ -383,8 +408,16 @@ library SinglesKernel {
             }
             uint256 call = Cmd.packCall(Cmd.HOOK_MOVE, id & 63, l, targetBits, payload, 0, rec);
             while (true) {
-                (uint256 hdr, uint256 out) = _invoke(f, id, call);
-                uint256 result = _applyCommands(f, out, Cmd.hdrCount(hdr), id);
+                uint256 hdr;
+                uint256 out;
+                if (moveRng == turnRng) {
+                    (hdr, out) = _invoke(f, id, call);
+                } else {
+                    f.setWordRaw(FrameLib.W_RNG, moveRng);
+                    (hdr, out) = _invoke(f, id, call);
+                    f.setWordRaw(FrameLib.W_RNG, turnRng);
+                }
+                uint256 result = _applyCommands(f, out, Cmd.hdrCount(hdr), id, moveRng);
                 _release(out);
                 uint256 cont = Cmd.hdrContinuation(hdr);
                 if (cont == 0) {
@@ -420,7 +453,7 @@ library SinglesKernel {
                 if (!f.twoSlot()) {
                     _expireTempBoosts(f, curLane);
                 }
-                if (_hasGlobal(f)) {
+                if (_globalListens(f, Cmd.STEP_SWITCH_OUT)) {
                     _runEffects(f, FrameLib.TARGET_GLOBAL, Cmd.STEP_SWITCH_OUT, curLane, 0);
                 }
             }
@@ -432,7 +465,7 @@ library SinglesKernel {
             if (_laneListens(f, newLane, Cmd.STEP_SWITCH_IN)) {
                 _runEffects(f, newLane, Cmd.STEP_SWITCH_IN, newLane, 0);
             }
-            if (_hasGlobal(f)) {
+            if (_globalListens(f, Cmd.STEP_SWITCH_IN)) {
                 _runEffects(f, FrameLib.TARGET_GLOBAL, Cmd.STEP_SWITCH_IN, newLane, 0);
             }
             if (f.turnId() != 0 && !FrameLib.isKo(f.lane(newLane))) {
@@ -505,7 +538,7 @@ library SinglesKernel {
                     Cmd.HOOK_ABILITY, id & 63, l, f.twoSlot() ? 0 : _impliedTarget(l >> 2), 0, 0, rec
                 );
                 (uint256 hdr, uint256 out) = _invoke(f, id, call);
-                _applyCommands(f, out, Cmd.hdrCount(hdr), id);
+                _applyCommands(f, out, Cmd.hdrCount(hdr), id, f.rng());
                 _release(out);
             }
         }
@@ -569,19 +602,26 @@ library SinglesKernel {
         returns (uint256)
     {
         unchecked {
-            if (_hasGlobal(f)) {
+            // Each pass only when something listens at this step (a pass with no listener is a no-op).
+            if (_globalListens(f, step)) {
                 flag = _handleEffects(f, 2, true, step, flag);
             }
-            flag = _handleEffects(f, prio, false, step, flag);
-            flag = _handleEffects(f, other, false, step, flag);
+            if (_laneListens(f, (prio << 2) | f.active(prio), step)) {
+                flag = _handleEffects(f, prio, false, step, flag);
+            }
+            if (_laneListens(f, (other << 2) | f.active(other), step)) {
+                flag = _handleEffects(f, other, false, step, flag);
+            }
             return flag;
         }
     }
 
     function _afterMovePhase(uint256 f, uint256 side, uint256 flag) internal returns (uint256) {
         unchecked {
-            flag = _handleEffects(f, side, false, Cmd.STEP_AFTER_MOVE, flag);
-            if (_hasGlobal(f)) {
+            if (_laneListens(f, (side << 2) | f.active(side), Cmd.STEP_AFTER_MOVE)) {
+                flag = _handleEffects(f, side, false, Cmd.STEP_AFTER_MOVE, flag);
+            }
+            if (_globalListens(f, Cmd.STEP_AFTER_MOVE)) {
                 flag = _handleEffects(f, side, true, Cmd.STEP_AFTER_MOVE, flag);
             }
             if (f.moveLimb(side << 1) & 0xFF == NO_OP) {
@@ -636,17 +676,38 @@ library SinglesKernel {
             uint256 bit = uint256(1) << (16 + step);
             uint256 mask = (uint256(1) << 27) | bit;
             uint256 base = b * FrameLib.BUCKET_SLOTS;
-            uint256 end = base + _len(f, b);
-            uint256 i = _scan(f, base, end, mask, bit);
-            if (i < end) {
+            uint256 ip = f + IDX_OFFSET + (b << 5);
+            uint256 sh = step << 4;
+            uint256 bits;
+            assembly ("memory-safe") {
+                bits := and(shr(sh, mload(ip)), 0xFFF)
+            }
+            if (bits != 0) {
+                // Indices are stable during a pass (compaction waits for depth 0). The index is re-read
+                // after every dispatch above the slot just run: removals drop out and instances
+                // appended during the pass run too (the legacy dirty-count rule).
                 f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) + (uint256(1) << DEPTH_SHIFT));
-                while (i < end) {
-                    _dispatchEffect(f, i, f.effectAt(i), step, subject, prior);
-                    end = base + _len(f, b);
-                    i = _scan(f, i + 1, end, mask, bit);
+                while (bits != 0) {
+                    uint256 j = _lowestBit(bits);
+                    _dispatchEffect(f, base + j, f.effectAt(base + j), step, subject, prior);
+                    assembly ("memory-safe") {
+                        bits := and(and(shr(sh, mload(ip)), 0xFFF), not(sub(shl(add(j, 1), 1), 1)))
+                    }
                 }
                 f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) - (uint256(1) << DEPTH_SHIFT));
             }
+        }
+    }
+
+    /// @custom:solar-inline always
+    function _lowestBit(uint256 x) internal pure returns (uint256 r) {
+        assembly ("memory-safe") {
+            let b := and(x, sub(0, x))
+            // x has at most 12 significant bits here
+            r := add(add(gt(b, 0x80), gt(b, 0x8)), add(gt(b, 0x800), 0))
+            r := shl(2, r)
+            let nib := shr(r, b)
+            r := add(r, add(gt(nib, 1), add(gt(nib, 2), gt(nib, 4))))
         }
     }
 
@@ -728,9 +789,10 @@ library SinglesKernel {
                 FrameLib.instData(inst),
                 prior >> 64
             ) | ((prior & 0xFFFFFFFF) << 131);
-            uint256 savedRng = _enterEffectRng(f);
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
-            _applyCommands(f, out, Cmd.hdrCount(hdr), id);
+            if (hdr & 7 != 0) {
+                _applyCommands(f, out, hdr & 7, id, f.rng());
+            }
             _release(out);
             // A continuation re-invokes the same hook after the commands applied (legacy code that
             // reads state its own writes changed). Only the final header's data / remove / in-flight
@@ -738,10 +800,14 @@ library SinglesKernel {
             while (Cmd.hdrContinuation(hdr) != 0) {
                 call = (call & ~(uint256(0xF) << 127)) | (Cmd.hdrContinuation(hdr) << 127);
                 (hdr, out) = _invoke(f, id, call);
-                _applyCommands(f, out, Cmd.hdrCount(hdr), id);
+                if (hdr & 7 != 0) {
+                    _applyCommands(f, out, hdr & 7, id, f.rng());
+                }
                 _release(out);
             }
-            _exitEffectRng(f, savedRng);
+            if (hdr & ((uint256(1) << 131) | 0x18) == 0) {
+                return; // no removal, no new data, no in-flight value (the common passive-effect reply)
+            }
             if (step == Cmd.STEP_ON_REMOVE) {
                 return;
             }
@@ -814,6 +880,7 @@ library SinglesKernel {
             }
             f.setEffectAt(b * FrameLib.BUCKET_SLOTS + len, inst);
             _setLen(f, b, len + 1);
+            _idxSet(f, b, len, inst);
             f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | _unionBits(b, inst));
         }
     }
@@ -839,6 +906,43 @@ library SinglesKernel {
             }
             if (len != n) {
                 _setLen(f, b, len);
+                _rebuildIdx(f, b, len);
+            }
+        }
+    }
+
+    /// @dev Adds slot j's instance to its bucket's step index (tombstones and markers add nothing).
+    /// @custom:solar-inline always
+    function _idxSet(uint256 f, uint256 b, uint256 j, uint256 inst) internal pure {
+        unchecked {
+            uint256 steps = (inst >> 16) & 0x7FF;
+            if (steps == 0 || (inst >> 27) & 1 != 0) {
+                return;
+            }
+            uint256 ip = f + IDX_OFFSET + (b << 5);
+            assembly ("memory-safe") {
+                // Spread step bit s to bit 16s, a nibble at a time: v * (1 + 2^15 + 2^30 + 2^45) puts
+                // copies of v 15 apart (no overlap), so bit k of copy k lands on 16k.
+                let m := 0x200040008001
+                let k := 0x0001000100010001
+                let sp := or(
+                    and(mul(and(steps, 0xF), m), k),
+                    or(shl(64, and(mul(and(shr(4, steps), 0xF), m), k)), shl(128, and(mul(shr(8, steps), m), k)))
+                )
+                mstore(ip, or(mload(ip), shl(j, sp)))
+            }
+        }
+    }
+
+    function _rebuildIdx(uint256 f, uint256 b, uint256 len) internal pure {
+        unchecked {
+            uint256 ip = f + IDX_OFFSET + (b << 5);
+            assembly ("memory-safe") {
+                mstore(ip, 0)
+            }
+            uint256 base = b * FrameLib.BUCKET_SLOTS;
+            for (uint256 j; j < len; ++j) {
+                _idxSet(f, b, j, f.effectAt(base + j));
             }
         }
     }
@@ -919,35 +1023,7 @@ library SinglesKernel {
         }
     }
 
-    /// @dev Swaps the turn rng in for an effect hook while an odd-slot action rng is live.
-    /// @custom:solar-inline always
-    function _enterEffectRng(uint256 f) internal pure returns (uint256 saved) {
-        unchecked {
-            uint256 tmp = f.word(FrameLib.W_TMP);
-            if (tmp & ACTION_RNG_BIT != 0) {
-                saved = f.word(FrameLib.W_RNG);
-                uint256 turnRng;
-                assembly ("memory-safe") {
-                    turnRng := mload(add(f, TURN_RNG_OFFSET))
-                }
-                f.setWordRaw(FrameLib.W_RNG, turnRng);
-                f.setWordRaw(FrameLib.W_TMP, tmp & ~ACTION_RNG_BIT);
-            }
-        }
-    }
-
-    /// @custom:solar-inline always
-    function _exitEffectRng(uint256 f, uint256 saved) internal pure {
-        unchecked {
-            if (saved != 0) {
-                f.setWordRaw(FrameLib.W_RNG, saved);
-                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | ACTION_RNG_BIT);
-            }
-        }
-    }
-
     function _onApply(uint256 f, uint256 id, uint256 target, uint256 data) internal returns (bool refused, uint256) {
-        uint256 savedRng = _enterEffectRng(f);
         (uint256 hdr, uint256 out) = _invoke(
             f,
             id,
@@ -955,9 +1031,8 @@ library SinglesKernel {
                 Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_APPLY, id & 63, target < 16 ? target : NO_SUBJECT, 0, 0, data, 0
             )
         );
-        _applyCommands(f, out, Cmd.hdrCount(hdr), id);
+        _applyCommands(f, out, Cmd.hdrCount(hdr), id, f.rng());
         _release(out);
-        _exitEffectRng(f, savedRng);
         if (Cmd.hdrRemove(hdr)) {
             return (true, 0);
         }
@@ -987,12 +1062,17 @@ library SinglesKernel {
             f.setEffectAt(i, (inst & ~uint256(0xFFFF)) | (uint256(1) << 27));
             uint256 b = i / FrameLib.BUCKET_SLOTS;
             uint256 base = b * FrameLib.BUCKET_SLOTS;
+            uint256 ip = f + IDX_OFFSET + (b << 5);
+            uint256 col = IDX_COLUMN << (i - base);
+            assembly ("memory-safe") {
+                mstore(ip, and(mload(ip), not(col)))
+            }
             uint256 len = _len(f, b);
             while (len > 0 && FrameLib.instId(f.effectAt(base + len - 1)) == 0) {
                 --len;
             }
             _setLen(f, b, len);
-            rebuildBucket(f, b);
+            _rebuildUnions(f, b);
         }
     }
 
@@ -1011,6 +1091,16 @@ library SinglesKernel {
 
     /// @notice Loads a bucket's live words on first use (PvP shell; the CPU shell marks every bucket
     ///         loaded). Bucket b lives at region offset 40 + 3b.
+    /// @dev ensureBucket behind an inline loaded-bit test (the common case: already loaded).
+    /// @custom:solar-inline always
+    function _ensureLoaded(uint256 f, uint256 b) internal view {
+        unchecked {
+            if ((f.word(FrameLib.W_DIRTY) >> (FrameLib.LOADED_E_SHIFT + b)) & 1 == 0) {
+                ensureBucket(f, b);
+            }
+        }
+    }
+
     function ensureBucket(uint256 f, uint256 b) internal view {
         unchecked {
             uint256 d = f.word(FrameLib.W_DIRTY);
@@ -1033,6 +1123,12 @@ library SinglesKernel {
     /// @notice Recomputes a bucket's length and step union from its words. Run when a bucket is loaded
     ///         and after a removal.
     function rebuildBucket(uint256 f, uint256 b) internal pure {
+        _rebuildUnions(f, b);
+        _rebuildIdx(f, b, _len(f, b));
+    }
+
+    /// @dev Length and step union of a bucket from its words (the step index is left alone).
+    function _rebuildUnions(uint256 f, uint256 b) internal pure {
         unchecked {
             uint256 base = b * FrameLib.BUCKET_SLOTS;
             uint256 tmp = f.word(FrameLib.W_TMP);
@@ -1111,9 +1207,14 @@ library SinglesKernel {
     /// @custom:solar-inline always
     function _laneListens(uint256 f, uint256 l, uint256 step) internal view returns (bool) {
         unchecked {
-            ensureBucket(f, l);
             return (f.word(FrameLib.W_TMP) >> (UNION_SHIFT + 12 * l + step)) & 1 != 0;
         }
+    }
+
+    /// @notice Whether any global instance (side markers included) listens at `step`.
+    /// @custom:solar-inline always
+    function _globalListens(uint256 f, uint256 step) internal pure returns (bool) {
+        return (f.word(FrameLib.W_TMP) >> (GLOBAL_UNION_SHIFT + step)) & 1 != 0;
     }
 
     /// @custom:solar-inline always
@@ -1127,7 +1228,11 @@ library SinglesKernel {
     // =========================================================================================
 
     /// @return result Damage of the last ATTACK (the continuation's prior result).
-    function _applyCommands(uint256 f, uint256 out, uint256 n, uint256 issuer) internal returns (uint256 result) {
+    /// @param attackRng The rng ATTACK commands roll on unless they carry their own (ATTACK_RNG_NEXT).
+    function _applyCommands(uint256 f, uint256 out, uint256 n, uint256 issuer, uint256 attackRng)
+        internal
+        returns (uint256 result)
+    {
         unchecked {
             for (uint256 i; i < n; ++i) {
                 uint256 cmd;
@@ -1136,7 +1241,7 @@ library SinglesKernel {
                 }
                 uint256 op = cmd & 0xFF;
                 if (op == Cmd.OP_ATTACK) {
-                    uint256 r = f.rng();
+                    uint256 r = attackRng;
                     if (cmd & Cmd.ATTACK_RNG_NEXT != 0) {
                         ++i;
                         assembly ("memory-safe") {
@@ -1340,6 +1445,7 @@ library SinglesKernel {
                 return;
             }
             uint256 side = l >> 2;
+            _ensureLoaded(f, l); // a bench mon's bucket loads lazily in the PvP shell
             if (_laneListens(f, l, Cmd.STEP_PRE_DAMAGE)) {
                 // Victim-side effects compose the in-flight value in list order (legacy tempPreDamage).
                 uint256 tmp = f.word(FrameLib.W_TMP) & ~(uint256(0xFFFFFFFF) << INFLIGHT_SHIFT);
@@ -1433,6 +1539,7 @@ library SinglesKernel {
     ///      pipeline), with the state-variable id and the signed value added.
     function _updateStateHook(uint256 f, uint256 l, uint256 stateVar, uint256 value) internal {
         unchecked {
+            _ensureLoaded(f, l);
             if (_laneListens(f, l, Cmd.STEP_UPDATE_STATE)) {
                 // The hooks' subject is the changed mon, which may be benched: load its STATIC word.
                 f.ensureStatic(l);
@@ -1508,6 +1615,7 @@ library SinglesKernel {
             }
             f.setBoostAt(n, fresh);
             f.setBoostCount(n + 1);
+            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | (uint256(1) << (SRC_LANES_SHIFT + l)));
             _refreshIfActive(f, l);
             _fireBoostHooks(f, l, hookBefore);
         }
@@ -1544,6 +1652,7 @@ library SinglesKernel {
             if (kept != n || implied) {
                 if (kept != n) {
                     f.setBoostCount(kept);
+                    f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~SRC_LANES_VALID);
                 }
                 _refreshIfActive(f, l);
                 _fireBoostHooks(f, l, before);
@@ -1553,7 +1662,22 @@ library SinglesKernel {
 
     /// @dev Folded stats before a boost change when the mon has OnUpdateMonState listeners (else 0).
     function _boostListeners(uint256 f, uint256 l) internal view returns (uint256) {
-        return _laneListens(f, l, Cmd.STEP_UPDATE_STATE) ? _foldAll(f, l) | (uint256(1) << 255) : 0;
+        _ensureLoaded(f, l);
+        return _laneListens(f, l, Cmd.STEP_UPDATE_STATE) ? _currentFold(f, l) | (uint256(1) << 255) : 0;
+    }
+
+    /// @dev The lane's folded stats: an active's EFFSTAT slice (kept current by every refresh), else a
+    ///      fresh fold.
+    function _currentFold(uint256 f, uint256 l) internal view returns (uint256) {
+        unchecked {
+            uint256 slot = f.slotOfLane(l);
+            if (slot != FrameLib.NO_SLOT) {
+                return (f.word(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7))
+                    & ((uint256(1) << (5 * FrameLib.EFFSTAT_BITS)) - 1);
+            }
+            f.ensureStatic(l);
+            return _foldAll(f, l);
+        }
     }
 
     /// @dev Legacy _applyBoostsWithListeners: OnUpdateMonState per changed stat, in lane order
@@ -1563,7 +1687,7 @@ library SinglesKernel {
             if (before == 0) {
                 return;
             }
-            uint256 afterW = _foldAll(f, l);
+            uint256 afterW = _currentFold(f, l);
             for (uint256 k; k < 5; ++k) {
                 int256 d = int256(FrameLib.effStatOf(afterW, k)) - int256(FrameLib.effStatOf(before, k));
                 if (d != 0) {
@@ -1587,6 +1711,7 @@ library SinglesKernel {
                     f.setBoostAt(j, f.boostAt(last));
                 }
                 f.setBoostCount(last);
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~SRC_LANES_VALID);
                 _refreshIfActive(f, l);
                 _fireBoostHooks(f, l, hookBefore);
                 return;
@@ -1613,6 +1738,7 @@ library SinglesKernel {
             }
             if (kept != n) {
                 f.setBoostCount(kept);
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~SRC_LANES_VALID);
                 _refreshIfActive(f, l);
                 _fireBoostHooks(f, l, hookBefore);
             }
@@ -1676,6 +1802,21 @@ library SinglesKernel {
     function _foldAll(uint256 f, uint256 l) internal pure returns (uint256 w) {
         uint256 s = f.word(FrameLib.W_STATIC_S + l);
         uint256 n = f.boostCount();
+        if (n != 0) {
+            uint256 tmp = f.word(FrameLib.W_TMP);
+            if (tmp & SRC_LANES_VALID == 0) {
+                uint256 lanes;
+                for (uint256 j; j < n; ++j) {
+                    lanes |= uint256(1) << ((f.boostAt(j) >> 16) & 0xF);
+                }
+                tmp = (tmp & ~(uint256(0xFF) << SRC_LANES_SHIFT)) | ((lanes & 0xFF) << SRC_LANES_SHIFT)
+                    | SRC_LANES_VALID;
+                f.setWordRaw(FrameLib.W_TMP, tmp);
+            }
+            if ((tmp >> (SRC_LANES_SHIFT + l)) & 1 == 0) {
+                n = 0; // no source on this lane
+            }
+        }
         uint256 status = FrameLib.statusOf(f.lane(l));
         if ((f.word(FrameLib.W_P1) >> (FrameLib.DEBUFF_OFF_SHIFT + l)) & 1 != 0) {
             status = 0; // the implied debuff was cleared
@@ -1684,72 +1825,85 @@ library SinglesKernel {
         bool frostbitten = status == Cmd.FROSTBITE;
         assembly ("memory-safe") {
             // Base stats: attack, defense, spAtk, spDef at 14 + 12k; speed at 64.
+            let n0 := and(shr(14, s), 0xFFF)
+            let n1 := and(shr(26, s), 0xFFF)
+            let n2 := and(shr(38, s), 0xFFF)
+            let n3 := and(shr(50, s), 0xFFF)
+            let n4 := and(shr(64, s), 0xFFF)
             // One 24-bit lane per stat (FrameLib.EFFSTAT_BITS).
-            w := or(
-                or(and(shr(14, s), 0xFFF), shl(24, and(shr(26, s), 0xFFF))),
-                or(
-                    or(shl(48, and(shr(38, s), 0xFFF)), shl(72, and(shr(50, s), 0xFFF))),
-                    shl(96, and(shr(64, s), 0xFFF))
-                )
-            )
+            w := or(or(n0, shl(24, n1)), or(or(shl(48, n2), shl(72, n3)), shl(96, n4)))
             if or(n, or(burned, frostbitten)) {
-                // Scratch accumulators past the free pointer, initialised on first touch:
-                // num_k at sc + 32k, total_k at sc + 160 + 32k; `touched` has bit k once stat k is.
-                let sc := mload(0x40)
-                let touched := 0
+                // num_k accumulates base * prod(factor^count), t_k the summed counts.
+                let t0 := 0
+                let t1 := 0
+                let t2 := 0
+                let t3 := 0
+                let t4 := 0
                 if burned {
-                    mstore(sc, mul(and(w, 0xFFFFFF), 50))
-                    mstore(add(sc, 0xa0), 1)
-                    touched := 1
+                    n0 := mul(n0, 50)
+                    t0 := 1
                 }
                 if frostbitten {
-                    // Frostbite's implied /50% special-attack factor (stat lane 2).
-                    mstore(add(sc, 0x40), mul(and(shr(48, w), 0xFFFFFF), 50))
-                    mstore(add(sc, 0xe0), 1)
-                    touched := or(touched, 4)
+                    n2 := mul(n2, 50)
+                    t2 := 1
+                }
+                function fac(ln) -> fct {
+                    let pct := shr(8, ln)
+                    fct := add(100, pct)
+                    if iszero(and(ln, 1)) {
+                        fct := sub(100, pct)
+                        if iszero(lt(pct, 100)) { fct := 1 }
+                    }
+                    fct := exp(fct, and(shr(1, ln), 0x7F))
                 }
                 let bw := add(f, 0x6a0) // W_BOOST * 32
                 for { let j := 0 } lt(j, n) { j := add(j, 1) } {
                     let src := shr(shl(7, and(j, 1)), mload(add(bw, shl(5, shr(1, j)))))
                     if eq(and(shr(16, src), 0xF), l) {
-                        for { let k := 0 } lt(k, 5) { k := add(k, 1) } {
-                            let sh := add(64, shl(4, k))
-                            if eq(k, 4) { sh := 21 }
-                            let ln := and(shr(sh, src), 0xFFFF)
-                            let cnt := and(shr(1, ln), 0x7F)
-                            if cnt {
-                                let pct := shr(8, ln)
-                                let factor := add(100, pct)
-                                if iszero(and(ln, 1)) {
-                                    factor := sub(100, pct)
-                                    if iszero(lt(pct, 100)) { factor := 1 }
-                                }
-                                let np := add(sc, shl(5, k))
-                                let tp := add(np, 0xa0)
-                                if iszero(and(shr(k, touched), 1)) {
-                                    mstore(np, and(shr(mul(24, k), w), 0xFFFFFF))
-                                    mstore(tp, 0)
-                                    touched := or(touched, shl(k, 1))
-                                }
-                                mstore(np, mul(mload(np), exp(factor, cnt)))
-                                mstore(tp, add(mload(tp), cnt))
-                            }
+                        let ln := and(shr(64, src), 0xFE)
+                        if ln {
+                            ln := and(shr(64, src), 0xFFFF)
+                            n0 := mul(n0, fac(ln))
+                            t0 := add(t0, and(shr(1, ln), 0x7F))
+                        }
+                        ln := and(shr(80, src), 0xFE)
+                        if ln {
+                            ln := and(shr(80, src), 0xFFFF)
+                            n1 := mul(n1, fac(ln))
+                            t1 := add(t1, and(shr(1, ln), 0x7F))
+                        }
+                        ln := and(shr(96, src), 0xFE)
+                        if ln {
+                            ln := and(shr(96, src), 0xFFFF)
+                            n2 := mul(n2, fac(ln))
+                            t2 := add(t2, and(shr(1, ln), 0x7F))
+                        }
+                        ln := and(shr(112, src), 0xFE)
+                        if ln {
+                            ln := and(shr(112, src), 0xFFFF)
+                            n3 := mul(n3, fac(ln))
+                            t3 := add(t3, and(shr(1, ln), 0x7F))
+                        }
+                        ln := and(shr(21, src), 0xFE)
+                        if ln {
+                            ln := and(shr(21, src), 0xFFFF)
+                            n4 := mul(n4, fac(ln))
+                            t4 := add(t4, and(shr(1, ln), 0x7F))
                         }
                     }
                 }
-                for { let k := 0 } lt(k, 5) { k := add(k, 1) } {
-                    let total := 0
-                    if and(shr(k, touched), 1) { total := mload(add(sc, add(0xa0, shl(5, k)))) }
-                    if total {
-                        let d := exp(100, total)
-                        if iszero(d) { d := 1 }
-                        let v := div(mload(add(sc, shl(5, k))), d)
-                        if gt(v, 0xFFFFFF) { v := 0xFFFFFF }
-                        if iszero(v) { v := 1 }
-                        let sh := mul(24, k)
-                        w := or(and(w, not(shl(sh, 0xFFFFFF))), shl(sh, v))
-                    }
+                function fin(num, t) -> v {
+                    let d := exp(100, t)
+                    if iszero(d) { d := 1 }
+                    v := div(num, d)
+                    if gt(v, 0xFFFFFF) { v := 0xFFFFFF }
+                    if iszero(v) { v := 1 }
                 }
+                if t0 { w := or(and(w, not(0xFFFFFF)), fin(n0, t0)) }
+                if t1 { w := or(and(w, not(shl(24, 0xFFFFFF))), shl(24, fin(n1, t1))) }
+                if t2 { w := or(and(w, not(shl(48, 0xFFFFFF))), shl(48, fin(n2, t2))) }
+                if t3 { w := or(and(w, not(shl(72, 0xFFFFFF))), shl(72, fin(n3, t3))) }
+                if t4 { w := or(and(w, not(shl(96, 0xFFFFFF))), shl(96, fin(n4, t4))) }
             }
         }
     }
@@ -1814,17 +1968,15 @@ library SinglesKernel {
     ///      derivation per kit per transaction.
     function _kit(uint256 f, uint256 kitId) internal view returns (address a) {
         uint256 slot;
-        uint256 e;
         assembly ("memory-safe") {
-            slot := add(add(f, 2240), shl(5, and(kitId, 7))) // after the frame and the extra word
-            e := mload(slot)
+            slot := add(add(f, KIT_CACHE_OFFSET), shl(5, and(kitId, 31)))
+            a := mload(slot)
         }
-        if (e >> 160 == kitId + 1) {
-            return address(uint160(e));
-        }
-        a = kitAddress(kitId);
-        assembly ("memory-safe") {
-            mstore(slot, or(shl(160, add(kitId, 1)), a))
+        if (a == address(0)) {
+            a = kitAddress(kitId);
+            assembly ("memory-safe") {
+                mstore(slot, a)
+            }
         }
     }
 
