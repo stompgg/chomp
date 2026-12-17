@@ -21,9 +21,10 @@ import {FrameLib} from "./FrameLib.sol";
 ///
 ///      Roster code: [kit code | row n-1 | ... | row 1 | row 0 | row count, 2 bytes]. The kit code is
 ///      any length (a KitBundle runtime, or one STOP byte for a data-only roster), so rows are found
-///      from the end: row r starts at end - (r + 1) * ROW_BYTES, where end = code size - 2. A roster
-///      handle (open) is the address with `end` in bits 160+; EXTCODECOPY, EXTCODESIZE and STATICCALL
-///      take their address operand mod 2^160, so a handle is used as the address directly. A row is
+///      from the end: row 0 starts at row0 = code size - 2 - ROW_BYTES and row r at row0 - r * ROW_BYTES.
+///      A roster handle (open) is the address with row0 in bits 160+; EXTCODECOPY, EXTCODESIZE and
+///      STATICCALL take their address operand mod 2^160, so a handle is used as the address directly.
+///      A row is
 ///        words 0-12   STATIC_S with facet 0..12 folded in (RosterLib.applyFacet)
 ///        words 13-16  the pool: 16 move records, four per word; slot 15 always holds KIND_EMPTY, so
 ///                     an empty pick reads an empty record with no branch. Unused slots are zero.
@@ -46,7 +47,7 @@ library TeamDescLib {
     uint256 internal constant MAX_VERSION = 0xFFFF;
     /// @dev The row-count trailer after the last row.
     uint256 internal constant TRAILER_BYTES = 2;
-    uint256 internal constant END_SHIFT = 160;
+    uint256 internal constant ROW0_SHIFT = 160;
     /// @dev keccak256 of the CREATE3 proxy init code (SinglesKernel.PROXY_INITCODE_HASH).
     bytes32 internal constant PROXY_INITCODE_HASH = 0x21c35dbe1b344a2488cf3321d6ce542f8e9f305544ff09e4993a62319a497c1f;
 
@@ -82,13 +83,13 @@ library TeamDescLib {
         }
     }
 
-    /// @notice A roster's handle: its address with the end of its rows (code size - TRAILER_BYTES) in
-    ///         bits 160+. 0 if no roster is deployed at `roster`.
+    /// @notice A roster's handle: its address with row 0's code offset (code size - TRAILER_BYTES -
+    ///         ROW_BYTES) in bits 160+. 0 if no roster with a row is deployed at `roster`.
     function open(address roster) internal view returns (uint256 h) {
         assembly ("memory-safe") {
             let size := extcodesize(roster)
-            if gt(size, TRAILER_BYTES) {
-                h := or(roster, shl(END_SHIFT, sub(size, TRAILER_BYTES)))
+            if gt(size, add(TRAILER_BYTES, ROW_BYTES)) {
+                h := or(roster, shl(ROW0_SHIFT, sub(size, add(TRAILER_BYTES, ROW_BYTES))))
             }
         }
     }
@@ -105,7 +106,7 @@ library TeamDescLib {
             return 0;
         }
         assembly ("memory-safe") {
-            extcodecopy(h, 0x00, shr(END_SHIFT, h), 32)
+            extcodecopy(h, 0x00, add(shr(ROW0_SHIFT, h), ROW_BYTES), 32)
             n := shr(240, mload(0x00))
         }
     }
@@ -114,7 +115,7 @@ library TeamDescLib {
     /// @custom:solar-inline always
     function _rowAt(uint256 h, uint256 row) private pure returns (uint256) {
         unchecked {
-            return (h >> END_SHIFT) - (row + 1) * ROW_BYTES;
+            return (h >> ROW0_SHIFT) - row * ROW_BYTES;
         }
     }
 
@@ -125,9 +126,11 @@ library TeamDescLib {
 
     /// @notice The STATIC_S word of a mon descriptor: one 32-byte copy.
     function decodeS(uint256 h, uint256 d) internal view returns (uint256 s) {
-        uint256 off = _rowAt(h, d & ROW_MASK) + (((d >> FACET_SHIFT) & 0xF) << 5);
         assembly ("memory-safe") {
             let p := mload(0x40)
+            // row start (row0 - row * ROW_BYTES) + facet * 32
+            let off :=
+                add(sub(shr(ROW0_SHIFT, h), mul(and(d, ROW_MASK), ROW_BYTES)), shl(5, and(shr(FACET_SHIFT, d), 0xF)))
             extcodecopy(h, p, off, 32)
             s := mload(p)
         }
@@ -136,9 +139,10 @@ library TeamDescLib {
     /// @notice The STATIC_M word of a mon descriptor: the picked pool records in slot order (one
     ///         128-byte copy of the pool; an empty pick reads slot 15's KIND_EMPTY).
     function decodeM(uint256 h, uint256 d) internal view returns (uint256 m) {
-        uint256 off = _rowAt(h, d & ROW_MASK) + POOL_OFFSET;
         assembly ("memory-safe") {
             let p := mload(0x40)
+            // row start + POOL_OFFSET
+            let off := add(sub(shr(ROW0_SHIFT, h), mul(and(d, ROW_MASK), ROW_BYTES)), POOL_OFFSET)
             extcodecopy(h, p, off, 128)
             let picks := shr(PICKS_SHIFT, d)
             let q := and(picks, 0xF)
