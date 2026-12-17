@@ -264,3 +264,110 @@ impl Bot for ArchBot {
         Action::Single(mv)
     }
 }
+
+/// A role ordering over the doubles sparse search (`doubles-sparse-shipped`, the doubles Hell): the
+/// same per-row rules, read per slot. Each live slot gets its own facts (its mon, and in front the
+/// opposing active in its lane, else the other one) and its own stint; a joint is forbidden when a
+/// slot's move is, and joints are ordered by their slots' preferences, best slot first. A slot whose
+/// tools are absent (or that is empty) prefers nothing, so the band keeps the search's pick there.
+pub struct DoublesArchBot {
+    arch: Arch,
+    /// The search's one-shot setup bitmap.
+    bitmap: u32,
+    /// Per own lane: the stint's mon and the lanes it used.
+    stint: [(u32, u8); 2],
+    base_fields: Option<usize>,
+    /// Plays the plain search until this turn (the Ramp's opening).
+    from_turn: u64,
+}
+
+impl DoublesArchBot {
+    pub fn new(arch: Arch, from_turn: u64) -> Self {
+        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, from_turn }
+    }
+}
+
+impl Bot for DoublesArchBot {
+    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
+        use crate::doubles::{active_slots, side_ko_bitmap, side_slots, sparse_styled, EMPTY_LANE};
+        let (sim, seat) = (&mut *ctx.sim, ctx.seat);
+        let (bk, side) = (sim.battle_key, seat.cpu);
+        let field = read_field(sim, seat, bk);
+        let base_fields = *self.base_fields.get_or_insert(field.count);
+        let slots = active_slots(sim, bk);
+        let (mine, theirs) = (side_slots(side), side_slots(1 - side));
+        for s in 0..2 {
+            if slots[mine[s]] != self.stint[s].0 {
+                self.stint[s] = (slots[mine[s]], 0);
+            }
+        }
+        let arch = if turn_id(sim, bk) < self.from_turn { None } else { Some(self.arch) };
+        let (delta, cat) = self.arch.band();
+        let ko = [side_ko_bitmap(sim, bk, 0), side_ko_bitmap(sim, bk, 1)];
+        let teams = [0u8, 1].map(|p| crate::view::read_team(sim, bk, chomp_rt::U256::from(p), ko[p as usize], 0));
+        let live = |abs: usize| slots[abs] != EMPTY_LANE && ko[abs >> 1] & (1 << slots[abs]) == 0;
+        let obs = crate::view::Seat { cpu: 1 }; // virtual index == physical side
+        // Per own slot: its mon, the opposing mon in front, and the facts the rules read.
+        let mut per: [Option<(usize, usize, Facts)>; 2] = [None, None];
+        for s in 0..2 {
+            let Some(front) = [theirs[s], theirs[1 - s]].into_iter().find(|&a| live(a)).map(|a| slots[a] as usize) else { continue };
+            if !live(mine[s]) {
+                continue;
+            }
+            let me = slots[mine[s]] as usize;
+            let m = &teams[side as usize][me];
+            let lanes: Lanes = std::array::from_fn(|i| move_slot(sim, obs, bk, side, me, i).and_then(move_name_of));
+            let front_status = mon_status_class(sim, obs, bk, 1 - side, front);
+            let f = &teams[1 - side as usize][front];
+            per[s] = Some((me, front, Facts {
+                hp: frac(m.hp, m.max_hp),
+                stamina: m.stamina(),
+                boosted: m.stat_sat_score() > BOOSTED,
+                setup_lane: lane_has(&lanes, &|r| r == Role::Setup),
+                fields: field.count.saturating_sub(base_fields),
+                front_status,
+                front_skips: skips_turn(front_status, f),
+                own_hp_abs: m.hp,
+                front_hp_abs: f.hp,
+                field: field.clone(),
+            }));
+        }
+        let used = [self.stint[0].1, self.stint[1].1];
+        let mut rule = |sim: &mut Sim, jv: &mut crate::doubles::JointValues| -> usize {
+            let Some(arch) = arch else { return jv.hell };
+            // Per slot: (forbid, preference) of each distinct move it plays in some joint.
+            let mut slot_rule: [Vec<(Mv, (bool, Pref))>; 2] = [Vec::new(), Vec::new()];
+            for s in 0..2 {
+                let Some((me, _, facts)) = &per[s] else { continue };
+                let mut moves: Vec<Mv> = jv.rows.iter().map(|r| if s == 0 { r.0 } else { r.1 }).collect();
+                moves.sort_by_key(|m| (m.move_index, m.extra_data));
+                moves.dedup();
+                let rows: Vec<Row> = moves.iter().map(|&m| Row::of(crate::persona::slot_row_base(sim, bk, side, *me, m, &slots, &teams))).collect();
+                if tooled(arch, &rows, facts) {
+                    slot_rule[s] = moves.into_iter().zip(rows.iter().map(|r| order(arch, r, facts, used[s]))).collect();
+                }
+            }
+            if slot_rule.iter().all(Vec::is_empty) {
+                return jv.hell;
+            }
+            let neutral = (false, (1, Reverse(0)));
+            let of = |s: usize, m: Mv| slot_rule[s].iter().find(|(x, _)| *x == m).map_or(neutral, |(_, r)| *r);
+            let (forbid, pref): (Vec<bool>, Vec<[Pref; 2]>) = jv
+                .rows
+                .iter()
+                .map(|r| {
+                    let ((f0, p0), (f1, p1)) = (of(0, r.0), of(1, r.1));
+                    (f0 || f1, if p0 <= p1 { [p0, p1] } else { [p1, p0] })
+                })
+                .unzip();
+            crate::persona::band_pick(sim, jv, &forbid, &pref, delta, cat)
+        };
+        let (a, b) = sparse_styled(sim, bk, side, &mut self.bitmap, delta, &mut rule);
+        for (s, m) in [(0, a), (1, b)] {
+            if m.move_index < 4 {
+                self.stint[s].1 |= 1 << m.move_index;
+            }
+        }
+        Action::Slots([a, b])
+    }
+}

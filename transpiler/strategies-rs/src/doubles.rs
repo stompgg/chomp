@@ -800,6 +800,24 @@ fn sparse_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) ->
     v.rows[v.hell]
 }
 
+/// [`search_side_moves_sparse`], except that on a normal turn `policy` picks the joint from the
+/// root values (its index into `rows`); `band` keeps rows within it exact. Leads and forced switches
+/// play the shipped search.
+pub fn sparse_styled(
+    sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32, band: f64,
+    policy: &mut dyn FnMut(&mut Sim, &mut JointValues) -> usize,
+) -> (SlotMove, SlotMove) {
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| {
+        let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
+        if turn_id(sim, bk) == 0 || flag != 2 {
+            return search_side_moves_inner(sim, bk, cpu_side, bm);
+        }
+        let mut v = sparse_values(sim, bk, cpu_side, bm, band);
+        let i = policy(sim, &mut v);
+        v.rows[i]
+    })
+}
+
 /// The sparse search's root, valued for a policy that picks among near-best joints (the doubles
 /// personas, `persona.rs`): the d1 guidance matrix selects the beam exactly, then the top rows are
 /// deepened, each against its own worst d1 replies first. Rows within `band` of the k-th best stay
@@ -874,10 +892,6 @@ impl JointValues {
             }
         }
         worst
-    }
-
-    pub fn guide_best(&self) -> f64 {
-        self.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// Deepened value of the shipped pick (always exact).

@@ -619,10 +619,6 @@ pub struct RootValues<'w> {
 }
 
 impl RootValues<'_> {
-    pub fn guide_best(&self) -> f64 {
-        self.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-    }
-
     /// Full-depth value of the shipped pick (always exact).
     pub fn hell_value(&self) -> f64 {
         self.deep[self.hell].map(|(v, _)| v).unwrap_or(f64::NEG_INFINITY)

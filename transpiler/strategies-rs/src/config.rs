@@ -25,8 +25,9 @@ pub enum Policy {
     DoublesGreedy(Difficulty),
     /// Joint maximin over both slots, depth 1 (munch `slot-search`).
     DoublesSearch,
-    /// The sparse depth-2 beam munch ships for doubles Hell (munch `slot-sparse`).
-    DoublesSparse,
+    /// The sparse depth-2 beam munch ships for doubles Hell (munch `slot-sparse`), optionally played
+    /// in a persona's style (per slot; `archetypes::DoublesArchBot`).
+    DoublesSparse(Option<Style>),
 }
 
 /// Every named CPU, ladder order (weakest first) within each mode.
@@ -54,7 +55,15 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("doubles-medium", DoublesGreedy(Difficulty::Medium)),
         ("doubles-hard", DoublesGreedy(Difficulty::Hard)),
         ("doubles-search-d1", DoublesSearch),
-        ("doubles-sparse-shipped", DoublesSparse),
+        ("doubles-sparse-shipped", DoublesSparse(None)),
+        // Doubles personas: the singles personas' rules over the doubles Hell, per slot.
+        ("brawler-doubles", DoublesSparse(Some(Style::Arch(Brawler)))),
+        ("sweeper-doubles", DoublesSparse(Some(Style::Arch(Sweeper)))),
+        ("ramp-doubles", DoublesSparse(Some(Style::Plan(Ramp)))),
+        ("hexer-doubles", DoublesSparse(Some(Style::Arch(Hexer)))),
+        ("fortress-doubles", DoublesSparse(Some(Style::Arch(Fortress)))),
+        ("countdown-doubles", DoublesSparse(Some(Style::Arch(Countdown)))),
+        ("fieldlord-doubles", DoublesSparse(Some(Style::Arch(FieldLord)))),
     ]
 };
 
@@ -62,7 +71,7 @@ impl Policy {
     pub fn mode(self) -> BattleMode {
         match self {
             Policy::Random | Policy::Greedy | Policy::Heuristic | Policy::Search(_) => BattleMode::Singles,
-            Policy::DoublesGreedy(_) | Policy::DoublesSearch | Policy::DoublesSparse => BattleMode::Doubles,
+            Policy::DoublesGreedy(_) | Policy::DoublesSearch | Policy::DoublesSparse(_) => BattleMode::Doubles,
         }
     }
 
@@ -81,7 +90,8 @@ impl Policy {
             }
             Policy::DoublesGreedy(difficulty) => Box::new(DoublesGreedyBot { difficulty }),
             Policy::DoublesSearch => Box::new(DoublesSearchBot { sparse: false, move_used_bitmap: 0 }),
-            Policy::DoublesSparse => Box::new(DoublesSearchBot { sparse: true, move_used_bitmap: 0 }),
+            Policy::DoublesSparse(None) => Box::new(DoublesSearchBot { sparse: true, move_used_bitmap: 0 }),
+            Policy::DoublesSparse(Some(style)) => style.build_doubles().unwrap_or_else(|| panic!("{style:?} has no doubles version")),
         }
     }
 }
