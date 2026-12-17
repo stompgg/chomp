@@ -231,8 +231,14 @@ library Cmd {
     // Command builders
     // =========================================================================================
 
+    /// @dev ATTACK flag @88: the attack rolls on the rng in the next command word instead of the turn
+    ///      rng (legacy dispatchStandardAttack / dispatchCustomAttack called with a derived rng). The
+    ///      kernel consumes that word as the operand; push it right after the ATTACK.
+    uint256 internal constant ATTACK_RNG_NEXT = 1 << 88;
+
     /// @dev ATTACK: attacker lane 4 @8 | target slot 3 @12 | power 16 @16 | accuracy 8 @32
     ///      | volatility 8 @40 | type 4 @48 | class 2 @52 | crit 8 @56 | effect id 16 @64 | chance 8 @80
+    ///      | rng-in-next-word 1 @88 (ATTACK_RNG_NEXT)
     /// @custom:solar-inline always
     function attack(
         uint256 attackerLane,

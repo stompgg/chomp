@@ -13,6 +13,8 @@ library KitIds {
     uint256 internal constant SOFABBI = 6;
     uint256 internal constant PENGYM = 7;
     uint256 internal constant EMBURSA = 8;
+    uint256 internal constant VOLTHARE = 9;
+    uint256 internal constant AUROX = 10;
 
     // Ghouliath
     uint256 internal constant ETERNAL_GRUDGE = (GHOULIATH << 6) | 1;
@@ -61,4 +63,22 @@ library KitIds {
     // Gorillax
     uint256 internal constant ROCK_PULL = (GORILLAX << 6) | 1;
     uint256 internal constant ANGERY = (GORILLAX << 6) | 5;
+    // Volthare
+    uint256 internal constant ROUND_TRIP = (VOLTHARE << 6) | 2;
+    uint256 internal constant MEGA_STAR_BLAST = (VOLTHARE << 6) | 3;
+    uint256 internal constant DUAL_SHOCK = (VOLTHARE << 6) | 4;
+    uint256 internal constant QUICKSTORM = (VOLTHARE << 6) | 5;
+    uint256 internal constant PREEMPTIVE_SHOCK = (VOLTHARE << 6) | 6;
+    /// @dev The shared Overclock battlefield effect (src/effects/battlefield/Overclock.sol); Volthare is
+    ///      its only user, so it lives in the Volthare kit. Its boosts are keyed by this id.
+    uint256 internal constant OVERCLOCK = (VOLTHARE << 6) | 7;
+    /// @dev Lane marker: Quickstorm's window (legacy QuickstormLib KV key), data = first acting turn + 1.
+    uint256 internal constant QUICKSTORM_WINDOW = (VOLTHARE << 6) | 8;
+    // Aurox
+    uint256 internal constant VOLATILE_PUNCH = (AUROX << 6) | 1;
+    uint256 internal constant GILDED_RECOVERY = (AUROX << 6) | 2;
+    uint256 internal constant IRON_WALL = (AUROX << 6) | 3;
+    uint256 internal constant BULL_RUSH = (AUROX << 6) | 4;
+    uint256 internal constant BIG_BELLOW = (AUROX << 6) | 5;
+    uint256 internal constant UP_ONLY = (AUROX << 6) | 6;
 }

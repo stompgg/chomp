@@ -339,7 +339,8 @@ library SinglesKernel {
                             5,
                             FrameLib.recId(rec),
                             FrameLib.recEffectChance(rec)
-                        )
+                        ),
+                        f.rng()
                     );
                 } else {
                     _runMoveResolver(f, l, rec, extra & 0xFFF);
@@ -985,7 +986,14 @@ library SinglesKernel {
                 }
                 uint256 op = cmd & 0xFF;
                 if (op == Cmd.OP_ATTACK) {
-                    result = _attack(f, cmd);
+                    uint256 r = f.rng();
+                    if (cmd & Cmd.ATTACK_RNG_NEXT != 0) {
+                        ++i;
+                        assembly ("memory-safe") {
+                            r := mload(add(out, shl(5, add(i, 1))))
+                        }
+                    }
+                    result = _attack(f, cmd, r);
                 } else if (op == Cmd.OP_DAMAGE) {
                     _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF);
                 } else if (op == Cmd.OP_HP_DELTA) {
@@ -1047,7 +1055,8 @@ library SinglesKernel {
     // Damage
     // =========================================================================================
 
-    function _attack(uint256 f, uint256 cmd) internal returns (uint256 dmg) {
+    /// @param r The attack's rng: the turn rng, or the operand word of an ATTACK_RNG_NEXT attack.
+    function _attack(uint256 f, uint256 cmd, uint256 r) internal returns (uint256 dmg) {
         unchecked {
             uint256 defSlot = (cmd >> 12) & 7;
             uint256 defMon = f.activeAt(defSlot);
@@ -1057,7 +1066,6 @@ library SinglesKernel {
             uint256 defLane = ((defSlot >> 1) << 2) | defMon;
             uint256 power = (cmd >> 16) & 0xFFFF;
             uint256 attackerSide = ((cmd >> 8) & 0xF) >> 2;
-            uint256 r = f.rng();
             if (power > 0) {
                 uint256 h;
                 assembly ("memory-safe") {

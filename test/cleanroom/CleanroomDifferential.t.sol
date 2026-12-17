@@ -53,6 +53,12 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
         if (monId == 7) {
             return 0x06; // Embursa: Set Ablaze, Heat Beacon
         }
+        if (monId == 8) {
+            return 0x1F; // Volthare: Electrocute, Round Trip, Mega Star Blast, Dual Shock, Quickstorm
+        }
+        if (monId == 9) {
+            return 0x1F; // Aurox: Volatile Punch, Gilded Recovery, Iron Wall, Bull Rush, Big Bellow
+        }
         return 0;
     }
 

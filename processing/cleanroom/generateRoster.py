@@ -13,8 +13,9 @@ TYPES = ["Yin", "Yang", "Earth", "Liquid", "Fire", "Metal", "Ice", "Nature", "Li
          "Cyber", "Cosmic", "None"]
 CLASSES = ["Physical", "Special", "Self", "Other"]
 # Kit moves that read party members' STATIC words beyond the two actives: the PvP shell loads every
-# STATIC word before calling them (record params bit 11).
-CAP_ALL_STATICS = {"Guest Feature"}
+# STATIC word before calling them (record params bit 11). Gilded Recovery clears a benched mon's
+# status, and a Blessed removal reads that mon's max HP.
+CAP_ALL_STATICS = {"Guest Feature", "Gilded Recovery"}
 STATUS_IDS = {"BurnStatus": 1, "FrostbiteStatus": 2, "SleepStatus": 3, "PanicStatus": 4, "ZapStatus": 5,
               "BlessedStatus": 6}
 
