@@ -12,10 +12,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 TYPES = ["Yin", "Yang", "Earth", "Liquid", "Fire", "Metal", "Ice", "Nature", "Lightning", "Faith", "Air", "Math",
          "Cyber", "Cosmic", "None"]
 CLASSES = ["Physical", "Special", "Self", "Other"]
-# Kit moves that read party members' STATIC words beyond the two actives: the PvP shell loads every
-# STATIC word before calling them (record params bit 11). Gilded Recovery clears a benched mon's
-# status, and a Blessed removal reads that mon's max HP; Sneak Attack reads bench STATIC words.
-CAP_ALL_STATICS = {"Guest Feature", "Gilded Recovery", "Sneak Attack"}
+# Kit moves that read party members' STATIC_S words beyond the two actives: the PvP shell loads every
+# STATIC_S word before calling them (record params bit 11). Gilded Recovery clears a benched mon's
+# status, and a Blessed removal reads that mon's max HP; Guest Feature reads the party's types. (Sneak
+# Attack's lane-target ATTACK has the kernel load its benched target.)
+CAP_ALL_STATICS = {"Guest Feature", "Gilded Recovery"}
 STATUS_IDS = {"BurnStatus": 1, "FrostbiteStatus": 2, "SleepStatus": 3, "PanicStatus": 4, "ZapStatus": 5,
               "BlessedStatus": 6}
 

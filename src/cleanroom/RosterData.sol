@@ -189,7 +189,7 @@ library RosterData {
         if (monId == 11) {
             r = new uint256[](4);
             r[0] = 0x191a6cc80c05; // Bubble Bop
-            r[1] = 0x800019227d180c09; // Sneak Attack
+            r[1] = 0x19227d180c09; // Sneak Attack
             r[2] = 0x191d64000c0d; // Nine Nine Nine
             r[3] = 0x191b6d680c11; // Overflow
         }
