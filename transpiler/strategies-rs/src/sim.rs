@@ -19,6 +19,9 @@ use chomp_engine::Structs::{Battle, Mon};
 use chomp_engine::{Constants, Engine};
 use chomp_rt::{Address, B256, U256};
 
+use crate::bot::{Action, BattleMode};
+use crate::view::Mv;
+
 pub const P0: Address = addr(0x01);
 pub const P1: Address = addr(0x02);
 pub const MATCHMAKER: Address = addr(0xcafe);
@@ -83,14 +86,7 @@ struct HarnessExt {
 }
 
 impl ExternalCalls for HarnessExt {
-    fn ITeamRegistry_getTeams(
-        &mut self,
-        _t: Address,
-        _p0: Address,
-        _i0: U256,
-        _p1: Address,
-        _i1: U256,
-    ) -> (Vec<Mon>, Vec<Mon>) {
+    fn ITeamRegistry_getTeams(&mut self, _t: Address, _p0: Address, _i0: U256, _p1: Address, _i1: U256) -> (Vec<Mon>, Vec<Mon>) {
         (self.p0_team.clone(), self.p1_team.clone())
     }
 
@@ -103,14 +99,8 @@ impl ExternalCalls for HarnessExt {
         (self.ruleset_effects.clone(), data)
     }
 
-    fn ITeamRegistry_getExpAndLevelsForTeams(
-        &mut self,
-        _t: Address,
-        _p0: Address,
-        _i0: U256,
-        _p1: Address,
-        _i1: U256,
-    ) -> (Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>) {
+    #[allow(clippy::type_complexity)]
+    fn ITeamRegistry_getExpAndLevelsForTeams(&mut self, _t: Address, _p0: Address, _i0: U256, _p1: Address, _i1: U256) -> (Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>) {
         panic!("getExpAndLevelsForTeams not on the battle path");
     }
 }
@@ -137,6 +127,8 @@ pub struct Sim {
     /// so the CPU can look up per-mon config by identity (the engine only
     /// tracks slots). Empty when the caller doesn't supply ids (config is inert).
     team_ids: (Vec<u32>, Vec<u32>),
+    /// BATTLE_MODE_SINGLES / DOUBLES — which execute path a turn takes.
+    battle_mode: u8,
     /// Per-battle fork counter (keys are map identities scoped to THIS
     /// world, so no cross-Sim coordination is needed).
     fork_counter: u64,
@@ -165,83 +157,24 @@ pub fn pack_side(m0: u8, e0: u16, m1: u8, e1: u16, salt: u128) -> U256 {
 }
 
 impl Sim {
-    /// Stand up a SINGLES battle world. `book` maps contract names to addresses
-    /// (the arena's exported address book); when empty, no contracts are
-    /// deployed (inline-only battles). The rng oracle is always zero —
-    /// the engine's inline keccak(p0Salt, p1Salt) path.
-    pub fn new(
-        mons_per_team: u64,
-        p0_team: Vec<Mon>,
-        p1_team: Vec<Mon>,
-        p0_ids: Vec<u32>,
-        p1_ids: Vec<u32>,
-        book: &HashMap<String, Address>,
-    ) -> Sim {
-        Self::new_with_mode(mons_per_team, p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_SINGLES, Field::None)
-    }
-
-    /// Singles battle under a battlefield field's ruleset (the daily-challenge shape).
-    pub fn new_with_field(
-        mons_per_team: u64,
-        p0_team: Vec<Mon>,
-        p1_team: Vec<Mon>,
-        p0_ids: Vec<u32>,
-        p1_ids: Vec<u32>,
-        book: &HashMap<String, Address>,
-        field: Field,
-    ) -> Sim {
-        Self::new_with_mode(mons_per_team, p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_SINGLES, field)
-    }
-
-    /// Stand up a DOUBLES battle world — two active mons per side (absolute slots 0-3), executed via
-    /// packed slot moves (`execute_slot_turn`) instead of `execute_turn`.
-    pub fn new_doubles(
-        mons_per_team: u64,
-        p0_team: Vec<Mon>,
-        p1_team: Vec<Mon>,
-        p0_ids: Vec<u32>,
-        p1_ids: Vec<u32>,
-        book: &HashMap<String, Address>,
-    ) -> Sim {
-        Self::new_with_mode(mons_per_team, p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_DOUBLES, Field::None)
-    }
-
-    fn new_with_mode(
-        mons_per_team: u64,
-        p0_team: Vec<Mon>,
-        p1_team: Vec<Mon>,
-        p0_ids: Vec<u32>,
-        p1_ids: Vec<u32>,
-        book: &HashMap<String, Address>,
-        battle_mode: u8,
-        field: Field,
-    ) -> Sim {
+    /// Stand up a battle world in `mode`. `book` maps contract names to addresses (the arena's
+    /// exported address book); when empty, no contracts are deployed (inline-only battles). The rng
+    /// oracle is always zero — the engine's inline keccak(p0Salt, p1Salt) path.
+    pub fn new(mode: BattleMode, teams: [Vec<Mon>; 2], ids: [Vec<u32>; 2], book: &HashMap<String, Address>, field: Field) -> Sim {
+        let mons_per_team = teams[0].len();
+        let [p0_team, p1_team] = teams;
+        let battle_mode = match mode {
+            BattleMode::Singles => Constants::BATTLE_MODE_SINGLES,
+            BattleMode::Doubles => Constants::BATTLE_MODE_DOUBLES,
+        };
         // The field's effect address comes from the same book the engine deploys against, so a
         // field battle installs the very contract the arena dispatches.
-        let ruleset_effects = match field.contract_name() {
-            None => Vec::new(),
-            Some(name) => vec![
-                field.regen_marker(),
-                *book.get(name).unwrap_or_else(|| panic!("address book missing `{name}`")),
-            ],
-        };
-        let mut world = World::new(Box::new(HarnessExt {
-            p0_team,
-            p1_team,
-            ruleset_effects,
-        }));
-        world.Engine = Engine::construct(
-            U256::from(mons_per_team),
-            Constants::GAME_MOVES_PER_MON,
-        );
-
+        let addr_of = |name: &str| -> Address { *book.get(name).unwrap_or_else(|| panic!("address book missing `{name}`")) };
+        let ruleset_effects = field.contract_name().map_or(Vec::new(), |name| vec![field.regen_marker(), addr_of(name)]);
+        let mut world = World::new(Box::new(HarnessExt { p0_team, p1_team, ruleset_effects }));
+        world.Engine = Engine::construct(U256::from(mons_per_team), Constants::GAME_MOVES_PER_MON);
         let engine_addr = book.get("Engine").copied().unwrap_or(ENGINE_ADDR);
         if !book.is_empty() {
-            let addr_of = move |name: &str| -> Address {
-                *book
-                    .get(name)
-                    .unwrap_or_else(|| panic!("address book missing `{name}`"))
-            };
             deploy_all(&mut world, &addr_of);
         }
 
@@ -264,11 +197,7 @@ impl Sim {
             p3TeamIndex: 0,
             teamRegistry: TEAM_REGISTRY,
             rngOracle: Address::ZERO,
-            ruleset: if field == Field::None {
-                Constants::INLINE_STAMINA_REGEN_RULESET
-            } else {
-                FIELD_RULESET
-            },
+            ruleset: if field == Field::None { Constants::INLINE_STAMINA_REGEN_RULESET } else { FIELD_RULESET },
             moveManager: MOVE_MANAGER,
             matchmaker: MATCHMAKER,
             engineHooks: Vec::new(),
@@ -279,7 +208,28 @@ impl Sim {
         let sk = Engine::_getStorageKey(&mut world, battle_key);
         let ts = world.Engine.battleConfig.get_mut(&sk).teamSizes;
         let team_sizes = ((ts & 0x0f) as usize, (ts >> 4) as usize);
-        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), fork_counter: 0 }
+        let [p0_ids, p1_ids] = ids;
+        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode, fork_counter: 0 }
+    }
+
+    pub fn mode(&self) -> BattleMode {
+        if self.battle_mode == Constants::BATTLE_MODE_SINGLES { BattleMode::Singles } else { BattleMode::Doubles }
+    }
+
+    /// Execute one real turn from each side's submission (None = that side does not act), in
+    /// this battle's mode: singles via `executeWithMoves`, 2-slot via `executeWithSlotMoves`.
+    pub fn execute(&mut self, moves: [Option<Action>; 2], salts: [u128; 2]) {
+        if self.mode() == BattleMode::Singles {
+            let mv = |i: usize| moves[i].map(Action::single).unwrap_or(Mv::NO_OP);
+            let (a, b) = (mv(0), mv(1));
+            self.execute_turn(a.move_index, salts[0], a.extra_data, b.move_index, salts[1], b.extra_data);
+        } else {
+            let side = |i: usize| {
+                let [a, b] = moves[i].map(Action::slots).unwrap_or([Mv::NO_OP; 2]);
+                pack_side(a.move_index, a.extra_data, b.move_index, b.extra_data, salts[i])
+            };
+            self.execute_slot_turn(side(0), side(1));
+        }
     }
 
     /// winnerIndex off the live battle data (2 = battle still running).

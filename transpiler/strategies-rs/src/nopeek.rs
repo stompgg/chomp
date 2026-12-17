@@ -131,4 +131,3 @@ pub fn worst_reply(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) ->
     fc.dispose_all(sim);
     best
 }
-

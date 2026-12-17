@@ -51,6 +51,12 @@ impl InfoMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BattleMode {
+    Singles,
+    Doubles,
+}
+
 /// One turn's submission: a single move, or one per active slot in doubles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -66,6 +72,14 @@ impl Action {
             Action::Slots([mv, _]) => mv,
         }
     }
+
+    /// Both slots' moves, resting slot 1 if a singles bot answered.
+    pub fn slots(self) -> [Mv; 2] {
+        match self {
+            Action::Single(mv) => [mv, Mv::NO_OP],
+            Action::Slots(s) => s,
+        }
+    }
 }
 
 /// Everything a bot may look at when deciding.
@@ -74,6 +88,8 @@ pub struct DecisionCtx<'a> {
     pub sim: &'a mut Sim,
     /// Which physical side this bot pilots.
     pub seat: Seat,
+    /// Which mode this game is.
+    pub mode: BattleMode,
     /// Singles position snapshot. `None` in doubles, where a single active pair
     /// cannot describe the board — doubles bots read `sim` directly.
     pub view: Option<&'a BattleView>,
@@ -90,16 +106,25 @@ impl<'a> DecisionCtx<'a> {
     }
 }
 
-/// Tuning a built-in bot reads at construction. Entrants are free to ignore it.
+/// Tuning a built-in policy reads at construction (see [`crate::config`]). Entrants are free to
+/// ignore it.
 #[derive(Clone, Copy, Debug)]
 pub struct BotConfig {
+    /// Singles evaluator weights.
     pub weights: Weights,
-    /// Eval weights for the doubles search tier; ignored by every other bot.
+    /// Doubles search evaluator.
     pub doubles_eval: crate::doubles::DoublesEvalW,
     pub search_depth: u32,
+    /// Singles search: best-respond to the revealed move at the root when the match grants one.
     pub search_peek: bool,
-    /// Search shape (beam, caps, settlement, root vetoes) for the singles search tier; ignored elsewhere.
+    /// Singles search shape (beam, caps, settlement, root vetoes).
     pub search_opts: crate::search::SearchOpts,
+    /// Doubles epsilon-greedy tier.
+    pub difficulty: crate::doubles::Difficulty,
+    /// Doubles sparse-beam shape.
+    pub sparse: crate::doubles::SparseCfg,
+    /// Singles search: play a persona's style over it (`persona.rs`); None plays the search itself.
+    pub style: Option<crate::persona::Style>,
 }
 
 impl Default for BotConfig {
@@ -110,14 +135,16 @@ impl Default for BotConfig {
             search_depth: 0,
             search_peek: false,
             search_opts: crate::search::SearchOpts::default(),
+            difficulty: crate::doubles::Difficulty::Hard,
+            sparse: crate::doubles::SPARSE_SHIPPED,
+            style: None,
         }
     }
 }
 
+/// The policy interface: decide one turn, singles or doubles. Singles bots answer
+/// [`Action::Single`]; 2-slot bots answer [`Action::Slots`].
 pub trait Bot: Send {
-    /// Registry name; also the label in result tables.
-    fn name(&self) -> &'static str;
-
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
 
     /// Both seats' submitted moves for the turn about to execute (`None` = didn't act) and its

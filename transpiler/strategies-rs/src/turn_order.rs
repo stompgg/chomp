@@ -232,11 +232,8 @@ mod parity {
     fn sim_for(p: &Pool, teams: &[Vec<usize>; 2], doubles: bool, book: &std::collections::HashMap<String, chomp_rt::Address>) -> Sim {
         let team = |t: &Vec<usize>| t.iter().map(|&i| p.mons[i].0.clone()).collect::<Vec<_>>();
         let ids = |t: &Vec<usize>| t.iter().map(|&i| p.mons[i].2).collect::<Vec<_>>();
-        if doubles {
-            Sim::new_doubles(4, team(&teams[0]), team(&teams[1]), ids(&teams[0]), ids(&teams[1]), book)
-        } else {
-            Sim::new(4, team(&teams[0]), team(&teams[1]), ids(&teams[0]), ids(&teams[1]), book)
-        }
+        let mode = if doubles { crate::bot::BattleMode::Doubles } else { crate::bot::BattleMode::Singles };
+        Sim::new(mode, [team(&teams[0]), team(&teams[1])], [ids(&teams[0]), ids(&teams[1])], book, crate::sim::Field::None)
     }
 
     fn state(sim: &mut Sim, key: B256, side: usize, mon: usize) -> &mut MonState {

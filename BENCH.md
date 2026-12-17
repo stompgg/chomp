@@ -31,8 +31,9 @@ The interface is one method:
 
 ```rust
 pub trait Bot: Send {
-    fn name(&self) -> &'static str;
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
+    // optional: both seats' moves each turn, after both decided
+    fn observe(&mut self, _own: Option<Mv>, _opp: Option<Mv>, _flag: u8) {}
 }
 ```
 
@@ -46,11 +47,18 @@ pub trait Bot: Send {
 | `ctx.peek` | the opponent's move, or `None` in blind mode |
 | `ctx.rng` | your private random stream |
 
-To register: add `pub mod my_bot;` to `src/lib.rs`, then a name constant and one `build` arm
-in `src/bots.rs`. Then `./bench.sh run --bot my-bot`.
+A fresh bot is built for every game, so per-game state lives in the struct. To register: add
+`pub mod my_bot;` to `src/lib.rs`, a `Policy` variant (name and mode in the `policies!` table)
+with its `build` arm in `src/config.rs`, and a `("my-bot", "my-bot")` row in its `CONFIGS`
+table. Then `./bench.sh run --bot my-bot`.
 
-`./bench.sh test` runs a smoke test that plays one game with every registered bot. If your
-bot is in the registry, it is covered.
+A new *configuration* of an existing policy is only a `CONFIGS` row, e.g.
+`("search-deep", "search d=3 w=hell")`; the personas are rows like
+`("brawler", "search-shipped style=brawler")`. Any tool takes the same edits inline:
+`--bot "search-shipped settle=1"`. `src/config.rs` lists the tokens.
+
+`./bench.sh test` runs a smoke test that plays one game with every named config. If your bot
+has a `CONFIGS` row, it is covered.
 
 ### Guidelines
 
@@ -109,6 +117,8 @@ decision, so it gets fewer, and `doubles-search-d2` (200 drafts, ±6.8%) is indi
   This is what production play looks like.
 - `--info rotate` — one side sees the opponent's move, alternating each game so both seats
   peek equally often. This is for beating up human players :>
+- `--info cand` — the candidate sees the reveal in every game, which is how munch ships the CPU
+  (the human commits, then the CPU replies). Deliberately asymmetric.
 
 ### Doubles
 

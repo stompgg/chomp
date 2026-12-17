@@ -5,84 +5,60 @@
 //!
 //! Data (drool/*.csv, src/mons/*.json) is read relative to CHOMP_ROOT.
 
-use chomp_strategies::cli::{arg, arg_u, chomp_root};
-use chomp_strategies::analysis::{run_doubles_mon_analysis, run_mon_analysis, MonAnalysis};
-use chomp_strategies::bots;
-use chomp_strategies::roster::load_roster;
-
-fn short(name: &str) -> String {
-    name.chars().take(6).collect()
-}
+use chomp_strategies::analysis::{fold, ranked, MonStat};
+use chomp_strategies::cli::{arg, arg_u, has, pilot, print_grid};
+use chomp_strategies::draft::{doubles_pilots, named, STRAT_PAIRS};
+use chomp_strategies::probe::KoTally;
+use chomp_strategies::study::Study;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let games = arg_u(&args, "--games", 10_000) as usize;
-    let seed = arg_u(&args, "--seed", 0xbeefcafe) as u32;
-    let seed_base = arg_u(&args, "--seed-base", 10_000) as u32;
-    let field = arg(&args, "--field")
-        .map(|v| chomp_strategies::sim::Field::parse(&v).expect("--field: none | flux | elemental | unstable"))
-        .unwrap_or(chomp_strategies::sim::Field::None);
-    let default_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let threads = arg_u(&args, "--threads", default_threads as u64) as usize;
-
-    let chomp_root = chomp_root();
-
-    let roster = load_roster(&chomp_root);
-    eprintln!("analyze: {} mons · {} games · {} threads · seed {:#x}", roster.mons.len(), games, threads, seed);
-
-    // Optional pilot override: --p1 <strat> --p0 <strat> runs that single matched-draft matchup
-    // (e.g. --p1 nopeek --p0 greedy for the no-peek-vs-peek split). Default = the full basket.
-    let p1 = arg(&args, "--p1");
-    let p0 = arg(&args, "--p0");
-
-    // --rotate equips a uniform 4-subset of each mon's catalog per drafted slot (default: lanes 0-3).
-    let rotate = args.iter().any(|a| a == "--rotate");
-    let mode = arg(&args, "--mode").unwrap_or_else(|| "singles".to_string());
+    let st = Study::from_args(&args, 10_000);
     // Doubles only: 0 = epsilon-greedy pilot (damaging moves only), >=1 = maximin search (also
     // enumerates setup moves), so this toggles whether setup mons can be piloted at all.
     let search_depth = arg_u(&args, "--search-depth", 0) as u32;
-    if mode == "doubles" && search_depth >= 1 {
+    eprintln!("analyze: {} mons · {} games · {} threads · seed {:#x}", st.roster.mons.len(), st.games, st.threads, st.seed);
+    if st.doubles() && search_depth >= 1 {
         eprintln!("  pilot: doubles maximin search d{search_depth} (setup moves enumerated)");
     }
-    if rotate {
+    if st.rotate {
         eprintln!("  loadouts: rotated (uniform 4-subset per drafted slot)");
     }
-
-    // --progress streams the ranked table to stderr as slices land, so a long run is watchable
-    // without waiting for the final fold. stdout stays the single clean result table.
-    let stream = args.iter().any(|a| a == "--progress");
-    let reporter = |a: &MonAnalysis, done: usize, total: usize| {
-        let mut ids: Vec<u32> = a.per_mon.keys().copied().collect();
-        ids.sort_by(|&x, &y| a.per_mon[&y].win_rate().partial_cmp(&a.per_mon[&x].win_rate()).unwrap().then(x.cmp(&y)));
-        let line = ids
-            .iter()
-            .map(|id| format!("{} {:.1}", roster.mon_name(*id), a.per_mon[id].win_rate() * 100.0))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        eprintln!("[{:>3}% {}/{}] {}", done * 100 / total.max(1), done, total, line);
+    // --p1 <bot> --p0 <bot> runs that single matched-draft matchup (e.g. --p1 nopeek --p0 greedy
+    // for the no-peek-vs-peek split). Default = the full basket.
+    let pairs = match (arg(&args, "--p1"), arg(&args, "--p0")) {
+        _ if st.doubles() => doubles_pilots(search_depth),
+        (Some(p1), Some(p0)) => {
+            eprintln!("  pilots: p1={p1} vs p0={p0}");
+            vec![[pilot(&args, "--p0", ""), pilot(&args, "--p1", "")]]
+        }
+        _ => named(STRAT_PAIRS),
     };
-    let progress: Option<&dyn Fn(&MonAnalysis, usize, usize)> = if stream { Some(&reporter) } else { None };
-
+    let specs = st.basket(&pairs);
     let started = std::time::Instant::now();
-    let a = if mode == "doubles" {
-        // Doubles specs carry no battlefield ruleset.
-        assert!(field == chomp_strategies::sim::Field::None, "--field is singles-only");
-        run_doubles_mon_analysis(&roster, games, seed, seed_base, threads, rotate, search_depth, progress)
-    } else {
-        let pair = match (&p1, &p0) {
-            (Some(p1s), Some(p0s)) => {
-                eprintln!("  pilots: p1={p1s} vs p0={p0s}");
-                Some([(bots::parse(p1s).expect("bad --p1 strategy"), bots::parse(p0s).expect("bad --p0 strategy"))])
-            }
-            _ => None,
-        };
-        run_mon_analysis(&roster, games, seed, seed_base, threads, pair.as_ref().map(|p| &p[..]), rotate, field, progress)
-    };
+
+    // --progress streams the ranked table to stderr every 5% while stdout stays the single clean
+    // result table. Slicing only moves scheduling boundaries; every game is independently seeded.
+    let progress = has(&args, "--progress");
+    let mut recs = Vec::with_capacity(specs.len());
+    for chunk in specs.chunks(if progress { specs.len().div_ceil(20).max(1) } else { specs.len().max(1) }) {
+        recs.extend(st.run(chunk, KoTally::new));
+        if progress {
+            let a = fold(&specs, &recs);
+            let line = ranked(&a.per_mon, MonStat::win_rate)
+                .iter()
+                .map(|id| format!("{} {:.1}", st.roster.mon_name(*id), a.per_mon[id].win_rate() * 100.0))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            eprintln!("[{:>3}% {}/{}] {}", recs.len() * 100 / specs.len().max(1), recs.len(), specs.len(), line);
+        }
+    }
+    let a = fold(&specs, &recs);
+    let roster = &st.roster;
     let elapsed = started.elapsed().as_secs_f64();
 
     // Per-mon table, sorted by win rate. KOd = KOs dealt, KOt = KOs taken; (W)/(L) split by game result.
-    let mut ids: Vec<u32> = a.per_mon.keys().copied().collect();
-    ids.sort_by(|&x, &y| a.per_mon[&y].win_rate().partial_cmp(&a.per_mon[&x].win_rate()).unwrap().then(x.cmp(&y)));
+    let ids = ranked(&a.per_mon, MonStat::win_rate);
 
     let attributed = !a.ko_matrix.is_empty();
     if attributed {
@@ -120,22 +96,8 @@ fn main() {
         println!("\nKO matrix: n/a (no attributed KOs)");
     } else {
         println!("\nKO matrix (row mon KOs column mon — attributed counts):");
-        print!("{:<9}", "");
-        for id in &ids {
-            print!("{:>7}", short(&roster.mon_name(*id)));
-        }
-        println!();
-        for kid in &ids {
-            print!("{:<9}", short(&roster.mon_name(*kid)));
-            for vid in &ids {
-                if kid == vid {
-                    print!("{:>7}", "·");
-                } else {
-                    print!("{:>7}", a.ko_matrix.get(&(*kid, *vid)).copied().unwrap_or(0));
-                }
-            }
-            println!();
-        }
+        let labels: Vec<String> = ids.iter().map(|&id| roster.mon_name(id)).collect();
+        print_grid(&labels, |k, v| a.ko_matrix.get(&(ids[k], ids[v])).copied().unwrap_or(0).to_string());
     }
 
     // Doubles credits a KO from the killer side's target nibble, so state the coverage rather than

@@ -82,7 +82,7 @@ can run it), `enable` (instances bound to pieces), `step` (this turn's preferred
 
 ## Team sets
 
-A persona ships with a team SET, not one team: `arena::persona_team_set` draws a random team of distinct
+A persona ships with a team SET, not one team: `draft::persona_team_set` draws a random team of distinct
 mons and picks each mon's loadout (any 4 catalog moves) to maximise how many of the persona's plans it
 supports, fewest moves off the default loadout on ties. Each mechanic lives on one mon today, so every
 set is anchored on it (Xmon for Invoke Taboo, Nirvamma, Volthare or Inutia). The orderings need

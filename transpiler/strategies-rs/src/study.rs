@@ -1,109 +1,137 @@
-//! Paired A/B harness for evaluator and opponent-model studies of the singles Hell search.
-//!
-//! Every draft is played four times on the same teams and seed: candidate and baseline each
-//! pilot both seats against the same opponent. Per-draft score differences give a paired
-//! interval on the candidate's gain, so team-matchup luck and seat bias cancel.
+//! Studies: a declarative experiment ([`Study`]: draft shape, batch size and seeds, field,
+//! information mode, workers), and the bench row reducer.
 
-use crate::bots;
-use crate::evaluator::{Weights, DEFAULT_WEIGHTS, HELL_WEIGHTS, N_FEATURES};
-use crate::bot::BotConfig;
-use crate::game::SeatSpec;
-use crate::search::{SearchOpts, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
+use std::collections::HashMap;
 
-/// One singles search configuration.
-#[derive(Clone, Copy, Debug)]
-pub struct HellCfg {
-    pub weights: Weights,
-    pub depth: u32,
-    pub opts: SearchOpts,
-    pub peek: bool,
+use chomp_rt::Address;
+
+use crate::bot::{BattleMode, InfoMode};
+use crate::cli::{arg, arg_u, chomp_root, has, threads};
+use crate::draft::{apply_info_mode, field, rotation};
+use crate::probe::{run, Probe};
+use crate::roster::{address_book, load_roster, Roster};
+use crate::sim::Field;
+use crate::game::{Match, Outcome, Pilot};
+use crate::probe::run_plain;
+
+/// A declarative experiment over the random field (or one-mon drafts): pilots come per call,
+/// reducers fold what [`Study::run`] returns.
+pub struct Study {
+    pub roster: Roster,
+    pub book: HashMap<String, Address>,
+    pub mode: BattleMode,
+    pub games: usize,
+    pub seed: u32,
+    pub seed_base: u32,
+    pub threads: usize,
+    /// Equip each drafted slot with a uniform 4-subset of its catalog instead of lanes 0-3.
+    pub rotate: bool,
+    pub field: Field,
+    pub info: InfoMode,
 }
 
-impl HellCfg {
-    /// The singles Hell CPU as munch ships it.
-    pub fn shipped() -> Self {
-        HellCfg { weights: HELL_WEIGHTS, depth: MUNCH_SINGLES_DEPTH, opts: MUNCH_SINGLES, peek: true }
-    }
-
-    /// Shipped config edited by space/semicolon-separated tokens: `legacy d=N beam=N int=N
-    /// deep=N settle=N salts=N rank=0|1 dv=0|1 rt=0|1 rf=0|1 peek blind stall=N stallany fN=X
-    /// w=a,b,...` (`dv` = dominance veto, `rt` = root target enumeration, `rf` = root rest tie-break).
-    pub fn parse(spec: &str) -> Self {
-        let mut c = Self::shipped();
-        for tok in spec.split(|ch| ch == ';' || ch == ' ').map(str::trim).filter(|t| !t.is_empty()) {
-            let (k, v) = tok.split_once('=').unwrap_or((tok, ""));
-            match k {
-                "d" => c.depth = v.parse().expect("d="),
-                "beam" => c.opts.beam_k = v.parse().expect("beam="),
-                "int" => c.opts.int_actions = v.parse().expect("int="),
-                "deep" => c.opts.int_actions_deep = v.parse().expect("deep="),
-                "guide" => c.opts.guide_actions = v.parse().expect("guide="),
-                "settle" => c.opts.settle_rounds = v.parse().expect("settle="),
-                "stall" => c.opts.stall_break = v.parse().expect("stall="),
-                "stallany" => c.opts.stall_any = true,
-                "salts" => c.opts.salt_samples = v.parse().expect("salts="),
-                "rank" => c.opts.rank_capped = v != "0",
-                "dv" => c.opts.dominance_veto = v != "0",
-                "rt" => c.opts.root_targets = v != "0",
-                "rf" => c.opts.rest_first = v != "0",
-                "legacy" => {
-                    // The singles Hell as shipped before the saturating eval and stall breaker.
-                    c.weights = DEFAULT_WEIGHTS;
-                    c.opts.stall_break = 0;
-                    c.opts.stall_any = false;
-                }
-                "peek" => c.peek = true,
-                "blind" => c.peek = false,
-                "w" => {
-                    let vals: Vec<f64> = v.split(',').map(|x| x.parse().expect("w=")).collect();
-                    assert_eq!(vals.len(), N_FEATURES, "w= needs {N_FEATURES} values");
-                    c.weights.copy_from_slice(&vals);
-                }
-                _ if k.starts_with('f') => {
-                    let i: usize = k[1..].parse().expect("fN=");
-                    c.weights[i] = v.parse().expect("fN=X");
-                }
-                _ => panic!("unknown HellCfg token {tok:?}"),
-            }
-        }
-        c
-    }
-}
-
-/// A seat's pilot: a registered bot or a search config.
-#[derive(Clone, Copy, Debug)]
-pub enum Pilot {
-    Bot(&'static str),
-    Hell(HellCfg),
-}
-
-impl Pilot {
-    /// `hell-blind` = the shipped search without the reveal; anything else is a registered bot.
-    pub fn parse(name: &str) -> Self {
-        match name {
-            "hell-blind" => Pilot::Hell(HellCfg { peek: false, ..HellCfg::shipped() }),
-            "hell" => Pilot::Hell(HellCfg::shipped()),
-            "hell-legacy-blind" => Pilot::Hell(HellCfg { peek: false, ..HellCfg::parse("legacy") }),
-            n => Pilot::Bot(bots::parse(n).unwrap_or_else(|| panic!("unknown opponent {n}"))),
+impl Study {
+    /// From the common flags: `--mode singles|doubles --games N --seed S --seed-base B --threads T
+    /// --rotate --field F --info I`.
+    pub fn from_args(args: &[String], default_games: usize) -> Study {
+        let mode = match arg(args, "--mode").as_deref() {
+            None | Some("singles") => BattleMode::Singles,
+            Some("doubles") => BattleMode::Doubles,
+            Some(m) => panic!("--mode: singles | doubles (got {m})"),
+        };
+        Study {
+            roster: load_roster(&chomp_root()),
+            book: address_book(),
+            mode,
+            games: arg_u(args, "--games", default_games as u64) as usize,
+            seed: arg_u(args, "--seed", 0xbeefcafe) as u32,
+            seed_base: arg_u(args, "--seed-base", 10_000) as u32,
+            threads: threads(args),
+            rotate: has(args, "--rotate"),
+            field: arg(args, "--field").map(|v| Field::parse(&v).expect("--field: none | flux | elemental | unstable")).unwrap_or(Field::None),
+            info: arg(args, "--info").map(|v| InfoMode::parse(&v).expect("--info: blind | rotate | cand")).unwrap_or(InfoMode::Blind),
         }
     }
 
-    /// The seat this pilot plays as (the game's peek seat is the caller's to set).
-    pub fn seat(&self) -> SeatSpec {
-        match self {
-            Pilot::Bot(n) => SeatSpec::new(*n),
-            Pilot::Hell(h) => SeatSpec {
-                strategy: bots::SEARCH,
-                cfg: BotConfig {
-                    weights: h.weights,
-                    search_depth: h.depth,
-                    search_peek: h.peek,
-                    search_opts: h.opts,
-                    ..BotConfig::default()
-                },
-            },
+    pub fn doubles(&self) -> bool {
+        self.mode == BattleMode::Doubles
+    }
+
+    /// The random field rotated through physical [p0, p1] `pairs`, with the study's field and
+    /// information mode stamped on.
+    pub fn basket(&self, pairs: &[[Pilot; 2]]) -> Vec<Match> {
+        let mut m = rotation(field(&self.roster, self.games, self.seed, self.rotate), self.seed_base, self.mode, pairs);
+        m.iter_mut().for_each(|g| g.field = self.field);
+        apply_info_mode(&mut m, pairs.len(), self.info);
+        m
+    }
+
+    pub fn run<'m, P: Probe>(&self, matches: &'m [Match], make: impl Fn(&'m Match) -> P + Sync) -> Vec<Result<(Outcome, P::Rec), String>> {
+        run(matches, &self.book, self.threads, make)
+    }
+
+    pub fn outcomes(&self, matches: &[Match]) -> Vec<Result<Outcome, String>> {
+        run_plain(matches, &self.book, self.threads)
+    }
+}
+
+/// One bot's record against one opponent, aggregated over BOTH seat orders. Seats are not
+/// perfectly symmetric — mirror matchups sit a point or two off 50% — so each draft is played from
+/// alternating sides, which cancels the seat term instead of leaving it in the reported number.
+pub struct BenchRow {
+    pub opponent: &'static str,
+    /// Independent drafts (one game each); the interval depends on this number.
+    pub drafts: u32,
+    pub wins: u32,
+    pub losses: u32,
+    pub draws: u32,
+    /// One line per game that errored (an engine panic, counted with the draws): enough to rerun
+    /// that one game.
+    pub errors: Vec<String>,
+}
+
+impl BenchRow {
+    /// Win share over decisive games.
+    pub fn win_rate(&self) -> f64 {
+        let decisive = self.wins + self.losses;
+        if decisive == 0 { 0.0 } else { self.wins as f64 / decisive as f64 }
+    }
+
+    /// Half-width of the 95% interval on `win_rate` (normal approximation).
+    pub fn ci95(&self) -> f64 {
+        let decisive = (self.wins + self.losses) as f64;
+        if decisive == 0.0 {
+            return 0.0;
+        }
+        let p = self.win_rate();
+        1.96 * (p * (1.0 - p) / decisive).sqrt()
+    }
+}
+
+/// Score `cand` against `opp` on the study's drafts, the candidate on p1 for even games and p0 for
+/// odd ones. An engine panic counts with the draws rather than crediting either side, and is listed
+/// in the row's `errors`.
+pub fn bench(st: &Study, cand: Pilot, opp: Pilot) -> BenchRow {
+    let matches = st.basket(&[[opp, cand], [cand, opp]]);
+    let mut row = BenchRow { opponent: opp.name, drafts: 0, wins: 0, losses: 0, draws: 0, errors: Vec::new() };
+    for (i, o) in st.outcomes(&matches).iter().enumerate() {
+        let cand_seat = if i % 2 == 0 { 1u8 } else { 0u8 };
+        row.drafts += 1;
+        if let Err(e) = o {
+            let m = &matches[i];
+            let peek = m.peek_seat.map_or("none".to_string(), |p| format!("p{p}"));
+            row.errors.push(format!(
+                "game {i} seed {} peek {peek} p0={} {:?} p1={} {:?}: {e}",
+                m.seed, m.pilots[0].name, m.ids[0], m.pilots[1].name, m.ids[1]
+            ));
+        }
+        match o.as_ref().ok().and_then(|o| o.winner) {
+            Some(s) if s == cand_seat => row.wins += 1,
+            Some(_) => row.losses += 1,
+            None => row.draws += 1,
         }
     }
+    row
 }
 
 /// Mean and standard error of the mean of `d` (sample variance). Empty gives (0, 0); a single

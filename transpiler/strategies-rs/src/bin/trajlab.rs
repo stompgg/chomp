@@ -45,14 +45,15 @@ use std::path::PathBuf;
 
 use chomp_engine::Engine;
 use chomp_rt::{Address, B256, U256};
-use chomp_strategies::arena::{build_specs_full, persona_team_set, seat_fixed_team};
-use chomp_strategies::bots;
-use chomp_strategies::game::{play_game_hooked, run_batch, GameSpec, SeatSpec};
+use chomp_strategies::bot::BattleMode;
+use chomp_strategies::config::{self, Pilot};
+use chomp_strategies::draft::{basket, persona_team_set, seat_fixed_team};
+use chomp_strategies::game::{play as play_match, run_batch, Match, OnExecute, Turn};
 use chomp_strategies::jsrng::derive;
 use chomp_strategies::study::mean_se;
-use chomp_strategies::plans::persona_by_name;
+use chomp_strategies::persona::Style;
 use chomp_strategies::roster::{self, load_roster};
-use chomp_strategies::sim::{Field, Sim};
+use chomp_strategies::sim::Sim;
 use chomp_strategies::view::{
     active_mon_indices, capture_view, is_statused, mon_status_class, move_slot, slot_is_damaging, MonSnap, Seat, NO_OP_INDEX,
     SWITCH_MOVE_INDEX,
@@ -203,7 +204,7 @@ fn frac(ms: &[MonSnap]) -> f64 {
     ms.iter().map(|m| m.hp.max(0) as f64 / m.max_hp.max(1) as f64).sum()
 }
 
-fn play(spec: &GameSpec, seat: usize, book: &HashMap<String, Address>, rev: &HashMap<Address, String>) -> (Option<u8>, Traj) {
+fn play(spec: &Match, seat: usize, book: &HashMap<String, Address>, rev: &HashMap<Address, String>) -> (Option<u8>, Traj) {
     let mut tr = Traj::default();
     let vp = seat as u8; // OBS view: virtual index == physical index
     let opp_vp = 1 - vp;
@@ -211,7 +212,8 @@ fn play(spec: &GameSpec, seat: usize, book: &HashMap<String, Address>, rev: &Has
     let mut first_effects: HashMap<usize, BTreeSet<String>> = HashMap::new();
     let mut prev_token: Option<&'static str> = None;
     let cseat = Seat { cpu: vp };
-    let out = play_game_hooked(spec, book, false, |sim, t, moves, _| {
+    let out = play_match(spec, book, &mut OnExecute(|sim: &mut Sim, turn: &Turn| {
+        let (t, moves) = (turn.t, [turn.mv(0), turn.mv(1)]);
         let bk = sim.battle_key;
         let view = capture_view(sim, cseat, bk);
         let per: Vec<f64> = view.p0.iter().map(|m| m.hp.max(0) as f64 / m.max_hp.max(1) as f64).collect();
@@ -258,9 +260,9 @@ fn play(spec: &GameSpec, seat: usize, book: &HashMap<String, Address>, rev: &Has
             opp_statused_n.min(2),
             acquired.join(",")
         )));
-    });
-    tr.won = out.winner_seat == Some(vp);
-    (out.winner_seat, tr)
+    }));
+    tr.won = out.winner == Some(vp);
+    (out.winner, tr)
 }
 
 fn summarize(tr: &Traj, score: f64) -> Game {
@@ -450,8 +452,8 @@ fn main() {
     let drafts = arg(&args, "--games").and_then(|v| v.parse().ok()).unwrap_or(300usize);
     let wseed = arg(&args, "--seed").and_then(|v| v.parse().ok()).unwrap_or(0xbeefcafe_u32);
     let threads = arg(&args, "--threads").and_then(|v| v.parse().ok()).unwrap_or(4usize);
-    let cand = bots::parse(&arg(&args, "--cand").unwrap_or_else(|| "search-shipped".into())).expect("unknown --cand");
-    let base = bots::parse(&arg(&args, "--base").unwrap_or("search-shipped".into())).expect("unknown --base");
+    let cand = config::parse(&arg(&args, "--cand").unwrap_or_else(|| "search-shipped".into())).expect("unknown --cand").name;
+    let base = config::parse(&arg(&args, "--base").unwrap_or("search-shipped".into())).expect("unknown --base").name;
     let opps = arg(&args, "--opps").unwrap_or_else(|| "search-shipped,nopeek-wc,greedy,heuristic".into());
     let team_arg = arg(&args, "--team");
     let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."));
@@ -459,18 +461,19 @@ fn main() {
     let book = roster::address_book();
     let rev: HashMap<Address, String> = book.iter().map(|(n, a)| (*a, n.clone())).collect();
 
-    // `set:PERSONA`: a different role-filling team per draft (`arena::persona_team_set`), the same
+    // `set:PERSONA`: a different role-filling team per draft (`draft::persona_team_set`), the same
     // for every pilot; otherwise each draft keeps its drafted teams.
     let teams = team_arg.as_deref().filter(|&t| t != "drafted").map(|t| {
         let p = t.strip_prefix("set:").unwrap_or_else(|| panic!("--team takes set:PERSONA or drafted, got {t}"));
-        persona_team_set(&roster, persona_by_name(p), drafts, wseed)
+        let Some(Style::Plan(persona)) = Style::parse(p) else { panic!("unknown persona {p}") };
+        persona_team_set(&roster, persona, drafts, wseed)
     });
     let team_name = team_arg.as_deref().unwrap_or("drafted");
     println!("# trajlab cand={cand} base={base} drafts={drafts} per opponent, team {team_name}, pilots peek, seat-swapped; floor = base on other game salts");
     let cache_dir = PathBuf::from(arg(&args, "--cache").unwrap_or_else(|| root.join("transpiler/rs-output/trajlab-cache").to_string_lossy().into()));
     let _ = std::fs::create_dir_all(&cache_dir);
     let build = build_hash(&root);
-    let mut tmpl_cache: HashMap<String, Vec<GameSpec>> = HashMap::new();
+    let mut tmpl_cache: HashMap<String, Vec<Match>> = HashMap::new();
     // One pilot's games against one opponent: units[draft] = both seats. Cached on disk.
     let mut units_for = |strat: &'static str, label: &str, salt: u32, o: &str| -> Vec<Vec<Game>> {
         let key = format!("{CACHE_VERSION}_{build:016x}_{label}_{}_{o}_{drafts}_{wseed:x}", team_name.replace([':', ','], "-"));
@@ -478,10 +481,10 @@ fn main() {
         if let Some(u) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Vec<Vec<Game>>>(&b).ok()) {
             return u;
         }
-        let opp = bots::parse(o).expect("unknown opponent");
+        let opp = config::parse(o).expect("unknown opponent");
         let templates = tmpl_cache
             .entry(o.to_string())
-            .or_insert_with(|| build_specs_full(&roster, drafts, wseed, 10_000, &[(base, opp)], false, Field::None).0)
+            .or_insert_with(|| basket(&roster, BattleMode::Singles, drafts, wseed, 10_000, &[[opp, Pilot::named(base)]], false))
             .clone();
         let mut jobs = Vec::new();
         let mut meta = Vec::new();
@@ -493,7 +496,8 @@ fn main() {
                 if let Some(ts) = &teams {
                     seat_fixed_team(&mut s, seat as u8, &ts[d]);
                 }
-                (s.p0, s.p1) = if seat == 1 { (SeatSpec::new(opp), SeatSpec::new(strat)) } else { (SeatSpec::new(strat), SeatSpec::new(opp)) };
+                let strat = Pilot::named(strat);
+                s.pilots = if seat == 1 { [opp, strat] } else { [strat, opp] };
                 jobs.push((s, seat));
                 meta.push((d, seat));
             }
@@ -520,7 +524,7 @@ fn main() {
 
     // --matrix a,b,c: pairwise distances between candidates on the same teams and opponents.
     if let Some(list) = arg(&args, "--matrix") {
-        let names: Vec<&'static str> = list.split(',').map(|n| bots::parse(n).expect("unknown --matrix bot")).collect();
+        let names: Vec<&'static str> = list.split(',').map(|n| config::parse(n).expect("unknown --matrix bot").name).collect();
         let mut per: Vec<Vec<Vec<Game>>> = vec![Vec::new(); names.len()];
         let (mut hb, mut hf) = (Vec::new(), Vec::new());
         for o in opps.split(',') {

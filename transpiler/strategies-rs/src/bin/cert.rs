@@ -4,30 +4,25 @@
 //! bounding instrument (a follow-up port).
 //!   cargo run --release -p chomp-strategies --bin cert
 
-use chomp_strategies::cli::chomp_root;
-use chomp_strategies::arena::{build_specs, build_team_mon};
-use chomp_strategies::bots;
-use chomp_strategies::game::{play_game, run_games, GameSpec, SeatSpec};
+use chomp_strategies::bot::BattleMode;
+use chomp_strategies::draft::{build_team_mon, named, Draft, STRAT_PAIRS};
+use chomp_strategies::game::{play, Match, Pilot};
 use chomp_strategies::matrix::compute_static_matrix;
-use chomp_strategies::roster::{self, load_roster};
+use chomp_strategies::study::Study;
 
 fn main() {
-    let default_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let chomp_root = chomp_root();
-    let roster = load_roster(&chomp_root);
-    let book = roster::address_book();
+    let st = Study::from_args(&[], 4000);
+    let (roster, book) = (&st.roster, &st.book);
     let mut fails = 0;
 
     // Check 1 — globalKV-class regression: fixed-model pilots draw ~never and never error. The
     // globalKV forward-model bug manifested as stall-loop draws (50–167 per 2000 pre-fix). The
     // threshold was calibrated with the p1 seat seeing the reveal, so that is the mode played here
     // (blind STRAT_PAIRS games draw a little more often: ~1.1% on this batch).
-    let (mut specs, _) = build_specs(&roster, 4000, 0xbeefcafe, 10_000);
-    for s in &mut specs {
-        s.peek_seat = Some(1);
-    }
-    let out = run_games(&specs, &book, default_threads, false);
-    let draws = out.iter().filter(|o| matches!(o, Ok(g) if g.winner_seat.is_none())).count();
+    let mut specs = st.basket(&named(STRAT_PAIRS));
+    specs.iter_mut().for_each(|s| s.peek_seat = Some(1));
+    let out = st.outcomes(&specs);
+    let draws = out.iter().filter(|o| matches!(o, Ok(g) if g.winner.is_none())).count();
     let errors = out.iter().filter(|o| o.is_err()).count();
     let draw_rate = draws as f64 / out.len().max(1) as f64;
     let ok1 = draw_rate < 0.01 && errors == 0;
@@ -38,7 +33,7 @@ fn main() {
 
     // Check 2 — OHKO conversion: where the static matrix says the attacker OHKOs and the defender
     // needs ≥3 to KO back (a clear KO-race advantage), the attacker must win the 1v1.
-    let m = compute_static_matrix(&roster);
+    let m = compute_static_matrix(roster);
     let (mut checked, mut won) = (0u32, 0u32);
     for i in 0..m.n() {
         for j in 0..m.n() {
@@ -46,27 +41,20 @@ fn main() {
                 continue;
             }
             if m.turns_to_ko[i][j] == 1 && m.turns_to_ko[j][i] >= 3 {
-                let spec = GameSpec {
-                    seed: 12345,
-                    max_turns: 50,
-                    mons_per_team: 1,
-                    p0_team: vec![build_team_mon(&roster.mons[j])],
-                    p1_team: vec![build_team_mon(&roster.mons[i])],
-                    p0_ids: vec![m.ids[j]],
-                    p1_ids: vec![m.ids[i]],
-                    field: chomp_strategies::sim::Field::None,
-                    p0: SeatSpec::new(bots::GREEDY),
-                    p1: SeatSpec::new(bots::GREEDY),
-                    peek_seat: None,
+                let draft = Draft {
+                    ids: [vec![m.ids[j]], vec![m.ids[i]]],
+                    teams: [vec![build_team_mon(&roster.mons[j])], vec![build_team_mon(&roster.mons[i])]],
                 };
-                let o = play_game(&spec, &book, false);
+                let mut spec = Match::new(12345, BattleMode::Singles, draft, [Pilot::named("greedy"); 2]);
+                spec.max_turns = 50;
+                let o = play(&spec, book, &mut ());
                 checked += 1;
-                if o.winner_seat == Some(1) {
+                if o.winner == Some(1) {
                     won += 1;
                 } else {
                     println!(
                         "    lost: {} (OHKOs) vs {} (needs {}), winner {:?}",
-                        roster.mons[i].name, roster.mons[j].name, m.turns_to_ko[j][i], o.winner_seat
+                        roster.mons[i].name, roster.mons[j].name, m.turns_to_ko[j][i], o.winner
                     );
                 }
             }

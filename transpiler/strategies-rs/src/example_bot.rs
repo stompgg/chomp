@@ -9,7 +9,7 @@
 //! To enter your own:
 //!   1. copy this file to `src/my_bot.rs` and rename the struct
 //!   2. add `pub mod my_bot;` to `src/lib.rs`
-//!   3. add a name constant and one `build` arm in `src/bots.rs`
+//!   3. add a `Policy` variant + `build` arm and a `CONFIGS` row in `src/config.rs`
 //!   4. `./bench.sh run --bot my-bot`
 
 use crate::bot::{Action, Bot, DecisionCtx};
@@ -31,10 +31,6 @@ impl ExampleBot {
 }
 
 impl Bot for ExampleBot {
-    fn name(&self) -> &'static str {
-        "example"
-    }
-
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let view = ctx.singles_view();
 

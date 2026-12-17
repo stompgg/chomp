@@ -35,6 +35,10 @@ pub struct Mv {
     pub extra_data: u16,
 }
 
+impl Mv {
+    pub const NO_OP: Mv = Mv { move_index: NO_OP_INDEX, extra_data: 0 };
+}
+
 /// Which physical side this strategy instance plays. `cpu == 1` is the
 /// identity seat; `cpu == 0` transposes (the TS `transposeEngine` proxy).
 #[derive(Clone, Copy, Debug)]

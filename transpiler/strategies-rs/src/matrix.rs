@@ -10,10 +10,11 @@
 use chomp_engine::Enums::MoveClass;
 use chomp_rt::B256;
 
-use crate::arena::build_team_mon;
+use crate::bot::BattleMode;
+use crate::draft::build_team_mon;
 use crate::roster::{self, Roster};
 use crate::shared::{build_damage_calc_context, estimate_damage};
-use crate::sim::Sim;
+use crate::sim::{Field, Sim};
 use crate::view::{mon_max_hp, move_slot, slot_move_class, Seat, VCPU, VOPP};
 
 pub const INF_TURNS: u32 = u32::MAX;
@@ -52,14 +53,8 @@ pub fn compute_static_matrix(roster: &Roster) -> StaticMatrix {
                 continue;
             }
             // Attacker i = p0 (VOPP slot 0), defender j = p1 (VCPU slot 0).
-            let mut sim = Sim::new(
-                1,
-                vec![build_team_mon(&roster.mons[i])],
-                vec![build_team_mon(&roster.mons[j])],
-                vec![ids[i]],
-                vec![ids[j]],
-                &book,
-            );
+            let teams = [vec![build_team_mon(&roster.mons[i])], vec![build_team_mon(&roster.mons[j])]];
+            let mut sim = Sim::new(BattleMode::Singles, teams, [vec![ids[i]], vec![ids[j]]], &book, Field::None);
             let bk: B256 = sim.battle_key;
             let hp_j = mon_max_hp(&mut sim, obs, bk, VCPU, 0);
             if max_hp[j] == 0 {

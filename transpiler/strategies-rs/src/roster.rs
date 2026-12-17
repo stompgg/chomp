@@ -23,7 +23,7 @@ fn is_deployed(contract: &str) -> bool {
     CONTRACT_NAMES.contains(&contract)
 }
 
-/// The address book run_games / Sim::new consume: every deploy_all name → its deterministic address.
+/// The address book Sim::new consumes: every deploy_all name → its deterministic address.
 pub fn address_book() -> std::collections::HashMap<String, Address> {
     CONTRACT_NAMES.iter().map(|&n| (n.to_string(), addr_of(n))).collect()
 }
@@ -457,11 +457,11 @@ mod tests {
 
     /// Stand up a singles battle with the given roster ids, after the turn-0 lead switch.
     fn battle(r: &Roster, p0: &[u32], p1: &[u32], patch: impl Fn(&mut chomp_engine::Structs::Mon)) -> crate::sim::Sim {
-        use crate::arena::build_team_mon;
+        use crate::draft::build_team_mon;
         let team = |ids: &[u32]| ids.iter().map(|&id| build_team_mon(r.mon_by_id(id).unwrap())).collect::<Vec<_>>();
         let mut t0 = team(p0);
         patch(&mut t0[0]);
-        let mut sim = crate::sim::Sim::new(4, t0, team(p1), p0.to_vec(), p1.to_vec(), &address_book());
+        let mut sim = crate::sim::Sim::new(crate::bot::BattleMode::Singles, [t0, team(p1)], [p0.to_vec(), p1.to_vec()], &address_book(), crate::sim::Field::None);
         sim.execute_turn(125, 1, 0, 125, 2, 0);
         sim
     }

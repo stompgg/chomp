@@ -19,11 +19,10 @@ use std::cmp::Reverse;
 
 use crate::bot::{Action, Bot, DecisionCtx};
 use crate::bots::SearchBot;
-use crate::evaluator::HELL_WEIGHTS;
 use crate::persona::{band_decide, row_bases, Pref, RowBase};
 use crate::plans::{lane_has, read_field, roles_of, FieldState, Fld, Lanes, Role};
 use crate::roster::move_name_of;
-use crate::search::{RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
+use crate::search::RootValues;
 use crate::sim::Sim;
 use crate::view::{
     front_of, is_statused, mon_current_hp, mon_current_stamina, mon_status_class, move_slot, skips_turn, turn_id, Mv,
@@ -41,15 +40,6 @@ pub enum Arch {
     Countdown,
     FieldLord,
 }
-
-pub const ARCHES: [(Arch, &str); 6] = [
-    (Arch::Sweeper, "sweeper"),
-    (Arch::Brawler, "brawler"),
-    (Arch::Hexer, "hexer"),
-    (Arch::Fortress, "fortress"),
-    (Arch::Countdown, "countdown"),
-    (Arch::FieldLord, "fieldlord"),
-];
 
 impl Arch {
     /// (delta, cat): the band below the best allowed value inside which preference decides, and the
@@ -146,7 +136,6 @@ impl Facts {
 
 #[derive(Clone)]
 pub struct ArchBot {
-    name: &'static str,
     arch: Arch,
     inner: SearchBot,
     /// Own active of the current stint (any change of active starts one) and the lanes it used.
@@ -156,11 +145,11 @@ pub struct ArchBot {
 }
 
 impl ArchBot {
-    pub fn new(name: &'static str, arch: Arch) -> Self {
+    /// `arch`'s ordering over `inner` (the persona rows use the shipped Hell search).
+    pub fn new(inner: SearchBot, arch: Arch) -> Self {
         ArchBot {
-            name,
             arch,
-            inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, MUNCH_SINGLES),
+            inner,
             stint_mon: usize::MAX,
             used: 0,
             base_fields: None,
@@ -233,10 +222,6 @@ fn order(arch: Arch, r: &Row, f: &Facts, used: u8) -> (bool, Pref) {
 }
 
 impl Bot for ArchBot {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let view = ctx.singles_view();
         let (bk, seat, me) = (view.bk, ctx.seat, view.cpu_active);

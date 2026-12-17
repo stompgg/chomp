@@ -29,13 +29,14 @@ use chomp_engine::Enums::Type;
 use chomp_rt::{B256, U256};
 
 use crate::bot::{Action, BotConfig, Bot, DecisionCtx};
-use crate::bots::{self, SearchBot};
+use crate::config::Policy;
+use crate::game::rollout;
+use crate::bots::SearchBot;
 use crate::evaluator::{score_state, HELL_WEIGHTS};
-use crate::jsrng::{derive, random_salt, JsRng};
+use crate::jsrng::derive;
 use crate::archetypes::{Arch, ArchBot};
 use crate::persona::band_decide;
 use crate::roster::addr_of;
-use crate::search::{MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
 use crate::sim::{HypoMove, Sim};
 use crate::view::{
     capture_view, decode_meta, front_of, is_statused, mon_status_class, move_slot, skips_turn,
@@ -1139,17 +1140,6 @@ pub enum Persona {
     Ramp,
 }
 
-pub const PERSONAS: [(Persona, &str); 4] = [
-    (Persona::Trickster, "trickster"),
-    (Persona::Stormcaller, "stormcaller"),
-    (Persona::Clockwork, "clockwork"),
-    (Persona::Ramp, "ramp"),
-];
-
-pub fn persona_by_name(name: &str) -> Persona {
-    PERSONAS.iter().find(|(_, n)| *n == name).unwrap_or_else(|| panic!("unknown persona {name}")).0
-}
-
 impl Persona {
     /// The persona's plans, in selection order.
     pub fn plans(self) -> &'static [usize] {
@@ -1179,7 +1169,7 @@ const RAMP_TURNS: u64 = 10;
 /// One fresh salt per rollout (two doubled the selection cost for the same strength).
 const ROLL_TURNS: u32 = 4;
 const ROLL_DEPTH: u32 = 2;
-const ROLL_MODEL: &str = bots::HEURISTIC;
+const ROLL_MODEL: Policy = Policy::Heuristic;
 
 // ── The persona bot ──────────────────────────────────────────────────────────────────────────
 
@@ -1193,7 +1183,6 @@ const MAX_BLOCKED: u32 = 2;
 
 #[derive(Clone)]
 pub struct PlanBot {
-    name: &'static str,
     persona: Persona,
     inner: SearchBot,
     habits: Habits,
@@ -1219,11 +1208,12 @@ pub struct PlanBot {
 }
 
 impl PlanBot {
-    pub fn new(name: &'static str, persona: Persona) -> Self {
+    /// `persona`'s plans over `inner` (the persona rows use the shipped Hell search).
+    pub fn new(inner: SearchBot, persona: Persona) -> Self {
         PlanBot {
-            name,
             persona,
-            inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, MUNCH_SINGLES),
+            late: (persona == Persona::Ramp).then(|| ArchBot::new(inner.clone(), Arch::BrawlerOrder)),
+            inner,
             habits: Habits::default(),
             run: None,
             cooldown: [0; N_PLANS],
@@ -1234,7 +1224,6 @@ impl PlanBot {
             at: (usize::MAX, usize::MAX, 0),
             sel_wait: 0,
             rollout: false,
-            late: (persona == Persona::Ramp).then(|| ArchBot::new(name, Arch::BrawlerOrder)),
             fired: false,
             outcome: None,
         }
@@ -1451,10 +1440,6 @@ impl PlanBot {
 }
 
 impl Bot for PlanBot {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let view = ctx.singles_view();
         if self.usable.as_ref().is_some_and(|u| u.is_empty()) {
@@ -1500,53 +1485,17 @@ impl Bot for PlanBot {
     }
 }
 
-/// Play `turns` turns from the live position on a scratch fork, `cpu` on `seat` against a fresh
-/// blind `model` that commits first (the CPU sees the model's move, as the live CPU sees the
-/// player's), then score the position for the CPU. State, key and fork counter are restored.
-fn rollout_value(sim: &mut Sim, seat: Seat, cpu: &mut PlanBot, model: &'static str, turns: u32, seed: u32) -> f64 {
-    let live = sim.battle_key;
-    let fc = sim.fork_counter();
-    let ts = sim.world.env.block_timestamp;
-    let fork = sim.snapshot(live);
-    sim.battle_key = fork;
-    let mut mbot = bots::build(model, BotConfig::default()).expect("model bot");
-    let opp_seat = Seat { cpu: 1 - seat.cpu };
-    let mut rng_c: JsRng = derive(seed, 0);
-    let mut rng_m: JsRng = derive(seed, 1);
-    let mut rng_s: JsRng = derive(seed, 2);
+/// Play `turns` turns from the live position on a scratch fork (`game::rollout`), `cpu` on `seat`
+/// against a fresh blind `model` that commits first (the CPU sees the model's move, as the live CPU
+/// sees the player's), then score the position for the CPU (0 if a turn panicked).
+fn rollout_value(sim: &mut Sim, seat: Seat, cpu: &mut PlanBot, model: Policy, turns: u32, seed: u32) -> f64 {
+    let mut mbot = model.build(&BotConfig::default());
     let me = seat.cpu as usize;
-    let r = catch_unwind(AssertUnwindSafe(|| {
-        for _ in 0..turns {
-            if sim.world.Engine.battleData.get(&sim.battle_key).winnerIndex != 2 {
-                break;
-            }
-            let bk = sim.battle_key;
-            let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
-            let acts = |p: usize| flag != (1 - p as u8);
-            let m_mv = if acts(1 - me) {
-                let view = capture_view(sim, opp_seat, bk);
-                let mut c = DecisionCtx { sim, seat: opp_seat, view: Some(&view), peek: None, rng: &mut rng_m };
-                Some(mbot.decide(&mut c).single())
-            } else {
-                None
-            };
-            let c_mv = if acts(me) {
-                let view = capture_view(sim, seat, bk);
-                let mut c = DecisionCtx { sim, seat, view: Some(&view), peek: m_mv, rng: &mut rng_c };
-                Some(cpu.decide(&mut c).single())
-            } else {
-                None
-            };
-            cpu.observe(c_mv, m_mv, flag);
-            let (p0, p1) = if me == 0 { (c_mv, m_mv) } else { (m_mv, c_mv) };
-            let s0 = if p0.is_some() { random_salt(&mut rng_s) } else { 0 };
-            let s1 = if p1.is_some() { random_salt(&mut rng_s) } else { 0 };
-            sim.execute_turn(
-                p0.map_or(NO_OP_INDEX, |m| m.move_index), s0, p0.map_or(0, |m| m.extra_data),
-                p1.map_or(NO_OP_INDEX, |m| m.move_index), s1, p1.map_or(0, |m| m.extra_data),
-            );
-        }
-        let w = sim.world.Engine.battleData.get(&sim.battle_key).winnerIndex;
+    let mut seats = [derive(seed, 1); 2];
+    seats[me] = derive(seed, 0);
+    let bots: [&mut dyn Bot; 2] = if me == 0 { [cpu, &mut *mbot] } else { [&mut *mbot, cpu] };
+    let score = |sim: &mut Sim| {
+        let w = sim.winner_index();
         if w == seat.cpu {
             ROLL_TERMINAL
         } else if w != 2 {
@@ -1556,26 +1505,16 @@ fn rollout_value(sim: &mut Sim, seat: Seat, cpu: &mut PlanBot, model: &'static s
             let view = capture_view(sim, seat, bk);
             score_state(sim, seat, &view, &HELL_WEIGHTS)
         }
-    }));
-    let v = match r {
-        Ok(v) => v,
-        Err(_) => {
-            sim.world.reset_transient();
-            0.0
-        }
     };
-    sim.battle_key = live;
-    sim.world.env.block_timestamp = ts;
-    sim.dispose_fork(fork);
-    sim.set_fork_counter(fc);
-    v
+    rollout(sim, bots, Some(seat.cpu), seats, derive(seed, 2), turns, score).unwrap_or(0.0)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::arena::{build_specs_with, persona_team_set, seat_fixed_team};
-    use crate::game::play_game;
+    use crate::config::Pilot;
+    use crate::draft::{basket, persona_team_set, seat_fixed_team};
+    use crate::game::play;
+    use crate::persona::Style;
     use crate::roster::{address_book, load_roster};
     use std::path::PathBuf;
 
@@ -1588,14 +1527,16 @@ mod tests {
         let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
         let roster = load_roster(&root);
         let book = address_book();
-        for (persona, name) in PERSONAS {
+        for (name, style) in Style::ALL {
+            let Style::Plan(persona) = style else { continue };
             let teams = persona_team_set(&roster, persona, 48, 0xbeefcafe);
-            let (specs, _) = build_specs_with(&roster, 48, 0xbeefcafe, 10_000, &[(name, bots::HEURISTIC)]);
-            for (spec, team) in specs.iter().zip(&teams) {
-                let mut spec = spec.clone();
-                spec.peek_seat = Some(1);
-                seat_fixed_team(&mut spec, 1, team);
-                play_game(&spec, &book, false);
+            let pilots = [Pilot::named("heuristic"), Pilot::named(name)];
+            let matches = basket(&roster, crate::bot::BattleMode::Singles, 48, 0xbeefcafe, 10_000, &[pilots], false);
+            for (m, team) in matches.iter().zip(&teams) {
+                let mut m = m.clone();
+                m.peek_seat = Some(1);
+                seat_fixed_team(&mut m, 1, team);
+                play(&m, &book, &mut ());
             }
         }
     }
