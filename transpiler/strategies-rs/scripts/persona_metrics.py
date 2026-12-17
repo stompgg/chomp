@@ -28,7 +28,8 @@ Families, each candidate vs base. A free decision is a turn line with turn > 0 a
 * combos / combo breadth: the same over consecutive own free actions (move name, switch or rest;
   in doubles each action is the joint of both slots).
 * payoff swing: team-HP swing (opposing share lost minus own) over the 5 turns after an own
-  non-damaging move. payoff hits: such moves followed within 5 turns by a big hit (40% of an
+  non-damaging move. payoff swing (mons): the same in trajlab's units (summed per-mon HP fractions,
+  each clipped to [0, 1], so about 4x the team share), the investment turn included. payoff hits: such moves followed within 5 turns by a big hit (40% of an
   opposing mon in one turn, or a KO), per game.
 * arc: HP advantage minus the base's, turns 3-7 and 11-15 (a ramping CPU trails early, leads late).
 * win: per draft, the candidate's score minus the base's (draws count 1/2).
@@ -64,7 +65,15 @@ import sys
 from collections import Counter, defaultdict
 
 MIN = {"boards": 0.03, "combos": 0.03, "board breadth": 0.25, "combo breadth": 0.25,
-       "payoff swing": 0.02, "payoff hits": 0.25}
+       "payoff swing": 0.02, "payoff hits": 0.25, "payoff swing (mons)": 0.02}
+# Signature boards / combos count raw visits ("visits", the original definition) or the games that
+# visit them ("games", --breadth games: one stalled game repeating a combo 280 times cannot make it
+# a signature).
+BREADTH_BY = "visits"
+# Doubles combos are consecutive joint actions ("joint", the original definition) or each slot's
+# consecutive actions ("slot", --combos slot: the singles unit; a joint pair is team-specific
+# enough that hardly any recurs in 20 games of random drafts).
+COMBOS_BY = "joint"
 WINDOW = 5
 BIG_HIT = 0.40
 SIG_RATE, SIG_VISITS = 5.0, 20
@@ -114,14 +123,15 @@ class Game:
         me, opp = self.me, 1 - self.me
         self.boards, self.combos, self.early_boards, self.early_combos = [], [], [], []
         self.ffko_boards, self.ffko_combos, self.rubi_boards, self.rubi_combos = [], [], [], []
-        self.swings, self.hits = [], 0
+        self.swings, self.hits, self.invest = [], 0, []
+        self.slot_combos, prev_slot = [], {}
         # Per turn: HP lost per side, and whether an opposing mon took a big hit or fell.
         dmg = {}
         for e in self.lines:
             lost, big = [0, 0], any(k["side"] == opp for k in e["kos"])
             for d in e["damage"]:
                 cap = self.max_hp.get((d["side"], d["mon"]), 1 << 40)
-                d["hp"] = max(-cap, min(cap, d["hp"]))  # a mon's HP reads can jump past its max (seen once in 3,000 games)
+                d["hp"] = max(-cap, min(cap, d["hp"]))  # overkill runs past 0 (and one bad read reached 71M HP): cap at the mon's max
                 lost[d["side"]] += d["hp"]
                 big |= d["side"] == opp and d["hp"] >= BIG_HIT * self.max_hp.get((opp, d["mon"]), 1 << 40)
             dmg[e["turn"]] = (lost, big)
@@ -158,6 +168,10 @@ class Game:
                             cs.append((prev, action))
                 prev = action
                 for a in mine:
+                    if a["slot"] in prev_slot:
+                        self.slot_combos.append((prev_slot[a["slot"]], self.act(a)))
+                    prev_slot[a["slot"]] = self.act(a)
+                for a in mine:
                     if "name" in a and not self.damaging(a):
                         swing, hit = 0.0, False
                         for u in range(t + 1, t + 1 + WINDOW):
@@ -167,6 +181,7 @@ class Game:
                                 hit |= big
                         self.swings.append(swing)
                         self.hits += hit
+                        self.invest.append(t)
                 if self.doubles:
                     self._doubles_rates(mine, e)
                 else:
@@ -182,6 +197,26 @@ class Game:
             kos_seen |= bool(e["kos"])
         self.last = max(self.adv) if self.adv else 0
         self.final = hp[me] / self.team_hp[me] - hp[opp] / self.team_hp[opp]
+        self._swing_mons(me, opp)
+
+    def _swing_mons(self, me, opp):
+        """trajlab's set-up swing: HP in summed per-mon fractions (each mon clipped to [0, 1], so a
+        4-mon team spans 0..4), from the start of the investment turn to the start of the turn 5
+        turns later (the investment turn included; the end of the game past it)."""
+        hp = {k: v for k, v in self.max_hp.items()}
+        frac = lambda s: sum(max(0, min(v, self.max_hp[k])) / max(1, self.max_hp[k]) for k, v in hp.items() if k[0] == s)
+        at = {}
+        for e in self.lines:
+            at[e["turn"]] = (frac(me), frac(opp))
+            for d in e["damage"]:
+                k = (d["side"], d["mon"])
+                if k in hp:
+                    hp[k] -= d["hp"]
+        end = (frac(me), frac(opp))
+        self.swings_mons = []
+        for t in self.invest:
+            (o0, p0), (o1, p1) = at[t], at.get(t + WINDOW, end)
+            self.swings_mons.append((p0 - p1) - (o0 - o1))
 
     def adv_at(self, t):
         """HP advantage (own team share minus opposing) at the start of turn `t`; the final one past
@@ -248,6 +283,8 @@ def load(path, classes):
     games = {}
     for g, r in results.items():
         gm = Game(turns[g], r, classes, first)
+        if COMBOS_BY == "slot" and gm.doubles:
+            gm.combos = gm.slot_combos
         games[(gm.opp, gm.draft)] = gm
     return games
 
@@ -360,8 +397,15 @@ def ratio_diff(keys, X, Y, num, den, boots, rng):
 
 
 def signature(keys, C, B, field):
-    """What C visits >= SIG_RATE x as often as B (same drafts) and >= SIG_VISITS times."""
-    c, b = pooled((C[k] for k in keys), field), pooled((B[k] for k in keys), field)
+    """What C visits >= SIG_RATE x as often as B (same drafts) and >= SIG_VISITS times (or in that
+    many games, under BREADTH_BY = "games")."""
+    if BREADTH_BY == "games":
+        c, b = Counter(), Counter()
+        for k in keys:
+            c.update(set(getattr(C[k], field)))
+            b.update(set(getattr(B[k], field)))
+    else:
+        c, b = pooled((C[k] for k in keys), field), pooled((B[k] for k in keys), field)
     return {x for x, n in c.items() if n >= SIG_VISITS and n >= SIG_RATE * b.get(x, 0)}
 
 
@@ -406,6 +450,8 @@ def single(args, classes):
     rows.append(row("payoff swing", obs, ci=ci))
     obs, ci = mean_diff(keys, lambda k: C[k].hits - B[k].hits, args.boots, rng)
     rows.append(row("payoff hits", obs, ci=ci, unit="/game"))
+    obs, ci = ratio_diff(keys, C, B, lambda g: sum(g.swings_mons), lambda g: len(g.swings_mons), args.boots, rng)
+    rows.append(row("payoff swing (mons)", obs, ci=ci))
     adv = lambda k, ts: sum(C[k].adv_at(t) - B[k].adv_at(t) for t in ts) / len(ts)
     early, late = range(3, 8), range(11, 16)
     for name, value in (("arc 3-7", lambda k: adv(k, early)), ("arc 11-15", lambda k: adv(k, late)),
@@ -478,9 +524,15 @@ def main():
     ap.add_argument("--boots", type=int, default=1000, help="bootstrap resamples per mean (default 1000)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--json", help="also write the rows here")
+    ap.add_argument("--combos", choices=["joint", "slot"], default="joint",
+                    help="doubles combos: consecutive joint actions (default) or each slot's consecutive actions")
+    ap.add_argument("--breadth", choices=["visits", "games"], default="visits",
+                    help="count signature boards / combos by raw visits (default) or by games visiting them")
     ap.add_argument("--root", default=os.environ.get("CHOMP_ROOT", "."), help="repo root, for drool/moves.csv")
     args = ap.parse_args()
     classes = move_classes(args.root)
+    global BREADTH_BY, COMBOS_BY
+    BREADTH_BY, COMBOS_BY = args.breadth, args.combos
     global RUBIKID
     RUBIKID = mon_id(args.root, "Rubikid")
     if not args.pair and not args.floor:  # noqa: the floor is optional only in pair mode

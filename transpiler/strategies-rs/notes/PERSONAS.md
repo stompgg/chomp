@@ -407,6 +407,9 @@ Duo rules (`duo.rs`):
 | Rotation | switches and pivots into mons that improve the lane's matchup by >= 0.25 (best damage share dealt minus taken); both slots at once first | 40 / 120 |
 | Tempo | Time Flip when its side is slower (flips back when faster); a KO landing first under priority and the flip; priority (anti-priority under a flip) attacks | 20 / 120 |
 | Opener | a lead pair drawn uniformly among those within 30 of the best lead's maximin value, then on turns 1-3 a KO first, then attacks by damage | 20 / 120 |
+| Cycler (exploration) | each slot plays the lane after the one it last played; any fresh action next; a repeat last | 15 / 120 |
+| Stacker (exploration) | the slot that can stack a boost stacks three while its partner hits, debuffs or shields that slot's biggest threat, then it sweeps; a team set | 70 / 120 |
+| Late Bloomer (exploration) | until turn 6: guard when hurt, status the unstatused, rest when spent, attacks last; then a boost and a sweep | 40 / 120 |
 
 Pack Hunter (both slots on one target, combined-damage KOs first) and Hex Duo (one slot statuses,
 its partner cashes in) were measured and removed (below). Field Synergy (a setter and its partner as the user) was not built. The field users (Cloud Strike,
@@ -505,6 +508,106 @@ every one on combos (at least +0.046, Tempo vs Countdown). Before #94:
 Every persona's decision costs 1.09-1.28x the shipped search's (lazy root, at most 4 added rows and
 3 + 2 deepens). Throughput: a 3-opponent run of 3,000 games takes 15-20 s on 4 threads, as the
 base does.
+
+### Exploration: the families no shipped persona moved
+
+Four ideas aimed at the families every shipped doubles persona left flat: combo breadth, board
+signatures from stat boosts, the arc, and the payoff swing.
+- Setup: 1,000 random drafts x 3 opponents per variant, against the same base and floor runs as the
+  table above.
+- Rules live in `duo.rs`. The exploration commit registers every variant tried, the next one keeps
+  the chosen three.
+
+| Prototype | Win [95% CI] | vs sparse / d1 / hard | Distinct (default definitions) | Other signatures | Nearest shipped neighbour (boards, combos) | Cost | Caps / 3,000 | Bar A |
+|---|---|---|---|---|---|---|---|---|
+| Cycler | -0.4 [-1.8, +0.9] | +1.8 / -1.9 / -1.1 | combos +0.085, payoff hits +0.27 | combo breadth +0.42 under `--combos slot` | Opener (+0.030, +0.047) | 1.11x | 1 | pass |
+| Stacker | +0.1 [-1.4, +1.7] | +1.0 / +0.8 / -1.4 | boards +0.033, combos +0.050 | payoff hits +0.19, arc late-early +0.017 | Sweeper (+0.028, +0.065) | 1.09x | 3 | pass |
+| Stacker (its set) | +1.0 [-0.5, +2.6] | +2.5 / +1.2 / -0.7 | combos +0.056, payoff hits +0.30 | | | | 4 | pass |
+| Late Bloomer | -0.5 [-2.3, +1.3] | -0.1 / -0.1 / -1.2 | boards +0.063, combos +0.102, payoff hits +0.82 | board breadth +0.091; arc 3-7 -0.024, 11-15 -0.007, late-early +0.017; combo breadth +1.20 under `--combos slot` | Fortress (+0.027, +0.103) | 1.29x | 2 | pass |
+
+Notes on the table:
+- Every pair among the three prototypes and the 11 shipped personas is distinct.
+- Each prototype's nearest shipped neighbour is distinct on combos, and the Cycler's and Stacker's on
+  boards as well.
+- Cost is decision Ir against the shipped search's in the same games.
+- The base itself caps 9 times in 3,000 games.
+
+**1. Combo breadth: Improviser, then Cycler.**
+- *Improviser*: a slot is penalised for repeating any of its last n actions (n = 1, 2, 4; band 30).
+  - Distinct on combos (+0.10) at -1.4 to -2.1, but its default combo breadth is 0.
+- *Cycler*: each slot prefers the lane after the one it last played, so the sequences it adds repeat
+  across games. Band 30 cost -2.5; band 15 costs -0.4 and keeps combos and payoff hits.
+- **The family is out of reach as defined.**
+  - A doubles combo is a pair of consecutive *joint* actions. On random drafts hardly any recurs in
+    the 20 games a signature needs: even Hexer, distinct everywhere else, scores 0.
+  - Its old raw-visit count was carried by stalled games: one game repeating a pair 280 times made a
+    "signature", and every persona's stall guard then read as negative breadth.
+  - `--breadth games` (signatures by the games visiting them) and `--combos slot` (each slot's
+    consecutive actions, the singles unit) are options alongside the old definitions.
+- **Under both options combo breadth is reachable.** Hexer +1.42, Countdown +1.31, Late Bloomer
+  +1.20, Fortress +0.98, Field Lord +0.97, Cycler +0.42 per game. So it marks the orderings at least
+  as much as the anti-habit rules: the Cycler's distinct signature is its sequences (combos), not
+  breadth.
+
+**2. Stacker (boards via stat boosts).**
+- The rule: the slot that can stack (Triple Think, Deadlift, Get Slippery, Loop, Initialize; the
+  healthier one if both can) boosts while its partner hits, debuffs or shields the opposing slot
+  threatening it most; at its target, or under 50% HP, it sweeps (KO first, then by damage).
+- A team set (`--team set:stacker`) guarantees a stacking mon plus guards and debuffs.
+- Variants:
+
+| Variant | Win | Distinct |
+|---|---|---|
+| target 2, band 40 | +1.7 [+0.3, +3.1] (the best win of any doubles persona) | combos only (+0.040); boards +0.024 |
+| target 3, band 40 | +1.5 | combos only |
+| sweep joined by the partner | +1.4 | combos only |
+| **target 3, band 70 (kept)** | +0.1 | boards +0.033 and combos |
+
+- The board abstraction records "boosted" as one bit, so stacking beyond the first boost does not
+  show. The kept variant is distinct because it boosts in more positions.
+- On its set it gains (+1.0) but drops back to combos and payoff hits.
+- The stronger target-2 variant is not distinct from it (boards +0.003, combos +0.016).
+
+**3. Late Bloomer (arc).**
+- The rule: attrition until turn 6 (guard when hurt, status the unstatused opposing slot, rest when
+  spent; attacks last), then a boost while unboosted, then KOs and damage.
+- Phase turn 4, 6 and 9, and a cash-out that finishes the weakest opponent first: all distinct on
+  boards, combos and payoff hits, at -0.5 to -1.3.
+- Turn 6 has the best cost and the clearest ramp: it trails early (-0.024 at turns 3-7) and closes
+  the gap by turns 11-15 (-0.007, late-early +0.017 [+0.007, +0.028]).
+- **No variant leads late.** Within a band of the base's values, the arc's late half moves with the
+  win rate: the only positive late arcs measured are the Stacker's (+0.008) and Tempo's (+0.004),
+  the two personas that win more. "Trails early, catches up" is reachable. "Leads late" needs a
+  stronger persona, not a different one.
+
+**4. Payoff swing: a metric artifact in units, and a real wash-out in doubles.**
+- **The script's definition is not trajlab's** (retired; git history, `bin/trajlab.rs`).
+  - Trajlab summed each mon's HP fraction clipped to [0, 1], so a 4-mon team spans 0..4: about 4x
+    the script's team-HP share.
+  - Its window starts at the investment turn (that turn through 4 more); the script's starts the
+    turn after.
+  - It clips HP at 0, where the script counts overkill (capped at the mon's max HP).
+  - Both kept 0.02 as the minimum, so the script's minimum is about 4x stricter.
+- **In singles the old results reproduce under trajlab's units.** The added family is
+  `payoff swing (mons)`. On 300 drafts x 3: Brawler +0.049 [+0.019, +0.080] and Countdown +0.040,
+  both distinct (Ramp +0.016, n.s.). The same runs under the script's units read +0.012 to +0.019,
+  under its minimum. The earlier `persona_metrics.py` singles validation that passed them (+0.049 /
+  +0.035) counted overkill: the log's per-turn HP loss runs past 0 (a hit can take 1,177 HP off a
+  mon; about 800 entries per singles run exceed the mon's max HP). The script now caps each loss at
+  the mon's max HP; the mons family clips each mon at 0 as trajlab did.
+- **Noise:** about 3-5 investments per game, per-investment SD 0.17-0.20 team share. At 3,000
+  games the 95% interval is about +-0.008 (share) or +-0.02 (mons), so the family can resolve
+  effects of the minimum's size.
+- **In doubles no persona raises it under either definition.** In mons units the shipped personas
+  read -0.009 to -0.054 (Hexer). A doubles investment costs its slot's attack while both opposing
+  slots keep hitting, and trajlab's window counts that turn. The personas read better without it
+  (share units: -0.013 to +0.006), so the setup turn itself is the cost.
+- **The Stacker is the only doubles rule with a positive swing:** +0.012 [+0.004, +0.020] share for
+  the target-2 variant (+0.013 in mons, n.s.), still under the minimum. It converts its setups into
+  hits (+0.14 to +0.30 payoff hits) but not into a lasting HP lead.
+- **Conclusion:** keep the family, but measure it in trajlab's units (the added row) when comparing
+  with the old singles results. In doubles, a setup's lasting HP payoff has not been reached by any
+  rule tried.
 
 ## Porting to munch
 
