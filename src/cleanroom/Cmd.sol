@@ -246,9 +246,14 @@ library Cmd {
     ///      as legacy dispatchCustomAttackMulti does (one ATTACK per slot, in slot order).
     uint256 internal constant ATTACK_SLOT_HASH = 1 << 89;
 
+    /// @dev ATTACK flag @90: the attack rolls on the rng in the next command word instead of the turn
+    ///      rng (legacy dispatchStandardAttack / dispatchCustomAttack called with a derived rng). The
+    ///      kernel consumes that word as the operand; push it right after the ATTACK.
+    uint256 internal constant ATTACK_RNG_NEXT = 1 << 90;
+
     /// @dev ATTACK: attacker lane 4 @8 | target slot 3 @12 | power 16 @16 | accuracy 8 @32
     ///      | volatility 8 @40 | type 4 @48 | class 2 @52 | crit 8 @56 | effect id 16 @64 | chance 8 @80
-    ///      | slot-hash flag @88
+    ///      | rng-in-next-word 1 @90 (ATTACK_RNG_NEXT) | slot-hash 1 @89
     /// @custom:solar-inline always
     function attack(
         uint256 attackerLane,

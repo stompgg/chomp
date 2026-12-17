@@ -66,6 +66,12 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
         if (monId == 15) {
             return 0x0F; // Rubikid: Brain Scramble, Color Launch, Time Flip, Preordain
         }
+        if (monId == 8) {
+            return 0x1F; // Volthare: Electrocute, Round Trip, Mega Star Blast, Dual Shock, Quickstorm
+        }
+        if (monId == 9) {
+            return 0x1F; // Aurox: Volatile Punch, Gilded Recovery, Iron Wall, Bull Rush, Big Bellow
+        }
         return 0;
     }
 
@@ -179,6 +185,10 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
             uint256 entry = m0 | ((uint256(uint104(r >> 40))) << 24) | (m1 << 128) | (uint256(uint104(r >> 144)) << 152);
             if (vm.envOr("CLEANROOM_DIFF_LOG", false)) {
                 console.log("turn", t, m0, m1);
+                console.log("  actives/flag", st.actives[0], st.actives[1], st.flag);
+                for (uint256 l; l < 8; l++) {
+                    console.log("  lane hp+1e5/stamina/status", l, uint256(st.hpDelta[l] + 100000), uint256(st.stamina[l]) * 10 + st.status[l]);
+                }
             }
             _legacyStep(key, entry);
             vm.prank(p0);

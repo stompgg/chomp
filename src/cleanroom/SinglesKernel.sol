@@ -350,6 +350,7 @@ library SinglesKernel {
                             FrameLib.recId(rec),
                             FrameLib.recEffectChance(rec)
                         ),
+                        f.rng(),
                         rec
                     );
                 } else {
@@ -1084,7 +1085,14 @@ library SinglesKernel {
                 }
                 uint256 op = cmd & 0xFF;
                 if (op == Cmd.OP_ATTACK) {
-                    result = _attack(f, cmd, _mechSource(issuer));
+                    uint256 r = f.rng();
+                    if (cmd & Cmd.ATTACK_RNG_NEXT != 0) {
+                        ++i;
+                        assembly ("memory-safe") {
+                            r := mload(add(out, shl(5, add(i, 1))))
+                        }
+                    }
+                    result = _attack(f, cmd, r, _mechSource(issuer));
                 } else if (op == Cmd.OP_DAMAGE) {
                     _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF, _mechSource(issuer));
                 } else if (op == Cmd.OP_HP_DELTA) {
@@ -1154,8 +1162,9 @@ library SinglesKernel {
         }
     }
 
+    /// @param r The attack's rng: the turn rng, or the operand word of an ATTACK_RNG_NEXT attack.
     /// @param source The damage source handed to AfterDamage hooks (see `_dealDamage`).
-    function _attack(uint256 f, uint256 cmd, uint256 source) internal returns (uint256 dmg) {
+    function _attack(uint256 f, uint256 cmd, uint256 r, uint256 source) internal returns (uint256 dmg) {
         unchecked {
             uint256 defSlot = (cmd >> 12) & 7;
             if (defSlot > 3) {
@@ -1168,7 +1177,6 @@ library SinglesKernel {
             uint256 defLane = ((defSlot >> 1) << 2) | defMon;
             uint256 power = (cmd >> 16) & 0xFFFF;
             uint256 attackerSide = ((cmd >> 8) & 0xF) >> 2;
-            uint256 r = f.rng();
             if (power > 0) {
                 uint256 h;
                 if (cmd & Cmd.ATTACK_ROLLS != 0) {

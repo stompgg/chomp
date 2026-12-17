@@ -6,6 +6,7 @@ import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {Cmd} from "../../src/cleanroom/Cmd.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
+import {AuroxKit} from "../../src/cleanroom/kits/AuroxKit.sol";
 import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
 import {GhouliathKit} from "../../src/cleanroom/kits/GhouliathKit.sol";
 import {GlobKit} from "../../src/cleanroom/kits/GlobKit.sol";
@@ -20,6 +21,7 @@ import {RubikidKit} from "../../src/cleanroom/kits/RubikidKit.sol";
 import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
 import {StatusKit} from "../../src/cleanroom/kits/StatusKit.sol";
 import {XmonKit} from "../../src/cleanroom/kits/XmonKit.sol";
+import {VolthareKit} from "../../src/cleanroom/kits/VolthareKit.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {CleanroomHarness} from "./CleanroomHarness.sol";
 import {LegacyReplayBase, ReplaySnapshot} from "./LegacyReplayBase.sol";
@@ -79,6 +81,8 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         t.publishKit(KitIds.GLOB, type(GlobKit).creationCode);
         t.publishKit(KitIds.MULONG, type(MulongKit).creationCode);
         t.publishKit(KitIds.RUBIKID, type(RubikidKit).creationCode);
+        t.publishKit(KitIds.VOLTHARE, type(VolthareKit).creationCode);
+        t.publishKit(KitIds.AUROX, type(AuroxKit).creationCode);
     }
 
     /// @dev Catalog pool word for a species: the generated records of its first four pool positions
@@ -91,7 +95,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
     }
 
     function _setPools() internal {
-        uint256[10] memory ids = [uint256(0), 1, 4, 5, 6, 7, 10, 13, 14, 15];
+        uint256[12] memory ids = [uint256(0), 1, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15];
         for (uint256 i; i < ids.length; i++) {
             catalog.setPool(ids[i], _poolWord(ids[i]));
         }

@@ -173,7 +173,7 @@ library RosterData {
         if (monId == 9) {
             r = new uint256[](5);
             r[0] = 0x1918aca00a05; // Volatile Punch
-            r[1] = 0x191d28000a09; // Gilded Recovery
+            r[1] = 0x8000191d28000a09; // Gilded Recovery
             r[2] = 0x191cac000a0d; // Iron Wall
             r[3] = 0x1918aa300a11; // Bull Rush
             r[4] = 0x191ea4000a15; // Big Bellow

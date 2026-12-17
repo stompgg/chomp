@@ -412,6 +412,7 @@ library TwoSlotKernel {
                         FrameLib.recId(rec),
                         FrameLib.recEffectChance(rec)
                     ),
+                    f.rng(),
                     rec
                 );
             } else {

@@ -17,6 +17,8 @@ library KitIds {
     uint256 internal constant GLOB = 14;
     uint256 internal constant MULONG = 15;
     uint256 internal constant RUBIKID = 16;
+    uint256 internal constant VOLTHARE = 9;
+    uint256 internal constant AUROX = 10;
 
     // Ghouliath
     uint256 internal constant ETERNAL_GRUDGE = (GHOULIATH << 6) | 1;
@@ -100,4 +102,22 @@ library KitIds {
     /// @dev Lane marker: base stamina of each of the owner side's four mons (4 bits each), snapshotted
     ///      at Alchemize's switch-in (the ability carries CAP_ALL_STATICS).
     uint256 internal constant ALCHEMIZE_BASES = (RUBIKID << 6) | 6;
+    // Volthare
+    uint256 internal constant ROUND_TRIP = (VOLTHARE << 6) | 2;
+    uint256 internal constant MEGA_STAR_BLAST = (VOLTHARE << 6) | 3;
+    uint256 internal constant DUAL_SHOCK = (VOLTHARE << 6) | 4;
+    uint256 internal constant QUICKSTORM = (VOLTHARE << 6) | 5;
+    uint256 internal constant PREEMPTIVE_SHOCK = (VOLTHARE << 6) | 6;
+    /// @dev The shared Overclock battlefield effect (src/effects/battlefield/Overclock.sol); Volthare is
+    ///      its only user, so it lives in the Volthare kit. Its boosts are keyed by this id.
+    uint256 internal constant OVERCLOCK = (VOLTHARE << 6) | 7;
+    /// @dev Lane marker: Quickstorm's window (legacy QuickstormLib KV key), data = first acting turn + 1.
+    uint256 internal constant QUICKSTORM_WINDOW = (VOLTHARE << 6) | 8;
+    // Aurox
+    uint256 internal constant VOLATILE_PUNCH = (AUROX << 6) | 1;
+    uint256 internal constant GILDED_RECOVERY = (AUROX << 6) | 2;
+    uint256 internal constant IRON_WALL = (AUROX << 6) | 3;
+    uint256 internal constant BULL_RUSH = (AUROX << 6) | 4;
+    uint256 internal constant BIG_BELLOW = (AUROX << 6) | 5;
+    uint256 internal constant UP_ONLY = (AUROX << 6) | 6;
 }
