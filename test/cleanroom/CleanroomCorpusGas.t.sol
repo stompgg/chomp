@@ -33,6 +33,9 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
             _randomTeam(seed, 0, p0);
             _randomTeam(seed, 1, p1);
             vm.warp(vm.getBlockTimestamp() + 1);
+            // Seeded salts (p1 salt 0) so legacy's keccak(p0Salt, p1Salt) equals the CPU shell's
+            // keccak(p0Salt, 0): both engines play the same game. Random p1 salts made them diverge.
+            saltSeed = uint64(_rand(seed, 0x5EED));
             (uint256[] memory e,) = _generateSingles(seed);
 
             // Legacy: start + one batched tx on the recycled key (as the replay benchmark).
@@ -71,6 +74,7 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
                 console.log("   ", ls + lb, c);
             }
         }
+        saltSeed = 0;
         console.log("=== Corpus: random teams over all 16 species, legal random moves ===");
         console.log("  games / turns                       :", games, turns);
         console.log("  legacy total     std / mega         :", lTotal, lTotalMega);
