@@ -60,6 +60,7 @@ contract CleanroomCpuGasTest is CleanroomGasBase {
         }
         w[0] = CPU_C;
         reg2.setWhitelistedOpponents(w, new address[](0));
+        reg2.setCleanroomRoster(catalog.rosterAddress(V_CSV));
         reg2.setTeamForUser(p0, 0, ids, new uint8[](4));
         cr.setRegistry(ICleanroomRegistry(address(reg2)));
         vm.warp(vm.getBlockTimestamp() + 1 days);

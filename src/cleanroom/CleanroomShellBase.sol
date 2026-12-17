@@ -65,6 +65,7 @@ abstract contract CleanroomShellBase is EIP712 {
     error BufferFull();
     error GameAlreadyOver();
     error NotStale();
+    error UnknownRoster();
 
     constructor(CleanroomCatalog _catalog) {
         owner = msg.sender;
@@ -122,6 +123,11 @@ abstract contract CleanroomShellBase is EIP712 {
 
     function kitAddress(uint256 kitId) external view returns (address) {
         return SinglesKernel.kitAddress(kitId);
+    }
+
+    /// @dev Roster `version`'s table, published by the catalog (TeamDescLib.rosterAddress).
+    function _rosterOf(uint256 version) internal view returns (address) {
+        return TeamDescLib.rosterAddress(address(catalog), version);
     }
 
     // =========================================================================================
@@ -204,25 +210,36 @@ abstract contract CleanroomShellBase is EIP712 {
                 revert RegionBusy();
             }
         }
-        uint256 desc = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
-        handle = _writeRegion(regionIndex, oldP0, p0, p1, desc, endHook);
+        (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
+        handle = _writeRegion(regionIndex, oldP0, p0, p1, version, desc, endHook);
     }
 
-    /// @dev Writes a battle's start words (P0, P1, CORE, hook, the match descriptor) into a region whose
-    ///      previous P0 is `oldP0`, bumping its generation. Does not check the region is free. The
-    ///      STATIC words are decoded from the descriptor (TeamDescLib) each time a turn needs them.
-    function _writeRegion(uint256 regionIndex, uint256 oldP0, address p0, address p1, uint256 desc, address endHook)
-        internal
-        returns (uint256 handle)
-    {
+    /// @dev Writes a battle's start words (P0 with the roster version, P1, CORE, hook, the match
+    ///      descriptor) into a region whose previous P0 is `oldP0`, bumping its generation. Does not
+    ///      check the region is free. The battle is pinned to roster `version`: its STATIC words are
+    ///      decoded from the descriptor and that roster (TeamDescLib) each time a turn needs them, so a
+    ///      later roster version never changes it.
+    function _writeRegion(
+        uint256 regionIndex,
+        uint256 oldP0,
+        address p0,
+        address p1,
+        uint256 version,
+        uint256 desc,
+        address endHook
+    ) internal returns (uint256 handle) {
+        address roster = _rosterOf(version);
+        if (roster.code.length == 0 || version > TeamDescLib.MAX_VERSION) {
+            revert UnknownRoster();
+        }
         uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
         uint256 gen = ((oldP0 >> FrameLib.GEN_SHIFT) + 1) & GEN_MASK;
         uint256 newP0 = uint256(uint160(p0)) | (gen << FrameLib.GEN_SHIFT) | (_mode() << FrameLib.MODE_SHIFT)
-            | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT);
+            | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT) | (version << FrameLib.ROSTER_SHIFT);
         uint256 newP1 = uint256(uint160(p1)) | FrameLib.START_ACTIVES | (endHook != address(0) ? HOOK_BIT : 0);
         FrameLib.rstore(region, FrameLib.R_P0, newP0);
         FrameLib.rstore(region, FrameLib.R_P1, newP1);
-        FrameLib.rstore(region, FrameLib.R_CORE, TeamDescLib.initialCore(desc));
+        FrameLib.rstore(region, FrameLib.R_CORE, TeamDescLib.initialCore(roster, desc));
         if (endHook != address(0)) {
             FrameLib.rstore(region, FrameLib.R_HOOK, uint256(uint160(endHook)));
         }
@@ -332,6 +349,7 @@ abstract contract CleanroomShellBase is EIP712 {
         f.setWordRaw(FrameLib.W_P1, p1Word);
         f.setWordRaw(FrameLib.W_REGION, region);
         f.setDesc(FrameLib.rload(region, FrameLib.R_DESC));
+        f.setRoster(_rosterOf((p0Word >> FrameLib.ROSTER_SHIFT) & TeamDescLib.MAX_VERSION));
         uint256 bw = (FrameLib.boostCountOf(core) + 1) >> 1;
         uint256 src = region + FrameLib.R_BOOST;
         uint256 dst = f + FrameLib.W_BOOST * 32;

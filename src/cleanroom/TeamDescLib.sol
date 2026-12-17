@@ -2,43 +2,50 @@
 pragma solidity ^0.8.0;
 
 import {FrameLib} from "./FrameLib.sol";
-import {RosterData} from "./RosterData.sol";
 
 /// @title TeamDescLib
-/// @notice Compact team descriptors: a mon is (species, facet, move picks), 32 bits, and a whole match
-///         (both teams, 8 mons) is one word. The STATIC words the kernel reads are derived from a
-///         descriptor and the species tables in code (RosterData.staticS / poolWords), so neither the
-///         catalog nor the PvP region stores them. The catalog, the registry's clean-room path and the
-///         PvP shell's lazy load all decode here, so they share one copy of the derived stats.
-/// @dev Mon descriptor (32 bits):
-///        species 8 @0 | facet 4 @8 | picks 16 @12 | reserved 4 @28
-///      picks: four 4-bit pool positions, move slot k at bits 4k; PICK_EMPTY leaves the slot empty
-///      (a KIND_EMPTY record). A team is four mon descriptors (mon i at 32i); a match word is
-///      p0's team in the low 128 bits and p1's in the high (lane l at 32l, as FrameLib lanes).
-///      Descriptors are validated where they are written (catalog, registry); decoding is unchecked.
+/// @notice Compact team descriptors over versioned roster tables. A roster is a data contract (code
+///         only, read with EXTCODECOPY) of rows; a row is a mon: its STATIC_S word for every facet
+///         (precomputed, so no facet arithmetic on chain) and its move pool. A mon descriptor names a
+///         row, a facet and four pool picks in 32 bits, so a whole match (both teams, 8 mons) is one
+///         word. The PvP shell stores that word plus the roster version, and decodes a lane's STATIC
+///         words in memory when a turn first needs them. Rows are arbitrary (any stats, types,
+///         ability and move records), so a roster can hold historical mons, variants or upgraded kits.
+/// @dev Mon descriptor (32 bits): row 12 @0 | facet 4 @12 | picks 16 @16.
+///      picks: four 4-bit pool positions, move slot k at bits 4k; PICK_EMPTY (15) leaves the slot
+///      empty. A team is four mon descriptors (mon i at 32i); a match word is p0's team in the low
+///      128 bits and p1's in the high (lane l at 32l, as FrameLib lanes). Descriptors are validated
+///      where they are written (catalog, registry); decoding is unchecked.
 ///
-///      Stats: the species' base stats with the facet's delta folded in, exactly as the registry's
-///      legacy getTeams folds it (Facets._computeFacetDelta + GachaTeamRegistry._applyFacetToStats).
-///      The fold is precomputed per (species, facet) by processing/cleanroom/generateRoster.py into
-///      RosterData.staticS (a branch-tree lookup is cheaper than the arithmetic on chain);
-///      test/cleanroom/TeamDescLib.t.sol checks every pair against the registry. Level has no stat
-///      effect.
+///      Roster code: byte 0 is STOP (the contract is uncallable), then ROW_BYTES per row:
+///        words 0-12   STATIC_S with facet 0..12 folded in (RosterLib.applyFacet)
+///        words 13-16  the pool: 16 move records, four per word; slot 15 always holds KIND_EMPTY, so
+///                     an empty pick reads an empty record with no branch. Unused slots are zero.
+///      Limits: 4096 rows per roster (and as many as fit the chain's code-size limit: 45 at 24,576
+///      bytes), 15 pool moves per row, facets 0-12.
+///      Rosters are published CREATE3-style from (publisher, version), so a battle stores only its
+///      16-bit version and derives the address with two hashes.
 library TeamDescLib {
-    uint256 internal constant MON_BITS = 32;
     uint256 internal constant MON_MASK = 0xFFFFFFFF;
-    uint256 internal constant SPECIES_MASK = 0xFF;
-    uint256 internal constant FACET_SHIFT = 8;
-    uint256 internal constant PICKS_SHIFT = 12;
+    uint256 internal constant ROW_MASK = 0xFFF;
+    uint256 internal constant FACET_SHIFT = 12;
+    uint256 internal constant PICKS_SHIFT = 16;
     uint256 internal constant PICK_EMPTY = 0xF;
     /// @dev The default loadout: pool positions 0-3 in order.
     uint256 internal constant DEFAULT_PICKS = 0x3210;
     uint256 internal constant MAX_FACET = 12;
-    uint256 internal constant POOL_SLOTS = 8;
+    uint256 internal constant FACETS = 13;
+    uint256 internal constant POOL_SLOTS = 16;
+    uint256 internal constant POOL_OFFSET = FACETS * 32;
+    uint256 internal constant ROW_BYTES = (FACETS + POOL_SLOTS / 4) * 32;
+    uint256 internal constant MAX_VERSION = 0xFFFF;
+    /// @dev keccak256 of the CREATE3 proxy init code (SinglesKernel.PROXY_INITCODE_HASH).
+    bytes32 internal constant PROXY_INITCODE_HASH = 0x21c35dbe1b344a2488cf3321d6ce542f8e9f305544ff09e4993a62319a497c1f;
 
     /// @custom:solar-inline always
-    function packMon(uint256 species, uint256 facet, uint256 picks) internal pure returns (uint256) {
+    function packMon(uint256 row, uint256 facet, uint256 picks) internal pure returns (uint256) {
         unchecked {
-            return species | (facet << FACET_SHIFT) | (picks << PICKS_SHIFT);
+            return row | (facet << FACET_SHIFT) | (picks << PICKS_SHIFT);
         }
     }
 
@@ -50,64 +57,91 @@ library TeamDescLib {
         }
     }
 
+    /// @notice The address of roster `version` published by `publisher` (CREATE3: a CREATE2 proxy at
+    ///         salt `version`, which CREATEs the roster at its nonce 1).
+    function rosterAddress(address publisher, uint256 version) internal pure returns (address a) {
+        assembly ("memory-safe") {
+            let m := mload(0x40)
+            mstore(0x00, publisher)
+            mstore8(0x0b, 0xff)
+            mstore(0x20, version)
+            mstore(0x40, PROXY_INITCODE_HASH)
+            mstore(0x14, keccak256(0x0b, 0x55))
+            mstore(0x40, m)
+            mstore(0x00, 0xd694)
+            mstore8(0x34, 0x01)
+            a := and(keccak256(0x1e, 0x17), 0xffffffffffffffffffffffffffffffffffffffff)
+        }
+    }
+
+    /// @notice Rows in a roster (0 if none is deployed at `roster`).
+    function rowCount(address roster) internal view returns (uint256) {
+        uint256 size = roster.code.length;
+        return size == 0 ? 0 : (size - 1) / ROW_BYTES;
+    }
+
     /// @notice Both STATIC words of a mon descriptor.
-    function decode(uint256 d) internal pure returns (uint256 s, uint256 m) {
-        uint256 id = d & SPECIES_MASK;
-        s = RosterData.staticS(id, (d >> FACET_SHIFT) & 0xF);
-        (uint256 p0, uint256 p1) = RosterData.poolWords(id);
-        m = movesOf(p0, p1, (d >> PICKS_SHIFT) & 0xFFFF);
+    function decode(address roster, uint256 d) internal view returns (uint256 s, uint256 m) {
+        return (decodeS(roster, d), decodeM(roster, d));
     }
 
-    /// @notice The STATIC_S word of a mon descriptor.
-    function decodeS(uint256 d) internal pure returns (uint256) {
-        return RosterData.staticS(d & SPECIES_MASK, (d >> FACET_SHIFT) & 0xF);
+    /// @notice The STATIC_S word of a mon descriptor: one 32-byte copy.
+    function decodeS(address roster, uint256 d) internal view returns (uint256 s) {
+        assembly ("memory-safe") {
+            let p := mload(0x40)
+            let off := add(1, add(mul(and(d, ROW_MASK), ROW_BYTES), shl(5, and(shr(FACET_SHIFT, d), 0xF))))
+            extcodecopy(roster, p, off, 32)
+            s := mload(p)
+        }
     }
 
-    /// @notice The STATIC_M word of a mon descriptor.
-    function decodeM(uint256 d) internal pure returns (uint256) {
-        (uint256 p0, uint256 p1) = RosterData.poolWords(d & SPECIES_MASK);
-        return movesOf(p0, p1, (d >> PICKS_SHIFT) & 0xFFFF);
+    /// @notice The STATIC_M word of a mon descriptor: the picked pool records in slot order (one
+    ///         128-byte copy of the pool; an empty pick reads slot 15's KIND_EMPTY).
+    function decodeM(address roster, uint256 d) internal view returns (uint256 m) {
+        assembly ("memory-safe") {
+            let p := mload(0x40)
+            extcodecopy(roster, p, add(1, add(mul(and(d, ROW_MASK), ROW_BYTES), POOL_OFFSET)), 128)
+            let picks := shr(PICKS_SHIFT, d)
+            let q := and(picks, 0xF)
+            m := and(shr(shl(6, and(q, 3)), mload(add(p, shl(5, shr(2, q))))), 0xFFFFFFFFFFFFFFFF)
+            q := and(shr(4, picks), 0xF)
+            m := or(m, shl(64, and(shr(shl(6, and(q, 3)), mload(add(p, shl(5, shr(2, q))))), 0xFFFFFFFFFFFFFFFF)))
+            q := and(shr(8, picks), 0xF)
+            m := or(m, shl(128, and(shr(shl(6, and(q, 3)), mload(add(p, shl(5, shr(2, q))))), 0xFFFFFFFFFFFFFFFF)))
+            q := and(shr(12, picks), 0xF)
+            m := or(m, shl(192, and(shr(shl(6, and(q, 3)), mload(add(p, shl(5, shr(2, q))))), 0xFFFFFFFFFFFFFFFF)))
+        }
     }
 
     /// @notice A match word's sixteen STATIC words [p0 S x4 | p0 M x4 | p1 S x4 | p1 M x4].
-    function decodeMatch(uint256 match_) internal pure returns (uint256[16] memory w) {
+    function decodeMatch(address roster, uint256 match_) internal view returns (uint256[16] memory w) {
         unchecked {
             for (uint256 l; l < 8; ++l) {
                 uint256 at = ((l >> 2) << 3) | (l & 3);
-                (w[at], w[at + 4]) = decode(monAt(match_, l));
+                uint256 d = monAt(match_, l);
+                w[at] = decodeS(roster, d);
+                w[at + 4] = decodeM(roster, d);
             }
         }
     }
 
-    /// @notice CORE at battle start: every lane at its species' base stamina, both sides to act (the
+    /// @notice CORE at battle start: every lane at its row's base stamina, both sides to act (the
     ///         descriptor twin of FrameLib.initialCore).
-    function initialCore(uint256 match_) internal pure returns (uint256 c) {
+    function initialCore(address roster, uint256 match_) internal view returns (uint256 c) {
         unchecked {
             c = FrameLib.FLAG_BOTH_ACT << FrameLib.FLAG_SHIFT;
             for (uint256 l; l < 8; ++l) {
-                uint256 st = (RosterData.BASE_STAMINA >> ((monAt(match_, l) & SPECIES_MASK) << 2)) & 0xF;
+                uint256 st = FrameLib.baseStaminaOf(decodeS(roster, monAt(match_, l)));
                 c |= st << (FrameLib.laneShift(l) + FrameLib.STAMINA_SHIFT);
             }
         }
     }
 
-    /// @notice A STATIC_M word: the picked pool records in slot order, empty picks as KIND_EMPTY.
-    /// @dev Pick p reads record p & 3 of p0 (p < 4) or p1; PICK_EMPTY reads KIND_EMPTY (2).
-    function movesOf(uint256 p0, uint256 p1, uint256 picks) internal pure returns (uint256 m) {
+    /// @dev Pool record `slot` of `row`.
+    function _record(address roster, uint256 row, uint256 slot) private view returns (uint256 r) {
         assembly ("memory-safe") {
-            let x := xor(p0, p1)
-            let p := and(picks, 0xF)
-            let r := and(shr(shl(6, and(p, 3)), xor(p0, mul(gt(p, 3), x))), 0xFFFFFFFFFFFFFFFF)
-            m := xor(r, mul(eq(p, 0xF), xor(r, 2)))
-            p := and(shr(4, picks), 0xF)
-            r := and(shr(shl(6, and(p, 3)), xor(p0, mul(gt(p, 3), x))), 0xFFFFFFFFFFFFFFFF)
-            m := or(m, shl(64, xor(r, mul(eq(p, 0xF), xor(r, 2)))))
-            p := and(shr(8, picks), 0xF)
-            r := and(shr(shl(6, and(p, 3)), xor(p0, mul(gt(p, 3), x))), 0xFFFFFFFFFFFFFFFF)
-            m := or(m, shl(128, xor(r, mul(eq(p, 0xF), xor(r, 2)))))
-            p := shr(12, picks)
-            r := and(shr(shl(6, and(p, 3)), xor(p0, mul(gt(p, 3), x))), 0xFFFFFFFFFFFFFFFF)
-            m := or(m, shl(192, xor(r, mul(eq(p, 0xF), xor(r, 2)))))
+            extcodecopy(roster, 0x00, add(1, add(mul(row, ROW_BYTES), add(POOL_OFFSET, shl(5, shr(2, slot))))), 32)
+            r := and(shr(shl(6, and(slot, 3)), mload(0x00)), 0xFFFFFFFFFFFFFFFF)
         }
     }
 
@@ -115,16 +149,12 @@ library TeamDescLib {
     // Writers: validation and the registry's move-selection rule
     // =========================================================================================
 
-    /// @notice Whether a mon descriptor names a species in the table, a facet in range, and only
-    ///         non-empty pool positions (picks may repeat no position; empty picks are allowed).
-    function isValidMon(uint256 d) internal pure returns (bool) {
+    /// @notice Whether a mon descriptor names a row of `roster`, a facet in range, and only non-empty
+    ///         pool positions, none twice (empty picks are allowed).
+    function isValidMon(address roster, uint256 d) internal view returns (bool) {
         unchecked {
-            uint256 id = d & SPECIES_MASK;
-            if (id >= RosterData.SPECIES || d >> 28 != 0 || (d >> FACET_SHIFT) & 0xF > MAX_FACET) {
-                return false;
-            }
-            (uint256 base, uint256 p0, uint256 p1) = RosterData.species(id);
-            if (base == 0) {
+            uint256 row = d & ROW_MASK;
+            if (row >= rowCount(roster) || d >> 32 != 0 || (d >> FACET_SHIFT) & 0xF > MAX_FACET) {
                 return false;
             }
             uint256 seen;
@@ -133,30 +163,36 @@ library TeamDescLib {
                 if (p == PICK_EMPTY) {
                     continue;
                 }
-                if (p >= POOL_SLOTS || (seen >> p) & 1 != 0) {
+                if ((seen >> p) & 1 != 0 || _record(roster, row, p) == 0) {
                     return false;
                 }
                 seen |= uint256(1) << p;
-                if (((p < 4 ? p0 : p1) >> ((p & 3) << 6)) & FrameLib.REC_MASK == 0) {
-                    return false;
-                }
             }
             return true;
         }
     }
 
     /// @notice The picks a registry move-selection bitmap selects, with the registry's rule
-    ///         (_resolveCatalogMoves / _cleanroomMoves): the selected non-empty pool positions in
-    ///         position order, at most four; bitmap 0 = the first four non-empty positions.
-    function picksFromBitmap(uint256 id, uint256 bitmap) internal pure returns (uint256 picks) {
+    ///         (_resolveCatalogMoves): the selected non-empty pool positions in position order, at
+    ///         most four; bitmap 0 = the first four non-empty positions. Positions 0-7 (the registry's
+    ///         catalog lanes).
+    function picksFromBitmap(address roster, uint256 row, uint256 bitmap) internal view returns (uint256 picks) {
         unchecked {
-            (, uint256 p0, uint256 p1) = RosterData.species(id);
+            uint256 lanes; // pool slots 0-7: one 64-byte copy
+            assembly ("memory-safe") {
+                extcodecopy(roster, 0x00, add(1, add(mul(row, ROW_BYTES), POOL_OFFSET)), 0x40)
+                lanes := mload(0x00)
+            }
+            uint256 hi;
+            assembly ("memory-safe") {
+                hi := mload(0x20)
+            }
             uint256 n;
-            for (uint256 l; l < POOL_SLOTS && n < 4; ++l) {
+            for (uint256 l; l < 8 && n < 4; ++l) {
                 if (bitmap != 0 && (bitmap >> l) & 1 == 0) {
                     continue;
                 }
-                if (((l < 4 ? p0 : p1) >> ((l & 3) << 6)) & FrameLib.REC_MASK != 0) {
+                if (((l < 4 ? lanes : hi) >> ((l & 3) << 6)) & FrameLib.REC_MASK != 0) {
                     picks |= l << (n << 2);
                     ++n;
                 }

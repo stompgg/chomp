@@ -7,6 +7,7 @@ import {Battle, MonStats} from "../../src/Structs.sol";
 import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
+import {RosterLib} from "../../src/cleanroom/RosterLib.sol";
 import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {AuroxKit} from "../../src/cleanroom/kits/AuroxKit.sol";
 import {EkinekiKit} from "../../src/cleanroom/kits/EkinekiKit.sol";
@@ -39,17 +40,26 @@ interface IKitPublisher {
 /// @notice Both engines over the 27-entry mainnet replay: the legacy stack (LegacyReplayBase) and the
 ///         clean-room engine with the replay's mechanics ported to records and kits.
 abstract contract CleanroomReplayBase is LegacyReplayBase {
+    /// @dev Roster versions the tests publish: the current CSV roster (row id = mon id) and the
+    ///      replay's own roster (its eight mons exactly as played on mainnet: rows 0-3 p0, 4-7 p1).
+    uint256 constant V_CSV = 1;
+    uint256 constant V_REPLAY = 2;
+
     CleanroomCatalog catalog;
     CleanroomHarness cr;
     address cpu;
 
     function _setUpCleanroom() internal {
         catalog = new CleanroomCatalog();
+        catalog.publishRoster(V_CSV, RosterData.roster());
+        catalog.publishRoster(V_REPLAY, _replayRoster());
+        catalog.setCurrentRoster(V_CSV);
         cr = new CleanroomHarness(catalog);
         cpu = p1;
         _publishKits(IKitPublisher(address(cr)));
-        catalog.setTeam(p0, 0, _replayTeam(ReplayData.p0Ids(), ReplayData.p0Stats()));
-        catalog.setTeam(p1, 0, _replayTeam(ReplayData.p1Ids(), ReplayData.p1Stats()));
+        uint256 d = TeamDescLib.DEFAULT_PICKS; // the first four pool moves, as the legacy team stores them
+        catalog.setTeam(p0, 0, V_REPLAY, _team(0, 1, 2, 3, d));
+        catalog.setTeam(p1, 0, V_REPLAY, _team(4, 5, 6, 7, d));
     }
 
     /// @dev Publishes every ported kit on a clean-room engine (singles or doubles).
@@ -76,23 +86,24 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         t.publishKit(KitIds.NIRVAMMA, type(NirvammaKit).creationCode);
     }
 
-    /// @dev The replay's team as descriptors: each mon is its species with the facet that reproduces its
-    ///      (facet-adjusted) replay stats from the species table, and the default loadout (the first four
-    ///      pool moves, as the legacy team stores them). Reverts if no facet does, so the legacy side's
-    ///      ReplayData stats are exactly what the clean room decodes.
-    function _replayTeam(uint256[4] memory ids, MonStats[4] memory st) internal pure returns (uint256 team) {
-        for (uint256 i; i < 4; i++) {
-            uint256 want = _staticS(ids[i], st[i]);
-            uint256 facet = 13;
-            for (uint256 f; f <= 12; f++) {
-                if (TeamDescLib.decodeS(TeamDescLib.packMon(ids[i], f, 0)) == want) {
-                    facet = f;
-                    break;
-                }
-            }
-            require(facet != 13, "replay mon not expressible as species + facet");
-            team |= TeamDescLib.packMon(ids[i], facet, TeamDescLib.DEFAULT_PICKS) << (i << 5);
+    /// @dev The replay's roster: one row per replay mon with its exact (facet-adjusted mainnet) stats,
+    ///      its species' ability and full pool. Rows 0-3 are p0's team, 4-7 p1's.
+    function _replayRoster() internal pure returns (bytes memory) {
+        uint256[] memory baseS = new uint256[](8);
+        uint256[][] memory pools = new uint256[][](8);
+        uint256[4][2] memory ids = [ReplayData.p0Ids(), ReplayData.p1Ids()];
+        MonStats[4][2] memory st = [ReplayData.p0Stats(), ReplayData.p1Stats()];
+        for (uint256 r; r < 8; r++) {
+            baseS[r] = _staticS(ids[r >> 2][r & 3], st[r >> 2][r & 3]);
+            pools[r] = RosterData.pool(ids[r >> 2][r & 3]);
         }
+        return RosterLib.encode(baseS, pools);
+    }
+
+    /// @dev A team of rows a-d (facet 0), every mon with picks `picks`.
+    function _team(uint256 a, uint256 b, uint256 c, uint256 d, uint256 picks) internal pure returns (uint256) {
+        return TeamDescLib.packMon(a, 0, picks) | (TeamDescLib.packMon(b, 0, picks) << 32)
+            | (TeamDescLib.packMon(c, 0, picks) << 64) | (TeamDescLib.packMon(d, 0, picks) << 96);
     }
 
     /// @dev A mon's STATIC_S word: base stats, stamina, types, mon id and ability record.

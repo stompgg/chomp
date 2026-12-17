@@ -2,21 +2,28 @@
 pragma solidity ^0.8.0;
 
 import "../../src/Structs.sol";
+import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {LegacyReplayBase} from "./LegacyReplayBase.sol";
 
-/// @notice Compact team descriptors against the registry they replace: for every species, every facet
-///         and a spread of move selections, the registry's legacy getTeams (monStats with the facet
-///         folded by Facets, moves by _resolveCatalogMoves) and its clean-room getPackedMatch (now
-///         decoded from descriptors and the species table in code) give the same STATIC words.
+/// @notice Compact team descriptors against the registry they replace: for every row of the current
+///         roster (RosterData.roster(), row id = mon id), every facet and a spread of move selections,
+///         the registry's legacy getTeams (monStats with the facet folded by Facets, moves by
+///         _resolveCatalogMoves) and its clean-room getPackedMatch (descriptors decoded against the
+///         published roster) give the same STATIC words.
 contract TeamDescLibTest is LegacyReplayBase {
     address constant OPP = address(0x0FF0);
     address constant USER = address(0xBEEF);
+    CleanroomCatalog catalog;
+    address roster;
 
     function setUp() public {
         _setUpLegacy();
+        catalog = new CleanroomCatalog();
+        roster = catalog.publishRoster(1, RosterData.roster());
+        gachaReg.setCleanroomRoster(roster);
         address[] memory w = new address[](1);
         w[0] = OPP;
         gachaReg.setWhitelistedOpponents(w, new address[](0));
@@ -25,16 +32,19 @@ contract TeamDescLibTest is LegacyReplayBase {
         gachaReg.setTeamForUser(p0, 0, ids, new uint8[](4));
     }
 
-    /// @dev Every species' table row against the registry the legacy deploy scripts wrote.
-    function test_speciesTableMatchesRegistry() public view {
+    /// @dev Every row of the current roster against the registry the legacy deploy scripts wrote: its
+    ///      facet-0 STATIC_S, every pool record (one pick each) and the empty slot.
+    function test_rosterMatchesRegistry() public view {
+        assertEq(TeamDescLib.rowCount(roster), 16, "rows");
         for (uint256 id; id < 16; id++) {
             (MonStats memory st, uint256[] memory moves,) = gachaReg.getMonData(id);
-            (uint256 s, uint256 p0w, uint256 p1w) = RosterData.species(id);
-            assertEq(s, _staticS(id, st), "base STATIC_S");
+            assertEq(TeamDescLib.decodeS(roster, TeamDescLib.packMon(id, 0, 0)), _staticS(id, st), "base STATIC_S");
             uint256[] memory pool = RosterData.pool(id);
             assertEq(pool.length, moves.length, "pool size");
             for (uint256 k; k < pool.length; k++) {
-                assertEq(((k < 4 ? p0w : p1w) >> ((k & 3) << 6)) & FrameLib.REC_MASK, pool[k], "pool record");
+                uint256 m = TeamDescLib.decodeM(roster, TeamDescLib.packMon(id, 0, 0xFFF0 | k));
+                assertEq(FrameLib.recordAt(m, 0), pool[k], "pool record");
+                assertEq(FrameLib.recordAt(m, 3), FrameLib.KIND_EMPTY, "empty pick");
             }
         }
     }
@@ -91,14 +101,28 @@ contract TeamDescLibTest is LegacyReplayBase {
         }
     }
 
-    function test_descriptorValidation() public pure {
-        assertTrue(TeamDescLib.isValidMon(TeamDescLib.packMon(15, 12, TeamDescLib.DEFAULT_PICKS)));
-        assertTrue(TeamDescLib.isValidMon(TeamDescLib.packMon(0, 0, 0xFFF4)));
-        assertFalse(TeamDescLib.isValidMon(TeamDescLib.packMon(16, 0, TeamDescLib.DEFAULT_PICKS)), "species");
-        assertFalse(TeamDescLib.isValidMon(TeamDescLib.packMon(0, 13, TeamDescLib.DEFAULT_PICKS)), "facet");
-        assertFalse(TeamDescLib.isValidMon(TeamDescLib.packMon(3, 0, 0xFFF4)), "empty pool position");
-        assertFalse(TeamDescLib.isValidMon(TeamDescLib.packMon(0, 0, 0x0010)), "repeated position");
-        assertFalse(TeamDescLib.isValidMon(TeamDescLib.packMon(0, 0, 0x3210) | (1 << 28)), "reserved bits");
+    function test_descriptorValidation() public view {
+        address r = roster;
+        assertTrue(TeamDescLib.isValidMon(r, TeamDescLib.packMon(15, 12, TeamDescLib.DEFAULT_PICKS)));
+        assertTrue(TeamDescLib.isValidMon(r, TeamDescLib.packMon(0, 0, 0xFFF4)));
+        assertFalse(TeamDescLib.isValidMon(r, TeamDescLib.packMon(16, 0, TeamDescLib.DEFAULT_PICKS)), "row");
+        assertFalse(TeamDescLib.isValidMon(r, TeamDescLib.packMon(0, 13, TeamDescLib.DEFAULT_PICKS)), "facet");
+        assertFalse(TeamDescLib.isValidMon(r, TeamDescLib.packMon(3, 0, 0xFFF4)), "empty pool position");
+        assertFalse(TeamDescLib.isValidMon(r, TeamDescLib.packMon(0, 0, 0xFFFE)), "slot 14");
+        assertFalse(TeamDescLib.isValidMon(r, TeamDescLib.packMon(0, 0, 0x0010)), "repeated position");
+        assertFalse(TeamDescLib.isValidMon(r, TeamDescLib.packMon(0, 0, 0x3210) | (1 << 32)), "high bits");
+        assertFalse(TeamDescLib.isValidMon(address(0xdead), TeamDescLib.packMon(0, 0, 0x3210)), "no roster");
+    }
+
+    /// @notice A published version is immutable: republishing it reverts, and a new version is a new
+    ///         address (an old battle keeps decoding its own rows).
+    function test_rosterVersionsAreImmutable() public {
+        bytes memory data = RosterData.roster();
+        vm.expectRevert();
+        catalog.publishRoster{gas: 5_000_000}(1, data);
+        address r2 = catalog.publishRoster(2, RosterData.roster());
+        assertTrue(r2 != roster, "new version, new address");
+        assertEq(r2, catalog.rosterAddress(2));
     }
 
     function _staticS(uint256 monId, MonStats memory s) internal pure returns (uint256) {

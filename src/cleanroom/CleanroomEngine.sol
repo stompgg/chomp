@@ -491,9 +491,8 @@ contract CleanroomEngine is CleanroomShellBase {
     }
 
     function _cpuFrame(address p0, address cpu, uint256 teamIndices) internal view returns (uint256 f) {
-        return _statelessFrame(
-            p0, cpu, TeamDescLib.decodeMatch(catalog.getMatchDesc(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16))
-        );
+        (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16);
+        return _statelessFrame(p0, cpu, TeamDescLib.decodeMatch(_rosterOf(version), desc));
     }
 
     // =========================================================================================

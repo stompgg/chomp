@@ -114,7 +114,7 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
             team |= TeamDescLib.packMon(monId, 0, TeamDescLib.DEFAULT_PICKS) << (i << 5);
         }
         legacyRegistry.setTeam(player, legacyTeam);
-        catalog.setTeam(player, 0, team);
+        catalog.setTeam(player, 0, V_CSV, team);
     }
 
     /// @dev Plays one random singles game on legacy (one entry per call, legal random moves until game

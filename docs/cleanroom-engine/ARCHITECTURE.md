@@ -434,13 +434,17 @@ hashing per access.
 A typical singles PvP turn touches `P0`, `P1`, `CORE_A`, two `STATIC_S` words, two `STATIC_M`
 words and one EFFECT word: eight cold reads, one or two writes.
 
-**Compact team descriptors (prototype, 2026-12-17).** The implemented region no longer stores the
-STATIC words (`FrameLib.R_*`): offset 4 holds one match descriptor, 32 bits per mon (species 8,
-facet 4, four 4-bit pool picks; `TeamDescLib`), and the shell decodes a lane's STATIC words in
-memory when the turn first needs them, from the descriptor and the species tables generated into
-`RosterData` (base row and pool per species, the facet-folded `STATIC_S` per species and facet). A
-start writes 4 words instead of 20 and a singles turn reads one descriptor word instead of four
-STATIC words (about -6.5k per singles PvP turn, -13k per doubles turn, -44k per start).
+**Compact team descriptors over versioned rosters (prototype, 2026-12-17).** The implemented region
+no longer stores the STATIC words (`FrameLib.R_*`): offset 4 holds one match descriptor, 32 bits per
+mon (row 12, facet 4, four 4-bit pool picks; `TeamDescLib`), and P0 bits 218-233 pin the roster
+version the battle started under. A roster is a data contract (`RosterLib` layout, read with
+EXTCODECOPY) at a CREATE3 address derived from (catalog, version): per row, its STATIC_S word for
+each facet (precomputed) and its pool of up to 15 move records. Rows are arbitrary mons, so a
+rebalance or a kit upgrade is a new version and battles in flight (and replays) keep theirs. The
+shell decodes a lane's STATIC words in memory when the turn first needs them. A start writes 4
+words instead of 20 and a singles turn reads one descriptor word instead of four STATIC words, for
+one cold roster account (about -4.4k per singles PvP turn, -11k per doubles turn, -39k to -78k per
+start against stored STATIC words).
 
 **Stage-then-drain is kept.** `stageTurn` verifies the signature, writes one buffer word,
 bumps the buffered count in CORE and emits the turn event; `drain` runs every staged turn

@@ -72,8 +72,8 @@ abstract contract DifferentialBase is CleanroomReplayBase {
 
     /// @dev Puts mon `i`'s descriptor in `out`, with its decoded STATIC words, after checking that they
     ///      equal the words the legacy side's stats and move list give (`s`, `m`).
-    function _setMon(Side memory out, uint256 i, uint256 mon, uint256 s, uint256 m) internal pure {
-        (uint256 ds, uint256 dm) = TeamDescLib.decode(mon);
+    function _setMon(Side memory out, uint256 i, uint256 mon, uint256 s, uint256 m) internal view {
+        (uint256 ds, uint256 dm) = TeamDescLib.decode(catalog.rosterAddress(V_CSV), mon);
         require(ds == s, "descriptor STATIC_S differs from the legacy stats");
         require(dm == m, "descriptor STATIC_M differs from the legacy moves");
         out.s[i] = ds;

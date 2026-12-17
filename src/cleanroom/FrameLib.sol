@@ -62,7 +62,8 @@ library FrameLib {
     //   f + 2240  step index: one word per bucket (IDX_OFFSET)
     //   f + 2528  kit address cache: one word per kit id (KIT_CACHE_OFFSET)
     //   f + 3552  match descriptor (PvP shell: the region's R_DESC word; DESC_OFFSET)
-    //   f + 3584  end of the frame allocation (FRAME_ALLOC)
+    //   f + 3584  roster address (PvP shell: the battle's roster version; ROSTER_OFFSET)
+    //   f + 3616  end of the frame allocation (FRAME_ALLOC)
     uint256 internal constant CALL_LEN = 32 + FRAME_BYTES;
     uint256 internal constant EXTRA_OFFSET = FRAME_BYTES;
     uint256 internal constant CALL_LEN_EXTRA = CALL_LEN + 32;
@@ -70,13 +71,15 @@ library FrameLib {
     uint256 internal constant KIT_CACHE_OFFSET = IDX_OFFSET + BUCKETS * 32;
     uint256 internal constant KIT_CACHE_WORDS = 32;
     uint256 internal constant DESC_OFFSET = KIT_CACHE_OFFSET + KIT_CACHE_WORDS * 32;
-    uint256 internal constant FRAME_ALLOC = DESC_OFFSET + 32;
+    uint256 internal constant ROSTER_OFFSET = DESC_OFFSET + 32;
+    uint256 internal constant FRAME_ALLOC = ROSTER_OFFSET + 32;
 
     // ---- PvP storage region (slot offsets from the region's first slot) ----
-    //   0 P0 | 1 P1 | 2 CORE | 3 end hook | 4 match descriptor (TeamDescLib)
+    //   0 P0 (with the roster version @ROSTER_SHIFT) | 1 P1 | 2 CORE | 3 end hook
+    //   | 4 match descriptor (TeamDescLib)
     //   | 40-66 EFFECT (bucket b at 40 + 3b) | 80-95 BOOST | 96-111 staged-turn ring
     //   (5-39, 67-79 and 112+ unused). The STATIC words are not stored: the PvP shell decodes them
-    //   from the descriptor on demand.
+    //   from the descriptor and the battle's roster table on demand.
     uint256 internal constant R_P0 = 0;
     uint256 internal constant R_P1 = 1;
     uint256 internal constant R_CORE = 2;
@@ -146,6 +149,8 @@ library FrameLib {
     /// @dev P0 bits 176-177: battle mode (0 singles, 1 doubles). Doubles uses all four slot lanes.
     uint256 internal constant MODE_SHIFT = 176;
     uint256 internal constant START_SHIFT = 178;
+    /// @dev P0 bits 218-233: the roster version the battle was started under (PvP shell).
+    uint256 internal constant ROSTER_SHIFT = 218;
     /// @dev An empty active slot lane (a doubles slot before its turn-0 send-in).
     uint256 internal constant EMPTY_SLOT = 0xF;
     uint256 internal constant NO_SLOT = 0xFF;
@@ -715,32 +720,30 @@ library FrameLib {
 
     /// @dev Lazy STATIC load for the PvP shell (the CPU shell marks every lane loaded): both words, or
     ///      only STATIC_M when ensureStaticS already loaded STATIC_S. Decoded from the lane's descriptor
-    ///      in the frame's match descriptor word (DESC_OFFSET) and the species table in code.
-    function ensureStatic(uint256 f, uint256 l) internal pure {
+    ///      in the frame's match descriptor word (DESC_OFFSET) and the battle's roster (ROSTER_OFFSET).
+    function ensureStatic(uint256 f, uint256 l) internal view {
         uint256 d = word(f, W_DIRTY);
         if ((d >> (LOADED_S_SHIFT + l)) & 1 != 0) {
             return;
         }
         uint256 mon = TeamDescLib.monAt(_desc(f), l);
+        address roster = _roster(f);
         if ((d >> (LOADED_S_ONLY_SHIFT + l)) & 1 == 0) {
-            (uint256 s, uint256 m) = TeamDescLib.decode(mon);
-            setWordRaw(f, W_STATIC_S + l, s);
-            setWordRaw(f, W_STATIC_M + l, m);
-        } else {
-            setWordRaw(f, W_STATIC_M + l, TeamDescLib.decodeM(mon));
+            setWordRaw(f, W_STATIC_S + l, TeamDescLib.decodeS(roster, mon));
         }
+        setWordRaw(f, W_STATIC_M + l, TeamDescLib.decodeM(roster, mon));
         setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_SHIFT + l)));
     }
 
     /// @dev Lazy load of a lane's STATIC_S word only (max HP, base stats and stamina, types): what a
     ///      bench mon needs to take damage or be an OnUpdateMonState subject. Its moves (STATIC_M) load
     ///      with ensureStatic when it switches in.
-    function ensureStaticS(uint256 f, uint256 l) internal pure {
+    function ensureStaticS(uint256 f, uint256 l) internal view {
         uint256 d = word(f, W_DIRTY);
         if ((d >> (LOADED_S_SHIFT + l)) & 0x101 != 0) {
             return;
         }
-        setWordRaw(f, W_STATIC_S + l, TeamDescLib.decodeS(TeamDescLib.monAt(_desc(f), l)));
+        setWordRaw(f, W_STATIC_S + l, TeamDescLib.decodeS(_roster(f), TeamDescLib.monAt(_desc(f), l)));
         setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_ONLY_SHIFT + l)));
     }
 
@@ -755,6 +758,20 @@ library FrameLib {
     function setDesc(uint256 f, uint256 v) internal pure {
         assembly ("memory-safe") {
             mstore(add(f, DESC_OFFSET), v)
+        }
+    }
+
+    /// @custom:solar-inline always
+    function _roster(uint256 f) private pure returns (address a) {
+        assembly ("memory-safe") {
+            a := mload(add(f, ROSTER_OFFSET))
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setRoster(uint256 f, address a) internal pure {
+        assembly ("memory-safe") {
+            mstore(add(f, ROSTER_OFFSET), a)
         }
     }
 

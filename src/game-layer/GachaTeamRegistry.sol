@@ -30,7 +30,6 @@ import {
 import {EngineHookStep, MonStateIndexName} from "../Enums.sol";
 import {IEngine} from "../IEngine.sol";
 import {IEngineHook} from "../IEngineHook.sol";
-import {RosterData} from "../cleanroom/RosterData.sol";
 import {TeamDescLib} from "../cleanroom/TeamDescLib.sol";
 import {EnumerableSetLib} from "../lib/EnumerableSetLib.sol";
 import {IGachaRNG} from "../rng/IGachaRNG.sol";
@@ -147,6 +146,10 @@ contract GachaTeamRegistry is
     uint256 internal constant OPP_MOVE_BITS_PER_SLOT = 8;
     uint256 internal constant OPP_MOVE_SLOT_MASK = (1 << OPP_MOVE_BITS_PER_SLOT) - 1;
     mapping(address opponent => mapping(uint256 phantomKey => uint256 packedMoves)) public opponentTeamMovesPacked;
+
+    // Clean-room roster table (TeamDescLib) for getPackedMatch. Declared last in the leaf, so every
+    // base's storage layout is unchanged.
+    address public cleanroomRoster;
 
     constructor(
         uint256 _MONS_PER_TEAM,
@@ -515,8 +518,9 @@ contract GachaTeamRegistry is
     ///         stateless CPU game: p0's live team with facets and move selections folded exactly as
     ///         getTeams folds them, and the CPU side from `cpuConfig` (mon id 8 bits x4 | facet id
     ///         4 bits x4 @32 | move selection 8 bits x4 @48) instead of a phantom-slot write. Each mon
-    ///         becomes a compact descriptor (species, facet, picks) decoded against the species table in
-    ///         code (TeamDescLib): no mon stats, pool or ability storage is read.
+    ///         becomes a compact descriptor (row = mon id, facet, picks) decoded against the clean-room
+    ///         roster table the owner pinned (cleanroomRoster; TeamDescLib): no mon stats, pool or
+    ///         ability storage is read.
     function getPackedMatch(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
         external
         view
@@ -531,20 +535,22 @@ contract GachaTeamRegistry is
         facets.idx = type(uint256).max;
         MoveBucketCache memory moves;
         moves.idx = type(uint256).max;
+        address roster = cleanroomRoster;
+        uint256 rows = TeamDescLib.rowCount(roster);
         uint256 numMons = monIds.length();
-        if (numMons > RosterData.SPECIES) {
-            numMons = RosterData.SPECIES;
+        if (numMons > rows) {
+            numMons = rows;
         }
         uint256 desc;
         for (uint256 i; i < MONS_PER_TEAM; ++i) {
             uint256 id = (lane >> (i * BITS_PER_MON_INDEX)) & ONES_MASK;
-            if (id >= RosterData.SPECIES) {
+            if (id >= rows) {
                 revert InvalidMonId();
             }
             desc |= TeamDescLib.packMon(
                 id,
                 _facetIdForMonCached(p0, id, facets),
-                TeamDescLib.picksFromBitmap(id, _moveSelectionForMonCached(p0, id, moves))
+                TeamDescLib.picksFromBitmap(roster, id, _moveSelectionForMonCached(p0, id, moves))
             ) << (i << 5);
 
             uint256 cid = (cpuConfig >> (i << 3)) & 0xFF;
@@ -556,10 +562,16 @@ contract GachaTeamRegistry is
                 revert InvalidFacetId();
             }
             desc |= TeamDescLib.packMon(
-                cid, facetId, TeamDescLib.picksFromBitmap(cid, (cpuConfig >> (48 + (i << 3))) & 0xFF)
+                cid, facetId, TeamDescLib.picksFromBitmap(roster, cid, (cpuConfig >> (48 + (i << 3))) & 0xFF)
             ) << ((4 + i) << 5);
         }
-        return TeamDescLib.decodeMatch(desc);
+        return TeamDescLib.decodeMatch(roster, desc);
+    }
+
+    /// @notice Pins the clean-room roster table getPackedMatch decodes against (row id = mon id). A
+    ///         rebalance or kit upgrade publishes a new roster version and points this at it.
+    function setCleanroomRoster(address roster) external onlyOwner {
+        cleanroomRoster = roster;
     }
 
     struct MoveBucketCache {

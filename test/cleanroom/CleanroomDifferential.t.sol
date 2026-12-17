@@ -41,7 +41,7 @@ contract CleanroomDifferentialTest is DifferentialBase {
         vm.warp(vm.getBlockTimestamp() + 1);
         key = _legacyStart();
         vm.prank(p0);
-        handle = cr.startPvpDesc(PVP_REGION, p1, a.desc | (b.desc << 128));
+        handle = cr.startPvpDesc(PVP_REGION, p1, V_CSV, a.desc | (b.desc << 128));
     }
 
     /// @notice Effective stats past 16 bits: two Pengyms Deadlift (+50% attack and defense, stacking
