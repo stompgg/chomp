@@ -19,7 +19,7 @@ use std::cmp::Reverse;
 
 use crate::bot::{Action, Bot, DecisionCtx};
 use crate::bots::SearchBot;
-use crate::evaluator::{stat_sat_score, HELL_WEIGHTS};
+use crate::evaluator::HELL_WEIGHTS;
 use crate::persona::{band_decide, row_bases, Pref, RowBase};
 use crate::plans::{lane_has, read_field, roles_of, FieldState, Fld, Lanes, Role};
 use crate::roster::move_name_of;
@@ -255,7 +255,7 @@ impl Bot for ArchBot {
         let facts = Facts {
             hp: frac(view.p1[me].hp, view.p1[me].max_hp),
             stamina: mon_current_stamina(ctx.sim, seat, bk, VCPU, me),
-            boosted: stat_sat_score(ctx.sim, seat, bk, VCPU, me) > BOOSTED,
+            boosted: view.p1[me].stat_sat_score() > BOOSTED,
             setup_lane: lane_has(&lanes, &|r| r == Role::Setup),
             fields: field.count.saturating_sub(base_fields),
             front_status: mon_status_class(ctx.sim, seat, bk, VOPP, front),

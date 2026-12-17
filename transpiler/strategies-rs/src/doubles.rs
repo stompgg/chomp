@@ -26,10 +26,10 @@ use crate::game::run_batch;
 use crate::jsrng::{derive, random_salt, JsRng, STREAM_P0, STREAM_P1, STREAM_SALT};
 use crate::heuristic::better_cpu_config;
 use crate::roster::{input_type_of, target_spec_of, InputType, TargetSpec};
-use crate::shared::{build_damage_calc_context, estimate_damage_meta, CONFIG_SETUP_MOVE};
+use crate::shared::{estimate_damage_meta, CONFIG_SETUP_MOVE};
 use crate::sim::{pack_side, Sim};
 use crate::view::{
-    decode_meta, mon_current_stamina, mon_max_hp, mon_skip_turn, mon_state, move_slot, stat_delta_score, turn_id, Seat,
+    decode_meta, mon_current_stamina, mon_max_hp, mon_state, move_slot, read_team, turn_id, MonSnap, Seat,
 };
 
 const SWITCH: u8 = 125;
@@ -134,18 +134,18 @@ fn damaging_options(sim: &mut Sim, bk: B256, cpu_side: u8, my_mon: u32) -> Vec<(
         return Vec::new();
     }
 
-    let stamina = mon_current_stamina(sim, OBS, bk, cpu_side, my_mon as usize);
+    let me = read_team(sim, bk, U256::from(cpu_side), 0, my_mon as usize);
+    let them = read_team(sim, bk, U256::from(opp_side), 0, 8);
+    let stamina = me[my_mon as usize].stamina();
     // Decode my active mon's up-to-4 move metas once.
     let metas: Vec<(u8, MoveMeta)> = (0..4)
-        .filter_map(|mi| {
-            let slot = move_slot(sim, OBS, bk, cpu_side, my_mon as usize, mi)?;
-            Some((mi as u8, decode_meta(sim, OBS, bk, cpu_side, my_mon as usize, slot)))
-        })
+        .filter(|&mi| me.active_moves[mi] != U256::ZERO)
+        .map(|mi| (mi as u8, decode_meta(sim, OBS, bk, cpu_side, my_mon as usize, me.active_moves[mi])))
         .collect();
 
     let mut options: Vec<(SlotMove, i64)> = Vec::new();
     for &(t_abs, t_mon) in &targets {
-        let mut ctx = build_damage_calc_context(sim, OBS, bk, cpu_side, my_mon as usize, opp_side, t_mon);
+        let mut ctx = me[my_mon as usize].damage_ctx(my_mon as usize, &them[t_mon], t_mon);
         for (mi, meta) in &metas {
             if meta.stamina as i64 > stamina {
                 continue; // unaffordable
@@ -363,42 +363,34 @@ fn team_size_of(sim: &mut Sim, _bk: B256, side: u8) -> usize {
 }
 
 /// Σ hp% over a side's whole roster.
-fn side_roster_hp(sim: &mut Sim, bk: B256, side: u8, team_size: usize) -> f64 {
+fn side_roster_hp(team: &[MonSnap]) -> f64 {
     let mut sum = 0.0f64;
-    for i in 0..team_size {
-        let mhp = mon_max_hp(sim, OBS, bk, side, i);
-        if mhp <= 0 {
-            continue;
-        }
-        let hp = mhp + mon_state(sim, OBS, bk, side, i, MonStateIndexName::Hp);
-        sum += (hp.max(0) * 100) as f64 / mhp as f64;
+    for m in team.iter().filter(|m| m.max_hp > 0) {
+        sum += (m.hp.max(0) * 100) as f64 / m.max_hp as f64;
     }
     sum
 }
 
-/// Per-active term sums (stamina, boost, status, skip) over a side's two active slots. Feature
-/// reads are skipped while their weight is 0 so the default eval costs what it always did.
-fn side_active_terms(sim: &mut Sim, bk: B256, side: u8, slots: &[u32; 4], w: &DoublesEvalW, ko: u32) -> (f64, f64, f64, f64) {
+/// Per-active term sums (stamina, boost, status, skip) over a side's two active slots. The status
+/// read is an engine call, skipped while its weight is 0.
+fn side_active_terms(sim: &mut Sim, bk: B256, side: u8, team: &[MonSnap], slots: &[u32; 4], w: &DoublesEvalW, ko: u32) -> (f64, f64, f64, f64) {
     let (mut stam, mut boost, mut status, mut skip) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for &abs in &side_slots(side) {
         let mon = slots[abs];
         if mon == EMPTY_LANE || (w.gate_ko && ko & (1 << mon) != 0) {
             continue;
         }
-        stam += mon_current_stamina(sim, OBS, bk, side, mon as usize) as f64;
+        let m = &team[mon as usize];
+        stam += m.stamina() as f64;
         if w.w_boost != 0.0 {
-            boost += if w.boost_sat {
-                crate::evaluator::stat_sat_score(sim, OBS, bk, side, mon as usize)
-            } else {
-                stat_delta_score(sim, OBS, bk, side, mon as usize)
-            };
+            boost += if w.boost_sat { m.stat_sat_score() } else { m.stat_delta_score() };
         }
         if w.w_status != 0.0
             && Engine::getMonStatusClass(&mut sim.world, bk, U256::from(side), U256::from(mon)) != U256::from(0u64)
         {
             status += 1.0;
         }
-        if w.w_skip != 0.0 && mon_skip_turn(sim, OBS, bk, side, mon as usize) {
+        if w.w_skip != 0.0 && m.skip {
             skip += 1.0;
         }
     }
@@ -408,24 +400,23 @@ fn side_active_terms(sim: &mut Sim, bk: B256, side: u8, slots: &[u32; 4], w: &Do
 /// Linear 2-slot position value, `cpu_side`-perspective (higher = better).
 fn doubles_eval(sim: &mut Sim, bk: B256, cpu_side: u8, w: &DoublesEvalW) -> f64 {
     let opp_side = 1 - cpu_side;
-    let cpu_ts = team_size_of(sim, bk, cpu_side);
-    let opp_ts = team_size_of(sim, bk, opp_side);
-    let hp = side_roster_hp(sim, bk, cpu_side, cpu_ts) - side_roster_hp(sim, bk, opp_side, opp_ts);
     let my_ko = ko_bitmap(sim, bk, cpu_side);
     let op_ko = ko_bitmap(sim, bk, opp_side);
+    let (mine, theirs) = (read_team(sim, bk, U256::from(cpu_side), my_ko, 8), read_team(sim, bk, U256::from(opp_side), op_ko, 8));
+    let hp = side_roster_hp(&mine) - side_roster_hp(&theirs);
     let ko = (op_ko.count_ones() as i64 - my_ko.count_ones() as i64) as f64;
     let slots = active_slots(sim, bk);
-    let (my_stam, my_boost, my_status, my_skip) = side_active_terms(sim, bk, cpu_side, &slots, w, my_ko);
-    let (op_stam, op_boost, op_status, op_skip) = side_active_terms(sim, bk, opp_side, &slots, w, op_ko);
+    let (my_stam, my_boost, my_status, my_skip) = side_active_terms(sim, bk, cpu_side, &mine, &slots, w, my_ko);
+    let (op_stam, op_boost, op_status, op_skip) = side_active_terms(sim, bk, opp_side, &theirs, &slots, w, op_ko);
     let bench_stam = if w.w_bench_stam != 0.0 {
-        let mut side_bench = |side: u8, ts: usize, ko: u32| -> f64 {
+        let side_bench = |side: u8, team: &[MonSnap], ko: u32| -> f64 {
             let [a0, a1] = side_slots(side);
-            (0..ts)
+            (0..team.len())
                 .filter(|&i| ko & (1 << i) == 0 && slots[a0] != i as u32 && slots[a1] != i as u32)
-                .map(|i| mon_current_stamina(sim, OBS, bk, side, i).max(0) as f64)
+                .map(|i| team[i].stamina().max(0) as f64)
                 .sum()
         };
-        side_bench(cpu_side, cpu_ts, my_ko) - side_bench(opp_side, opp_ts, op_ko)
+        side_bench(cpu_side, &mine, my_ko) - side_bench(opp_side, &theirs, op_ko)
     } else {
         0.0
     };

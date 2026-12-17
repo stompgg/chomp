@@ -12,7 +12,7 @@ use chomp_rt::{Address, B256, U256};
 
 use crate::sim::Sim;
 use crate::view::{
-    decode_meta, mon_current_hp, mon_max_hp, mon_state, mon_stats, mon_value, move_slot,
+    decode_meta, mon_current_hp, mon_max_hp, mon_state, mon_stats, mon_value, move_slot, read_team,
     slot_move_class, type_effectiveness, Mv, Seat, SWITCH_MOVE_INDEX, VCPU, VOPP,
 };
 
@@ -39,8 +39,8 @@ pub fn floor_div(a: i64, b: i64) -> i64 {
 // Damage estimation
 // ---------------------------------------------------------------------------
 
-/// Port of `_buildDamageCalcContext`: a DamageCalcContext for ANY
-/// attacker/defender pair (virtual indices; reads seat-mapped).
+/// The damage context between two mons at `bk` (stats, stat deltas, defender types), as the
+/// engine's `getDamageCalcContext` builds it for explicit mon indices.
 pub fn build_damage_calc_context(
     sim: &mut Sim,
     seat: Seat,
@@ -50,30 +50,9 @@ pub fn build_damage_calc_context(
     defender_vp: u8,
     defender_mon: usize,
 ) -> DamageCalcContext {
-    let attacker_stats = mon_stats(sim, seat, bk, attacker_vp, attacker_mon);
-    let defender_stats = mon_stats(sim, seat, bk, defender_vp, defender_mon);
-
-    let mut ctx = DamageCalcContext::default();
-    ctx.attackerMonIndex = attacker_mon as u8;
-    ctx.defenderMonIndex = defender_mon as u8;
-
-    ctx.attackerAttack = attacker_stats.attack;
-    ctx.attackerAttackDelta =
-        mon_state(sim, seat, bk, attacker_vp, attacker_mon, MonStateIndexName::Attack) as i32;
-    ctx.attackerSpAtk = attacker_stats.specialAttack;
-    ctx.attackerSpAtkDelta =
-        mon_state(sim, seat, bk, attacker_vp, attacker_mon, MonStateIndexName::SpecialAttack) as i32;
-
-    ctx.defenderDef = defender_stats.defense;
-    ctx.defenderDefDelta =
-        mon_state(sim, seat, bk, defender_vp, defender_mon, MonStateIndexName::Defense) as i32;
-    ctx.defenderSpDef = defender_stats.specialDefense;
-    ctx.defenderSpDefDelta =
-        mon_state(sim, seat, bk, defender_vp, defender_mon, MonStateIndexName::SpecialDefense) as i32;
-
-    ctx.defenderType1 = defender_stats.type1;
-    ctx.defenderType2 = defender_stats.type2;
-    ctx
+    let a = read_team(sim, bk, seat.phys(attacker_vp), 0, attacker_mon)[attacker_mon];
+    let d = read_team(sim, bk, seat.phys(defender_vp), 0, defender_mon)[defender_mon];
+    a.damage_ctx(attacker_mon, &d, defender_mon)
 }
 
 /// The deterministic estimator call both `_estimateDamage` ports share:

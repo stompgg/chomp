@@ -150,13 +150,6 @@ pub fn mon_current_stamina(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usi
         + mon_state(sim, seat, bk, vp, mon, MonStateIndexName::Stamina)
 }
 
-pub fn mon_types(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> (Type, Type) {
-    (
-        Type::from_u8(mon_value(sim, seat, bk, vp, mon, MonStateIndexName::Type1) as u8),
-        Type::from_u8(mon_value(sim, seat, bk, vp, mon, MonStateIndexName::Type2) as u8),
-    )
-}
-
 pub fn mon_skip_turn(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> bool {
     mon_state(sim, seat, bk, vp, mon, MonStateIndexName::ShouldSkipTurn) != 0
 }
@@ -281,15 +274,118 @@ pub fn apply_hypothetical_from(
 // Battle view (battle-view.ts) — read-once snapshot of a position.
 // ---------------------------------------------------------------------------
 
-/// Per-slot snapshot: the eager fields every consumer touches. The TS
-/// LazyMonView's heavy fields (stamina / types / statDeltaScore / skip)
-/// are read on demand from the view's `bk` via the readers above instead
-/// of being cached — same values, no cache to keep coherent.
+/// Per-slot snapshot of one mon, read in a single storage lookup per side: HP, KO, base stats and
+/// the sentinel-normalised stat deltas (exactly what [`mon_value`] / [`mon_state`] return), the
+/// skip flag and the types. Evaluators read these instead of making per-feature engine lookups.
 #[derive(Clone, Copy, Debug)]
 pub struct MonSnap {
     pub hp: i64,
     pub max_hp: i64,
     pub ko: bool,
+    /// Base stats and current deltas, indexed by `MonStateIndexName` (Hp ..= SpecialDefense).
+    pub base: [u32; 7],
+    pub delta: [i32; 7],
+    pub skip: bool,
+    pub types: (Type, Type),
+}
+
+const SNAP_NONE: MonSnap =
+    MonSnap { hp: 0, max_hp: 0, ko: false, base: [0; 7], delta: [0; 7], skip: false, types: (Type::None, Type::None) };
+
+impl MonSnap {
+    pub fn stamina(&self) -> i64 {
+        self.base[1] as i64 + self.delta[1] as i64
+    }
+
+    pub fn speed(&self) -> i64 {
+        self.base[2] as i64 + self.delta[2] as i64
+    }
+
+    /// (base, delta) of the five combat stats: attack, defense, sp. attack, sp. defense, speed.
+    fn combat(&self) -> [(u32, i32); 5] {
+        [3, 4, 5, 6, 2].map(|i| (self.base[i], self.delta[i]))
+    }
+
+    /// Σ delta/base over the five combat stats — f64 accumulation in source order.
+    pub fn stat_delta_score(&self) -> f64 {
+        let mut score = 0.0f64;
+        for (base, delta) in self.combat() {
+            if base != 0 {
+                score += delta as f64 / base as f64;
+            }
+        }
+        score
+    }
+
+    /// [`crate::shared::build_damage_calc_context`] for this mon (slot `atk`) attacking `def` (slot
+    /// `def_idx`), from the snapshots.
+    pub fn damage_ctx(&self, atk: usize, def: &MonSnap, def_idx: usize) -> DamageCalcContext {
+        let mut ctx = DamageCalcContext::default();
+        ctx.attackerMonIndex = atk as u8;
+        ctx.defenderMonIndex = def_idx as u8;
+        (ctx.attackerAttack, ctx.attackerAttackDelta) = (self.base[3], self.delta[3]);
+        (ctx.attackerSpAtk, ctx.attackerSpAtkDelta) = (self.base[5], self.delta[5]);
+        (ctx.defenderDef, ctx.defenderDefDelta) = (def.base[4], def.delta[4]);
+        (ctx.defenderSpDef, ctx.defenderSpDefDelta) = (def.base[6], def.delta[6]);
+        (ctx.defenderType1, ctx.defenderType2) = def.types;
+        ctx
+    }
+
+    /// Σ clamp(ln(1 + delta/base), ±ln 4) over the five combat stats.
+    pub fn stat_sat_score(&self) -> f64 {
+        let cap = 4.0f64.ln();
+        let mut score = 0.0f64;
+        for (base, delta) in self.combat() {
+            if base != 0 {
+                let ratio = 1.0 + delta as f64 / base as f64;
+                score += ratio.max(1e-3).ln().clamp(-cap, cap);
+            }
+        }
+        score
+    }
+}
+
+/// One side's team snapshot: a fixed-capacity slice (no heap allocation per capture), plus the
+/// raw move words of the side's active mon (zero = empty lane, as [`move_slot`] reads them).
+#[derive(Clone, Copy, Debug)]
+pub struct Side {
+    len: usize,
+    mons: [MonSnap; 8],
+    pub active_moves: [U256; 4],
+}
+
+impl std::ops::Deref for Side {
+    type Target = [MonSnap];
+    fn deref(&self) -> &[MonSnap] {
+        &self.mons[..self.len]
+    }
+}
+
+/// Every mon of PHYSICAL side `phys` at `bk`, from one storage lookup (`ko` = that side's KO
+/// bitmap; `active` = the mon whose move words to keep).
+pub fn read_team(sim: &mut Sim, bk: B256, phys: U256, ko: u32, active: usize) -> Side {
+    let len = sim.team_size_phys(phys);
+    let sk = sim.storage_key(bk);
+    let cfg = sim.world.Engine.battleConfig.get_mut(&sk);
+    let (team, states) = if phys == U256::ZERO { (&cfg.p0Team, &cfg.p0States) } else { (&cfg.p1Team, &cfg.p1States) };
+    let mut side = Side { len, mons: [SNAP_NONE; 8], active_moves: team.get(active).map_or([U256::ZERO; 4], |m| m.moves) };
+    for i in 0..len {
+        let (s, st) = (&team[i].stats, &states[i]);
+        let norm = |d: i32| if d == Constants::CLEARED_MON_STATE_SENTINEL { 0 } else { d };
+        let base = [s.hp, s.stamina, s.speed, s.attack, s.defense, s.specialAttack, s.specialDefense];
+        let delta = [st.hpDelta, st.staminaDelta, st.speedDelta, st.attackDelta, st.defenceDelta, st.specialAttackDelta, st.specialDefenceDelta]
+            .map(norm);
+        side.mons[i] = MonSnap {
+            hp: base[0] as i64 + delta[0] as i64,
+            max_hp: base[0] as i64,
+            ko: (ko & (1 << i)) != 0,
+            base,
+            delta,
+            skip: st.shouldSkipTurn,
+            types: (s.type1, s.type2),
+        };
+    }
+    side
 }
 
 pub struct BattleView {
@@ -305,20 +401,9 @@ pub struct BattleView {
     pub cpu_ko: u32,
     pub opp_ko: u32,
     /// Virtual p0 (opponent) side, one entry per team slot.
-    pub p0: Vec<MonSnap>,
+    pub p0: Side,
     /// Virtual p1 (CPU) side.
-    pub p1: Vec<MonSnap>,
-}
-
-fn read_side(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, ko: u32) -> Vec<MonSnap> {
-    let size = team_size(sim, seat, vp);
-    (0..size)
-        .map(|i| {
-            let max_hp = mon_max_hp(sim, seat, bk, vp, i);
-            let hp = max_hp + mon_state(sim, seat, bk, vp, i, MonStateIndexName::Hp);
-            MonSnap { hp, max_hp, ko: (ko & (1 << i)) != 0 }
-        })
-        .collect()
+    pub p1: Side,
 }
 
 /// Read-once snapshot at `bk` (live key or fork key).
@@ -335,29 +420,9 @@ pub fn capture_view(sim: &mut Sim, seat: Seat, bk: B256) -> BattleView {
         cpu_active_id,
         cpu_ko,
         opp_ko,
-        p0: read_side(sim, seat, bk, VOPP, opp_ko),
-        p1: read_side(sim, seat, bk, VCPU, cpu_ko),
+        p0: read_team(sim, bk, seat.phys(VOPP), opp_ko, opp_active),
+        p1: read_team(sim, bk, seat.phys(VCPU), cpu_ko, cpu_active),
     }
-}
-
-/// Σ delta/base over the five combat stats (battle-view.ts
-/// readStatDeltaScore) — f64 accumulation in source order.
-pub fn stat_delta_score(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> f64 {
-    let stats = mon_stats(sim, seat, bk, vp, mon);
-    let mut score = 0.0f64;
-    for (base, idx) in [
-        (stats.attack, MonStateIndexName::Attack),
-        (stats.defense, MonStateIndexName::Defense),
-        (stats.specialAttack, MonStateIndexName::SpecialAttack),
-        (stats.specialDefense, MonStateIndexName::SpecialDefense),
-        (stats.speed, MonStateIndexName::Speed),
-    ] {
-        if base == 0 {
-            continue; // TS: base <= 0 contributes nothing
-        }
-        score += mon_state(sim, seat, bk, vp, mon, idx) as f64 / base as f64;
-    }
-    score
 }
 
 // ---------------------------------------------------------------------------

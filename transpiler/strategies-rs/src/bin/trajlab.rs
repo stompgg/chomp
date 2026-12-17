@@ -47,7 +47,6 @@ use chomp_engine::Engine;
 use chomp_rt::{Address, B256, U256};
 use chomp_strategies::arena::{build_specs_full, persona_team_set, seat_fixed_team};
 use chomp_strategies::bots;
-use chomp_strategies::evaluator::stat_sat_score;
 use chomp_strategies::game::{play_game_hooked, run_batch, GameSpec, SeatSpec};
 use chomp_strategies::jsrng::derive;
 use chomp_strategies::study::mean_se;
@@ -252,8 +251,8 @@ fn play(spec: &GameSpec, seat: usize, book: &HashMap<String, Address>, rev: &Has
         tr.states.push(intern(&format!(
             "F[{}] boost={}/{} st={}/{} opp-statused={} acq[{}]",
             fields.join(","),
-            (stat_sat_score(sim, OBS, bk, vp, me) > 0.05) as u8,
-            (stat_sat_score(sim, OBS, bk, opp_vp, opp) > 0.05) as u8,
+            (view.p1[me].stat_sat_score() > 0.05) as u8,
+            (view.p0[opp].stat_sat_score() > 0.05) as u8,
             mon_status_class(sim, OBS, bk, vp, me),
             mon_status_class(sim, OBS, bk, opp_vp, opp),
             opp_statused_n.min(2),

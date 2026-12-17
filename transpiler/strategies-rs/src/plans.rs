@@ -1273,7 +1273,7 @@ impl PlanBot {
             .map(|m| if self.kit.lanes[m].contains(&Some("Chronoffense")) { chrono_elapsed(sim, seat, bk, VCPU, m, turn) } else { None })
             .collect();
         let front = front_of(view, peek);
-        let (d1, d2) = crate::view::mon_types(sim, seat, bk, 0, front);
+        let (d1, d2) = view.p0[front].types;
         let eff = self
             .kit
             .mtype
@@ -1289,7 +1289,7 @@ impl PlanBot {
             own_hp: view.p1.iter().map(|m| m.hp).collect(),
             own_max: view.p1.iter().map(|m| m.max_hp).collect(),
             me_skip: me < n && skips_turn(sim, seat, bk, VCPU, me),
-            me_boosted: me < n && crate::evaluator::stat_sat_score(sim, seat, bk, VCPU, me) > 0.05,
+            me_boosted: me < n && view.p1[me].stat_sat_score() > 0.05,
             field: read_field(sim, seat, bk),
             chrono,
             turn,
