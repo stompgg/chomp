@@ -7,6 +7,7 @@ import {Cmd} from "../../src/cleanroom/Cmd.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {AuroxKit} from "../../src/cleanroom/kits/AuroxKit.sol";
+import {EkinekiKit} from "../../src/cleanroom/kits/EkinekiKit.sol";
 import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
 import {GhouliathKit} from "../../src/cleanroom/kits/GhouliathKit.sol";
 import {GlobKit} from "../../src/cleanroom/kits/GlobKit.sol";
@@ -16,6 +17,7 @@ import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
 import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
 import {MalalienKit} from "../../src/cleanroom/kits/MalalienKit.sol";
 import {MulongKit} from "../../src/cleanroom/kits/MulongKit.sol";
+import {NirvammaKit} from "../../src/cleanroom/kits/NirvammaKit.sol";
 import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
 import {RubikidKit} from "../../src/cleanroom/kits/RubikidKit.sol";
 import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
@@ -83,6 +85,8 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         t.publishKit(KitIds.RUBIKID, type(RubikidKit).creationCode);
         t.publishKit(KitIds.VOLTHARE, type(VolthareKit).creationCode);
         t.publishKit(KitIds.AUROX, type(AuroxKit).creationCode);
+        t.publishKit(KitIds.EKINEKI, type(EkinekiKit).creationCode);
+        t.publishKit(KitIds.NIRVAMMA, type(NirvammaKit).creationCode);
     }
 
     /// @dev Catalog pool word for a species: the generated records of its first four pool positions
@@ -95,7 +99,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
     }
 
     function _setPools() internal {
-        uint256[12] memory ids = [uint256(0), 1, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15];
+        uint256[14] memory ids = [uint256(0), 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
         for (uint256 i; i < ids.length; i++) {
             catalog.setPool(ids[i], _poolWord(ids[i]));
         }

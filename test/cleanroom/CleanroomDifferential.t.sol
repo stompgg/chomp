@@ -72,6 +72,12 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
         if (monId == 9) {
             return 0x1F; // Aurox: Volatile Punch, Gilded Recovery, Iron Wall, Bull Rush, Big Bellow
         }
+        if (monId == 11) {
+            return 0x0F; // Ekineki: Bubble Bop, Sneak Attack, Nine Nine Nine, Overflow
+        }
+        if (monId == 12) {
+            return 0x1F; // Nirvamma: Hard Reset, Scary Numbers, Chronoffense, Modal Bolt, Equilibrium
+        }
         return 0;
     }
 

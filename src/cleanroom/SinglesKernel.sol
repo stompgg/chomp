@@ -31,6 +31,7 @@ library SinglesKernel {
 
     // TMP word: bit 0 KO occurred | lane step unions 8 x 12 @16 | global union 12 @112
     //           | bucket lengths 9 x 4 @128 (memory only; the stored word counts are in P1)
+    //           | effect-pass depth 8 @164
     uint256 internal constant UNION_SHIFT = 16;
     uint256 internal constant GLOBAL_UNION_SHIFT = 112;
     uint256 internal constant LEN_SHIFT = 128;
@@ -41,6 +42,9 @@ library SinglesKernel {
     uint256 internal constant TURN_RNG_OFFSET = 2496;
     /// @dev A bucket longer than this (its third word in use) is compacted at the end of the turn.
     uint256 internal constant COMPACT_AT = 8;
+    /// @dev TMP: effect passes (and OnRemove dispatches) in progress. They hold bucket indices, so a
+    ///      full bucket is compacted only at depth 0.
+    uint256 internal constant DEPTH_SHIFT = 164;
 
     error GameAlreadyOver();
     error KitCallFailed();
@@ -634,10 +638,14 @@ library SinglesKernel {
             uint256 base = b * FrameLib.BUCKET_SLOTS;
             uint256 end = base + _len(f, b);
             uint256 i = _scan(f, base, end, mask, bit);
-            while (i < end) {
-                _dispatchEffect(f, i, f.effectAt(i), step, subject, prior);
-                end = base + _len(f, b);
-                i = _scan(f, i + 1, end, mask, bit);
+            if (i < end) {
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) + (uint256(1) << DEPTH_SHIFT));
+                while (i < end) {
+                    _dispatchEffect(f, i, f.effectAt(i), step, subject, prior);
+                    end = base + _len(f, b);
+                    i = _scan(f, i + 1, end, mask, bit);
+                }
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) - (uint256(1) << DEPTH_SHIFT));
             }
         }
     }
@@ -697,7 +705,8 @@ library SinglesKernel {
 
     /// @dev `prior` carries the hook's 32-bit prior result in its low bits and, for OnUpdateMonState,
     ///      the state-variable id above them (sent as the CALL payload). PreDamage hooks read and
-    ///      update the in-flight damage in TMP, so each sees the previous one's output.
+    ///      update the in-flight damage in TMP, so each sees the previous one's output. For
+    ///      PreDamage / AfterDamage, bits 64+ hold the damage source (sent as the CALL record).
     function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 subject, uint256 prior)
         internal
     {
@@ -708,7 +717,7 @@ library SinglesKernel {
                 return;
             }
             if (step == Cmd.STEP_PRE_DAMAGE) {
-                prior = (f.word(FrameLib.W_TMP) >> INFLIGHT_SHIFT) & 0xFFFFFFFF;
+                prior = (prior & ~uint256(0xFFFFFFFF)) | ((f.word(FrameLib.W_TMP) >> INFLIGHT_SHIFT) & 0xFFFFFFFF);
             }
             uint256 call = Cmd.packCall(
                 Cmd.HOOK_STEP_BASE + step,
@@ -788,12 +797,40 @@ library SinglesKernel {
             uint256 b = FrameLib.bucketOf((inst >> 28) & 0x1F);
             ensureBucket(f, b);
             uint256 len = _len(f, b);
+            if (len >= FrameLib.BUCKET_SLOTS && (f.word(FrameLib.W_TMP) >> DEPTH_SHIFT) & 0xFF == 0) {
+                len = _compact(f, b);
+            }
             if (len >= FrameLib.BUCKET_SLOTS) {
                 revert TooManyEffects();
             }
             f.setEffectAt(b * FrameLib.BUCKET_SLOTS + len, inst);
             _setLen(f, b, len + 1);
             f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | _unionBits(b, inst));
+        }
+    }
+
+    /// @dev Drops a full bucket's tombstones, keeping the live instances in order (legacy iteration
+    ///      order skips tombstones, so this is invisible to it). Vacated slots become tombstones, so
+    ///      stored words stay nonzero. Only at pass depth 0: no caller holds an index into the bucket.
+    /// @return len The bucket's new live length.
+    function _compact(uint256 f, uint256 b) internal pure returns (uint256 len) {
+        unchecked {
+            uint256 base = b * FrameLib.BUCKET_SLOTS;
+            uint256 n = _len(f, b);
+            for (uint256 i; i < n; ++i) {
+                uint256 inst = f.effectAt(base + i);
+                if (FrameLib.instId(inst) == 0) {
+                    continue;
+                }
+                if (len != i) {
+                    f.setEffectAt(base + len, inst);
+                    f.setEffectAt(base + i, (inst & ~uint256(0xFFFF)) | (uint256(1) << 27));
+                }
+                ++len;
+            }
+            if (len != n) {
+                _setLen(f, b, len);
+            }
         }
     }
 
@@ -932,7 +969,9 @@ library SinglesKernel {
                 _refreshIfActive(f, target);
             }
             if ((FrameLib.instSteps(inst) >> Cmd.STEP_ON_REMOVE) & 1 != 0) {
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) + (uint256(1) << DEPTH_SHIFT));
                 _dispatchEffect(f, i, inst, Cmd.STEP_ON_REMOVE, target < 16 ? target : NO_SUBJECT, 0);
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) - (uint256(1) << DEPTH_SHIFT));
             }
             // Tombstone: clear only the id and set the spare step bit, so a stored EFFECT word never
             // returns to zero (the PvP shell keeps its writes nonzero-to-nonzero).
@@ -1058,9 +1097,12 @@ library SinglesKernel {
         }
     }
 
+    /// @dev A lane's step union is only known once its bucket is loaded (the PvP shell loads a bench
+    ///      mon's bucket lazily), so load it first: damage and state changes can reach bench mons.
     /// @custom:solar-inline always
-    function _laneListens(uint256 f, uint256 l, uint256 step) internal pure returns (bool) {
+    function _laneListens(uint256 f, uint256 l, uint256 step) internal view returns (bool) {
         unchecked {
+            ensureBucket(f, l);
             return (f.word(FrameLib.W_TMP) >> (UNION_SHIFT + 12 * l + step)) & 1 != 0;
         }
     }
@@ -1294,7 +1336,7 @@ library SinglesKernel {
                 uint256 tmp = f.word(FrameLib.W_TMP) & ~(uint256(0xFFFFFFFF) << INFLIGHT_SHIFT);
                 f.setWordRaw(FrameLib.W_TMP, tmp | ((dmg & 0xFFFFFFFF) << INFLIGHT_SHIFT));
                 uint256 activeLane = _pipelineLane(f, l);
-                _runEffects(f, activeLane, Cmd.STEP_PRE_DAMAGE, activeLane, 0);
+                _runEffects(f, activeLane, Cmd.STEP_PRE_DAMAGE, activeLane, source << 64);
                 int256 v = int256(int32(uint32(f.word(FrameLib.W_TMP) >> INFLIGHT_SHIFT)));
                 if (v <= 0) {
                     return;
@@ -1497,7 +1539,7 @@ library SinglesKernel {
     }
 
     /// @dev Folded stats before a boost change when the mon has OnUpdateMonState listeners (else 0).
-    function _boostListeners(uint256 f, uint256 l) internal pure returns (uint256) {
+    function _boostListeners(uint256 f, uint256 l) internal view returns (uint256) {
         return _laneListens(f, l, Cmd.STEP_UPDATE_STATE) ? _foldAll(f, l) | (uint256(1) << 255) : 0;
     }
 

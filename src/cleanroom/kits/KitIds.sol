@@ -19,6 +19,8 @@ library KitIds {
     uint256 internal constant RUBIKID = 16;
     uint256 internal constant VOLTHARE = 9;
     uint256 internal constant AUROX = 10;
+    uint256 internal constant EKINEKI = 12;
+    uint256 internal constant NIRVAMMA = 13;
 
     // Ghouliath
     uint256 internal constant ETERNAL_GRUDGE = (GHOULIATH << 6) | 1;
@@ -120,4 +122,21 @@ library KitIds {
     uint256 internal constant BULL_RUSH = (AUROX << 6) | 4;
     uint256 internal constant BIG_BELLOW = (AUROX << 6) | 5;
     uint256 internal constant UP_ONLY = (AUROX << 6) | 6;
+    // Ekineki
+    uint256 internal constant BUBBLE_BOP = (EKINEKI << 6) | 1;
+    uint256 internal constant SNEAK_ATTACK = (EKINEKI << 6) | 2;
+    uint256 internal constant NINE_NINE_NINE = (EKINEKI << 6) | 3;
+    uint256 internal constant OVERFLOW = (EKINEKI << 6) | 4;
+    uint256 internal constant SAVIOR_COMPLEX = (EKINEKI << 6) | 5;
+    /// @dev One side marker for both per-side KVs: Nine Nine Nine's turn + 1 (bits 0-15) and Savior
+    ///      Complex's triggered flag (bit 16), so Ekineki costs one global-bucket slot per side.
+    uint256 internal constant EKINEKI_SIDE_MARKER = (EKINEKI << 6) | 6;
+    // Nirvamma
+    uint256 internal constant HARD_RESET = (NIRVAMMA << 6) | 1;
+    uint256 internal constant CHRONOFFENSE = (NIRVAMMA << 6) | 3;
+    uint256 internal constant MODAL_BOLT = (NIRVAMMA << 6) | 4;
+    uint256 internal constant EQUILIBRIUM = (NIRVAMMA << 6) | 5;
+    uint256 internal constant ADAPTOR = (NIRVAMMA << 6) | 6;
+    uint256 internal constant CHRONOFFENSE_MARKER = (NIRVAMMA << 6) | 7;
+    uint256 internal constant MODAL_BOLT_MARKER = (NIRVAMMA << 6) | 8;
 }

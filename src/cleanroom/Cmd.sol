@@ -142,6 +142,15 @@ library Cmd {
         }
     }
 
+    /// @notice Damage source of a mechanic id: a kind-1 record shape, so it never equals an in-lane
+    ///         (kind-0) record.
+    /// @custom:solar-inline always
+    function mechanicSource(uint256 id) internal pure returns (uint256) {
+        unchecked {
+            return (id << 2) | 1;
+        }
+    }
+
     /// @custom:solar-inline always
     function packCall(
         uint256 hook,
@@ -254,6 +263,9 @@ library Cmd {
     /// @dev ATTACK: attacker lane 4 @8 | target slot 3 @12 | power 16 @16 | accuracy 8 @32
     ///      | volatility 8 @40 | type 4 @48 | class 2 @52 | crit 8 @56 | effect id 16 @64 | chance 8 @80
     ///      | rng-in-next-word 1 @90 (ATTACK_RNG_NEXT) | slot-hash 1 @89
+
+    /// @dev Alias of ATTACK_RNG_NEXT (both ports added the same flag).
+    uint256 internal constant ATTACK_RNG_WORD = ATTACK_RNG_NEXT;
     /// @custom:solar-inline always
     function attack(
         uint256 attackerLane,

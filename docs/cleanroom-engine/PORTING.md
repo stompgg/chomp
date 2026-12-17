@@ -57,6 +57,11 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
   - the value added, for OnUpdateMonState (whose payload is the state-variable id, legacy
     `MonStateIndexName`);
   - the last ATTACK's damage, for a Move continuation.
+
+  `Cmd.callSource(c)` is the damage source of a PreDamage / AfterDamage hook (legacy `source`): an
+  in-lane move's record, or `Cmd.mechanicSource(id)` of the mechanic whose ATTACK or DAMAGE dealt it
+  (built-in Burn and Frostbite use their status id). It keeps legacy identity (one per move contract,
+  one per inline move word) as long as each legacy contract maps to one mechanic id.
 - **Return header.**
   - `_setData(o, d)` writes new instance data;
   - `_removeSelf(o)` removes the instance (on OnApply: refuse to apply, which is the legacy
@@ -68,7 +73,8 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
   - `_returnWord(o, w)` returns the transformed order word, for OnComputeOrder.
 - **Commands** (`Cmd.*`). Each fires the hooks the legacy call fired:
   - `attack`: legacy `dispatchStandardAttack` / `dispatchCustomAttack`. Explicit attacker lane and
-    target slot; effect id + chance for a status rider.
+    target slot; effect id + chance for a status rider. OR in `Cmd.ATTACK_RNG_WORD` and push the rng
+    as the next word when legacy passes its own rng (Bubble Bop's second hit).
   - `damage`: `dealDamage`.
   - `hpDelta`, `stamina`, `setSkip`, `setKo`: `updateMonState` for Hp / Stamina / ShouldSkipTurn /
     IsKnockedOut.
