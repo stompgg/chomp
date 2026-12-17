@@ -46,7 +46,8 @@ pub enum Arch {
 impl Arch {
     /// (delta, cat): the band below the best allowed value inside which preference decides, and the
     /// catastrophe margin that brings forbidden rows back (eval units).
-    /// The persona's lead rule (`lead.rs`); the Ramp's late ordering has none.
+    /// The persona's lead rule (`lead.rs`); Field Lord and the Ramp's late ordering lead as the
+    /// search does.
     fn lead(self) -> Option<crate::lead::Lead> {
         use crate::lead::Lead;
         match self {
@@ -56,7 +57,7 @@ impl Arch {
             Arch::Hexer => Some(Lead::Hexer),
             Arch::Fortress => Some(Lead::Fortress),
             Arch::Countdown => Some(Lead::Countdown),
-            Arch::FieldLord => Some(Lead::FieldLord),
+            Arch::FieldLord => None,
         }
     }
 

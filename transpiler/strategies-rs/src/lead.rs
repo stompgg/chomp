@@ -1,15 +1,18 @@
-//! Persona leads (singles): each persona's turn-0 pick, through the same tolerance band as its
-//! free decisions (`persona.rs`), over the shipped search's lead rows. A lead rule scores the own
-//! mons it would like in front (higher first; `None` = no preference); the band plays the most
-//! preferred lead within `delta` of the search's lead value, or the search's own lead. A team
-//! without the rule's pieces leads as the search does.
+//! Persona leads (singles): a persona's turn-0 pick, through the same tolerance band as its free
+//! decisions (`persona.rs`), over the shipped search's lead rows. A lead rule scores the own mons it
+//! would like in front (higher first; `None` = no preference); the band plays the most preferred
+//! lead within [`LEAD_DELTA`] of the search's lead value, or the search's own lead. A team without
+//! the rule's pieces leads as the search does.
+//!
+//! Field Lord and Stormcaller keep the search's lead: their lead rules (a field setter, the
+//! Overclock / Chain Expansion setter) cost win rate without adding identity (notes/PERSONAS.md).
 
 use std::cmp::Reverse;
 
 use crate::bots::SearchBot;
 use crate::bot::{Bot, DecisionCtx};
 use crate::persona::{band_decide, Pref};
-use crate::plans::{roles_of, Chg, Fld, Lanes, Role};
+use crate::plans::{roles_of, Chg, Lanes, Role};
 use crate::roster::move_name_of;
 use crate::search::RootValues;
 use crate::sim::Sim;
@@ -24,26 +27,18 @@ pub enum Lead {
     Fortress,
     /// The best offensive matchup against the revealed opposing lead.
     Brawler,
-    /// Its set-up mon (`SWEEPER_LATE`: a mon without one, so the set-up mon comes in later).
+    /// Its set-up mon.
     Sweeper,
     /// A delayed-damage mon.
     Countdown,
-    /// A field setter.
-    FieldLord,
-    /// Plan openers: the Invoke Taboo mon, the Overclock / Chain Expansion setter, the Chronoffense
-    /// charger, and for the Ramp any plan's opening piece.
+    /// Plan openers: the Invoke Taboo mon, the Chronoffense charger, and for the Ramp any plan's
+    /// opening piece (a boost, a primer, a trap, a field setter, a charge).
     Trickster,
-    Stormcaller,
     Clockwork,
     Ramp,
 }
 
-/// Prototype knobs (exploration only): `LEAD_DELTA`, `LEAD_SWEEP_LATE`, `LEAD_OFF`.
-fn knob(name: &str) -> Option<f64> {
-    std::env::var(name).ok().and_then(|v| v.parse().ok())
-}
-
-/// Default lead band (eval units): the orderings' band.
+/// Lead band (eval units): the orderings' band (100 led differently more often for more cost).
 const LEAD_DELTA: f64 = 40.0;
 const LEAD_CAT: f64 = 120.0;
 
@@ -76,14 +71,9 @@ pub(crate) fn lead_scores(lead: Lead, sim: &mut Sim, seat: Seat, view: &BattleVi
             let hp = view.p0[front].hp.max(1);
             (0..n).map(|m| Some(1000 * crate::solo::best_hit(sim, seat, view, VCPU, m, front).min(hp) / hp)).collect()
         }
-        Lead::Sweeper => {
-            let late = knob("LEAD_SWEEP_LATE").is_some();
-            (0..n).map(|m| (lanes[m].iter().flatten().any(|name| crate::plans::boost_setup(name)) != late).then_some(1)).collect()
-        }
+        Lead::Sweeper => (0..n).map(|m| lanes[m].iter().flatten().any(|name| crate::plans::boost_setup(name)).then_some(1)).collect(),
         Lead::Countdown => (0..n).map(|m| some(count(m, &|r| r == Role::Delayed))).collect(),
-        Lead::FieldLord => (0..n).map(|m| some(count(m, &|r| matches!(r, Role::Global | Role::SetField(_))))).collect(),
         Lead::Trickster => (0..n).map(|m| some(count(m, &|r| r == Role::Trap))).collect(),
-        Lead::Stormcaller => (0..n).map(|m| some(count(m, &|r| matches!(r, Role::SetField(Fld::Overclock | Fld::Chain))))).collect(),
         Lead::Clockwork => (0..n).map(|m| some(count(m, &|r| r == Role::Charge(Chg::Chrono)))).collect(),
         Lead::Ramp => (0..n)
             .map(|m| {
@@ -99,9 +89,6 @@ pub(crate) fn lead_scores(lead: Lead, sim: &mut Sim, seat: Seat, view: &BattleVi
 /// return its pick).
 pub(crate) fn lead_decide(inner: &mut SearchBot, ctx: &mut DecisionCtx<'_>, lead: Lead) -> Mv {
     let view = ctx.singles_view();
-    if knob("LEAD_OFF").is_some() {
-        return inner.decide(ctx).single();
-    }
     let scores = lead_scores(lead, ctx.sim, ctx.seat, view, ctx.peek);
     let pref_of = |m: &Mv| -> Pref {
         match (m.move_index == SWITCH_MOVE_INDEX).then(|| scores.get(m.extra_data as usize).copied().flatten()).flatten() {
@@ -114,5 +101,5 @@ pub(crate) fn lead_decide(inner: &mut SearchBot, ctx: &mut DecisionCtx<'_>, lead
         return inner.decide(ctx).single();
     }
     let mut rule = |_: &mut Sim, rv: &RootValues| -> Option<(Vec<bool>, Vec<Pref>)> { Some((vec![false; rv.rows.len()], rv.rows.iter().map(pref_of).collect())) };
-    band_decide(inner, ctx, knob("LEAD_DELTA").unwrap_or(LEAD_DELTA), LEAD_CAT, &mut rule)
+    band_decide(inner, ctx, LEAD_DELTA, LEAD_CAT, &mut rule)
 }

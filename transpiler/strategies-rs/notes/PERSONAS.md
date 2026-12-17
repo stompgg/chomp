@@ -15,8 +15,8 @@ should feel "it was setting up for THIS" or "I haven't seen that combo". A perso
 its trajectory metrics (below) find it distinct from Hell at a small win-rate cost; one that is not distinct
 is vetoed, and of two personas that are not distinct from each other the weaker leaves.
 
-Every persona plays exactly like Hell wherever its rule does not apply (forced replacements, the lead
-pick, a team without its pieces).
+Every persona plays exactly like Hell wherever its rule does not apply (forced replacements, a team
+without its pieces, and the lead pick except where a singles lead rule applies: "Singles leads").
 
 ## The band (`persona.rs`)
 
@@ -246,7 +246,7 @@ their sets: Clockwork +0.046 / +0.112, Stormcaller +0.044 / +0.117 (boards / com
 - Switching: every persona switches less than Hell (-1.5 to -2.6pp) except Field Lord (+1.4pp) and
   the set personas (+1.7 / +2.3pp). Hell switches on 20% of its free decisions.
 - Rests: only Field Lord rests more (+1.0pp).
-- The lead: every persona leads as Hell does.
+- The lead: every persona leads as Hell does (since addressed: Singles leads, below).
 - The arc: no persona ramps. Arc late minus early is at most +0.008 (Brawler); the Ramp trails early
   (-0.048) and late (-0.053) alike.
 - Turn order: no rule reads priority or Time Flip.
@@ -337,6 +337,73 @@ What each gap got:
   their rule cannot apply (no ace held back or the ace in front; outside the three turns after an
   investment): the band's wider guidance pass is what costs, not the rule. Every singles persona now
   does the same (Cost, below).
+
+### Singles leads (`lead.rs`)
+
+Every singles persona used to lead as Hell does (a gap above). A lead rule scores the own mons the
+persona wants in front, and the lead pick goes through the band over the search's lead rows (40 /
+120, as the orderings): the most preferred lead within 40 of the search's lead value, else the
+search's own. A team without the rule's pieces leads as the search does, and every later decision
+is unchanged. Same setup as the singles results (1,000 drafts x 3, `--info cand`, so the persona
+sees the opposing lead).
+
+| Persona | Lead rule | Kept |
+|---|---|---|
+| Hexer | its best status spreader (summed status chance over its lanes) | yes |
+| Fortress | a mon with a guard / heal, bulkiest first (else the bulkiest mon) | yes |
+| Brawler | its best damage share against the revealed opposing lead | yes |
+| Sweeper | its set-up mon (a pure boost) | yes |
+| Countdown | a delayed-damage mon | yes |
+| Trickster | the Invoke Taboo mon | yes |
+| Clockwork | the Chronoffense charger | yes |
+| Ramp | any plan's opening piece (a boost, a primer, a trap, a field setter, the charge) | yes |
+| Field Lord | a field setter | no: win -2.9 -> -3.5 |
+| Stormcaller | the Overclock / Chain Expansion setter | no: win -3.5 -> -3.8 on its set, no whole-game change |
+
+Before -> after (the "before" columns are the singles results above). *Lead*: leads that differ
+from Hell's on the same draft. *Early*: boards / combos on turns 1-3 before any KO. *Mean pair*:
+mean boards + combos distance to the other eight personas (Trickster on random drafts left out).
+*Δwin*: the persona with its lead rule against itself without it, paired per draft.
+
+| Persona | Lead | Boards / combos | Early boards / combos | Win [95% CI] | vs shipped / greedy / heuristic | Δwin | Mean pair | Nearest (after) | Cost |
+|---|---|---|---|---|---|---|---|---|---|
+| Hexer | +46pp | .123/.168 -> .165/.172 | .105/.302 -> .212/.421 | -4.5 -> -3.1 [-4.6, -1.7] | -5.9 / -1.5 / -2.0 | +1.4 [+0.2, +2.5] | .344 -> .383 | Fortress (.116/.140) | 1.27x |
+| Brawler | +46pp | .050/.170 -> .065/.179 | .043/.235 -> .099/.319 | +0.9 -> -0.1 [-1.7, +1.3] | +0.5 / -0.9 / +0.0 | -1.1 [-2.2, +0.0] | .314 -> .329 | Ramp (.131/.130) | 1.26x |
+| Fortress | +36pp | .042/.070 -> .043/.073 | .058/.084 -> .057/.176 | -3.2 -> -3.0 [-4.4, -1.8] | -5.9 / -3.6 / +0.6 | +0.2 [-0.8, +1.2] | .229 -> .243 | Clockwork (.063/.088) | 1.14x |
+| Countdown | +34pp | .087/.062 -> .114/.071 | .081/.117 -> .180/.270 | +0.2 -> +0.6 [-0.7, +1.9] | +0.4 / +0.5 / +0.9 | +0.4 [-0.5, +1.2] | .232 -> .251 | Field Lord (.064/.084) | 1.11x |
+| Ramp | +30pp | .103/.143 -> .107/.144 | .140/.372 -> .200/.414 | -2.1 -> -1.7 [-3.2, -0.2] | -3.2 / -2.7 / +0.7 | +0.4 [-0.5, +1.3] | .255 -> .269 | Stormcaller (.065/.119) | 1.34x |
+| Sweeper | +22pp | .036/.052 -> .042/.053 | .041/.113 -> .096/.194 | -1.7 -> -1.7 [-3.0, -0.5] | -4.9 / -0.4 / +0.0 | -0.0 [-0.8, +0.7] | .203 -> .226 | Clockwork (.037/.073) | 1.03x |
+| Clockwork (random) | +7pp | .034/.025 -> .035/.024 | .022/.077 -> .033/.084 | -0.6 -> -0.1 [-0.9, +0.6] | +0.8 / -0.4 / -0.7 | +0.5 [+0.1, +0.9] | .187 -> .199 | Sweeper (.037/.073) | |
+| Trickster (set) | +41pp | .007/.046 -> .025/.051 | .000/.019 -> .149/.248 | -1.7 -> -2.5 [-3.7, -1.2] | -4.7 / -1.9 / -0.8 | -0.7 [-1.8, +0.3] | | | 1.10x |
+| Clockwork (set) | +35pp | .157/.134 -> .182/.136 | .106/.360 -> .180/.428 | -1.4 -> -1.4 [-3.0, +0.2] | +2.0 / -3.2 / -3.1 | -0.1 [-1.1, +1.0] | | | 1.13x |
+| *Field Lord* | +28pp | .100/.074 -> .118/.081 | .083/.101 -> .158/.226 | -2.9 -> -3.5 [-5.0, -2.1] | -6.6 / -3.5 / -0.5 | -0.6 [-1.5, +0.3] | .230 -> .247 | Countdown (.064/.084) | 1.33x |
+| *Stormcaller (set)* | +34pp | .166/.102 -> .175/.101 | .191/.336 -> .274/.406 | -3.5 -> -3.8 [-5.2, -2.3] | -6.4 / -4.3 / -0.5 | -0.3 [-1.3, +0.6] | | | 1.25x |
+
+Variants (all dropped):
+- Band 100: more leads differ (Hexer +65pp, Fortress +58pp, Stormcaller on its set +57pp) at a
+  higher cost (Hexer -3.7, Fortress -3.2, Stormcaller -3.8): band 40 kept.
+- Sweeper leading with a mon *without* a set-up move (the set-up mon later): -1.9, boards falls to
+  +0.029 (combos and payoff hits only): the set-up lead kept.
+
+What the leads do:
+- **They reshape the opening, not the whole game.** Early boards / combos about double for most
+  personas, and whole-game boards rise (Hexer +0.042, Countdown +0.027, Clockwork on its set +0.025,
+  Brawler +0.015). Measured against itself without the rule, only the Hexer is distinct over the whole
+  game (boards +0.031); the others move -0.001 to +0.021 boards and +0.003 to +0.014 combos.
+- **Every persona moves further from the others.** Mean pairwise boards + combos over the nine
+  random-draft personas 0.246 -> 0.264 (0.258 -> 0.278 among the seven kept); no pair is redundant,
+  and the nearest neighbours hold except that Countdown and Field Lord are now each other's.
+- **The metagame.** Before, every persona led Hell's mon. Among the fourteen random-draft personas
+  (the ten above, Anchor, Wildcard, Pivot, Converter) two personas led different mons in 7% of
+  games, driven only by the Anchor and the Wildcard; with the kept rules, 32%. A draft sees 2.3
+  distinct leads on average instead of 1.5, and all fourteen lead the same mon in 18% of drafts
+  instead of 54%. On its set the Trickster leads differently from Hell in 41% of games, Clockwork
+  in 35%.
+- **The below-bar personas.** The Hexer gains (+1.4 paired, -4.5 -> -3.1), just short of the bar
+  as a point estimate; Fortress reaches it (-3.2 -> -3.0, Δ +0.2 n.s.); the Stormcaller on its set
+  does not (-3.5 -> -3.8, so it keeps the search's lead). Its fate is the owner's call.
+- **Cost.** The lead decision is one band pick per game, about 17-18M Ir (roughly one decision);
+  per-decision ratios move within the 8-game sampling noise (±0.04).
 
 ## Cost
 

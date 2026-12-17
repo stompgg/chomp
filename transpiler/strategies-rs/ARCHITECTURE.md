@@ -15,7 +15,7 @@ policy   config.rs (CONFIGS, Policy, Pilot)  bot.rs (Bot, DecisionCtx, BotConfig
          search.rs greedy.rs heuristic.rs doubles.rs
 persona  persona.rs (Style, the tolerance band, the doubles stall guard)  archetypes.rs (orderings,
          singles and per-slot doubles)  plans.rs (plans)  duo.rs (doubles-native joint rules)
-         solo.rs (singles-native rules)
+         solo.rs (singles-native rules)  lead.rs (singles lead rules)
 eval     evaluator.rs shared.rs view.rs (Seat, Mv, MonSnap/Side snapshots) audit.rs native.rs
          turn_order.rs (the Engine's own scheduler, for munch's CPU oracle)
 data     roster.rs (CSV/JSON -> mons, inline move packing)  jsrng.rs (JS-exact rng streams)
