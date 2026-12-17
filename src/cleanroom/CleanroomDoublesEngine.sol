@@ -107,7 +107,7 @@ contract CleanroomDoublesEngine {
         }
     }
 
-    /// @dev A doubles frame: every STATIC word loaded, all four slots empty until the turn-0 send-ins.
+    /// @dev A doubles frame: every STATIC word loaded, slot 0 of each side holding mon 0.
     function _frame(address p0, address p1, uint256[16] memory w) internal pure returns (uint256 f) {
         assembly ("memory-safe") {
             let p := mload(0x40)
@@ -126,9 +126,12 @@ contract CleanroomDoublesEngine {
         }
         f.setWordRaw(FrameLib.W_CORE, core);
         f.setWordRaw(FrameLib.W_P0, uint256(uint160(p0)) | (MODE_DOUBLES << FrameLib.MODE_SHIFT));
-        f.setWordRaw(FrameLib.W_P1, uint256(uint160(p1)) | (uint256(0xFFFF) << FrameLib.ACTIVES_SHIFT));
+        // Legacy doubles start: each side's slot 0 holds mon 0, slot 1 is empty until the send-in.
+        f.setWordRaw(FrameLib.W_P1, uint256(uint160(p1)) | (uint256(0xF0F0) << FrameLib.ACTIVES_SHIFT));
         f.setWordRaw(
             FrameLib.W_DIRTY, (uint256(0xFF) << FrameLib.LOADED_S_SHIFT) | (uint256(0x1FF) << FrameLib.LOADED_E_SHIFT)
         );
+        SinglesKernel.refreshEffStatSlot(f, 0);
+        SinglesKernel.refreshEffStatSlot(f, 2);
     }
 }
