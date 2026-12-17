@@ -222,7 +222,7 @@ pub fn loadouts(m: &RosterMon) -> Vec<Mon> {
     if m.catalog.len() <= 4 {
         return vec![build_team_mon(m)];
     }
-    crate::teams::combos(m.catalog.len(), 4)
+    combos(m.catalog.len(), 4)
         .into_iter()
         .map(|pick| Mon {
             stats: m.stats.clone(),
@@ -230,6 +230,32 @@ pub fn loadouts(m: &RosterMon) -> Vec<Mon> {
             moves: pick.iter().map(|&i| m.catalog[i].word).collect(),
         })
         .collect()
+}
+
+/// All k-subsets of 0..n (lexicographic).
+pub fn combos(n: usize, k: usize) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    if k == 0 || k > n {
+        return out;
+    }
+    let mut idx: Vec<usize> = (0..k).collect();
+    loop {
+        out.push(idx.clone());
+        let mut i = k;
+        loop {
+            if i == 0 {
+                return out;
+            }
+            i -= 1;
+            if idx[i] != i + n - k {
+                break;
+            }
+        }
+        idx[i] += 1;
+        for j in i + 1..k {
+            idx[j] = idx[j - 1] + 1;
+        }
+    }
 }
 
 /// One drafted matchup: each side's mon ids and equipped mons.
@@ -318,41 +344,6 @@ pub fn build_specs_full(
     (specs, pair_of)
 }
 
-/// Play `games` matchups (STRAT_PAIRS rotation, two random team draws each) and tally per pair.
-pub fn run_arena(
-    roster: &Roster,
-    games: usize,
-    wseed: u32,
-    seed_base: u32,
-    threads: usize,
-    info: InfoMode,
-    field: Field,
-) -> Vec<PairStats> {
-    let book = roster::address_book();
-    let pairs: Vec<(BotName, BotName)> = STRAT_PAIRS.iter().map(|&(p1, p0)| (p1, p0)).collect();
-    let (mut specs, pair_of) = build_specs_full(roster, games, wseed, seed_base, &pairs, false, field);
-    apply_info_mode(&mut specs, &pair_of, info);
-    let outcomes = run_games(&specs, &book, threads, false);
-
-    let mut stats: Vec<PairStats> = STRAT_PAIRS
-        .iter()
-        .map(|&(p1, p0)| PairStats { p1_strat: p1, p0_strat: p0, games: 0, p1_wins: 0, p0_wins: 0, draws: 0 })
-        .collect();
-    for (i, outcome) in outcomes.iter().enumerate() {
-        let s = &mut stats[pair_of[i]];
-        s.games += 1;
-        match outcome {
-            Ok(o) => match o.winner_seat {
-                Some(0) => s.p0_wins += 1,
-                Some(1) => s.p1_wins += 1,
-                _ => s.draws += 1, // turn-cap stalemate
-            },
-            Err(_) => s.draws += 1, // engine error (counted, not silently dropped)
-        }
-    }
-    stats
-}
-
 // ── Doubles arena (difficulty matchups) ──────────────────────────────────────
 
 /// [p1_difficulty, p0_difficulty] pairs. Doubles has no commit-reveal peek, so the sides are
@@ -409,28 +400,6 @@ pub fn build_doubles_specs(
     (specs, pair_of)
 }
 
-/// Play `games` doubles matchups (DIFF_PAIRS rotation, two random team draws each) and tally per pair.
-pub fn run_doubles_arena(roster: &Roster, games: usize, wseed: u32, seed_base: u32, threads: usize) -> Vec<DiffPairStats> {
-    let book = roster::address_book();
-    let (specs, pair_of) = build_doubles_specs(roster, games, wseed, seed_base, false, 0);
-    let outcomes = run_doubles_games(&specs, &book, threads);
-
-    let mut stats: Vec<DiffPairStats> = DIFF_PAIRS
-        .iter()
-        .map(|&(p1, p0)| DiffPairStats { p1_diff: p1, p0_diff: p0, games: 0, p1_wins: 0, p0_wins: 0, draws: 0 })
-        .collect();
-    for (i, o) in outcomes.iter().enumerate() {
-        let s = &mut stats[pair_of[i]];
-        s.games += 1;
-        match o.winner_side {
-            Some(0) => s.p0_wins += 1,
-            Some(1) => s.p1_wins += 1,
-            _ => s.draws += 1,
-        }
-    }
-    stats
-}
-
 /// A DoublesSpec for one draft and its two side configs.
 fn doubles_spec(seed: u32, d: Draft, p0: DoublesSideCfg, p1: DoublesSideCfg) -> DoublesSpec {
     let Draft { p0_ids, p1_ids, p0_team, p1_team } = d;
@@ -448,66 +417,6 @@ fn doubles_spec(seed: u32, d: Draft, p0: DoublesSideCfg, p1: DoublesSideCfg) -> 
 }
 
 // ── One-mon drafts: a mon forced onto one side of every game ─────────────────
-
-/// A draft carrying one mon on a known side: the per-mon diagnosis and kit tools (monprofile,
-/// movevalue, mock --kit) all use it, so a mon accrues turns on every game.
-pub struct MonDraft {
-    pub seed: u32,
-    /// The side carrying the mon (alternates game by game).
-    pub mon_seat: u8,
-    /// The mon's team position (uniform).
-    pub mon_pos: usize,
-    pub p0_ids: Vec<u32>,
-    pub p1_ids: Vec<u32>,
-}
-
-/// `games` drafts with `mon_id` at a random position of three random teammates, on p0 for even
-/// games and p1 for odd ones; the opposing team is four random mons other than it.
-pub fn mon_drafts(roster: &Roster, mon_id: u32, games: usize, wseed: u32, seed_base: u32) -> Vec<MonDraft> {
-    let mut rng = Wrand::new(wseed);
-    let others: Vec<u32> = roster.mons.iter().map(|m| m.id).filter(|&id| id != mon_id).collect();
-    let mut out = Vec::with_capacity(games);
-    for i in 0..games {
-        let mut pool = others.clone();
-        let mut mine: Vec<u32> =
-            (0..TEAM_SIZE - 1).map(|_| pool.remove((rng.next() * pool.len() as f64) as usize)).collect();
-        let pos = ((rng.next() * TEAM_SIZE as f64) as usize).min(TEAM_SIZE - 1);
-        mine.insert(pos, mon_id);
-        let mut pool = others.clone();
-        let theirs: Vec<u32> = (0..TEAM_SIZE).map(|_| pool.remove((rng.next() * pool.len() as f64) as usize)).collect();
-        let mon_seat = (i % 2) as u8;
-        let (p0_ids, p1_ids) = if mon_seat == 0 { (mine, theirs) } else { (theirs, mine) };
-        out.push(MonDraft { seed: seed_base.wrapping_add(i as u32), mon_seat, mon_pos: pos, p0_ids, p1_ids });
-    }
-    out
-}
-
-/// The blind self-play spec for a [`MonDraft`] under `pilot`, with default loadouts — or `kit` in
-/// place of the drafted mon's.
-pub fn mon_draft_spec(roster: &Roster, d: &MonDraft, pilot: BotName, kit: Option<&Mon>) -> GameSpec {
-    let team = |ids: &[u32], mon_side: bool| -> Vec<Mon> {
-        ids.iter()
-            .enumerate()
-            .map(|(k, &id)| match kit {
-                Some(m) if mon_side && k == d.mon_pos => m.clone(),
-                _ => build_team_mon(roster.mon_by_id(id).expect("drafted mon id in roster")),
-            })
-            .collect()
-    };
-    GameSpec {
-        seed: d.seed,
-        max_turns: MAX_TURNS,
-        mons_per_team: TEAM_SIZE as u64,
-        p0_team: team(&d.p0_ids, d.mon_seat == 0),
-        p1_team: team(&d.p1_ids, d.mon_seat == 1),
-        p0_ids: d.p0_ids.clone(),
-        p1_ids: d.p1_ids.clone(),
-        field: Field::None,
-        p0: SeatSpec::new(pilot),
-        p1: SeatSpec::new(pilot),
-        peek_seat: None,
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -707,91 +616,3 @@ pub fn bench_doubles(
         .collect()
 }
 
-/// Doubles paired A/B: candidate and baseline each pilot both sides of every draft against
-/// `opp` on the same teams and seed. Per-draft differences give the paired interval.
-pub fn doubles_paired_ab(
-    roster: &Roster,
-    cand: DoublesSideCfg,
-    base: DoublesSideCfg,
-    opp: DoublesSideCfg,
-    drafts: usize,
-    wseed: u32,
-    seed_base: u32,
-    threads: usize,
-) -> crate::study::Paired {
-    let book = roster::address_book();
-    let mut specs = Vec::with_capacity(drafts * 4);
-    for (i, d) in draw_drafts(roster, drafts, wseed, false).into_iter().enumerate() {
-        for cfg in [cand, base] {
-            // Config under test on side 1, then on side 0; teams stay on their sides.
-            specs.push(doubles_spec(seed_base.wrapping_add(i as u32), d.clone(), opp, cfg));
-            specs.push(doubles_spec(seed_base.wrapping_add(i as u32), d.clone(), cfg, opp));
-        }
-    }
-    let out = run_doubles_games(&specs, &book, threads);
-    let mut r = crate::study::Paired { drafts, ..Default::default() };
-    for d in 0..drafts {
-        let (mut c, mut b, mut cd, mut bd) = (0.0, 0.0, 0.0, 0.0);
-        for k in 0..4 {
-            let seat = if k % 2 == 0 { 1u8 } else { 0u8 };
-            let o = &out[d * 4 + k];
-            let s = match o.winner_side {
-                Some(w) if w == seat => 1.0,
-                Some(_) => 0.0,
-                None => 0.5,
-            };
-            let draw = o.winner_side.is_none();
-            let sdl = if draw { 0.0 } else { s };
-            if k < 2 {
-                c += s;
-                cd += sdl;
-                r.cand_draws += draw as u32;
-            } else {
-                b += s;
-                bd += sdl;
-                r.base_draws += draw as u32;
-            }
-        }
-        r.cand_score += c;
-        r.base_score += b;
-        r.diffs.push((c - b) / 2.0);
-        r.diffs_dl.push((cd - bd) / 2.0);
-    }
-    r
-}
-
-/// Doubles direct head-to-head: every draft played twice on the same teams and seed, with the
-/// candidate on side 1 and then side 0. Scored like `study::h2h_blind` (the paired difference is
-/// the candidate's per-draft share minus the even split).
-pub fn doubles_h2h(
-    roster: &Roster,
-    cand: DoublesSideCfg,
-    base: DoublesSideCfg,
-    drafts: usize,
-    wseed: u32,
-    seed_base: u32,
-    threads: usize,
-) -> crate::study::Paired {
-    let book = roster::address_book();
-    let mut specs = Vec::with_capacity(drafts * 2);
-    for (i, d) in draw_drafts(roster, drafts, wseed, false).into_iter().enumerate() {
-        specs.push(doubles_spec(seed_base.wrapping_add(i as u32), d.clone(), base, cand));
-        specs.push(doubles_spec(seed_base.wrapping_add(i as u32), d, cand, base));
-    }
-    let out = run_doubles_games(&specs, &book, threads);
-    let mut r = crate::study::Paired { drafts, ..Default::default() };
-    let score = |w: Option<u8>, seat: u8| match w {
-        Some(s) if s == seat => 1.0,
-        Some(_) => 0.0,
-        None => 0.5,
-    };
-    for d in 0..drafts {
-        let (wa, wb) = (out[d * 2].winner_side, out[d * 2 + 1].winner_side);
-        let (a, b) = (score(wa, 1), score(wb, 0));
-        r.cand_draws += wa.is_none() as u32 + wb.is_none() as u32;
-        r.cand_score += a + b;
-        r.base_score += 2.0 - a - b;
-        r.diffs.push((a + b) / 2.0 - 0.5);
-    }
-    r
-}

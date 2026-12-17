@@ -150,11 +150,6 @@ pub fn mon_current_stamina(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usi
         + mon_state(sim, seat, bk, vp, mon, MonStateIndexName::Stamina)
 }
 
-pub fn mon_current_speed(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> i64 {
-    mon_value(sim, seat, bk, vp, mon, MonStateIndexName::Speed)
-        + mon_state(sim, seat, bk, vp, mon, MonStateIndexName::Speed)
-}
-
 pub fn mon_types(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> (Type, Type) {
     (
         Type::from_u8(mon_value(sim, seat, bk, vp, mon, MonStateIndexName::Type1) as u8),
@@ -248,10 +243,6 @@ pub fn move_targets(sim: &mut Sim, seat: Seat, bk: B256, active: usize, slot: U2
             Some((0..team_size(sim, seat, VOPP)).filter(|&j| ko & (1u32 << j) == 0).map(|j| j as u16).collect())
         }
     }
-}
-
-pub fn slot_move_type(sim: &mut Sim, bk: B256, slot: U256) -> Type {
-    MoveSlotLib::moveType(&mut sim.world, slot, sim.engine_addr, bk)
 }
 
 /// External move's `accuracy(battleKey)` — duck-typed probe, None when absent.
@@ -450,18 +441,6 @@ pub fn pick_uniform(len: usize, rng: &mut JsRng) -> Option<usize> {
         return None;
     }
     Some((rng.next() * len as f64).floor() as usize)
-}
-
-/// The stored data word of a named effect on a mon (by physical side), read as an integer level —
-/// e.g. Baselight / Angery stacks, or a status's degree under a mask. None if the mon does not carry
-/// the effect.
-pub fn effect_level(sim: &mut Sim, bk: B256, phys_side: u64, mon: usize, effect_name: &str) -> Option<u64> {
-    let a = crate::roster::addr_of(effect_name);
-    Engine::getEffects(&mut sim.world, bk, U256::from(phys_side), U256::from(mon as u64))
-        .0
-        .iter()
-        .find(|e| e.effect == a)
-        .map(|e| U256::from_be_bytes(e.data.0).to::<u64>())
 }
 
 // ---------------------------------------------------------------------------

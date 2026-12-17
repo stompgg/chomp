@@ -5,8 +5,8 @@
 //! RNG stream discipline: each seat draws from its own stream; the seat
 //! without the reveal decides first (p0 in blind mode), then the other, given
 //! the reveal only if it is the spec's peek seat; then salts are drawn ONLY
-//! for acting sides, p0 before p1. Every game variant (trace rows, yomi,
-//! breadth, instrumented, mock, narration) is a set of [`TurnHooks`] on the
+//! for acting sides, p0 before p1. Every game variant (trace rows,
+//! instrumented, narration) is a set of [`TurnHooks`] on the
 //! one loop in [`run_turns`], so they all play exactly the games `play_game` does.
 
 use std::collections::HashMap;
@@ -16,14 +16,10 @@ use chomp_engine::Engine;
 use chomp_engine::Structs::Mon;
 use chomp_rt::{Address, B256};
 
-use crate::native::ForkCache;
-
 use crate::bot::{Bot, BotConfig, DecisionCtx};
 use crate::bots;
-use crate::evaluator::DEFAULT_WEIGHTS;
 use crate::greedy;
 use crate::jsrng::{derive, random_salt, JsRng, STREAM_P0, STREAM_P1, STREAM_SALT};
-use crate::nopeek;
 use crate::sim::{Field, Sim};
 use crate::view::{
     active_mon_indices, capture_view, ko_bitmap, mon_current_hp, mon_max_hp,
@@ -303,62 +299,6 @@ pub fn play_game_hooked(
     play_game_with(spec, book, trace, &mut Callback(hook))
 }
 
-/// [`play_game_hooked`] plus a `pre` callback each turn after the winner check, before either seat
-/// decides: `(sim, turn)`. It may write live state the pilots should see this turn (e.g. a what-if
-/// move word whose power depends on the current state).
-pub fn play_game_prehooked(
-    spec: &GameSpec,
-    book: &HashMap<String, Address>,
-    trace: bool,
-    pre: impl FnMut(&mut Sim, u32),
-    hook: impl FnMut(&mut Sim, u32, [Option<Mv>; 2], [u128; 2]),
-) -> GameOutcome {
-    struct Callbacks<P, F>(P, F);
-    impl<P: FnMut(&mut Sim, u32), F: FnMut(&mut Sim, u32, [Option<Mv>; 2], [u128; 2])> TurnHooks for Callbacks<P, F> {
-        fn before_decide(&mut self, sim: &mut Sim, t: u32, _flag: u8, _rngs: [JsRng; 2]) {
-            (self.0)(sim, t)
-        }
-        fn before_execute(&mut self, sim: &mut Sim, t: u32, moves: [Option<Mv>; 2], salts: [u128; 2]) {
-            (self.1)(sim, t, moves, salts)
-        }
-    }
-    play_game_with(spec, book, trace, &mut Callbacks(pre, hook))
-}
-
-/// Play the battle at the sim's live key to the end from its current state with two fresh
-/// bots, on a scratch fork: returns the winning PHYSICAL seat (None on the turn cap). The
-/// live state, battle key and fork counter are restored.
-pub fn rollout_from(
-    sim: &mut Sim,
-    pilots: [(BotName, BotConfig); 2],
-    peek_seat: Option<u8>,
-    seed: u32,
-    max_turns: u32,
-) -> Option<u8> {
-    let live = sim.battle_key;
-    let fc = sim.fork_counter();
-    let ts = sim.world.env.block_timestamp;
-    let fork = sim.snapshot(live);
-    sim.battle_key = fork;
-    let mut rngs = GameRngs::new(seed);
-    let mut seats = build_seats(pilots);
-    let r = catch_unwind(AssertUnwindSafe(|| {
-        run_turns(sim, &mut seats, &mut rngs, peek_seat, max_turns, None, &mut NoHooks).0
-    }));
-    let result = match r {
-        Ok(w) => w,
-        Err(_) => {
-            sim.world.reset_transient();
-            None
-        }
-    };
-    sim.battle_key = live;
-    sim.world.env.block_timestamp = ts;
-    sim.dispose_fork(fork);
-    sim.set_fork_counter(fc);
-    result
-}
-
 /// Re-run one game printing the turn-by-turn story (each side's active mon, HP, chosen move) — the
 /// qualitative counterpart to the trace. `name_mon`/`name_move` resolve a global mon-id (+ move lane)
 /// to a display string; the caller wires them from the roster. Same result as play_game.
@@ -524,191 +464,6 @@ pub fn run_games(
     run_batch(specs, threads, |spec| play_game(spec, book, trace))
 }
 
-// ── Trace table: per-turn rows for face-off extraction + role measures (measure.md) ──
-//
-// Same RNG discipline as `play_game`; captures a per-turn row (actives and KO bitmaps) that
-// downstream queries segment into face-offs.
-
-#[derive(Clone, Copy, Debug)]
-pub struct TurnRow {
-    pub p0_active: u8,   // team slot of each side's active mon (pre-execute)
-    pub p1_active: u8,
-    pub p0_ko: u32,      // KO bitmaps after the turn
-    pub p1_ko: u32,
-}
-
-pub struct TraceRecord {
-    pub p0_ids: Vec<u32>,
-    pub p1_ids: Vec<u32>,
-    pub rows: Vec<TurnRow>,
-}
-
-pub fn play_game_traced(spec: &GameSpec, book: &HashMap<String, Address>) -> TraceRecord {
-    let mut h = TraceRows::default();
-    play_game_with(spec, book, false, &mut h);
-    TraceRecord { p0_ids: spec.p0_ids.clone(), p1_ids: spec.p1_ids.clone(), rows: h.rows }
-}
-
-/// [`play_game_traced`]'s hook.
-#[derive(Default)]
-struct TraceRows {
-    rows: Vec<TurnRow>,
-    /// Pre-execute actives.
-    pre: (usize, usize),
-}
-
-impl TurnHooks for TraceRows {
-    fn before_execute(&mut self, sim: &mut Sim, _t: u32, _moves: [Option<Mv>; 2], _salts: [u128; 2]) {
-        self.pre = active_mon_indices(sim, Seat { cpu: 1 }, sim.battle_key);
-    }
-
-    fn after_execute(&mut self, sim: &mut Sim, _t: u32, _moves: [Option<Mv>; 2]) {
-        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
-        let (p0a, p1a) = self.pre;
-        self.rows.push(TurnRow {
-            p0_active: p0a as u8,
-            p1_active: p1a as u8,
-            p0_ko: ko_bitmap(sim, obs, bk, VOPP),
-            p1_ko: ko_bitmap(sim, obs, bk, VCPU),
-        });
-    }
-}
-
-/// Threaded traced batch (see `run_batch`).
-pub fn run_games_traced(
-    specs: &[GameSpec],
-    book: &HashMap<String, Address>,
-    threads: usize,
-) -> Vec<Result<TraceRecord, String>> {
-    run_batch(specs, threads, |spec| play_game_traced(spec, book))
-}
-
-// ── Yomi sampler: EVPI over the no-peek grid at each two-sided decision (measure.md) ──
-//
-// Drives the game with its spec pilots but, at every turn where both sides act, computes the
-// no-peek my-action × their-action grid for each seat (on a scratch rng copy + saved fork counter,
-// so the live game is unperturbed) and reads its yomi tension. Attributed to each seat's active mon.
-
-#[derive(Clone, Copy, Debug)]
-pub struct YomiSample {
-    pub mon_id: u32,
-    pub evpi: f64,
-}
-
-pub fn play_game_yomi(spec: &GameSpec, book: &HashMap<String, Address>) -> Vec<YomiSample> {
-    let mut h = YomiSampler { spec, samples: Vec::new() };
-    play_game_with(spec, book, false, &mut h);
-    h.samples
-}
-
-/// [`play_game_yomi`]'s hook.
-struct YomiSampler<'a> {
-    spec: &'a GameSpec,
-    samples: Vec<YomiSample>,
-}
-
-impl TurnHooks for YomiSampler<'_> {
-    fn before_decide(&mut self, sim: &mut Sim, _t: u32, flag: u8, rngs: [JsRng; 2]) {
-        // Yomi tension only exists where both sides genuinely choose (flag == 2).
-        if flag != 2 {
-            return;
-        }
-        let bk = sim.battle_key;
-        let (p0a, p1a) = active_mon_indices(sim, Seat { cpu: 1 }, bk);
-        let saved_fc = sim.fork_counter();
-        for (si, mon_id) in [(1usize, self.spec.p1_ids[p1a]), (0usize, self.spec.p0_ids[p0a])] {
-            let seat = Seat { cpu: si as u8 };
-            let view = capture_view(sim, seat, bk);
-            // A copy of the analysed seat's own stream, leaving the live one untouched.
-            let mut scratch = rngs[si];
-            let mut fc = ForkCache::new(DEFAULT_WEIGHTS);
-            let (_my, _opp, grid) = nopeek::action_grid(sim, seat, &view, &mut scratch, &mut fc);
-            fc.dispose_all(sim);
-            if let Some(e) = nopeek::yomi_tension(&grid) {
-                self.samples.push(YomiSample { mon_id, evpi: e });
-            }
-        }
-        sim.set_fork_counter(saved_fc);
-    }
-}
-
-/// Threaded yomi batch (see `run_batch`).
-pub fn run_games_yomi(
-    specs: &[GameSpec],
-    book: &HashMap<String, Address>,
-    threads: usize,
-) -> Vec<Result<Vec<YomiSample>, String>> {
-    run_batch(specs, threads, |spec| play_game_yomi(spec, book))
-}
-
-// ── Breadth + close-call sampler: greedy's per-action scores at each decision (measure.md) ──
-//
-// Drives both seats with greedy and records greedy's fork score for every candidate at each
-// decision: which move-lane was picked (dominance), how far each lane sat behind the best
-// (dead-slot margin), and whether the top two were within noise while best-vs-worst was wide
-// (a close call). Attributed to the deciding mon.
-
-pub struct BreadthSample {
-    pub mon_id: u32,
-    pub chosen_move: i16,      // move_index of the pick (0..3 move, SWITCH_MOVE_INDEX, or NO_OP_INDEX)
-    pub lane_scores: [f64; 4], // greedy score per move-lane candidate; NEG_INFINITY = not offered
-    pub top1: f64,
-    pub top2: f64,
-    pub worst: f64,
-}
-
-fn summarize_scored(scored: &[(Mv, f64)]) -> ([f64; 4], f64, f64, f64) {
-    let mut lane = [f64::NEG_INFINITY; 4];
-    for (m, s) in scored {
-        let l = m.move_index as usize;
-        if l < 4 && *s > lane[l] {
-            lane[l] = *s;
-        }
-    }
-    let mut vals: Vec<f64> = scored.iter().map(|(_, s)| *s).collect();
-    vals.sort_by(|a, b| b.partial_cmp(a).unwrap());
-    let top1 = vals.first().copied().unwrap_or(f64::NAN);
-    let top2 = vals.get(1).copied().unwrap_or(top1);
-    let worst = vals.last().copied().unwrap_or(top1);
-    (lane, top1, top2, worst)
-}
-
-pub fn play_game_breadth(spec: &GameSpec, book: &HashMap<String, Address>) -> Vec<BreadthSample> {
-    let mut h = BreadthSampler { spec, samples: Vec::new() };
-    play_game_with(spec, book, false, &mut h);
-    h.samples
-}
-
-/// [`play_game_breadth`]'s hook: both seats play greedy (default weights) through its scored entry.
-struct BreadthSampler<'a> {
-    spec: &'a GameSpec,
-    samples: Vec<BreadthSample>,
-}
-
-impl TurnHooks for BreadthSampler<'_> {
-    fn decide(&mut self, sim: &mut Sim, i: usize, seat: &mut SeatState, peek: Option<Mv>, rng: &mut JsRng) -> Mv {
-        let bk = sim.battle_key;
-        let (p0a, p1a) = active_mon_indices(sim, Seat { cpu: 1 }, bk);
-        let view = capture_view(sim, seat.seat, bk);
-        let (chosen, scored) = greedy::decide_scored(sim, seat.seat, &view, peek, rng, &DEFAULT_WEIGHTS);
-        if !scored.is_empty() {
-            let mon_id = if i == 0 { self.spec.p0_ids[p0a] } else { self.spec.p1_ids[p1a] };
-            let (lane, top1, top2, worst) = summarize_scored(&scored);
-            self.samples.push(BreadthSample { mon_id, chosen_move: chosen.move_index as i16, lane_scores: lane, top1, top2, worst });
-        }
-        chosen
-    }
-}
-
-/// Threaded breadth batch (see `run_batch`).
-pub fn run_games_breadth(
-    specs: &[GameSpec],
-    book: &HashMap<String, Address>,
-    threads: usize,
-) -> Vec<Result<Vec<BreadthSample>, String>> {
-    run_batch(specs, threads, |spec| play_game_breadth(spec, book))
-}
-
 // ── Instrumented runner: per-mon KO attribution + active-turns (measure.md) ──
 //
 // Rides the exact seat/peek/salt RNG discipline of `play_game` so an instrumented
@@ -742,7 +497,7 @@ pub fn play_game_instrumented(spec: &GameSpec, book: &HashMap<String, Address>) 
     h.kos.record(spec, &out)
 }
 
-/// Active-turn credit and KO attribution, shared by the instrumented and mock loops.
+/// Active-turn credit and KO attribution for the instrumented loop.
 struct KoTally {
     active_turns_p0: Vec<u32>,
     active_turns_p1: Vec<u32>,
@@ -829,94 +584,4 @@ pub fn run_games_instrumented(
     threads: usize,
 ) -> Vec<Result<InstrRecord, String>> {
     run_batch(specs, threads, |spec| play_game_instrumented(spec, book))
-}
-
-// ── Mock loop (mock2 T2): repack a mock move's word from live state each turn, then instrument ──
-//
-// Identical to `play_game_instrumented` except that, before the pilots decide, it recomputes the
-// mock move's inline word from live state (crate::mock2::repack_turn) — so the conditional-power
-// logic lives in Rust and the engine just runs a standard inline attack.
-
-pub fn play_game_mock(
-    spec: &GameSpec,
-    book: &HashMap<String, Address>,
-    target_id: u32,
-    lane: usize,
-    mock: &crate::mock2::MockMove,
-) -> InstrRecord {
-    let mut h = MockLoop { spec, target_id, lane, mock, kos: KoTally::new(spec), last_dmg: [0; 2], adapted: [None, None], mhp_before: [None; 2] };
-    let out = play_game_with(spec, book, false, &mut h);
-    h.kos.record(spec, &out)
-}
-
-/// [`play_game_mock`]'s hook.
-struct MockLoop<'a> {
-    spec: &'a GameSpec,
-    target_id: u32,
-    lane: usize,
-    mock: &'a crate::mock2::MockMove,
-    kos: KoTally,
-    /// HP the mock mon lost last turn, per side (gates the Adapted-type capture).
-    last_dmg: [i32; 2],
-    /// The mock mon's Adapted type, per side.
-    adapted: [Option<chomp_engine::Enums::Type>; 2],
-    /// The mock mon's HP before this turn, per side (None = not the active mon this turn).
-    mhp_before: [Option<i64>; 2],
-}
-
-impl TurnHooks for MockLoop<'_> {
-    fn before_decide(&mut self, sim: &mut Sim, _t: u32, _flag: u8, _rngs: [JsRng; 2]) {
-        // T2: recompute the mock move's word from live state before the pilots decide.
-        let bk = sim.battle_key;
-        crate::mock2::repack_turn(sim, bk, self.spec, self.target_id, self.lane, self.mock);
-    }
-
-    fn before_execute(&mut self, sim: &mut Sim, _t: u32, moves: [Option<Mv>; 2], _salts: [u128; 2]) {
-        self.kos.before_execute(sim);
-        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
-        let (p0a, p1a, _, _) = self.kos.pre;
-        // T2: opp-action mocks get their power set now, from the opponent's chosen move.
-        crate::mock2::repack_postdecide(
-            sim, bk, self.spec, self.target_id, self.lane, self.mock, moves[0], moves[1], &self.adapted,
-        );
-        self.mhp_before = [
-            (self.spec.p0_ids.get(p0a) == Some(&self.target_id)).then(|| mon_current_hp(sim, obs, bk, VOPP, p0a)),
-            (self.spec.p1_ids.get(p1a) == Some(&self.target_id)).then(|| mon_current_hp(sim, obs, bk, VCPU, p1a)),
-        ];
-    }
-
-    fn after_execute(&mut self, sim: &mut Sim, _t: u32, moves: [Option<Mv>; 2]) {
-        let (obs, bk) = (Seat { cpu: 1 }, sim.battle_key);
-        let (p0a, p1a, _, _) = self.kos.pre;
-        let [p0_move, p1_move] = moves;
-        if let Some(hp) = self.mhp_before[0] {
-            self.last_dmg[0] = (hp - mon_current_hp(sim, obs, bk, VOPP, p0a)).max(0) as i32;
-        }
-        if let Some(hp) = self.mhp_before[1] {
-            self.last_dmg[1] = (hp - mon_current_hp(sim, obs, bk, VCPU, p1a)).max(0) as i32;
-        }
-        // Adaptor: record the mock mon's adapted type the first time it takes damage.
-        if self.last_dmg[0] > 0 && self.adapted[0].is_none() {
-            self.adapted[0] = p1_move.and_then(|m| crate::mock2::move_type_of(sim, bk, obs, VCPU, p1a, m.move_index));
-        }
-        if self.last_dmg[1] > 0 && self.adapted[1].is_none() {
-            self.adapted[1] = p0_move.and_then(|m| crate::mock2::move_type_of(sim, bk, obs, VOPP, p0a, m.move_index));
-        }
-        // Write-mutator post-effect (MockPost rider): applies if the mock mon used the mock lane this
-        // turn. Uses the pre-execute active indices (the mon that acted) at the post-execute key.
-        crate::mock2::apply_post(sim, bk, self.spec, self.target_id, self.lane, self.mock, p0a, p1a, p0_move, p1_move);
-        self.kos.after_execute(sim, self.spec);
-    }
-}
-
-/// Threaded mock batch (see `run_batch`); the mock's word is repacked each turn in play_game_mock.
-pub fn run_games_mock(
-    specs: &[GameSpec],
-    book: &HashMap<String, Address>,
-    threads: usize,
-    target_id: u32,
-    lane: usize,
-    mock: &crate::mock2::MockMove,
-) -> Vec<Result<InstrRecord, String>> {
-    run_batch(specs, threads, |spec| play_game_mock(spec, book, target_id, lane, mock))
 }

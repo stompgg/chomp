@@ -4,14 +4,11 @@
 //! pilot both seats against the same opponent. Per-draft score differences give a paired
 //! interval on the candidate's gain, so team-matchup luck and seat bias cancel.
 
-use crate::arena::build_specs_full;
 use crate::bots;
 use crate::evaluator::{Weights, DEFAULT_WEIGHTS, HELL_WEIGHTS, N_FEATURES};
 use crate::bot::BotConfig;
-use crate::game::{run_games, GameSpec, SeatSpec};
-use crate::roster::{self, Roster};
+use crate::game::SeatSpec;
 use crate::search::{SearchOpts, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
-use crate::sim::Field;
 
 /// One singles search configuration.
 #[derive(Clone, Copy, Debug)]
@@ -109,67 +106,6 @@ impl Pilot {
     }
 }
 
-/// Install `p` on `seat` of `spec` (peek flags are set by the caller).
-pub fn seat_pilot(spec: &mut GameSpec, seat: u8, p: &Pilot) {
-    let pilot = p.seat();
-    if seat == 0 {
-        spec.p0 = pilot;
-    } else {
-        spec.p1 = pilot;
-    }
-}
-
-/// Paired comparison of two configs against one opponent.
-#[derive(Clone, Debug, Default)]
-pub struct Paired {
-    pub drafts: usize,
-    /// Per draft: candidate score minus baseline score, over its two seat orientations
-    /// (win 1, draw 0.5), halved into win-rate units.
-    pub diffs: Vec<f64>,
-    /// The same with a draw scored as a loss: production stalls end on the duration timeout,
-    /// which awards the human (p0).
-    pub diffs_dl: Vec<f64>,
-    pub cand_score: f64,
-    pub base_score: f64,
-    pub cand_draws: u32,
-    pub base_draws: u32,
-    pub errors: u32,
-}
-
-impl Paired {
-    pub fn games_per_side(&self) -> f64 {
-        (self.drafts * 2) as f64
-    }
-    pub fn cand_rate(&self) -> f64 {
-        self.cand_score / self.games_per_side()
-    }
-    pub fn base_rate(&self) -> f64 {
-        self.base_score / self.games_per_side()
-    }
-    fn rate_ci(p: f64, n: f64) -> f64 {
-        1.96 * (p * (1.0 - p) / n).sqrt()
-    }
-    pub fn cand_ci(&self) -> f64 {
-        Self::rate_ci(self.cand_rate(), self.games_per_side())
-    }
-    pub fn base_ci(&self) -> f64 {
-        Self::rate_ci(self.base_rate(), self.games_per_side())
-    }
-    pub fn diff(&self) -> f64 {
-        mean_se(&self.diffs).0
-    }
-    /// 95% half-width of the paired mean difference.
-    pub fn diff_ci(&self) -> f64 {
-        1.96 * mean_se(&self.diffs).1
-    }
-    pub fn diff_dl(&self) -> f64 {
-        mean_se(&self.diffs_dl).0
-    }
-    pub fn diff_dl_ci(&self) -> f64 {
-        1.96 * mean_se(&self.diffs_dl).1
-    }
-}
-
 /// Mean and standard error of the mean of `d` (sample variance). Empty gives (0, 0); a single
 /// value has no spread estimate, so its error is 0.
 pub fn mean_se(d: &[f64]) -> (f64, f64) {
@@ -180,116 +116,4 @@ pub fn mean_se(d: &[f64]) -> (f64, f64) {
     let n = d.len() as f64;
     let var = d.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n - 1.0);
     (m, (var / n).sqrt())
-}
-
-/// Seat score for one finished game: 1 win, 0 loss, 0.5 draw or engine error.
-fn score(o: &Result<crate::game::GameOutcome, String>, seat: u8) -> (f64, bool, bool) {
-    match o {
-        Ok(g) => match g.winner_seat {
-            Some(s) if s == seat => (1.0, false, false),
-            Some(_) => (0.0, false, false),
-            None => (0.5, true, false),
-        },
-        Err(_) => (0.5, false, true),
-    }
-}
-
-/// Candidate vs baseline against `opp`, each piloting both seats of every draft. The config
-/// under test peeks when its own `peek` is set (production: the CPU always sees the reveal).
-#[allow(clippy::too_many_arguments)]
-pub fn paired_ab(
-    roster: &Roster,
-    cand: &HellCfg,
-    base: &HellCfg,
-    opp: &Pilot,
-    drafts: usize,
-    wseed: u32,
-    seed_base: u32,
-    threads: usize,
-    field: Field,
-) -> Paired {
-    let book = roster::address_book();
-    let pairs = [(bots::SEARCH, bots::SEARCH)];
-    let (templates, _) = build_specs_full(roster, drafts, wseed, seed_base, &pairs, false, field);
-    let mut specs: Vec<GameSpec> = Vec::with_capacity(drafts * 4);
-    for t in &templates {
-        for cfg in [cand, base] {
-            for seat in [1u8, 0u8] {
-                let mut s = t.clone();
-                seat_pilot(&mut s, seat, &Pilot::Hell(*cfg));
-                seat_pilot(&mut s, 1 - seat, opp);
-                // The opponent never peeks; the config under test peeks iff configured to.
-                s.peek_seat = if cfg.peek { Some(seat) } else { None };
-                specs.push(s);
-            }
-        }
-    }
-    let out = run_games(&specs, &book, threads, false);
-    let mut r = Paired { drafts, ..Default::default() };
-    for d in 0..drafts {
-        let base_i = d * 4;
-        let (mut c, mut b, mut cd, mut bd) = (0.0, 0.0, 0.0, 0.0);
-        for k in 0..4 {
-            let seat = if k % 2 == 0 { 1u8 } else { 0u8 };
-            let (s, draw, err) = score(&out[base_i + k], seat);
-            if err {
-                r.errors += 1;
-            }
-            let sdl = if draw { 0.0 } else { s };
-            if k < 2 {
-                c += s;
-                cd += sdl;
-                r.cand_draws += draw as u32;
-            } else {
-                b += s;
-                bd += sdl;
-                r.base_draws += draw as u32;
-            }
-        }
-        r.cand_score += c;
-        r.base_score += b;
-        r.diffs.push((c - b) / 2.0);
-        r.diffs_dl.push((cd - bd) / 2.0);
-    }
-    r
-}
-
-/// Direct head-to-head, blind: every draft played with the candidate in each seat.
-pub fn h2h_blind(
-    roster: &Roster,
-    cand: &HellCfg,
-    base: &HellCfg,
-    drafts: usize,
-    wseed: u32,
-    seed_base: u32,
-    threads: usize,
-    field: Field,
-) -> Paired {
-    let book = roster::address_book();
-    let pairs = [(bots::SEARCH, bots::SEARCH)];
-    let (templates, _) = build_specs_full(roster, drafts, wseed, seed_base, &pairs, false, field);
-    let blind = |c: &HellCfg| HellCfg { peek: false, ..*c };
-    let mut specs: Vec<GameSpec> = Vec::with_capacity(drafts * 2);
-    for t in &templates {
-        for seat in [1u8, 0u8] {
-            let mut s = t.clone();
-            seat_pilot(&mut s, seat, &Pilot::Hell(blind(cand)));
-            seat_pilot(&mut s, 1 - seat, &Pilot::Hell(blind(base)));
-            s.peek_seat = None;
-            specs.push(s);
-        }
-    }
-    let out = run_games(&specs, &book, threads, false);
-    let mut r = Paired { drafts, ..Default::default() };
-    for d in 0..drafts {
-        let (a, da, ea) = score(&out[d * 2], 1);
-        let (b, db, eb) = score(&out[d * 2 + 1], 0);
-        r.errors += ea as u32 + eb as u32;
-        r.cand_draws += da as u32 + db as u32;
-        r.cand_score += a + b;
-        r.base_score += 2.0 - a - b;
-        // Against 50%: the candidate's per-draft share minus the even split.
-        r.diffs.push((a + b) / 2.0 - 0.5);
-    }
-    r
 }

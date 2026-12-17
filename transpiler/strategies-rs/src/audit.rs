@@ -1,5 +1,5 @@
 //! Turn-outcome signatures: two forks of the same turn that differ only in one side's action can
-//! be compared to tell whether that action changed anything (search's dominance veto, pilotaudit).
+//! be compared to tell whether that action changed anything (search's dominance veto).
 
 use chomp_engine::Engine;
 use chomp_engine::Enums::MonStateIndexName as S;

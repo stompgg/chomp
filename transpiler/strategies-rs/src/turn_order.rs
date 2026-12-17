@@ -126,8 +126,7 @@ pub fn slot_order(sim: &mut Sim, bk: B256, side0_packed: U256, side1_packed: U25
 #[cfg(test)]
 mod parity {
     use super::*;
-    use crate::mock2::pack_word;
-    use crate::roster::{address_book, load_roster, Roster};
+    use crate::roster::{address_book, load_roster, pack_word, Roster};
     use crate::sim::{pack_side, HypoMove};
     use chomp_engine::Constants::{CLEARED_MON_STATE_SENTINEL, SWITCH_MOVE_INDEX};
     use chomp_engine::Enums::Type;
@@ -176,7 +175,7 @@ mod parity {
 
     /// Lane priorities 3,3,4,6: the top lane ties a switch's priority.
     fn hit(off: u32) -> U256 {
-        pack_word(200, 0, off, Type::Metal as u32, 1, 0, U256::ZERO)
+        pack_word(200, 0, off as u64, Type::Metal as u64, 1, 0, U256::ZERO)
     }
 
     fn pool(roster: &Roster) -> Pool {

@@ -32,19 +32,6 @@ impl StaticMatrix {
         self.ids.len()
     }
 
-    /// Mons that `i` checks: OHKO/2HKO while out-damaging.
-    pub fn checks(&self, i: usize) -> Vec<usize> {
-        (0..self.n())
-            .filter(|&j| j != i && self.turns_to_ko[i][j] <= 2 && self.best_damage[i][j] > self.best_damage[j][i])
-            .collect()
-    }
-
-    /// Mons that wall `i`: i needs ≥3 moves to KO them AND they out-damage i.
-    pub fn walled_by(&self, i: usize) -> Vec<usize> {
-        (0..self.n())
-            .filter(|&j| j != i && self.turns_to_ko[i][j] >= 3 && self.best_damage[j][i] > self.best_damage[i][j])
-            .collect()
-    }
 }
 
 /// Build a fresh 1v1 sim per ordered pair (no boosts at turn 0 → base-stat damage) and read the

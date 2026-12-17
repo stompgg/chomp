@@ -98,36 +98,18 @@ fn pack_inline_move(p: &InlineParams, effect: Option<&str>) -> U256 {
         }),
         _ => U256::ZERO,
     };
-    (U256::from(p.base_power) << 248)
-        | (U256::from(class_from_name(&p.move_class)) << 246)
-        | (U256::from(p.priority) << 244)
-        | (U256::from(type_from_name(&p.move_type) as u64) << 240)
-        | (U256::from(p.stamina_cost) << 236)
-        | (U256::from(p.effect_accuracy) << 228)
-        | effect_addr
+    pack_word(p.base_power, class_from_name(&p.move_class) as u64, p.priority, type_from_name(&p.move_type) as u64, p.stamina_cost, p.effect_accuracy, effect_addr)
 }
 
-/// An inline move word from explicit fields (the same packing as a CSV-sourced inline move), for
-/// parametric what-if kits. `priority` is the 0-3 offset field; `effect` is an effect contract name.
-pub fn inline_word(
-    move_type: &str,
-    move_class: &str,
-    base_power: u64,
-    stamina_cost: u64,
-    priority: u64,
-    effect: Option<&str>,
-    effect_accuracy: u64,
-) -> U256 {
-    assert!(base_power <= 255 && stamina_cost <= 15 && priority <= 3 && effect_accuracy <= 100, "inline field out of range");
-    let p = InlineParams {
-        base_power,
-        stamina_cost,
-        move_type: move_type.to_string(),
-        move_class: move_class.to_string(),
-        priority,
-        effect_accuracy,
-    };
-    pack_inline_move(&p, effect)
+/// An inline move word from its fields (the packMoves.py layout above).
+pub fn pack_word(power: u64, class: u64, priority: u64, mtype: u64, stamina: u64, eff_acc: u64, effect: U256) -> U256 {
+    (U256::from(power) << 248)
+        | (U256::from(class) << 246)
+        | (U256::from(priority) << 244)
+        | (U256::from(mtype) << 240)
+        | (U256::from(stamina) << 236)
+        | (U256::from(eff_acc) << 228)
+        | effect
 }
 
 /// Value of a `NAME=VAL;…` entry in the moves.csv Constants column.

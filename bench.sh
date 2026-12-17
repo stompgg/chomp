@@ -56,7 +56,7 @@ find_profdata() {
   exit 1
 }
 
-# Profile-guided build: instrument, train on a mixed arena workload, rebuild with the profile.
+# Profile-guided build: instrument, train on a mixed bench/analyze workload, rebuild with the profile.
 pgo() {
   need python3
   need cargo
@@ -97,10 +97,6 @@ case "$cmd" in
   run)
     require_build
     exec "$OUT/target/release/bench" "$@"
-    ;;
-  arena)
-    require_build
-    exec "$OUT/target/release/arena" "$@"
     ;;
   test)
     need cargo
