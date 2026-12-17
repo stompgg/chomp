@@ -65,6 +65,9 @@ Beyond that, do what you like. Search deep, cache, hand-tune tables, hard-code m
 
 Every game is an **independent 4v4 draft**, redrawn from the mon roster.
 
+A game that panics the engine is scored as a draw, and `bench` lists it under the table with its
+seed, peek seat, both pilots and both teams, which is enough to rerun that one game.
+
 ## Existing Ladder
 
  Your row from `./bench.sh run --bot yours` is directly comparable

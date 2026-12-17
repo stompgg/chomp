@@ -1198,19 +1198,6 @@ pub fn play_doubles_game_hooked(
     DoublesOutcome { winner_side: if fw != 2 { Some(fw) } else { None }, turns: spec.max_turns }
 }
 
-/// Run a batch of independent doubles games, optionally across threads (each game owns its whole
-/// world). Results come back in spec order; an engine panic counts as a draw.
-pub fn run_doubles_games(
-    specs: &[DoublesSpec],
-    book: &HashMap<String, Address>,
-    threads: usize,
-) -> Vec<DoublesOutcome> {
-    run_batch(specs, threads, |s| play_doubles_game(s, book))
-        .into_iter()
-        .map(|r| r.unwrap_or(DoublesOutcome { winner_side: None, turns: 0 }))
-        .collect()
-}
-
 // ── Diagnostic: per-turn trace of one mon's doubles game ────────────────────
 
 /// What a tracked mon did / had on one doubles turn.
@@ -1562,7 +1549,7 @@ mod pilot_tests {
 
 /// One instrumented doubles game, with the same engine-panic guard as the plain runner (a panic
 /// yields an empty record, counted as a draw, rather than taking down the batch).
-/// Instrumented counterpart of [`run_doubles_games`]; results come back in spec order, and an
+/// Instrumented doubles games; results come back in spec order, and an
 /// engine panic counts as a draw with no recorded activity.
 pub fn run_doubles_games_instrumented(
     specs: &[DoublesSpec],

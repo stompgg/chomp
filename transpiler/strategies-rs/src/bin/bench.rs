@@ -44,6 +44,14 @@ fn print_rows(bot: &str, rows: &[BenchRow], elapsed: f64) {
             r.draws
         );
     }
+    // Errored games (counted with the draws), with what it takes to rerun each one.
+    let errors: Vec<(&str, &String)> = rows.iter().flat_map(|r| r.errors.iter().map(move |e| (r.opponent, e))).collect();
+    if !errors.is_empty() {
+        println!("\n{} errored game(s) (scored as draws; rerun one from its seed, teams and pilots):", errors.len());
+        for (opp, e) in errors {
+            println!("  vs {opp}: {e}");
+        }
+    }
     let beat: Vec<&str> =
         rows.iter().filter(|r| r.win_rate() - r.ci95() > 0.5).map(|r| r.opponent).collect();
     println!();

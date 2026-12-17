@@ -3,9 +3,9 @@
 //! aggregates win rates. No bun, no chomp_run_games.
 
 use chomp_engine::Structs::Mon;
-use crate::doubles::{run_doubles_games, Difficulty, DoublesSideCfg, DoublesSpec};
+use crate::doubles::{play_doubles_game, Difficulty, DoublesSideCfg, DoublesSpec};
 use crate::bot::InfoMode;
-use crate::game::{run_games, BotName, GameSpec, SeatSpec};
+use crate::game::{run_batch, run_games, BotName, GameSpec, SeatSpec};
 use crate::sim::Field;
 use crate::roster::{self, Roster, RosterMon};
 
@@ -501,6 +501,9 @@ pub struct BenchRow {
     pub wins: u32,
     pub losses: u32,
     pub draws: u32,
+    /// One line per game that errored (an engine panic, counted with the draws): enough to rerun
+    /// that one game.
+    pub errors: Vec<String>,
 }
 
 impl BenchRow {
@@ -547,7 +550,7 @@ pub fn bench_singles(
             let outcomes = run_games(&specs, &book, threads, false);
 
             let mut row =
-                BenchRow { opponent, games: 0, drafts: 0, wins: 0, losses: 0, draws: 0 };
+                BenchRow { opponent, games: 0, drafts: 0, wins: 0, losses: 0, draws: 0, errors: Vec::new() };
             for (i, outcome) in outcomes.iter().enumerate() {
                 // pair 0 seats the candidate at p1, pair 1 at p0.
                 let cand_seat = if pair_of[i] == 0 { 1u8 } else { 0u8 };
@@ -559,6 +562,14 @@ pub fn bench_singles(
                     Some(s) if s == cand_seat => row.wins += 1,
                     Some(_) => row.losses += 1,
                     None => row.draws += 1,
+                }
+                if let Err(e) = outcome {
+                    let s = &specs[i];
+                    let peek = s.peek_seat.map_or("none".to_string(), |p| format!("p{p}"));
+                    row.errors.push(format!(
+                        "game {i} seed {} peek {peek} p0={} {:?} p1={} {:?}: {e}",
+                        s.seed, s.p0.strategy, s.p0_ids, s.p1.strategy, s.p1_ids
+                    ));
                 }
             }
             row
@@ -599,13 +610,17 @@ pub fn bench_doubles(
                 };
                 specs.push(doubles_spec(seed_base.wrapping_add(i as u32), d.clone(), c0, c1));
             }
-            let outcomes = run_doubles_games(&specs, &book, threads);
-            let mut row = BenchRow { opponent, games: 0, drafts: 0, wins: 0, losses: 0, draws: 0 };
+            let outcomes = run_batch(&specs, threads, |s| play_doubles_game(s, &book));
+            let mut row = BenchRow { opponent, games: 0, drafts: 0, wins: 0, losses: 0, draws: 0, errors: Vec::new() };
             for (i, o) in outcomes.iter().enumerate() {
                 let cand_seat = if i % 2 == 0 { 1u8 } else { 0u8 };
                 row.games += 1;
                 row.drafts += 1;
-                match o.winner_side {
+                if let Err(e) = o {
+                    let s = &specs[i];
+                    row.errors.push(format!("game {i} seed {} p0={} {:?} p1={} {:?}: {e}", s.seed, s.p0.bot, s.p0_ids, s.p1.bot, s.p1_ids));
+                }
+                match o.as_ref().ok().and_then(|o| o.winner_side) {
                     Some(sd) if sd == cand_seat => row.wins += 1,
                     Some(_) => row.losses += 1,
                     None => row.draws += 1,
