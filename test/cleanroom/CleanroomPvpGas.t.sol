@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {console} from "forge-std/console.sol";
 
 import {IEngineHook} from "../../src/IEngineHook.sol";
@@ -266,5 +267,104 @@ contract CleanroomPvpGasTest is CleanroomReplayBase, GasMeasure {
         console.log("=== PvP stage 3 turns, then drain (replay entries 0-2) ===");
         console.log("  stage 3 txs   legacy / clean-room:", lStage, cStage);
         console.log("  drain 1 tx    legacy / clean-room:", lDrain, cDrain);
+    }
+    // ---- per-turn breakdown ----
+
+    struct Parts {
+        uint256 total;
+        uint256 intrinsic;
+        uint256 calldata_;
+        uint256 logs;
+        uint256 coldReads;
+        uint256 warmReads;
+        uint256 writes;
+        uint256 accounts;
+        uint256 n;
+    }
+
+    /// @dev One measured tx, split into intrinsic, calldata, log, storage and cold-account gas (EIP-2929 /
+    ///      2200 / 2028 prices); the rest of `total` is execution (compute, memory, signature recovery).
+    function _part(Parts memory p, address from, address to, bytes memory cd) internal {
+        vm.cool(to);
+        vm.recordLogs();
+        vm.startStateDiffRecording();
+        vm.prank(from);
+        uint256 g0 = gasleft();
+        (bool ok, bytes memory ret) = to.call(cd);
+        uint256 g = g0 - gasleft();
+        Vm.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
+        if (!ok) {
+            assembly {
+                revert(add(ret, 0x20), mload(ret))
+            }
+        }
+        legacy.resetCallContext();
+        Tally memory t = _tally(acc);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        p.total += g;
+        p.intrinsic += 21000;
+        for (uint256 i; i < cd.length; i++) {
+            p.calldata_ += cd[i] == 0 ? 4 : 16;
+        }
+        for (uint256 i; i < logs.length; i++) {
+            p.logs += 375 + 375 * logs[i].topics.length + 8 * logs[i].data.length;
+        }
+        p.coldReads += (t.coldSload + t.coldWriteTouch) * 2100;
+        p.warmReads += (t.totalSload - t.coldSload) * 100;
+        p.writes += t.zToNz * 20000 + (t.nzToNz + t.nzToZ) * 2900 + t.noop * 100;
+        p.accounts += t.extraAccounts * 2600;
+        p.n++;
+    }
+
+    function _printParts(string memory tag, Parts memory p) internal pure {
+        uint256 known = p.intrinsic + p.calldata_ + p.logs + p.coldReads + p.warmReads + p.writes + p.accounts;
+        console.log(tag);
+        console.log("    total                     :", p.total / p.n);
+        console.log("    intrinsic + calldata      :", (p.intrinsic + p.calldata_) / p.n);
+        console.log("    logs                      :", p.logs / p.n);
+        console.log("    cold storage touches      :", p.coldReads / p.n);
+        console.log("    warm reads                :", p.warmReads / p.n);
+        console.log("    storage writes            :", p.writes / p.n);
+        console.log("    cold accounts (kits, hook):", p.accounts / p.n);
+        console.log("    execution (rest)          :", p.total > known ? (p.total - known) / p.n : 0);
+    }
+
+    /// @notice Where a PvP turn's gas goes, per turn, on both engines (27-entry replay, signed turns).
+    function test_pvpTurnBreakdown() public {
+        _approveLegacyMaker();
+        _legacyGame(false);
+        _crGame(false);
+        uint256[] memory e = ReplayData.entries();
+        Parts memory l;
+        {
+            (bytes32 key, bytes32 pairHash) = legacy.computeBattleKey(p0, p1);
+            _tx(p1, address(legacyMaker), _legacyStartCd(pairHash));
+            vm.warp(vm.getBlockTimestamp() + 1);
+            for (uint256 i; i < e.length && legacy.getWinner(key) == address(0); i++) {
+                (uint256 packed, bytes32 r, bytes32 vs) = _signTurn("ChompEngine", address(legacy), key, i, e[i]);
+                _part(
+                    l,
+                    i % 2 == 0 ? p0 : p1,
+                    address(legacy),
+                    abi.encodeCall(legacy.submitTurnMovesAndExecute, (key, packed, r, vs))
+                );
+            }
+        }
+        Parts memory c;
+        {
+            _tx(p1, address(cr), _crStartCd());
+            uint256 handle = (5 << 16) | cr.offerNonces(p0);
+            vm.warp(vm.getBlockTimestamp() + 1);
+            for (uint256 i; i < e.length && cr.results(handle) == 0; i++) {
+                (uint256 packed, bytes32 r, bytes32 vs) =
+                    _signTurn("CleanroomEngine", address(cr), bytes32(handle), i, e[i]);
+                _part(
+                    c, i % 2 == 0 ? p0 : p1, address(cr), abi.encodeCall(cr.submitTurnAndExecute, (handle, packed, r, vs))
+                );
+            }
+        }
+        console.log("=== PvP turn breakdown, average per turn (27-entry replay, submit-and-execute) ===");
+        _printParts("  legacy", l);
+        _printParts("  clean-room", c);
     }
 }
