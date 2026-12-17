@@ -391,10 +391,15 @@ library FrameLib {
         }
     }
 
+    /// @dev EFFSTAT: one 24-bit lane per stat k (attack, defense, spAtk, spDef, speed), 120 bits per
+    ///      slot (a side word holds slot index 0 in its low 128 bits, slot index 1 in the high 128).
+    uint256 internal constant EFFSTAT_BITS = 24;
+    uint256 internal constant EFFSTAT_MAX = 0xFFFFFF;
+
     /// @custom:solar-inline always
     function effStatOf(uint256 effStatWord, uint256 k) internal pure returns (uint256) {
         unchecked {
-            return (effStatWord >> (k << 4)) & 0xFFFF;
+            return (effStatWord >> (k * EFFSTAT_BITS)) & EFFSTAT_MAX;
         }
     }
 

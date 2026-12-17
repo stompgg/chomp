@@ -1565,7 +1565,7 @@ library SinglesKernel {
             }
             uint256 afterW = _foldAll(f, l);
             for (uint256 k; k < 5; ++k) {
-                int256 d = int256((afterW >> (k << 4)) & 0xFFFF) - int256((before >> (k << 4)) & 0xFFFF);
+                int256 d = int256(FrameLib.effStatOf(afterW, k)) - int256(FrameLib.effStatOf(before, k));
                 if (d != 0) {
                     _updateStateHook(f, l, k == 4 ? Cmd.VAR_SPEED : Cmd.VAR_ATTACK + k, uint256(d));
                 }
@@ -1658,17 +1658,18 @@ library SinglesKernel {
                 return FrameLib.effStatOf(f.word(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7), k);
             }
             f.ensureStatic(l);
-            return (_foldAll(f, l) >> (k << 4)) & 0xFFFF;
+            return FrameLib.effStatOf(_foldAll(f, l), k);
         }
     }
 
     /// @notice Boosted value of stat k for lane l (test and view helper; the base argument is unused).
     function foldStat(uint256 f, uint256 l, uint256 k, uint256) internal pure returns (uint256) {
-        return (_foldAll(f, l) >> (k << 4)) & 0xFFFF;
+        return FrameLib.effStatOf(_foldAll(f, l), k);
     }
 
     /// @notice StatBoostLib aggregation for all five stats of lane l in one pass over the sources:
-    ///         base * prod(factor^count) / 100^(sum of counts), at least 1, capped at 16 bits. A burned
+    ///         base * prod(factor^count) / 100^(sum of counts), at least 1, capped at 24 bits (legacy
+    ///         caps at int32 max; see PORTING.md, "Representational limits"). A burned
     ///         mon carries Burn's implied /50% attack factor, a frostbitten one Frostbite's /50%
     ///         special-attack factor (each exactly the legacy per-source boost it replaces),
     ///         unless clearAllStatBoosts dropped it (P1 DEBUFF_OFF bit).
@@ -1683,11 +1684,12 @@ library SinglesKernel {
         bool frostbitten = status == Cmd.FROSTBITE;
         assembly ("memory-safe") {
             // Base stats: attack, defense, spAtk, spDef at 14 + 12k; speed at 64.
+            // One 24-bit lane per stat (FrameLib.EFFSTAT_BITS).
             w := or(
-                or(and(shr(14, s), 0xFFF), shl(16, and(shr(26, s), 0xFFF))),
+                or(and(shr(14, s), 0xFFF), shl(24, and(shr(26, s), 0xFFF))),
                 or(
-                    or(shl(32, and(shr(38, s), 0xFFF)), shl(48, and(shr(50, s), 0xFFF))),
-                    shl(64, and(shr(64, s), 0xFFF))
+                    or(shl(48, and(shr(38, s), 0xFFF)), shl(72, and(shr(50, s), 0xFFF))),
+                    shl(96, and(shr(64, s), 0xFFF))
                 )
             )
             if or(n, or(burned, frostbitten)) {
@@ -1696,13 +1698,13 @@ library SinglesKernel {
                 let sc := mload(0x40)
                 let touched := 0
                 if burned {
-                    mstore(sc, mul(and(w, 0xFFFF), 50))
+                    mstore(sc, mul(and(w, 0xFFFFFF), 50))
                     mstore(add(sc, 0xa0), 1)
                     touched := 1
                 }
                 if frostbitten {
                     // Frostbite's implied /50% special-attack factor (stat lane 2).
-                    mstore(add(sc, 0x40), mul(and(shr(32, w), 0xFFFF), 50))
+                    mstore(add(sc, 0x40), mul(and(shr(48, w), 0xFFFFFF), 50))
                     mstore(add(sc, 0xe0), 1)
                     touched := or(touched, 4)
                 }
@@ -1725,7 +1727,7 @@ library SinglesKernel {
                                 let np := add(sc, shl(5, k))
                                 let tp := add(np, 0xa0)
                                 if iszero(and(shr(k, touched), 1)) {
-                                    mstore(np, and(shr(shl(4, k), w), 0xFFFF))
+                                    mstore(np, and(shr(mul(24, k), w), 0xFFFFFF))
                                     mstore(tp, 0)
                                     touched := or(touched, shl(k, 1))
                                 }
@@ -1742,10 +1744,10 @@ library SinglesKernel {
                         let d := exp(100, total)
                         if iszero(d) { d := 1 }
                         let v := div(mload(add(sc, shl(5, k))), d)
-                        if gt(v, 0xFFFF) { v := 0xFFFF }
+                        if gt(v, 0xFFFFFF) { v := 0xFFFFFF }
                         if iszero(v) { v := 1 }
-                        let sh := shl(4, k)
-                        w := or(and(w, not(shl(sh, 0xFFFF))), shl(sh, v))
+                        let sh := mul(24, k)
+                        w := or(and(w, not(shl(sh, 0xFFFFFF))), shl(sh, v))
                     }
                 }
             }

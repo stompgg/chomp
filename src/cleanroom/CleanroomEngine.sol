@@ -265,9 +265,11 @@ contract CleanroomEngine is EIP712 {
         }
         for (uint256 l; l < 8; ++l) {
             uint256 s = f.word(FrameLib.W_STATIC_S + l);
-            uint256 v = FrameLib.baseStaminaOf(s) << 80;
+            // Folded stats 24 x 5 | base stamina 4 @120 | base stats 12 x 5 @128.
+            uint256 v = FrameLib.baseStaminaOf(s) << 120;
             for (uint256 k; k < 5; ++k) {
-                v |= (SinglesKernel.foldStat(f, l, k, 0) << (k << 4)) | (FrameLib.baseStatOf(s, k) << (96 + 12 * k));
+                v |= (SinglesKernel.foldStat(f, l, k, 0) << (k * FrameLib.EFFSTAT_BITS))
+                    | (FrameLib.baseStatOf(s, k) << (128 + 12 * k));
             }
             assembly ("memory-safe") {
                 tstore(add(base, add(4, l)), v)
@@ -374,7 +376,7 @@ contract CleanroomEngine is EIP712 {
         }
         uint256 ln = FrameLib.laneOf(c, l);
         st.hpDelta = int32(FrameLib.hpDeltaOf(ln));
-        st.staminaDelta = int32(int256(FrameLib.staminaOf(ln)) - int256((v >> 80) & 0xF));
+        st.staminaDelta = int32(int256(FrameLib.staminaOf(ln)) - int256((v >> 120) & 0xF));
         st.isKnockedOut = FrameLib.isKo(ln);
         st.shouldSkipTurn = ln & FrameLib.SKIP_BIT != 0;
         st.attackDelta = _statDelta(v, 0);
@@ -385,7 +387,7 @@ contract CleanroomEngine is EIP712 {
     }
 
     function _statDelta(uint256 v, uint256 k) internal pure returns (int32) {
-        return int32(int256((v >> (k << 4)) & 0xFFFF) - int256((v >> (96 + 12 * k)) & 0xFFF));
+        return int32(int256(FrameLib.effStatOf(v, k)) - int256((v >> (128 + 12 * k)) & 0xFFF));
     }
 
     function _runRaw(uint256 f, bytes calldata entries, uint256 n) internal returns (uint256 winnerPlusOne, uint256 i) {
