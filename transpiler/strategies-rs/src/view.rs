@@ -73,6 +73,68 @@ pub fn switch_flag(sim: &mut Sim, seat: Seat, bk: B256) -> u8 {
     }
 }
 
+/// Whether a Time Flip is up, so the next full turn runs with the turn order reversed.
+pub fn time_flip_active(sim: &mut Sim, bk: B256) -> bool {
+    let flip = crate::roster::addr_of("TimeFlip");
+    Engine::getEffectData(&mut sim.world, bk, U256::from(2u64), U256::from(2u64), flip).0
+}
+
+/// Preordain calls (its extraData payload).
+pub const CALL_MOVE: u16 = 0;
+pub const CALL_SWAP: u16 = 1;
+pub const CALL_REST: u16 = 2;
+
+/// Whether `slot` is Rubikid's Preordain.
+pub fn is_preordain(slot: U256) -> bool {
+    !MoveSlotLib::isInline(slot) && MoveSlotLib::toIMoveSet(slot) == crate::roster::addr_of("Preordain")
+}
+
+/// The Preordain call an opponent action answers to.
+pub fn preordain_class(m: Mv) -> u16 {
+    match m.move_index {
+        SWITCH_MOVE_INDEX => CALL_SWAP,
+        NO_OP_INDEX => CALL_REST,
+        _ => CALL_MOVE,
+    }
+}
+
+/// Blind prior over the opponent's action class [Move, Swap, Rest] from public state only (mainnet
+/// human mix 72/16/12; Rest dominates at 0-1 stamina; Swap rises right after the caller enters,
+/// most when the caller's same-type attacks hit the opponent super-effectively).
+pub fn preordain_prior(sim: &mut Sim, seat: Seat, bk: B256, fresh_entry: bool) -> [f64; 3] {
+    let (opp_active, cpu_active) = active_mon_indices(sim, seat, bk);
+    if mon_current_stamina(sim, seat, bk, VOPP, opp_active) <= 1 {
+        return [0.40, 0.08, 0.52];
+    }
+    if fresh_entry {
+        let (a1, a2) = mon_types(sim, seat, bk, VCPU, cpu_active);
+        let (d1, d2) = mon_types(sim, seat, bk, VOPP, opp_active);
+        let threat = [a1, a2].iter().filter(|t| **t != Type::None).any(|&t| {
+            type_effectiveness(t, d1, 10) * if d2 == Type::None { 10 } else { type_effectiveness(t, d2, 10) } > 100
+        });
+        let swap = if threat { 0.39 } else { 0.26 };
+        return [1.0 - swap - 0.12, swap, 0.12];
+    }
+    [0.72, 0.16, 0.12]
+}
+
+/// Preordain's blind call: the prize-weighted best guess under [`preordain_prior`] (a correct call
+/// is worth about 1.1 for Move, 1.6 for Swap, 2.0 for Rest in stamina-equivalents). Never peeks.
+pub fn preordain_call(sim: &mut Sim, seat: Seat, bk: B256, fresh_entry: bool) -> u16 {
+    let p = preordain_prior(sim, seat, bk, fresh_entry);
+    let (opp_active, _) = active_mon_indices(sim, seat, bk);
+    let ko = ko_bitmap(sim, seat, bk, VOPP);
+    let opp_can_swap = (0..team_size(sim, seat, VOPP)).any(|j| j != opp_active && ko & (1u32 << j) == 0);
+    let ev = [p[0] * 1.1, if opp_can_swap { p[1] * 1.6 } else { 0.0 }, p[2] * 2.0];
+    let mut best = 0usize;
+    for i in 1..3 {
+        if ev[i] > ev[best] {
+            best = i;
+        }
+    }
+    best as u16
+}
+
 /// winnerIndex at `key`, seat-mapped (2 = still running). The engine refuses to execute a
 /// finished battle, so a search node has to test this before forking one.
 pub fn winner_index(sim: &mut Sim, bk: B256, seat: Seat) -> u8 {
@@ -428,6 +490,14 @@ pub fn calculate_valid_moves(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRn
         // opponent), a uniform pick like CPU._calculateValidMoves. Inline moves carry no address and
         // stay 0; a move with no valid target is skipped, matching the Solidity.
         let mut extra_data_to_use: u16 = 0;
+        if is_preordain(slot) {
+            // Once per switch-in: its self-marker means a recast would do nothing.
+            let marker = crate::roster::addr_of("Preordain");
+            if Engine::getEffectData(&mut sim.world, bk, seat.phys(VCPU), U256::from(active_mon_index as u64), marker).0 {
+                continue;
+            }
+            extra_data_to_use = preordain_call(sim, seat, bk, false);
+        }
         if let Some(targets) = move_targets(sim, seat, bk, active_mon_index, slot) {
             if targets.is_empty() { continue; }
             let r = (rng.next() * targets.len() as f64) as usize;

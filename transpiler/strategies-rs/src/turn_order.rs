@@ -288,6 +288,17 @@ mod parity {
         boosted
     }
 
+    /// Installs a Time Flip (an OnComputeOrder effect) 40% of the time. Returns whether it did.
+    fn time_flip(sim: &mut Sim, key: B256, r: &mut Rng) -> bool {
+        if !r.chance(40) {
+            return false;
+        }
+        let flip = crate::roster::addr_of("TimeFlip");
+        let two = U256::from(2u64);
+        Engine::_addEffectInternal(&mut sim.world, key, key, two, two, flip, B256::from(U256::from(5u64)));
+        true
+    }
+
     /// A random action for the mon at `mon` on `side`; `bench` = switch targets still free.
     fn choose(p: &Pool, teams: &[Vec<usize>; 2], side: usize, mon: usize, bench: &mut Vec<u8>, r: &mut Rng) -> (u8, Act) {
         let kinds = p.mons[teams[side][mon]].1;
@@ -341,6 +352,7 @@ mod parity {
         boosted: u32,
         switches: u32,
         dynamic: u32,
+        flipped: u32,
     }
 
     fn singles_model(order: [usize; 2], acts: [Act; 2]) -> [bool; 2] {
@@ -382,6 +394,7 @@ mod parity {
                     }
                 }
                 let boosted = perturb(&mut sim, f, &p, &teams, &[(0, act_mon[0]), (1, act_mon[1])], &mut r);
+                let flipped = time_flip(&mut sim, f, &mut r);
                 let mut mv = [0u8; 2];
                 let mut acts = [Act::Rest; 2];
                 for side in 0..2 {
@@ -428,6 +441,7 @@ mod parity {
                     t.boosted += boosted as u32;
                     t.switches += acts.iter().any(|a| matches!(a, Act::Switch(_))) as u32;
                     t.dynamic += (beacon || acts.contains(&Act::Attack(Kind::RockPull))) as u32;
+                    t.flipped += flipped as u32;
                 }
                 sim.dispose_fork(after);
                 sim.dispose_fork(f);
@@ -435,7 +449,7 @@ mod parity {
         }
         eprintln!("singles parity: {t:?}");
         assert_eq!(t.mismatches, 0, "{t:?}");
-        for (n, what) in [(t.ties, "speed ties"), (t.boosted, "boosted speed"), (t.switches, "switches"), (t.dynamic, "dynamic priority")] {
+        for (n, what) in [(t.ties, "speed ties"), (t.boosted, "boosted speed"), (t.switches, "switches"), (t.dynamic, "dynamic priority"), (t.flipped, "Time Flip")] {
             assert!(n >= 20, "too few discriminating {what} samples: {t:?}");
         }
     }
@@ -481,6 +495,7 @@ mod parity {
                 }
                 let actives: Vec<(usize, usize)> = (0..4).map(|s| (s >> 1, mon_at[s])).collect();
                 let boosted = perturb(&mut sim, f, &p, &teams, &actives, &mut r);
+                let flipped = time_flip(&mut sim, f, &mut r);
                 let mut lanes = [(REST, 0u16); 4];
                 let mut acts = [Act::Rest; 4];
                 let mut targets = [0usize; 4];
@@ -577,6 +592,7 @@ mod parity {
                     t.boosted += boosted as u32;
                     t.switches += acts.iter().any(|a| matches!(a, Act::Switch(_))) as u32;
                     t.dynamic += (beacon || acts.contains(&Act::Attack(Kind::RockPull))) as u32;
+                    t.flipped += flipped as u32;
                 }
                 sim.dispose_fork(after);
                 sim.dispose_fork(f);
@@ -584,7 +600,7 @@ mod parity {
         }
         eprintln!("doubles parity: {t:?}");
         assert_eq!(t.mismatches, 0, "{t:?}");
-        for (n, what) in [(t.ties, "speed ties"), (t.boosted, "boosted speed"), (t.switches, "switches"), (t.dynamic, "dynamic priority")] {
+        for (n, what) in [(t.ties, "speed ties"), (t.boosted, "boosted speed"), (t.switches, "switches"), (t.dynamic, "dynamic priority"), (t.flipped, "Time Flip")] {
             assert!(n >= 20, "too few discriminating {what} samples: {t:?}");
         }
     }

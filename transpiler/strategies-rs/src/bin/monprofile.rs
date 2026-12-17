@@ -6,12 +6,17 @@
 //!   * matchups: win rate when each opposing mon is drafted, and per-turn trade while facing it
 //!   * killers: which opposing mon + move KO'd it
 //!   * action mix conditioned on its HP band, stamina, and whether it outspeeds the opposing active
+//!   * turn order, when a Time Flip reversed any turn: action mix on normal vs reversed turns
+//!   * Preordain: each cast is labelled with its call and whether the call was right
 //!   * `--level-effect NAME`: action mix by that effect's stored level (e.g. Baselight), plus
 //!     damage taken while already at `--level-cap` (gains that were wasted) and level at death.
 //!     `--level-mask M` masks the stored word first (e.g. 255 for BurnStatus, whose low byte is
 //!     the degree).
 //!
 //!   CHOMP_ROOT=../.. ./target/release/monprofile --mon Iblivion --level-effect Baselight --level-cap 3
+//!
+//! `--peek` plays the shipped information mode instead of blind self-play: seat 1 sees the reveal in
+//! every game, so the mon (alternating seats) plays half its games with the reveal and half without.
 //!
 //! `--mode doubles` instead runs the doubles diagnostic over the doubles arena field (default 400
 //! games): move usage, survival, whether its setup lands, and KOs per 100 active turns for its
@@ -26,9 +31,10 @@ use chomp_strategies::doubles::play_doubles_game_instrumented;
 use chomp_strategies::game::{play_game_hooked, run_batch, BotName};
 use chomp_strategies::roster::{self, load_roster, Roster};
 use chomp_strategies::sim::HypoMove;
+use chomp_strategies::study::mean_se;
 use chomp_strategies::view::{
-    active_mon_indices, effect_level, ko_bitmap, mon_current_hp, mon_current_speed, mon_current_stamina, mon_max_hp,
-    Seat, VCPU, VOPP,
+    active_mon_indices, effect_level, is_preordain, ko_bitmap, mon_current_hp, mon_current_speed, mon_current_stamina,
+    mon_max_hp, move_slot, preordain_class, time_flip_active, Seat, VCPU, VOPP,
 };
 use std::collections::BTreeMap;
 
@@ -58,6 +64,7 @@ type Table = BTreeMap<(String, String), Act>; // (condition, action) -> outcome
 #[derive(Default, Clone)]
 struct GameRec {
     won: Option<bool>,
+    peeked: bool,
     opp_ids: Vec<u32>,
     facing: BTreeMap<String, Act>, // opposing active -> outcome while facing it
     killers: BTreeMap<String, u64>,
@@ -79,11 +86,21 @@ fn print_act_header(title: &str) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn singles_profile(roster: &Roster, mon_name: &str, pilot: BotName, level: &Level, games: usize, seed: u32, seed_base: u32, threads: usize) {
+#[allow(clippy::too_many_arguments)]
+fn singles_profile(
+    roster: &Roster, mon_name: &str, pilot: BotName, level: &Level, games: usize, seed: u32, seed_base: u32, threads: usize,
+    peek: bool,
+) {
     let book = roster::address_book();
     let tid = roster.mons.iter().find(|m| m.name == mon_name).expect("unknown --mon").id;
-    let specs: Vec<_> =
-        mon_drafts(roster, tid, games, seed, seed_base).iter().map(|d| mon_draft_spec(roster, d, pilot, None)).collect();
+    let specs: Vec<_> = mon_drafts(roster, tid, games, seed, seed_base)
+        .iter()
+        .map(|d| {
+            let mut spec = mon_draft_spec(roster, d, pilot, None);
+            spec.peek_seat = peek.then_some(1);
+            spec
+        })
+        .collect();
 
     let recs = run_batch(&specs, threads, |spec| {
         let side = if spec.p0_ids.contains(&tid) { 0usize } else { 1usize };
@@ -91,7 +108,8 @@ fn singles_profile(roster: &Roster, mon_name: &str, pilot: BotName, level: &Leve
         let opp_ids = if side == 0 { spec.p1_ids.clone() } else { spec.p0_ids.clone() };
         let pos = ids.iter().position(|&i| i == tid).unwrap();
         let (vp, ovp) = if side == 0 { (VOPP, VCPU) } else { (VCPU, VOPP) };
-        let mut rec = GameRec { opp_ids: opp_ids.clone(), ..Default::default() };
+        let peeked = spec.peek_seat == Some(side as u8);
+        let mut rec = GameRec { opp_ids: opp_ids.clone(), peeked, ..Default::default() };
         let out = play_game_hooked(spec, &book, false, |sim, _t, moves, salts| {
             let bk = sim.battle_key;
             let (a0, a1) = active_mon_indices(sim, OBS, bk);
@@ -100,11 +118,18 @@ fn singles_profile(roster: &Roster, mon_name: &str, pilot: BotName, level: &Leve
                 return;
             }
             let Some(mv) = moves[side] else { return };
-            let label = match mv.move_index {
+            let mut label = match mv.move_index {
                 0..=3 => roster.move_name(tid, mv.move_index),
                 125 => "(switch)".into(),
                 _ => "(rest)".into(),
             };
+            let seat = Seat { cpu: side as u8 };
+            if mv.move_index < 4 && move_slot(sim, seat, bk, VCPU, pos, mv.move_index as usize).is_some_and(is_preordain) {
+                let right = moves[1 - side].is_some_and(|o| preordain_class(o) == mv.extra_data);
+                let call = ["Move", "Swap", "Rest"].get(mv.extra_data as usize).unwrap_or(&"?");
+                label = format!("{label} {call} {}", if right { "right" } else { "wrong" });
+            }
+            let reversed = time_flip_active(sim, bk);
             let opp_id = opp_ids[them];
             let opp_name = roster.mon_name(opp_id);
             let my_hp0 = mon_current_hp(sim, OBS, bk, vp, pos).max(0);
@@ -155,6 +180,7 @@ fn singles_profile(roster: &Roster, mon_name: &str, pilot: BotName, level: &Leve
             put("hp", hp_band.into());
             put("stamina", stam_band);
             put("speed", speed_band.into());
+            put("order", if reversed { "reversed" } else { "normal" }.into());
             if let Some(l) = lvl {
                 put("level", format!("level {l}"));
             }
@@ -164,10 +190,21 @@ fn singles_profile(roster: &Roster, mon_name: &str, pilot: BotName, level: &Leve
     });
 
     let all: Vec<GameRec> = recs.into_iter().filter_map(|r| r.ok()).collect();
-    let n = all.len().max(1) as f64;
-    let wins = all.iter().filter(|r| r.won == Some(true)).count();
     let win = |rs: &[&GameRec]| 100.0 * rs.iter().filter(|r| r.won == Some(true)).count() as f64 / rs.len().max(1) as f64;
-    println!("# {} pilot={} games={} win={:.1}%", mon_name, pilot, all.len(), 100.0 * wins as f64 / n);
+    // Draws score half.
+    let score = |rs: &[&GameRec]| {
+        let d: Vec<f64> = rs.iter().map(|r| r.won.map_or(0.5, |w| w as u8 as f64)).collect();
+        let (m, se) = mean_se(&d);
+        format!("{:.1}% ± {:.1}", 100.0 * m, 196.0 * se)
+    };
+    let every: Vec<&GameRec> = all.iter().collect();
+    println!("# {} pilot={} games={} score={} (draws half)", mon_name, pilot, all.len(), score(&every));
+    if peek {
+        for (label, p) in [("with the reveal", true), ("without", false)] {
+            let sel: Vec<&GameRec> = all.iter().filter(|r| r.peeked == p).collect();
+            println!("  {label}: {} games, score {}", sel.len(), score(&sel));
+        }
+    }
 
     // Matchups: draft-level win rate when each opposing mon is drafted, plus the on-field trade.
     println!("\n== matchups (draft win% when the opposing team has X; on-field trade while facing X)");
@@ -234,8 +271,9 @@ fn singles_profile(roster: &Roster, mon_name: &str, pilot: BotName, level: &Leve
     }
 
     // Conditioned action mix, split by outcome.
-    for key in ["level", "hp", "stamina", "speed"] {
-        if key == "level" && level.effect.is_none() {
+    let any_reversed = all.iter().any(|r| r.cond.get("order").is_some_and(|t| t.keys().any(|(c, _)| c == "reversed")));
+    for key in ["level", "hp", "stamina", "speed", "order"] {
+        if (key == "level" && level.effect.is_none()) || (key == "order" && !any_reversed) {
             continue;
         }
         for (label, filt) in [("ALL", None), ("LOST", Some(false))] {
@@ -435,5 +473,6 @@ fn main() {
         mask: arg_u(&args, "--level-mask", u64::MAX),
         cap: arg_u(&args, "--level-cap", u64::MAX),
     };
-    singles_profile(&roster, &mon_name, pilot, &level, games, seed, seed_base, threads);
+    let peek = args.iter().any(|a| a == "--peek");
+    singles_profile(&roster, &mon_name, pilot, &level, games, seed, seed_base, threads, peek);
 }
