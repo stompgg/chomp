@@ -55,7 +55,15 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
     uint256 constant OTHER = 3;
 
     function _setUpCleanroom() internal {
-        catalog = new CleanroomCatalog();
+        {
+            uint256[16] memory pools;
+            uint256[16] memory abilities;
+            for (uint256 id; id < 16; id++) {
+                pools[id] = _poolWord(id);
+                abilities[id] = _ability(id);
+            }
+            catalog = new CleanroomCatalog(pools, abilities);
+        }
         cr = new CleanroomHarness(catalog);
         cpu = p1;
         // Kit 0: Sleep, Panic, Zap and Blessed (Burn and Frostbite are kernel built-ins).
@@ -98,12 +106,8 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         }
     }
 
-    function _setPools() internal {
-        uint256[14] memory ids = [uint256(0), 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-        for (uint256 i; i < ids.length; i++) {
-            catalog.setPool(ids[i], _poolWord(ids[i]));
-        }
-    }
+    /// @dev Species pools now live in the catalog's code table (written at construction).
+    function _setPools() internal {}
 
     /// @dev Ability record derived from the legacy registry word: an inline singleton ability (tag 1)
     ///      becomes a kind-0 self-registering effect with the legacy steps; anything else a kind-1 kit

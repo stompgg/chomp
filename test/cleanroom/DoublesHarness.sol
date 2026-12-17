@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
+import {SinglesKernel} from "../../src/cleanroom/SinglesKernel.sol";
 import {TwoSlotKernel} from "../../src/cleanroom/TwoSlotKernel.sol";
 
 /// @notice Test-only doubles driver for the differential: the frame lives in this contract's storage
@@ -24,6 +25,10 @@ contract DoublesHarness is CleanroomDoublesEngine {
         uint256 f = _frame(address(0), address(0), _blank());
         for (uint256 i; i < FrameLib.FRAME_WORDS; ++i) {
             f.setWordRaw(i, saved[i]);
+        }
+        // The step index lives past the frame (memory only): rebuild it, as a PvP load does.
+        for (uint256 b; b < FrameLib.BUCKETS; ++b) {
+            SinglesKernel.rebuildBucket(f, b);
         }
         uint256 moves = (side0 & 0xFFFFFF) | (((side0 >> 24) & 0xFFFFFF) << 64) | ((side1 & 0xFFFFFF) << 128)
             | (((side1 >> 24) & 0xFFFFFF) << 192);
