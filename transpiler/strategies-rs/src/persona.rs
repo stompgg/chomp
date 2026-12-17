@@ -340,9 +340,9 @@ pub(crate) fn extend_rows(sim: &mut Sim, jv: &mut crate::doubles::JointValues, s
     let hell = jv.rows[jv.hell];
     let floor = jv.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max) - gate;
     let mut added = 0;
-    for s in 0..2 {
-        let Some(best) = slot_rule[s].iter().filter(|(_, (f, _))| !f).map(|(_, (_, p))| *p).min() else { continue };
-        for &(m, (forbid, p)) in &slot_rule[s] {
+    for (s, rule) in slot_rule.iter().enumerate() {
+        let Some(best) = rule.iter().filter(|(_, (f, _))| !f).map(|(_, (_, p))| *p).min() else { continue };
+        for &(m, (forbid, p)) in rule {
             if forbid || p != best || jv.rows.iter().any(|r| (if s == 0 { r.0 } else { r.1 }) == m) {
                 continue;
             }

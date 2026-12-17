@@ -60,7 +60,7 @@ impl Duo {
         }
         let status = |n: &str| roles_of(n).any(|r| matches!(r, Role::Status(_, c) if c >= 50));
         let cash = |n: &str| roles_of(n).any(|r| matches!(r, Role::CashIn(_)));
-        let score: Option<Box<dyn Fn(&[crate::plans::Lanes]) -> usize>> = match self {
+        let score: Option<SetScore> = match self {
             // Time Flip, plus as many priority moves as fit.
             Duo::Tempo => Some(Box::new(move |t| if count(t, &|n| n == "Time Flip") > 0 { 1 + count(t, &|n| PRIORITY_MOVES.contains(&n)) } else { 0 })),
             Duo::Bodyguard => Some(Box::new(move |t| count(t, &|n| ["Sanctify", "Gilded Recovery", "Big Bellow"].contains(&n)))),
@@ -79,6 +79,10 @@ impl Duo {
         }
     }
 }
+
+/// A joint and the rule's (forbid, preference) for it.
+type Rated = ((Mv, Mv), (bool, Pref));
+type SetScore = Box<dyn Fn(&[crate::plans::Lanes]) -> usize>;
 
 /// Moves above the default priority (`moves.csv` Priority > 0), for the Tempo team set.
 const PRIORITY_MOVES: [&str; 5] = ["Eternal Grudge", "Mega Star Blast", "Old Vengeance", "Sneak Attack", "Holy Molt"];
@@ -261,10 +265,10 @@ fn facts(sim: &mut Sim, bk: B256, b: &Board, duo: Duo, opts: &[Vec<Mv>; 2]) -> F
             }
         }
         Duo::Rotation => {
-            for s in 0..2 {
+            for (s, opt) in opts.iter().enumerate() {
                 let Some(cur) = b.mine[s] else { continue };
                 let now = matchup(sim, bk, b, cur);
-                for m in opts[s].iter().filter(|m| m.move_index == SWITCH_MOVE_INDEX) {
+                for m in opt.iter().filter(|m| m.move_index == SWITCH_MOVE_INDEX) {
                     let g = matchup(sim, bk, b, m.extra_data as usize) - now;
                     f.gains[s].insert(m.extra_data, g);
                     f.best_gain[s] = f.best_gain[s].max(g);
@@ -390,9 +394,9 @@ fn rate(duo: Duo, b: &Board, f: &Facts, a: &Read, c: &Read) -> (bool, Pref) {
 /// The rule's own joints the search does not hold: the most preferred allowed joints over every
 /// legal pair of slot submissions, at most [`EXTRA_JOINTS`], added through
 /// [`JointValues::add_row`] with guidance gated at the band's reach.
-fn extend_joints(sim: &mut Sim, jv: &mut JointValues, rated: &[((Mv, Mv), (bool, Pref))], gate: f64) {
+fn extend_joints(sim: &mut Sim, jv: &mut JointValues, rated: &[Rated], gate: f64) {
     let Some(best) = rated.iter().filter(|(_, (f, p))| !f && *p < NEUTRAL).map(|(_, (_, p))| p.0).min() else { return };
-    let mut want: Vec<&((Mv, Mv), (bool, Pref))> = rated.iter().filter(|(j, (f, p))| !f && p.0 == best && !jv.rows.contains(j)).collect();
+    let mut want: Vec<&Rated> = rated.iter().filter(|(j, (f, p))| !f && p.0 == best && !jv.rows.contains(j)).collect();
     want.sort_by_key(|(_, (_, p))| *p);
     let floor = jv.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max) - gate;
     for (j, _) in want.into_iter().take(EXTRA_JOINTS) {
@@ -436,7 +440,7 @@ impl Bot for DuoBot {
             let f = facts(sim, bk, &b, duo, &opts);
             let mut reads: [HashMap<Mv, Read>; 2] = [HashMap::new(), HashMap::new()];
             let mut read = |sim: &mut Sim, s: usize, m: Mv| *reads[s].entry(m).or_insert_with(|| read_move(sim, bk, &b, s, m));
-            let mut rated: Vec<((Mv, Mv), (bool, Pref))> = Vec::new();
+            let mut rated: Vec<Rated> = Vec::new();
             let (o0, o1) = (&opts[0], &opts[1]);
             for &x in o0 {
                 for &y in o1 {
