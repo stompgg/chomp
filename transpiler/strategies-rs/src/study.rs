@@ -61,8 +61,11 @@ impl Study {
     fn with_team_set(mut self, team: Option<&str>) -> Study {
         if let Some(t) = team.filter(|&t| t != "drafted") {
             let name = t.strip_prefix("set:").unwrap_or_else(|| panic!("--team takes set:PERSONA or drafted, got {t}"));
-            let Some(Style::Plan(persona)) = Style::parse(name) else { panic!("--team set:{name}: not a plan persona") };
-            self.cand_teams = Some(persona_team_set(&self.roster, persona, self.games, self.seed));
+            self.cand_teams = Some(match (Style::parse(name), crate::duo::Duo::parse(name)) {
+                (Some(Style::Plan(persona)), _) => persona_team_set(&self.roster, persona, self.games, self.seed),
+                (_, Some(duo)) if duo.set_score().is_some() => crate::draft::team_set(&self.roster, &duo.set_score().unwrap(), self.games, self.seed),
+                _ => panic!("--team set:{name}: not a plan persona or a doubles persona with a set"),
+            });
         }
         self
     }

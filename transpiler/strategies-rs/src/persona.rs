@@ -29,7 +29,8 @@ use crate::search::{decide_styled, RootValues};
 use crate::shared::{build_damage_calc_context, estimate_damage_meta};
 use crate::sim::Sim;
 use crate::turn_order::{singles_first, First};
-use crate::view::{decode_meta, move_slot, BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP};
+use crate::view::{decode_meta, move_slot, BattleView, Mv, Seat, Side, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP};
+use chomp_rt::B256;
 
 /// A persona: a role ordering (`archetypes.rs`) or a set of multi-turn plans (`plans.rs`), played
 /// over the search a config names (the persona rows in `config.rs` use the shipped one).
@@ -67,6 +68,16 @@ impl Style {
         match self {
             Style::Arch(a) => Box::new(crate::archetypes::ArchBot::new(inner, a)),
             Style::Plan(p) => Box::new(crate::plans::PlanBot::new(inner, p)),
+        }
+    }
+
+    /// This style over the doubles sparse search, or None where it has none. The orderings carry over
+    /// per slot; the plan personas stay singles-only (a Ramp playing only its late Brawler phase was
+    /// measured not distinct from the plain search, notes/PERSONAS.md).
+    pub fn build_doubles(self) -> Option<Box<dyn crate::bot::Bot>> {
+        match self {
+            Style::Arch(a) => Some(Box::new(crate::archetypes::DoublesArchBot::new(a))),
+            Style::Plan(_) => None,
         }
     }
 }
@@ -121,21 +132,99 @@ pub(crate) fn row_bases(sim: &mut Sim, seat: Seat, view: &BattleView, front: usi
         .collect()
 }
 
+/// [`row_bases`] for one doubles slot: `m` played by `side`'s roster mon `mon`, its damage read
+/// against the opposing mon its target nibble names. `first` (a KO that lands before the target
+/// acts) compares effective speed: the slot scheduler's priority lock is not modelled here.
+pub(crate) fn slot_row_base(sim: &mut Sim, bk: B256, side: u8, mon: usize, m: Mv, slots: &[u32; 4], teams: &[Side; 2]) -> RowBase {
+    let obs = Seat { cpu: 1 }; // virtual index == physical side
+    let mut r = RowBase::default();
+    match m.move_index {
+        SWITCH_MOVE_INDEX => r.switch_to = Some(m.extra_data as usize),
+        NO_OP_INDEX => r.rest = true,
+        i if i < 4 => {
+            r.lane = Some(i);
+            let Some(slot) = move_slot(sim, obs, bk, side, mon, i as usize) else { return r };
+            r.name = crate::roster::move_name_of(slot);
+            let meta = decode_meta(sim, obs, bk, side, mon, slot);
+            let opp = 1 - side;
+            let target = crate::doubles::side_slots(opp).into_iter().find(|&abs| (m.extra_data >> 12) & (1 << abs) != 0);
+            let def = target.map(|abs| slots[abs]).filter(|&d| d != crate::doubles::EMPTY_LANE);
+            if let (true, Some(def)) = (matches!(meta.moveClass, MoveClass::Physical | MoveClass::Special), def) {
+                let def = def as usize;
+                let mut ctx = build_damage_calc_context(sim, obs, bk, side, mon, opp, def);
+                let dmg = estimate_damage_meta(&mut ctx, &meta);
+                let (mine, theirs) = (&teams[side as usize][mon], &teams[opp as usize][def]);
+                (r.attack, r.ko) = (Some(dmg), dmg >= theirs.hp);
+                r.first = r.ko && mine.speed() > theirs.speed();
+            }
+        }
+        _ => {}
+    }
+    r
+}
+
 /// A row's preference: lower sorts first (more preferred).
 pub(crate) type Pref = (u8, Reverse<i64>);
 
-/// The tolerance band (module docs): the chosen row.
-pub(crate) fn band_pick(sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], pref: &[Pref], delta: f64, cat: f64) -> usize {
-    let n = rv.rows.len();
-    let g_best = rv.guide_best();
+/// The root values a band chooses among: the singles search's rows ([`RootValues`]) or the doubles
+/// sparse search's joints ([`crate::doubles::JointValues`]).
+pub(crate) trait Band {
+    fn guide(&self) -> &[f64];
+    fn hell(&self) -> usize;
+    fn hell_value(&self) -> f64;
+    fn extra(&self) -> u32;
+    fn deepen(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64;
+}
+
+impl Band for RootValues<'_> {
+    fn guide(&self) -> &[f64] {
+        &self.guide
+    }
+    fn hell(&self) -> usize {
+        self.hell
+    }
+    fn hell_value(&self) -> f64 {
+        RootValues::hell_value(self)
+    }
+    fn extra(&self) -> u32 {
+        self.extra
+    }
+    fn deepen(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64 {
+        RootValues::deepen(self, sim, i, floor)
+    }
+}
+
+impl Band for crate::doubles::JointValues {
+    fn guide(&self) -> &[f64] {
+        &self.guide
+    }
+    fn hell(&self) -> usize {
+        self.hell
+    }
+    fn hell_value(&self) -> f64 {
+        crate::doubles::JointValues::hell_value(self)
+    }
+    fn extra(&self) -> u32 {
+        self.extra
+    }
+    fn deepen(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64 {
+        crate::doubles::JointValues::deepen(self, sim, i, floor)
+    }
+}
+
+/// The tolerance band (module docs): the chosen row. `pref` is any order (lower = more preferred):
+/// a [`Pref`] per singles row, a per-slot pair per doubles joint.
+pub(crate) fn band_pick<B: Band, P: Ord>(sim: &mut Sim, rv: &mut B, forbid: &[bool], pref: &[P], delta: f64, cat: f64) -> usize {
+    let n = rv.guide().len();
+    let g_best = rv.guide().iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let gate = delta.max(cat);
-    let worth = |rv: &RootValues, i: usize| rv.guide[i] >= g_best - gate;
+    let worth = |rv: &B, i: usize| rv.guide()[i] >= g_best - gate;
     let b = rv.hell_value();
     let mut allowed: Vec<bool> = forbid.iter().map(|f| !f).collect();
-    let (mut ref_i, mut ref_v) = (rv.hell, b);
-    if !allowed[rv.hell] {
+    let (mut ref_i, mut ref_v) = (rv.hell(), b);
+    if !allowed[rv.hell()] {
         let mut order: Vec<usize> = (0..n).filter(|&i| allowed[i] && worth(rv, i)).collect();
-        order.sort_by(|&a, &c| rv.guide[c].total_cmp(&rv.guide[a]));
+        order.sort_by(|&a, &c| rv.guide()[c].total_cmp(&rv.guide()[a]));
         let mut best: Option<(usize, f64)> = None;
         for i in order.into_iter().take(ALLOWED_PROBES) {
             let v = rv.deepen(sim, i, b - cat);
@@ -149,7 +238,7 @@ pub(crate) fn band_pick(sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], pre
         }
     }
     let mut order: Vec<usize> = (0..n).filter(|&i| allowed[i]).collect();
-    order.sort_by(|&a, &c| pref[a].cmp(&pref[c]).then(rv.guide[c].total_cmp(&rv.guide[a])));
+    order.sort_by(|&a, &c| pref[a].cmp(&pref[c]).then(rv.guide()[c].total_cmp(&rv.guide()[a])));
     let mut probes = 0u32;
     for i in order {
         if i == ref_i || pref[i] >= pref[ref_i] {
@@ -161,14 +250,113 @@ pub(crate) fn band_pick(sim: &mut Sim, rv: &mut RootValues, forbid: &[bool], pre
         if probes >= WALK_PROBES {
             break;
         }
-        let before = rv.extra;
+        let before = rv.extra();
         let v = rv.deepen(sim, i, ref_v - delta);
-        probes += rv.extra - before;
+        probes += rv.extra() - before;
         if v > ref_v - delta {
             return i;
         }
     }
     ref_i
+}
+
+/// The doubles personas' loop breaker, after the singles search's (`bots.rs`): a position that
+/// recurs [`STALL_REPEATS`] times within the last [`STALL_WINDOW`] decisions is a loop, and every
+/// joint played there within the window is vetoed (vetoing only the last one lets two no-ops
+/// alternate forever). Production ends a stall on the duration timeout, which the human wins.
+#[derive(Default)]
+pub(crate) struct StallGuard {
+    history: Vec<(u64, crate::doubles::Joint)>,
+}
+
+const STALL_REPEATS: usize = 3;
+const STALL_WINDOW: usize = 12;
+
+impl StallGuard {
+    /// The joints vetoed at the current position (and the position, recorded for [`Self::record`]).
+    pub(crate) fn vetoes(&mut self, sim: &mut Sim) -> Vec<crate::doubles::Joint> {
+        let sig = doubles_sig(sim);
+        let window = &self.history[self.history.len().saturating_sub(STALL_WINDOW)..];
+        let seen = window.iter().filter(|(s, _)| *s == sig).count();
+        let vetoed = if seen >= STALL_REPEATS { window.iter().filter(|(s, _)| *s == sig).map(|(_, j)| *j).collect() } else { Vec::new() };
+        self.history.push((sig, (Mv::NO_OP, Mv::NO_OP)));
+        vetoed
+    }
+
+    pub(crate) fn record(&mut self, joint: crate::doubles::Joint) {
+        if let Some(last) = self.history.last_mut() {
+            last.1 = joint;
+        }
+    }
+}
+
+/// Cheap doubles position signature: the active lanes, every mon's HP and stamina.
+fn doubles_sig(sim: &mut Sim) -> u64 {
+    let bk = sim.battle_key;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |x: i64| {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    };
+    for l in crate::doubles::active_slots(sim, bk) {
+        mix(l as i64);
+    }
+    for side in 0..2u8 {
+        for m in crate::view::read_team(sim, bk, chomp_rt::U256::from(side), 0, 0).iter() {
+            mix(m.hp);
+            mix(m.stamina());
+        }
+    }
+    h
+}
+
+/// `pick` unless the stall guard vetoed it; then the best other row by full-depth value among the
+/// two best by guidance (the pick when every row is vetoed).
+pub(crate) fn avoid(sim: &mut Sim, jv: &mut crate::doubles::JointValues, pick: usize, vetoed: &[crate::doubles::Joint]) -> usize {
+    if !vetoed.contains(&jv.rows[pick]) {
+        return pick;
+    }
+    let mut order: Vec<usize> = (0..jv.rows.len()).filter(|&i| !vetoed.contains(&jv.rows[i])).collect();
+    order.sort_by(|&a, &c| jv.guide[c].total_cmp(&jv.guide[a]));
+    let mut best = (pick, f64::NEG_INFINITY);
+    for i in order.into_iter().take(ALLOWED_PROBES) {
+        let v = jv.deepen(sim, i, f64::NEG_INFINITY);
+        if v > best.1 || best.0 == pick {
+            best = (i, v);
+        }
+    }
+    best.0
+}
+
+/// Rows the doubles search adds at most per decision for the personas' own moves.
+const EXTRA_ROWS: usize = 4;
+
+/// The doubles persona's own rows: per slot, each of its most preferred allowed moves (by the slot's
+/// rule over every legal move) that no candidate joint plays, paired with the shipped pick's move in
+/// the other slot, at most [`EXTRA_ROWS`] in all. They come in valued like the guidance pass's rows
+/// (abandoned once below the band's reach, `gate` under the best guidance value), so the band
+/// deepens one only when it would play it.
+pub(crate) fn extend_rows(sim: &mut Sim, jv: &mut crate::doubles::JointValues, slot_rule: &[Vec<(Mv, (bool, Pref))>; 2], gate: f64) {
+    let hell = jv.rows[jv.hell];
+    let floor = jv.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max) - gate;
+    let mut added = 0;
+    for (s, rule) in slot_rule.iter().enumerate() {
+        let Some(best) = rule.iter().filter(|(_, (f, _))| !f).map(|(_, (_, p))| *p).min() else { continue };
+        for &(m, (forbid, p)) in rule {
+            if forbid || p != best || jv.rows.iter().any(|r| (if s == 0 { r.0 } else { r.1 }) == m) {
+                continue;
+            }
+            let other = if s == 0 { hell.1 } else { hell.0 };
+            if m.move_index == SWITCH_MOVE_INDEX && other.move_index == SWITCH_MOVE_INDEX && m.extra_data == other.extra_data {
+                continue; // both slots would send in the same mon
+            }
+            if added == EXTRA_ROWS {
+                return;
+            }
+            added += 1;
+            jv.add_row(sim, if s == 0 { (m, other) } else { (other, m) }, floor);
+        }
+    }
 }
 
 /// One free decision through the band: the shipped search on `inner` values the root, `rule` turns

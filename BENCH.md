@@ -15,9 +15,12 @@ Requires `python3` (3.11+) and a Rust toolchain. The engine is generated from th
 source rather than committed, which is why there's a build step.
 
 For long runs, `./bench.sh pgo` builds profile-guided binaries into
-`transpiler/rs-output/target-pgo/use/release` (~3 min; ~25% fewer instructions, same results).
-It needs an `llvm-profdata` matching rustc's LLVM (`rustup component add llvm-tools`, or
-`brew install llvm` for Homebrew rust).
+`transpiler/rs-output/target-pgo/use/release` (~5 min; same results, 15-25% more games per second).
+From then on `./bench.sh run` uses them for as long as the sources they were built from are
+unchanged (it warns and falls back to the plain build once they change; `BENCH_PGO=0` forces the
+plain build), and `./bench.sh bin` prints the binary `run` would use, for scripts:
+`"$(./bench.sh bin)" --bot doubles-hard --mode doubles`. It needs an `llvm-profdata` matching
+rustc's LLVM (`rustup component add llvm-tools`, or `brew install llvm` for Homebrew rust).
 
 ## Writing a bot
 
@@ -162,7 +165,9 @@ jq -c 'select(.winner == null and .turns != null)' ev.jsonl
 
 Mon ids are the `Id` column of `drool/mons.csv`. Persona trajectories (board states, move
 combos, set-up payoffs; see `transpiler/strategies-rs/notes/PERSONAS.md`) come from the same log:
-pair a persona's run with a `search-shipped` run on the same `--seed`.
+`transpiler/strategies-rs/scripts/persona_metrics.py CAND BASE FLOOR` compares a persona's run
+with its base search's on the same `--seed` and the base again on another `--seed-base` (singles
+or doubles; `--pair` for two personas).
 
 The per-mon analysis, trace, trajectory, diagnosis, move-value, mock-move and team-search tools
 that used to live here were retired in favour of this log; they are in git history (before

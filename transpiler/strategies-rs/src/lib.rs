@@ -32,6 +32,7 @@ pub mod cli;
 pub mod config;
 pub mod doubles;
 pub mod draft;
+pub mod duo;
 pub mod evaluator;
 pub mod events;
 pub mod game;
