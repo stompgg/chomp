@@ -7,7 +7,6 @@ import {IEngineHook} from "../../src/IEngineHook.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
 import "../../src/Structs.sol";
 import {ICleanroomRegistry} from "../../src/cleanroom/CleanroomEngine.sol";
-import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {CPU} from "../../src/cpu/CPU.sol";
 import {GachaTeamRegistry} from "../../src/game-layer/GachaTeamRegistry.sol";
 import {IGachaRNG} from "../../src/rng/IGachaRNG.sol";
@@ -57,7 +56,6 @@ contract CleanroomCpuGasTest is CleanroomGasBase {
         for (uint256 id; id < 16; id++) {
             (MonStats memory st, uint256[] memory mv, uint256[] memory ab) = gachaReg.getMonData(id);
             reg2.createMon(id, st, mv, ab, new bytes32[](0), new bytes32[](0));
-            reg2.setCleanroomCatalog(id, RosterData.pool(id), RosterData.ability(id));
         }
         w[0] = CPU_C;
         reg2.setWhitelistedOpponents(w, new address[](0));

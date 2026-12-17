@@ -7,6 +7,7 @@ import {EIP712} from "../lib/EIP712.sol";
 import {CleanroomCatalog} from "./CleanroomCatalog.sol";
 import {FrameLib} from "./FrameLib.sol";
 import {SinglesKernel} from "./SinglesKernel.sol";
+import {TeamDescLib} from "./TeamDescLib.sol";
 
 /// @title CleanroomShellBase
 /// @notice What the singles and doubles engines share (ARCHITECTURE.md sections 4, 5 and 9): kit
@@ -203,20 +204,17 @@ abstract contract CleanroomShellBase is EIP712 {
                 revert RegionBusy();
             }
         }
-        uint256[16] memory w = catalog.getMatchWords(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
-        handle = _writeRegion(regionIndex, oldP0, p0, p1, w, endHook);
+        uint256 desc = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
+        handle = _writeRegion(regionIndex, oldP0, p0, p1, desc, endHook);
     }
 
-    /// @dev Writes a battle's start words (P0, P1, CORE, hook, every STATIC word) into a region whose
-    ///      previous P0 is `oldP0`, bumping its generation. Does not check the region is free.
-    function _writeRegion(
-        uint256 regionIndex,
-        uint256 oldP0,
-        address p0,
-        address p1,
-        uint256[16] memory w,
-        address endHook
-    ) internal returns (uint256 handle) {
+    /// @dev Writes a battle's start words (P0, P1, CORE, hook, the match descriptor) into a region whose
+    ///      previous P0 is `oldP0`, bumping its generation. Does not check the region is free. The
+    ///      STATIC words are decoded from the descriptor (TeamDescLib) each time a turn needs them.
+    function _writeRegion(uint256 regionIndex, uint256 oldP0, address p0, address p1, uint256 desc, address endHook)
+        internal
+        returns (uint256 handle)
+    {
         uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
         uint256 gen = ((oldP0 >> FrameLib.GEN_SHIFT) + 1) & GEN_MASK;
         uint256 newP0 = uint256(uint160(p0)) | (gen << FrameLib.GEN_SHIFT) | (_mode() << FrameLib.MODE_SHIFT)
@@ -224,16 +222,11 @@ abstract contract CleanroomShellBase is EIP712 {
         uint256 newP1 = uint256(uint160(p1)) | FrameLib.START_ACTIVES | (endHook != address(0) ? HOOK_BIT : 0);
         FrameLib.rstore(region, FrameLib.R_P0, newP0);
         FrameLib.rstore(region, FrameLib.R_P1, newP1);
-        FrameLib.rstore(region, FrameLib.R_CORE, FrameLib.initialCore(w));
+        FrameLib.rstore(region, FrameLib.R_CORE, TeamDescLib.initialCore(desc));
         if (endHook != address(0)) {
             FrameLib.rstore(region, FrameLib.R_HOOK, uint256(uint160(endHook)));
         }
-        for (uint256 i; i < 4; ++i) {
-            FrameLib.rstore(region, FrameLib.R_STATIC_S + i, w[i]);
-            FrameLib.rstore(region, FrameLib.R_STATIC_M + i, w[4 + i]);
-            FrameLib.rstore(region, FrameLib.R_STATIC_S + 4 + i, w[8 + i]);
-            FrameLib.rstore(region, FrameLib.R_STATIC_M + 4 + i, w[12 + i]);
-        }
+        FrameLib.rstore(region, FrameLib.R_DESC, desc);
         handle = (regionIndex << HANDLE_INDEX_SHIFT) | gen;
     }
 
@@ -338,6 +331,7 @@ abstract contract CleanroomShellBase is EIP712 {
         f.setWordRaw(FrameLib.W_P0, p0Word);
         f.setWordRaw(FrameLib.W_P1, p1Word);
         f.setWordRaw(FrameLib.W_REGION, region);
+        f.setDesc(FrameLib.rload(region, FrameLib.R_DESC));
         uint256 bw = (FrameLib.boostCountOf(core) + 1) >> 1;
         uint256 src = region + FrameLib.R_BOOST;
         uint256 dst = f + FrameLib.W_BOOST * 32;

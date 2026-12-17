@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import {Mon, MonStats} from "../../src/Structs.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
+import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {console} from "forge-std/console.sol";
@@ -22,6 +23,7 @@ abstract contract DifferentialBase is CleanroomReplayBase {
         Mon[] legacy;
         uint256[4] s; // STATIC_S words
         uint256[4] m; // STATIC_M words (the selected move records)
+        uint256 desc; // the team's descriptors (TeamDescLib), which decode to s and m
     }
 
     function setUp() public virtual {
@@ -44,26 +46,39 @@ abstract contract DifferentialBase is CleanroomReplayBase {
             uint256[] memory sel = new uint256[](4);
             uint256 n;
             uint256 m;
+            uint256 picks;
             for (uint256 k; k < 16 && n < 4; k++) {
                 uint256 pos = (r >> (8 + 4 * k)) % pool.length;
                 if ((unpicked >> pos) & 1 != 0) {
                     unpicked &= ~(uint256(1) << pos);
                     sel[n] = words[pos];
                     m |= pool[pos] << (n << 6);
+                    picks |= pos << (n << 2);
                     n++;
                 }
             }
             for (uint256 k = n; k < 4; k++) {
                 m |= uint256(FrameLib.KIND_EMPTY) << (k << 6);
+                picks |= TeamDescLib.PICK_EMPTY << (k << 2);
             }
             uint256[] memory moves = new uint256[](n);
             for (uint256 k; k < n; k++) {
                 moves[k] = sel[k];
             }
             out.legacy[i] = Mon({stats: stats, ability: _replayAbility(monId, abilities), moves: moves});
-            out.s[i] = _staticS(monId, stats);
-            out.m[i] = m;
+            _setMon(out, i, TeamDescLib.packMon(monId, 0, picks), _staticS(monId, stats), m);
         }
+    }
+
+    /// @dev Puts mon `i`'s descriptor in `out`, with its decoded STATIC words, after checking that they
+    ///      equal the words the legacy side's stats and move list give (`s`, `m`).
+    function _setMon(Side memory out, uint256 i, uint256 mon, uint256 s, uint256 m) internal pure {
+        (uint256 ds, uint256 dm) = TeamDescLib.decode(mon);
+        require(ds == s, "descriptor STATIC_S differs from the legacy stats");
+        require(dm == m, "descriptor STATIC_M differs from the legacy moves");
+        out.s[i] = ds;
+        out.m[i] = dm;
+        out.desc |= mon << (i << 5);
     }
 
     /// @dev Sets both legacy teams and returns the clean-room team words

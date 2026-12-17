@@ -9,6 +9,7 @@ import {CleanroomCatalog} from "./CleanroomCatalog.sol";
 import {CleanroomShellBase} from "./CleanroomShellBase.sol";
 import {FrameLib} from "./FrameLib.sol";
 import {SinglesKernel} from "./SinglesKernel.sol";
+import {TeamDescLib} from "./TeamDescLib.sol";
 
 /// @notice The team and reward surface a production CPU game needs from the game layer
 ///         (GachaTeamRegistry): packed team words in, the battle-end summary out.
@@ -353,7 +354,9 @@ contract CleanroomEngine is CleanroomShellBase {
     }
 
     function _cpuFrame(address p0, address cpu, uint256 teamIndices) internal view returns (uint256 f) {
-        return _statelessFrame(p0, cpu, catalog.getMatchWords(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16));
+        return _statelessFrame(
+            p0, cpu, TeamDescLib.decodeMatch(catalog.getMatchDesc(p0, teamIndices & 0xFFFF, cpu, teamIndices >> 16))
+        );
     }
 
     // =========================================================================================
@@ -376,7 +379,7 @@ contract CleanroomEngine is CleanroomShellBase {
     }
 
     /// @notice Starts a PvP battle in a client-chosen region (free, finished, or stale past
-    ///         MAX_BATTLE_DURATION) and snapshots both teams' STATIC words into it.
+    ///         MAX_BATTLE_DURATION) and snapshots both teams' descriptors into it (one word; TeamDescLib).
     function startPvpSigned(uint256 regionIndex, PvpOffer calldata o, bytes32 r, bytes32 vs)
         external
         returns (uint256 handle)

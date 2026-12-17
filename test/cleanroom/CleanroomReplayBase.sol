@@ -7,6 +7,7 @@ import {Battle, MonStats} from "../../src/Structs.sol";
 import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
+import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {AuroxKit} from "../../src/cleanroom/kits/AuroxKit.sol";
 import {EkinekiKit} from "../../src/cleanroom/kits/EkinekiKit.sol";
 import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
@@ -43,20 +44,12 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
     address cpu;
 
     function _setUpCleanroom() internal {
-        {
-            uint256[16] memory pools;
-            uint256[16] memory abilities;
-            for (uint256 id; id < 16; id++) {
-                pools[id] = _poolWord(id);
-                abilities[id] = RosterData.ability(id);
-            }
-            catalog = new CleanroomCatalog(pools, abilities);
-        }
+        catalog = new CleanroomCatalog();
         cr = new CleanroomHarness(catalog);
         cpu = p1;
         _publishKits(IKitPublisher(address(cr)));
-        catalog.setTeam(p0, 0, _members(ReplayData.p0Ids(), ReplayData.p0Stats()));
-        catalog.setTeam(p1, 0, _members(ReplayData.p1Ids(), ReplayData.p1Stats()));
+        catalog.setTeam(p0, 0, _replayTeam(ReplayData.p0Ids(), ReplayData.p0Stats()));
+        catalog.setTeam(p1, 0, _replayTeam(ReplayData.p1Ids(), ReplayData.p1Stats()));
     }
 
     /// @dev Publishes every ported kit on a clean-room engine (singles or doubles).
@@ -83,18 +76,22 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         t.publishKit(KitIds.NIRVAMMA, type(NirvammaKit).creationCode);
     }
 
-    /// @dev Catalog pool word for a species: the generated records of its first four pool positions
-    ///      (the legacy engine stores the first four registry moves).
-    function _poolWord(uint256 monId) internal pure returns (uint256 w) {
-        uint256[] memory r = RosterData.pool(monId);
-        for (uint256 i; i < 4 && i < r.length; i++) {
-            w |= r[i] << (i << 6);
-        }
-    }
-
-    function _members(uint256[4] memory ids, MonStats[4] memory st) internal pure returns (uint256[4] memory w) {
+    /// @dev The replay's team as descriptors: each mon is its species with the facet that reproduces its
+    ///      (facet-adjusted) replay stats from the species table, and the default loadout (the first four
+    ///      pool moves, as the legacy team stores them). Reverts if no facet does, so the legacy side's
+    ///      ReplayData stats are exactly what the clean room decodes.
+    function _replayTeam(uint256[4] memory ids, MonStats[4] memory st) internal pure returns (uint256 team) {
         for (uint256 i; i < 4; i++) {
-            w[i] = _staticS(ids[i], st[i]);
+            uint256 want = _staticS(ids[i], st[i]);
+            uint256 facet = 13;
+            for (uint256 f; f <= 12; f++) {
+                if (TeamDescLib.decodeS(TeamDescLib.packMon(ids[i], f, 0)) == want) {
+                    facet = f;
+                    break;
+                }
+            }
+            require(facet != 13, "replay mon not expressible as species + facet");
+            team |= TeamDescLib.packMon(ids[i], facet, TeamDescLib.DEFAULT_PICKS) << (i << 5);
         }
     }
 

@@ -5,6 +5,7 @@ import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {SinglesKernel} from "../../src/cleanroom/SinglesKernel.sol";
+import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 
 /// @notice Test-only views over the clean-room engine: the CPU frame after n entries, the PvP
 ///         region words, and folded stats. Kept out of CleanroomEngine so its size is the shells'.
@@ -39,11 +40,10 @@ contract CleanroomHarness is CleanroomEngine {
         }
     }
 
-    /// @notice Test-only PvP start from explicit STATIC words [p0 S x4 | p0 M x4 | p1 S x4 | p1 M x4], for
-    ///         randomized move selections the catalog stand-in cannot express.
-    function startPvpWords(uint256 regionIndex, address p1, uint256[16] calldata w) external returns (uint256) {
+    /// @notice Test-only PvP start from an explicit match descriptor (TeamDescLib), bypassing the catalog.
+    function startPvpDesc(uint256 regionIndex, address p1, uint256 desc) external returns (uint256) {
         uint256 oldP0 = FrameLib.rload(REGION_BASE + regionIndex * REGION_WORDS, FrameLib.R_P0);
-        return _writeRegion(regionIndex, oldP0, msg.sender, p1, w, address(0));
+        return _writeRegion(regionIndex, oldP0, msg.sender, p1, desc, address(0));
     }
 
     /// @notice A PvP battle's region rebuilt as a frame (all STATIC words loaded).
@@ -52,9 +52,10 @@ contract CleanroomHarness is CleanroomEngine {
         out[FrameLib.W_CORE] = FrameLib.rload(region, FrameLib.R_CORE);
         out[FrameLib.W_P0] = FrameLib.rload(region, FrameLib.R_P0);
         out[FrameLib.W_P1] = FrameLib.rload(region, FrameLib.R_P1);
+        uint256 desc = FrameLib.rload(region, FrameLib.R_DESC);
         for (uint256 i; i < 8; ++i) {
-            out[FrameLib.W_STATIC_S + i] = FrameLib.rload(region, FrameLib.R_STATIC_S + i);
-            out[FrameLib.W_STATIC_M + i] = FrameLib.rload(region, FrameLib.R_STATIC_M + i);
+            (out[FrameLib.W_STATIC_S + i], out[FrameLib.W_STATIC_M + i]) =
+                TeamDescLib.decode(TeamDescLib.monAt(desc, i));
         }
         for (uint256 i; i < 3 * FrameLib.BUCKETS; ++i) {
             out[FrameLib.W_EFFECT + i] = FrameLib.rload(region, FrameLib.R_EFFECT + i);

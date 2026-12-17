@@ -6,7 +6,10 @@ import {MonStats} from "../../src/Structs.sol";
 
 /// @notice The 27-entry mainnet singles replay (MegaETH tx 0x5c5daa0e...): rosters, facet-adjusted
 ///         stats and the verbatim wire entries. Same data as MainnetReplayGasTest, shared by the
-///         clean-room milestone-1 harness.
+///         clean-room milestone-1 harness, with one change: p0's Inutia has HP 351 (today's species
+///         base; mainnet's roster had 371), so every mon is its species plus a facet and the clean
+///         room's compact team descriptors express the team (CleanroomReplayBase._replayTeam). Both
+///         engines get the same stats; the replay still ends on entry 27 with p1 winning.
 library ReplayData {
     uint256 internal constant EMBURSA_ID = 7;
     address internal constant MAINNET_TINDERCLAWS = 0x5856b784dF1C4B70f03260aa405D856761d2feD3;
@@ -38,7 +41,7 @@ library ReplayData {
     }
 
     function p0Stats() internal pure returns (MonStats[4] memory s) {
-        s[0] = _mk(371, 5, 218, 179, 189, 183, 192, Type(9), Type(14));
+        s[0] = _mk(351, 5, 218, 179, 189, 183, 192, Type(9), Type(14));
         s[1] = _mk(333, 5, 167, 180, 211, 120, 282, Type(7), Type(14));
         s[2] = _mk(420, 5, 106, 141, 231, 190, 169, Type(4), Type(14));
         s[3] = _mk(371, 5, 156, 191, 191, 210, 172, Type(6), Type(14));

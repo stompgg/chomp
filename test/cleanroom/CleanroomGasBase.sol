@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import {Mon, MonStats} from "../../src/Structs.sol";
 import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
+import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {BatchHelper} from "../abstract/BatchHelper.sol";
 import {GasMeasure} from "../abstract/GasMeasure.sol";
 import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
@@ -96,7 +97,7 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
     ///      pool moves, the catalog's selection), on both engines as `player`'s team 0.
     function _randomTeam(uint256 seed, uint256 side, address player) internal {
         Mon[] memory legacyTeam = new Mon[](4);
-        uint256[4] memory members;
+        uint256 team;
         for (uint256 i; i < 4; i++) {
             uint256 monId = _rand(seed, 100 + side * 10 + i) % 16;
             (MonStats memory stats, uint256[] memory words, uint256[] memory abilities) = gachaReg.getMonData(monId);
@@ -105,10 +106,10 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
                 moves[k] = words[k];
             }
             legacyTeam[i] = Mon({stats: stats, ability: _replayAbility(monId, abilities), moves: moves});
-            members[i] = _staticS(monId, stats);
+            team |= TeamDescLib.packMon(monId, 0, TeamDescLib.DEFAULT_PICKS) << (i << 5);
         }
         legacyRegistry.setTeam(player, legacyTeam);
-        catalog.setTeam(player, 0, members);
+        catalog.setTeam(player, 0, team);
     }
 
     /// @dev Plays one random singles game on legacy (one entry per call, legal random moves until game

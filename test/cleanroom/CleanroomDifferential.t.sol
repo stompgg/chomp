@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import "../../src/Structs.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
+import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {DifferentialBase} from "./DifferentialBase.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {console} from "forge-std/console.sol";
@@ -30,18 +31,17 @@ contract CleanroomDifferentialTest is DifferentialBase {
             uint256[] memory moves = new uint256[](1);
             moves[0] = words[pos];
             out.legacy[i] = Mon({stats: stats, ability: _replayAbility(monId, abilities), moves: moves});
-            out.s[i] = _staticS(monId, stats);
-            out.m[i] = m;
+            _setMon(out, i, TeamDescLib.packMon(monId, 0, pos | 0xFFF0), _staticS(monId, stats), m);
         }
     }
 
     /// @dev Both engines' battle between `a` and `b` (legacy key, clean-room PvP handle).
     function _start(Side memory a, Side memory b) internal returns (bytes32 key, uint256 handle) {
-        uint256[16] memory w = _teams(a, b);
+        _teams(a, b);
         vm.warp(vm.getBlockTimestamp() + 1);
         key = _legacyStart();
         vm.prank(p0);
-        handle = cr.startPvpWords(PVP_REGION, p1, w);
+        handle = cr.startPvpDesc(PVP_REGION, p1, a.desc | (b.desc << 128));
     }
 
     /// @notice Effective stats past 16 bits: two Pengyms Deadlift (+50% attack and defense, stacking

@@ -434,6 +434,14 @@ hashing per access.
 A typical singles PvP turn touches `P0`, `P1`, `CORE_A`, two `STATIC_S` words, two `STATIC_M`
 words and one EFFECT word: eight cold reads, one or two writes.
 
+**Compact team descriptors (prototype, 2026-12-17).** The implemented region no longer stores the
+STATIC words (`FrameLib.R_*`): offset 4 holds one match descriptor, 32 bits per mon (species 8,
+facet 4, four 4-bit pool picks; `TeamDescLib`), and the shell decodes a lane's STATIC words in
+memory when the turn first needs them, from the descriptor and the species tables generated into
+`RosterData` (base row and pool per species, the facet-folded `STATIC_S` per species and facet). A
+start writes 4 words instead of 20 and a singles turn reads one descriptor word instead of four
+STATIC words (about -6.5k per singles PvP turn, -13k per doubles turn, -44k per start).
+
 **Stage-then-drain is kept.** `stageTurn` verifies the signature, writes one buffer word,
 bumps the buffered count in CORE and emits the turn event; `drain` runs every staged turn
 through the kernel in one transaction with one load and one commit. `submitAndExecute` is the

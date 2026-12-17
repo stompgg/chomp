@@ -30,7 +30,8 @@ import {
 import {EngineHookStep, MonStateIndexName} from "../Enums.sol";
 import {IEngine} from "../IEngine.sol";
 import {IEngineHook} from "../IEngineHook.sol";
-import {FrameLib} from "../cleanroom/FrameLib.sol";
+import {RosterData} from "../cleanroom/RosterData.sol";
+import {TeamDescLib} from "../cleanroom/TeamDescLib.sol";
 import {EnumerableSetLib} from "../lib/EnumerableSetLib.sol";
 import {IGachaRNG} from "../rng/IGachaRNG.sol";
 
@@ -146,13 +147,6 @@ contract GachaTeamRegistry is
     uint256 internal constant OPP_MOVE_BITS_PER_SLOT = 8;
     uint256 internal constant OPP_MOVE_SLOT_MASK = (1 << OPP_MOVE_BITS_PER_SLOT) - 1;
     mapping(address opponent => mapping(uint256 phantomKey => uint256 packedMoves)) public opponentTeamMovesPacked;
-
-    // Clean-room engine catalog (docs/cleanroom-engine/ARCHITECTURE.md 7.2, 13.2): per species, the
-    // packed 64-bit move record of every catalog lane (four per word) and the ability record,
-    // written by the owner alongside the legacy catalog. Declared last in the leaf, so every base's
-    // storage layout is unchanged.
-    mapping(uint256 monId => uint256[2]) internal cleanroomPool;
-    mapping(uint256 monId => uint256) internal cleanroomAbility;
 
     constructor(
         uint256 _MONS_PER_TEAM,
@@ -517,26 +511,16 @@ contract GachaTeamRegistry is
     // Clean-room engine support
     // =============================================================================================
 
-    function setCleanroomCatalog(uint256 monId, uint256[] calldata records, uint256 abilityRecord) external onlyOwner {
-        if (records.length > CATALOG_MOVE_LANES) {
-            revert TooManyMoves();
-        }
-        uint256[2] memory words;
-        for (uint256 i; i < records.length; ++i) {
-            words[i >> 2] |= (records[i] & type(uint64).max) << ((i & 3) << 6);
-        }
-        cleanroomPool[monId] = words;
-        cleanroomAbility[monId] = abilityRecord;
-    }
-
     /// @notice Both sides' clean-room STATIC words [p0 S x4 | p0 M x4 | cpu S x4 | cpu M x4] for a
     ///         stateless CPU game: p0's live team with facets and move selections folded exactly as
     ///         getTeams folds them, and the CPU side from `cpuConfig` (mon id 8 bits x4 | facet id
-    ///         4 bits x4 @32 | move selection 8 bits x4 @48) instead of a phantom-slot write.
+    ///         4 bits x4 @32 | move selection 8 bits x4 @48) instead of a phantom-slot write. Each mon
+    ///         becomes a compact descriptor (species, facet, picks) decoded against the species table in
+    ///         code (TeamDescLib): no mon stats, pool or ability storage is read.
     function getPackedMatch(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
         external
         view
-        returns (uint256[16] memory w)
+        returns (uint256[16] memory)
     {
         if (!isWhitelistedOpponent(cpu)) {
             revert NotWhitelistedOpponent();
@@ -548,68 +532,34 @@ contract GachaTeamRegistry is
         MoveBucketCache memory moves;
         moves.idx = type(uint256).max;
         uint256 numMons = monIds.length();
+        if (numMons > RosterData.SPECIES) {
+            numMons = RosterData.SPECIES;
+        }
+        uint256 desc;
         for (uint256 i; i < MONS_PER_TEAM; ++i) {
             uint256 id = (lane >> (i * BITS_PER_MON_INDEX)) & ONES_MASK;
-            MonStats memory st = monStats[id];
-            _applyFacetToStats(st, _facetIdForMonCached(p0, id, facets));
-            w[i] = _cleanroomStatic(id, st);
-            w[4 + i] = _cleanroomMoves(id, _moveSelectionForMonCached(p0, id, moves));
+            if (id >= RosterData.SPECIES) {
+                revert InvalidMonId();
+            }
+            desc |= TeamDescLib.packMon(
+                id,
+                _facetIdForMonCached(p0, id, facets),
+                TeamDescLib.picksFromBitmap(id, _moveSelectionForMonCached(p0, id, moves))
+            ) << (i << 5);
 
             uint256 cid = (cpuConfig >> (i << 3)) & 0xFF;
-            uint8 facetId = uint8((cpuConfig >> (32 + (i << 2))) & 0xF);
+            uint256 facetId = (cpuConfig >> (32 + (i << 2))) & 0xF;
             if (cid >= numMons) {
                 revert InvalidMonId();
             }
             if (facetId > TOTAL_FACETS) {
                 revert InvalidFacetId();
             }
-            MonStats memory cs = monStats[cid];
-            _applyFacetToStats(cs, facetId);
-            w[8 + i] = _cleanroomStatic(cid, cs);
-            w[12 + i] = _cleanroomMoves(cid, uint8(cpuConfig >> (48 + (i << 3))));
+            desc |= TeamDescLib.packMon(
+                cid, facetId, TeamDescLib.picksFromBitmap(cid, (cpuConfig >> (48 + (i << 3))) & 0xFF)
+            ) << ((4 + i) << 5);
         }
-    }
-
-    /// @dev The mon's FrameLib STATIC_S word: its folded stats, types, id and clean-room ability record.
-    function _cleanroomStatic(uint256 id, MonStats memory st) private view returns (uint256) {
-        return FrameLib.packStaticS(
-            st.hp,
-            st.attack,
-            st.defense,
-            st.specialAttack,
-            st.specialDefense,
-            st.speed,
-            st.stamina,
-            uint8(st.type1),
-            uint8(st.type2),
-            id,
-            cleanroomAbility[id]
-        );
-    }
-
-    /// @dev STATIC_M: the selected lanes' records with _resolveCatalogMoves' rule (bitmap 0 = the
-    ///      first MOVES_PER_MON non-empty lanes); unfilled limbs are empty (kind 2).
-    function _cleanroomMoves(uint256 id, uint8 bitmap) private view returns (uint256 m) {
-        uint256[2] storage pool = cleanroomPool[id];
-        // Four 64-bit records per pool word; the second word is read only once the scan reaches it.
-        uint256 word = pool[0];
-        uint256 n;
-        for (uint256 l; l < CATALOG_MOVE_LANES && n < MOVES_PER_MON; ++l) {
-            if (l == 4) {
-                word = pool[1];
-            }
-            if (bitmap != 0 && (bitmap & uint8(1 << l)) == 0) {
-                continue;
-            }
-            uint256 rec = (word >> ((l & 3) << 6)) & FrameLib.REC_MASK;
-            if (rec != 0) {
-                m |= rec << (n << 6);
-                ++n;
-            }
-        }
-        for (; n < 4; ++n) {
-            m |= FrameLib.KIND_EMPTY << (n << 6);
-        }
+        return TeamDescLib.decodeMatch(desc);
     }
 
     struct MoveBucketCache {

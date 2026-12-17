@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {TeamDescLib} from "./TeamDescLib.sol";
+
 /// @title FrameLib
 /// @notice Fixed layout of the clean-room battle frame (docs/cleanroom-engine/ARCHITECTURE.md
 ///         section 2), plus pure word decoders shared by the kernel (memory frame) and the kits
@@ -59,25 +61,27 @@ library FrameLib {
     //             that sends it is CALL_LEN_EXTRA bytes
     //   f + 2240  step index: one word per bucket (IDX_OFFSET)
     //   f + 2528  kit address cache: one word per kit id (KIT_CACHE_OFFSET)
-    //   f + 3552  end of the frame allocation (FRAME_ALLOC)
+    //   f + 3552  match descriptor (PvP shell: the region's R_DESC word; DESC_OFFSET)
+    //   f + 3584  end of the frame allocation (FRAME_ALLOC)
     uint256 internal constant CALL_LEN = 32 + FRAME_BYTES;
     uint256 internal constant EXTRA_OFFSET = FRAME_BYTES;
     uint256 internal constant CALL_LEN_EXTRA = CALL_LEN + 32;
     uint256 internal constant IDX_OFFSET = EXTRA_OFFSET + 32;
     uint256 internal constant KIT_CACHE_OFFSET = IDX_OFFSET + BUCKETS * 32;
     uint256 internal constant KIT_CACHE_WORDS = 32;
-    uint256 internal constant FRAME_ALLOC = KIT_CACHE_OFFSET + KIT_CACHE_WORDS * 32;
+    uint256 internal constant DESC_OFFSET = KIT_CACHE_OFFSET + KIT_CACHE_WORDS * 32;
+    uint256 internal constant FRAME_ALLOC = DESC_OFFSET + 32;
 
     // ---- PvP storage region (slot offsets from the region's first slot) ----
-    //   0 P0 | 1 P1 | 2 CORE | 3 end hook | 8-15 STATIC_S | 24-31 STATIC_M
+    //   0 P0 | 1 P1 | 2 CORE | 3 end hook | 4 match descriptor (TeamDescLib)
     //   | 40-66 EFFECT (bucket b at 40 + 3b) | 80-95 BOOST | 96-111 staged-turn ring
-    //   (4-7, 16-23, 32-39, 67-79 and 112+ unused)
+    //   (5-39, 67-79 and 112+ unused). The STATIC words are not stored: the PvP shell decodes them
+    //   from the descriptor on demand.
     uint256 internal constant R_P0 = 0;
     uint256 internal constant R_P1 = 1;
     uint256 internal constant R_CORE = 2;
     uint256 internal constant R_HOOK = 3;
-    uint256 internal constant R_STATIC_S = 8;
-    uint256 internal constant R_STATIC_M = 24;
+    uint256 internal constant R_DESC = 4;
     uint256 internal constant R_EFFECT = 40;
     uint256 internal constant R_BOOST = 80;
     uint256 internal constant R_RING = 96;
@@ -710,31 +714,48 @@ library FrameLib {
     }
 
     /// @dev Lazy STATIC load for the PvP shell (the CPU shell marks every lane loaded): both words, or
-    ///      only STATIC_M when ensureStaticS already loaded STATIC_S.
-    function ensureStatic(uint256 f, uint256 l) internal view {
+    ///      only STATIC_M when ensureStaticS already loaded STATIC_S. Decoded from the lane's descriptor
+    ///      in the frame's match descriptor word (DESC_OFFSET) and the species table in code.
+    function ensureStatic(uint256 f, uint256 l) internal pure {
         uint256 d = word(f, W_DIRTY);
         if ((d >> (LOADED_S_SHIFT + l)) & 1 != 0) {
             return;
         }
-        uint256 region = word(f, W_REGION);
+        uint256 mon = TeamDescLib.monAt(_desc(f), l);
         if ((d >> (LOADED_S_ONLY_SHIFT + l)) & 1 == 0) {
-            setWordRaw(f, W_STATIC_S + l, rload(region, R_STATIC_S + l));
+            (uint256 s, uint256 m) = TeamDescLib.decode(mon);
+            setWordRaw(f, W_STATIC_S + l, s);
+            setWordRaw(f, W_STATIC_M + l, m);
+        } else {
+            setWordRaw(f, W_STATIC_M + l, TeamDescLib.decodeM(mon));
         }
-        setWordRaw(f, W_STATIC_M + l, rload(region, R_STATIC_M + l));
         setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_SHIFT + l)));
     }
 
     /// @dev Lazy load of a lane's STATIC_S word only (max HP, base stats and stamina, types): what a
     ///      bench mon needs to take damage or be an OnUpdateMonState subject. Its moves (STATIC_M) load
     ///      with ensureStatic when it switches in.
-    function ensureStaticS(uint256 f, uint256 l) internal view {
+    function ensureStaticS(uint256 f, uint256 l) internal pure {
         uint256 d = word(f, W_DIRTY);
         if ((d >> (LOADED_S_SHIFT + l)) & 0x101 != 0) {
             return;
         }
-        uint256 s = rload(word(f, W_REGION), R_STATIC_S + l);
-        setWordRaw(f, W_STATIC_S + l, s);
+        setWordRaw(f, W_STATIC_S + l, TeamDescLib.decodeS(TeamDescLib.monAt(_desc(f), l)));
         setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_ONLY_SHIFT + l)));
+    }
+
+    /// @custom:solar-inline always
+    function _desc(uint256 f) private pure returns (uint256 v) {
+        assembly ("memory-safe") {
+            v := mload(add(f, DESC_OFFSET))
+        }
+    }
+
+    /// @custom:solar-inline always
+    function setDesc(uint256 f, uint256 v) internal pure {
+        assembly ("memory-safe") {
+            mstore(add(f, DESC_OFFSET), v)
+        }
     }
 
     /// @notice Effect bucket of a target: lanes 0-7 map to themselves; global (16) and the side
