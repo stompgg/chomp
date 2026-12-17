@@ -231,6 +231,23 @@ abstract contract LegacyReplayBase is
         s.turnId = ctx.turnId;
     }
 
+    /// @dev The part of `_legacySnapshot` the random-game generators read (KO, actives, flag, winner, turn
+    ///      id) in three views instead of eleven.
+    function _legacyPickState(bytes32 key) internal view returns (ReplaySnapshot memory s) {
+        for (uint256 side; side < 2; side++) {
+            uint256 ko = legacy.getKOBitmap(key, side);
+            for (uint256 m; m < 4; m++) {
+                s.ko[side * 4 + m] = (ko >> m) & 1 != 0;
+            }
+        }
+        BattleContext memory ctx = legacy.getBattleContext(key);
+        s.actives[0] = ctx.p0ActiveMonIndex;
+        s.actives[1] = ctx.p1ActiveMonIndex;
+        s.flag = ctx.playerSwitchForTurnFlag;
+        s.winner = ctx.winnerIndex;
+        s.turnId = ctx.turnId;
+    }
+
     function _d(int32 v) private pure returns (int256) {
         return v == CLEARED_MON_STATE_SENTINEL ? int256(0) : int256(v);
     }

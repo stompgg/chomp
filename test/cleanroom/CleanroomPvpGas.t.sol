@@ -3,7 +3,6 @@ pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
-import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
 import {MockOnBattleEndHook} from "../mocks/MockOnBattleEndHook.sol";
 import {CleanroomGasBase} from "./CleanroomGasBase.sol";
 import {ReplayData} from "./ReplayData.sol";
@@ -48,23 +47,7 @@ contract CleanroomPvpGasTest is CleanroomGasBase {
     }
 
     function _crStartCd() internal view returns (bytes memory) {
-        CleanroomEngine.PvpOffer memory o = CleanroomEngine.PvpOffer({
-            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: address(hook), nonce: uint64(cr.offerNonces(p0))
-        });
-        bytes32 structHash = keccak256(
-            abi.encode(
-                keccak256("PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"),
-                o.p0,
-                o.p1,
-                o.p0Team,
-                o.p1Team,
-                o.endHook,
-                o.nonce
-            )
-        );
-        (bytes32 r, bytes32 vs) =
-            _signTypedCompact(P0_PK, _domainSeparatorFor("CleanroomEngine", address(cr)), structHash);
-        return abi.encodeCall(cr.startPvpSigned, (PVP_REGION, o, r, vs));
+        return _crPvpStartCd(PVP_REGION, address(hook));
     }
 
     // ---- games ----

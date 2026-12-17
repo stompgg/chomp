@@ -69,14 +69,13 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
         legacy.startBattleWithMode(_doublesBattle(), BATTLE_MODE_DOUBLES);
         uint256[] memory buf = new uint256[](DOUBLES_MAX_TURNS * 2);
         uint256 n;
-        ReplaySnapshot memory st = _legacySnapshot(key);
+        ReplaySnapshot memory st = _legacyPickState(key);
         for (uint256 t; t < DOUBLES_MAX_TURNS; t++) {
             uint256[4] memory act = legacy.getActiveSlots(key);
-            uint256 flag = legacy.getBattleContext(key).playerSwitchForTurnFlag;
             uint256 r = _rand(seed, saltBase + t);
             uint256[] memory pair = new uint256[](2);
             for (uint256 s; s < 4; s++) {
-                bool forced = flag != 2 && (flag & (1 << s)) != 0;
+                bool forced = st.flag != 2 && (st.flag & (1 << s)) != 0;
                 pair[s >> 1] |= _limb(_rand(r, s), st, act, s, forced || st.turnId == 0) << ((s & 1) * 24);
             }
             pair[0] |= uint256(uint80(r >> 48)) << 48;
@@ -89,7 +88,7 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
                 finished = true; // snapshot views read freed storage once the battle is over
                 break;
             }
-            st = _legacySnapshot(key);
+            st = _legacyPickState(key);
         }
         if (!finished) {
             vm.prank(p0);

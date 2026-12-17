@@ -2,6 +2,7 @@
 pragma solidity ^0.8.0;
 
 import {Mon, MonStats} from "../../src/Structs.sol";
+import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
 import {BatchHelper} from "../abstract/BatchHelper.sol";
 import {GasMeasure} from "../abstract/GasMeasure.sol";
 import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
@@ -69,6 +70,28 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         legacy.resetCallContext();
     }
 
+    /// @dev Calldata of a p0-signed CleanroomEngine.startPvpSigned for p0 vs p1 (team 0 each) in `region`,
+    ///      submitted by p1.
+    function _crPvpStartCd(uint256 region, address endHook) internal view returns (bytes memory) {
+        CleanroomEngine.PvpOffer memory o = CleanroomEngine.PvpOffer({
+            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: endHook, nonce: uint64(cr.offerNonces(p0))
+        });
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256("PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"),
+                o.p0,
+                o.p1,
+                o.p0Team,
+                o.p1Team,
+                o.endHook,
+                o.nonce
+            )
+        );
+        (bytes32 r, bytes32 vs) =
+            _signTypedCompact(P0_PK, _domainSeparatorFor("CleanroomEngine", address(cr)), structHash);
+        return abi.encodeCall(cr.startPvpSigned, (region, o, r, vs));
+    }
+
     /// @dev Random team of four species (repeats allowed) with their default move sets (the first four
     ///      pool moves, the catalog's selection), on both engines as `player`'s team 0.
     function _randomTeam(uint256 seed, uint256 side, address player) internal {
@@ -91,29 +114,38 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
     /// @dev Plays one random singles game on legacy (one entry per call, legal random moves until game
     ///      over or SINGLES_MAX_TURNS, then a forfeit) and returns its wire entries.
     function _generateSingles(uint256 seed) internal returns (uint256[] memory entries, bool finished) {
-        bytes32 key = _legacyStart();
+        bytes32 key = _corpusStart();
         uint256[] memory buf = new uint256[](SINGLES_MAX_TURNS);
         uint256 n;
-        ReplaySnapshot memory st = _legacySnapshot(key);
+        ReplaySnapshot memory st = _legacyPickState(key);
         for (uint256 t; t < SINGLES_MAX_TURNS && st.winner == 2; t++) {
             uint256 r = _rand(seed, 1000 + t);
             bool turn0 = st.turnId == 0;
             uint256 m0 = _pick(r, st, 0, turn0 || st.flag == 0, CORPUS_SWITCH_PCT, CORPUS_REST_PCT);
             uint256 m1 = _pick(r >> 128, st, 1, turn0 || st.flag == 1, CORPUS_SWITCH_PCT, CORPUS_REST_PCT);
             uint256 entry = _entry(m0, m1, r);
-            _legacyStep(key, entry);
+            _corpusStep(key, entry);
             buf[n++] = entry;
             if (legacy.getBattleContext(key).winnerIndex != 2) {
                 finished = true; // snapshot views read freed storage once the battle is over
                 break;
             }
-            st = _legacySnapshot(key);
+            st = _legacyPickState(key);
         }
         if (!finished) {
             vm.prank(p0);
             legacy.forfeit(key);
         }
         entries = _prefix(buf, n);
+    }
+
+    /// @dev The generator's legacy start and per-turn step; a suite may measure them.
+    function _corpusStart() internal virtual returns (bytes32) {
+        return _legacyStart();
+    }
+
+    function _corpusStep(bytes32 key, uint256 entry) internal virtual {
+        _legacyStep(key, entry);
     }
 
     /// @dev The first `n` words of `buf`.
