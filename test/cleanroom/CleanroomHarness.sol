@@ -39,6 +39,26 @@ contract CleanroomHarness is CleanroomEngine {
         }
     }
 
+    /// @notice A whole CPU game (no settlement) in one of the stateless entry formats: 0 raw 19-byte,
+    ///         1 seeded 8-byte (`seed` is the bytes16 seed), 2 packed fixed, 3 packed prefix. Returns the
+    ///         winner, the entries run and the final frame.
+    function previewGame(address p0, address cpu, uint256 teamIndices, uint256 format, bytes16 seed, bytes calldata e)
+        external
+        returns (uint256 winnerPlusOne, uint256 n, uint256[69] memory out)
+    {
+        uint256 f = _cpuFrame(p0, cpu, teamIndices);
+        if (format == 0) {
+            (winnerPlusOne, n) = _runRaw(f, e, e.length / RAW_ENTRY_BYTES);
+        } else if (format == 1) {
+            (winnerPlusOne, n) = _runSeeded(f, seed, e);
+        } else {
+            (winnerPlusOne, n) = format == 2 ? _runPackedFixed(f, e) : _runPackedPrefix(f, e);
+        }
+        for (uint256 i; i < FrameLib.FRAME_WORDS; ++i) {
+            out[i] = f.word(i);
+        }
+    }
+
     /// @notice Test-only PvP start from explicit STATIC words [p0 S x4 | p0 M x4 | p1 S x4 | p1 M x4], for
     ///         randomized move selections the catalog stand-in cannot express.
     function startPvpWords(uint256 regionIndex, address p1, uint256[16] calldata w) external returns (uint256) {

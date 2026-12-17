@@ -6,6 +6,7 @@ import {ECDSA} from "../lib/ECDSA.sol";
 import {CleanroomCatalog} from "./CleanroomCatalog.sol";
 import {CleanroomShellBase} from "./CleanroomShellBase.sol";
 import {FrameLib} from "./FrameLib.sol";
+import {PackedEntries} from "./PackedEntries.sol";
 import {SinglesKernel} from "./SinglesKernel.sol";
 import {TwoSlotKernel} from "./TwoSlotKernel.sol";
 
@@ -68,6 +69,72 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
             winnerPlusOne | (n << 2) | ((teamIndices & 0xFFFFFFFF) << 18) | (FrameLib.koMask(c) << 50)
                 | (FrameLib.turnIdOf(c) << 58)
         );
+    }
+
+    /// @notice Packed-entry twin of playDoublesRaw: `packed` is an 8-byte seed then fixed 7-bit slot
+    ///         codes, four per turn, with implicit per-turn salts (PackedEntries). Turn i's rng equals the
+    ///         raw path's with side-0 salt seed << 16 | (i + 1) and side-1 salt 0.
+    function playDoublesPacked(address cpu, uint256 teamIndices, bytes calldata packed)
+        external
+        returns (uint256 winnerPlusOne)
+    {
+        uint256 f = _statelessFrame(
+            msg.sender, cpu, catalog.getMatchWords(msg.sender, teamIndices & 0xFFFF, cpu, teamIndices >> 16)
+        );
+        uint256 n;
+        (winnerPlusOne, n) = _runPacked(f, packed);
+        uint256 c = f.core();
+        emit DoublesBattle(
+            msg.sender,
+            winnerPlusOne | (n << 2) | ((teamIndices & 0xFFFFFFFF) << 18) | (FrameLib.koMask(c) << 50)
+                | (FrameLib.turnIdOf(c) << 58)
+        );
+    }
+
+    /// @dev Runs packed doubles turns (28 bits of slot codes, then escapes in slot order) until game
+    ///      over or the stream runs out; returns the winner and the number of turns run.
+    function _runPacked(uint256 f, bytes calldata packed) internal returns (uint256 winnerPlusOne, uint256 t) {
+        unchecked {
+            (uint256 salt, uint256 cur, uint256 end) = PackedEntries.cursors(packed);
+            uint256 salt0 = salt;
+            while (cur + 28 <= end) {
+                uint256 v = PackedEntries.readAt(cur, 28);
+                cur += 28;
+                (uint256 moves, uint256 special) = PackedEntries.doublesMoves(v);
+                if (special != 0) {
+                    moves = 0;
+                    bool short;
+                    for (uint256 s; s < 4; ++s) {
+                        uint256 code = (v >> (21 - 7 * s)) & 0x7F;
+                        uint256 limb;
+                        if (code < 0x70) {
+                            limb = PackedEntries.doublesLimb(code);
+                        } else {
+                            if (cur + 24 > end) {
+                                short = true;
+                                break;
+                            }
+                            limb = PackedEntries.escapeLimb(PackedEntries.readAt(cur, 24));
+                            cur += 24;
+                        }
+                        moves |= limb << (s << 6);
+                    }
+                    if (short) {
+                        break;
+                    }
+                }
+                uint256 rng;
+                if (f.storedFlag() == FrameLib.FLAG_BOTH_ACT) {
+                    rng = PackedEntries.saltRng(salt);
+                }
+                ++salt;
+                winnerPlusOne = TwoSlotKernel.turn(f, moves, rng);
+                if (winnerPlusOne != 0) {
+                    break;
+                }
+            }
+            t = salt - salt0;
+        }
     }
 
     /// @dev Runs entry pairs until game over; returns the winner and the number of turns run.

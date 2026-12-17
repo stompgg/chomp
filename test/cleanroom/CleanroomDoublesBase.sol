@@ -78,8 +78,12 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
                 bool forced = st.flag != 2 && (st.flag & (1 << s)) != 0;
                 pair[s >> 1] |= _limb(_rand(r, s), st, act, s, forced || st.turnId == 0) << ((s & 1) * 24);
             }
-            pair[0] |= uint256(uint80(r >> 48)) << 48;
-            pair[1] |= uint256(uint80(r >> 160)) << 48;
+            if (saltSeed == 0) {
+                pair[0] |= uint256(uint80(r >> 48)) << 48;
+                pair[1] |= uint256(uint80(r >> 160)) << 48;
+            } else {
+                pair[0] |= ((saltSeed << 16) | (t + 1)) << 48;
+            }
             legacy.executeBatchedSlotTurns(key, pair);
             legacy.resetCallContext();
             buf[n++] = pair[0];
