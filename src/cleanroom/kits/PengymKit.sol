@@ -6,8 +6,8 @@ import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
 import {KitIds} from "./KitIds.sol";
 
-/// @notice Pengym: Deadlift, Deep Freeze and Post-Workout. Chill Out is in-lane (Frostbite rider);
-///         Pistol Squat is not part of milestone 1.
+/// @notice Pengym: Deadlift, Deep Freeze, Pistol Squat (attack, then a continuation that forces the
+///         target out unless it was KO'd) and Post-Workout. Chill Out is in-lane (Frostbite rider).
 contract PengymKit is KitBase {
     uint256 private constant ICE = 6;
 
@@ -20,6 +20,9 @@ contract PengymKit is KitBase {
                 if (id == KitIds.DEADLIFT) {
                     _push(o, Cmd.boostAdd(self, false, Cmd.boostLane(50, true) | (Cmd.boostLane(50, true) << 16)));
                     return o;
+                }
+                if (id == KitIds.PISTOL_SQUAT) {
+                    return _pistolSquat(o, c, self);
                 }
                 if (id == KitIds.DEEP_FREEZE) {
                     uint256 opp = _oppLane(self);
@@ -40,6 +43,51 @@ contract PengymKit is KitBase {
                 return o;
             }
             revert UnknownMechanic(id, hook);
+        }
+    }
+
+    /// @dev Legacy SwitchTargetLib.findRandomNonKOed over the side's four mons, walking from offset
+    ///      keccak256(abi.encode(rng, side)), skipping the active. The bench's KO bits cannot change
+    ///      during the hit, so a side with no candidate skips the continuation.
+    function _pistolSquat(Out memory o, uint256 c, uint256 self) private pure returns (Out memory) {
+        unchecked {
+            uint256 oppSide = 1 - (self >> 2);
+            uint256 oppMon = _active(oppSide);
+            uint256 offset = _hash2(_rng(), oppSide);
+            uint256 target = 4;
+            for (uint256 i; i < 4; ++i) {
+                uint256 cand = (i + offset) % 4;
+                if (cand != oppMon && !FrameLib.isKo(_lane((oppSide << 2) | cand))) {
+                    target = cand;
+                    break;
+                }
+            }
+            if (Cmd.callContinuation(c) == 0) {
+                uint256 rec = Cmd.callRecord(c);
+                _push(
+                    o,
+                    Cmd.attack(
+                        self,
+                        _oppSlot(self),
+                        FrameLib.recPower(rec),
+                        FrameLib.recAccuracy(rec),
+                        10,
+                        FrameLib.recType(rec),
+                        FrameLib.recClass(rec),
+                        5,
+                        0,
+                        0
+                    )
+                );
+                if (target < 4) {
+                    _setContinuation(o, 1);
+                }
+                return o;
+            }
+            if (target < 4 && !FrameLib.isKo(_lane((oppSide << 2) | oppMon))) {
+                _push(o, Cmd.switchMon(oppSide, 0, target));
+            }
+            return o;
         }
     }
 }

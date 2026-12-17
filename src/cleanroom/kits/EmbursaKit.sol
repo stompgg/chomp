@@ -6,9 +6,14 @@ import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
 import {KitIds} from "./KitIds.sol";
 
-/// @notice Embursa: Set Ablaze, Heat Beacon (both honour the Heat Beacon side marker through the
-///         MoveOrder hook) and Tinderclaws. Honey Bribe and Q5 are not part of milestone 1.
+/// @notice Embursa: Honey Bribe, Set Ablaze, Heat Beacon and Q5 (all four honour the Heat Beacon side
+///         marker through the MoveOrder hook), Q5's global delayed blast, and Tinderclaws.
 contract EmbursaKit is KitBase {
+    uint256 private constant FIRE = 4;
+    uint256 private constant SPECIAL = 1;
+    uint256 private constant Q5_DELAY = 5;
+    uint256 private constant MAX_BRIBE_LEVEL = 3;
+
     /// @dev Tinderclaws' self-burn roll hashes this where the legacy contract hashed address(this)
     ///      (ARCHITECTURE.md 15.1). The parity anchor sets it to the legacy deployment's address.
     address public immutable RNG_DOMAIN;
@@ -22,7 +27,10 @@ contract EmbursaKit is KitBase {
             uint256 id = (KitIds.EMBURSA << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
             uint256 self = Cmd.callSelfLane(c);
-            if (id == KitIds.SET_ABLAZE || id == KitIds.HEAT_BEACON) {
+            if (id == KitIds.Q5 && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_START) {
+                return _q5Tick(o, Cmd.callData(c));
+            }
+            if (id == KitIds.SET_ABLAZE || id == KitIds.HEAT_BEACON || id == KitIds.HONEY_BRIBE || id == KitIds.Q5) {
                 uint256 sideTarget = FrameLib.TARGET_SIDE0 + (self >> 2);
                 (bool beacon,) = _findEffect(KitIds.HEAT_BEACON_MARKER, sideTarget);
                 if (hook == Cmd.HOOK_MOVE_ORDER) {
@@ -33,7 +41,29 @@ contract EmbursaKit is KitBase {
                     revert UnknownMechanic(id, hook);
                 }
                 uint256 rec = Cmd.callRecord(c);
-                if (id == KitIds.SET_ABLAZE) {
+                if (id == KitIds.HONEY_BRIBE) {
+                    _honeyBribe(o, self);
+                    if (beacon) {
+                        _push(o, Cmd.effectRemove(KitIds.HEAT_BEACON_MARKER, sideTarget));
+                    }
+                } else if (id == KitIds.Q5) {
+                    // One live bomb per side (the instance is its own guard); a blocked cast keeps the beacon.
+                    if (_q5Armed(self >> 2)) {
+                        return o;
+                    }
+                    _push(
+                        o,
+                        Cmd.effectAdd(
+                            KitIds.Q5,
+                            1 << Cmd.STEP_ROUND_START,
+                            FrameLib.TARGET_GLOBAL,
+                            _q5Data(1, self, _oppSlot(self), FrameLib.recPower(rec))
+                        )
+                    );
+                    if (beacon) {
+                        _push(o, Cmd.effectRemove(KitIds.HEAT_BEACON_MARKER, sideTarget));
+                    }
+                } else if (id == KitIds.SET_ABLAZE) {
                     _push(
                         o,
                         Cmd.attack(
@@ -92,6 +122,71 @@ contract EmbursaKit is KitBase {
                 }
             }
             revert UnknownMechanic(id, hook);
+        }
+    }
+
+    /// @dev Heal self by max HP / 2^(level+1) and the opposing active by Embursa's max HP / 2^(level+2),
+    ///      each capped at full, halve the opponent's special defense (temp) and raise the bribe level.
+    ///      Legacy reads the opponent's HP after the self heal; no roster hook moves it in between.
+    function _honeyBribe(Out memory o, uint256 self) private pure {
+        unchecked {
+            uint256 opp = _oppLane(self);
+            (, uint256 level) = _findEffect(KitIds.BRIBE_LEVEL, self);
+            uint256 maxHp = FrameLib.maxHpOf(_staticS(self));
+            int256 heal = int256(maxHp / (2 * (2 ** level)));
+            int256 cur = FrameLib.hpDeltaOf(_lane(self));
+            if (cur + heal > 0) {
+                heal = -cur;
+            }
+            _push(o, Cmd.hpDelta(self, heal));
+            heal = int256(maxHp / (2 * (2 ** (level + 1))));
+            cur = FrameLib.hpDeltaOf(_lane(opp));
+            if (cur + heal > 0) {
+                heal = -cur;
+            }
+            _push(o, Cmd.hpDelta(opp, heal));
+            _push(o, Cmd.boostAdd(opp, false, Cmd.boostLane(50, false) << 48));
+            if (level < MAX_BRIBE_LEVEL) {
+                _push(o, Cmd.effectUpsert(KitIds.BRIBE_LEVEL, 0, self, level + 1));
+            }
+        }
+    }
+
+    /// @dev Q5 data: turn 3 | caster lane 3 @3 (side at bit 5) | target slot 2 @6 | power 8 @8.
+    function _q5Data(uint256 turn, uint256 lane, uint256 slot, uint256 power) private pure returns (uint256) {
+        unchecked {
+            return turn | (lane << 3) | (slot << 6) | (power << 8);
+        }
+    }
+
+    /// @dev RoundStart: count up to the delay, then blast the stored slot with the caster's stats (the
+    ///      caster may be benched or KO'd by now) and drop the instance, freeing the side's guard.
+    function _q5Tick(Out memory o, uint256 data) private pure returns (Out memory) {
+        unchecked {
+            uint256 turn = data & 7;
+            if (turn != Q5_DELAY) {
+                _setData(o, (data & ~uint256(7)) | (turn + 1));
+                return o;
+            }
+            _push(o, Cmd.attack((data >> 3) & 7, (data >> 6) & 3, (data >> 8) & 0xFF, 100, 10, FIRE, SPECIAL, 5, 0, 0));
+            _removeSelf(o);
+            return o;
+        }
+    }
+
+    /// @dev Whether the global bucket holds a live Q5 cast by `side`.
+    function _q5Armed(uint256 side) private pure returns (bool armed) {
+        uint256 n = FrameLib.bucketWordsOf(_w(FrameLib.W_P1), FrameLib.GLOBAL_BUCKET);
+        uint256 want = KitIds.Q5 | (FrameLib.TARGET_GLOBAL << 28);
+        for (uint256 k; k < n && !armed; ++k) {
+            uint256 w = _w(FrameLib.W_EFFECT + 3 * FrameLib.GLOBAL_BUCKET + k);
+            for (uint256 j; j < 4; ++j) {
+                uint256 inst = (w >> (j << 6)) & FrameLib.REC_MASK;
+                if (inst & (0xFFFF | (uint256(0x1F) << 28)) == want && (FrameLib.instData(inst) >> 5) & 1 == side) {
+                    armed = true;
+                    break;
+                }
+            }
         }
     }
 }

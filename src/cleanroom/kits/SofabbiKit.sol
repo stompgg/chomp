@@ -6,8 +6,8 @@ import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
 import {KitIds} from "./KitIds.sol";
 
-/// @notice Sofabbi: Gachachacha, Guest Feature, Snack Break and Carrot Harvest. Unexpected Carrot is
-///         an in-lane attack; All In is not part of milestone 1.
+/// @notice Sofabbi: Gachachacha, Guest Feature, Snack Break, All In (dynamic stamina record) and Carrot
+///         Harvest. Unexpected Carrot is an in-lane attack.
 contract SofabbiKit is KitBase {
     uint256 private constant CYBER = 12;
     uint256 private constant PHYSICAL = 0;
@@ -45,6 +45,15 @@ contract SofabbiKit is KitBase {
                     );
                     return o;
                 }
+                if (id == KitIds.ALL_IN) {
+                    // Nominal cost 1 is already paid; drain the rest for 30 power per stamina spent.
+                    uint256 remaining = FrameLib.staminaOf(_lane(self));
+                    if (remaining > 0) {
+                        _push(o, Cmd.stamina(self, -int256(remaining)));
+                    }
+                    _push(o, Cmd.attack(self, _oppSlot(self), (remaining + 1) * 30, 100, 10, CYBER, PHYSICAL, 5, 0, 0));
+                    return o;
+                }
                 if (id == KitIds.SNACK_BREAK) {
                     (, uint256 level) = _findEffect(KitIds.SNACK_LEVEL, self);
                     uint256 maxHp = FrameLib.maxHpOf(_staticS(self));
@@ -60,6 +69,9 @@ contract SofabbiKit is KitBase {
                     }
                     return o;
                 }
+            } else if (id == KitIds.ALL_IN && hook == Cmd.HOOK_MOVE_STAMINA) {
+                _setInflight(o, 1); // legacy AllIn.stamina()
+                return o;
             } else if (id == KitIds.CARROT_HARVEST && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                 // keccak(abi.encode(rng, side, mon, "CARROT_HARVEST")): three words, the string's offset,
                 // its length and its padded bytes.

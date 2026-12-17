@@ -16,6 +16,7 @@ import {MalalienKit} from "../../src/cleanroom/kits/MalalienKit.sol";
 import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
 import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
 import {StatusKit} from "../../src/cleanroom/kits/StatusKit.sol";
+import {XmonKit} from "../../src/cleanroom/kits/XmonKit.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {CleanroomHarness} from "./CleanroomHarness.sol";
 import {LegacyReplayBase, ReplaySnapshot} from "./LegacyReplayBase.sol";
@@ -58,6 +59,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         cr.publishKit(KitIds.GHOULIATH, type(GhouliathKit).creationCode);
         cr.publishKit(KitIds.MALALIEN, type(MalalienKit).creationCode);
         cr.publishKit(KitIds.IBLIVION, type(IblivionKit).creationCode);
+        cr.publishKit(KitIds.XMON, type(XmonKit).creationCode);
         _setPools();
         catalog.setTeam(p0, 0, _members(ReplayData.p0Ids(), ReplayData.p0Stats()));
         catalog.setTeam(p1, 0, _members(ReplayData.p1Ids(), ReplayData.p1Stats()));
@@ -73,7 +75,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
     }
 
     function _setPools() internal {
-        uint256[6] memory ids = [uint256(0), 1, 4, 5, 6, 7];
+        uint256[7] memory ids = [uint256(0), 1, 4, 5, 6, 7, 10];
         for (uint256 i; i < ids.length; i++) {
             catalog.setPool(ids[i], _poolWord(ids[i]));
         }

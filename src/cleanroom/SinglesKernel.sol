@@ -35,6 +35,8 @@ library SinglesKernel {
     uint256 internal constant GLOBAL_UNION_SHIFT = 112;
     uint256 internal constant LEN_SHIFT = 128;
     uint256 internal constant INFLIGHT_SHIFT = 192; // TMP: in-flight PreDamage value (int32)
+    /// @dev A bucket longer than this (its third word in use) is compacted at the end of the turn.
+    uint256 internal constant COMPACT_AT = 8;
 
     error GameAlreadyOver();
     error KitCallFailed();
@@ -97,6 +99,7 @@ library SinglesKernel {
             if (w != 0) {
                 return w;
             }
+            _compactBuckets(f);
             uint256 c = f.core();
             c = (c & ~((uint256(0xFFFF) << FrameLib.TURN_SHIFT) | (uint256(0xFF) << FrameLib.FLAG_SHIFT)))
                 | ((tid + 1) << FrameLib.TURN_SHIFT) | (flag << FrameLib.FLAG_SHIFT);
@@ -940,6 +943,41 @@ library SinglesKernel {
         }
     }
 
+    /// @dev Between turns (no pass is running), squeezes the tombstones out of every bucket past
+    ///      COMPACT_AT slots, keeping the live instances in insertion order. Removal only trims trailing
+    ///      tombstones, so marker churn ahead of a long-lived instance would otherwise fill a bucket that
+    ///      legacy (unbounded lists, KV markers) never fills. Order-preserving, so passes and lookups see
+    ///      exactly the legacy sequence. Vacated slots become tombstones (stored words stay nonzero).
+    function _compactBuckets(uint256 f) internal pure {
+        unchecked {
+            for (uint256 b; b < FrameLib.BUCKETS; ++b) {
+                uint256 len = _len(f, b);
+                if (len <= COMPACT_AT) {
+                    continue;
+                }
+                uint256 base = b * FrameLib.BUCKET_SLOTS;
+                uint256 live;
+                for (uint256 i; i < len; ++i) {
+                    uint256 inst = f.effectAt(base + i);
+                    if (inst & 0xFFFF != 0) {
+                        if (live != i) {
+                            f.setEffectAt(base + live, inst);
+                        }
+                        ++live;
+                    }
+                }
+                if (live == len) {
+                    continue;
+                }
+                for (uint256 i = live; i < len; ++i) {
+                    f.setEffectAt(base + i, (f.effectAt(base + i) & ~uint256(0xFFFF)) | (uint256(1) << 27));
+                }
+                _setLen(f, b, live);
+                rebuildBucket(f, b);
+            }
+        }
+    }
+
     /// @dev TMP union bits contributed by one instance of bucket b (none for a tombstone or a marker).
     /// @custom:solar-inline always
     function _unionBits(uint256 b, uint256 inst) internal pure returns (uint256) {
@@ -1060,10 +1098,16 @@ library SinglesKernel {
             uint256 r = f.rng();
             if (power > 0) {
                 uint256 h;
-                assembly ("memory-safe") {
-                    mstore(0x00, r)
-                    mstore(0x20, attackerSide)
-                    h := keccak256(0x00, 0x40)
+                if (cmd & Cmd.ATTACK_ROLLS != 0) {
+                    // Pre-rolled (Cmd.withRolls): rebuild the hash slices the rolls below read.
+                    h = ((cmd >> 96) & 0x7F) | (((cmd >> 110) & 0xFFFFFFFFFFFFFFFF) << 64)
+                        | (((cmd >> 103) & 0x7F) << 128);
+                } else {
+                    assembly ("memory-safe") {
+                        mstore(0x00, r)
+                        mstore(0x20, attackerSide)
+                        h := keccak256(0x00, 0x40)
+                    }
                 }
                 uint256 acc = (cmd >> 32) & 0xFF;
                 if (acc < 100 && uint64(h) % 100 >= acc) {
