@@ -47,12 +47,15 @@ contract VolthareKit is KitBase {
                         _push(o, _recAttack(self, rec));
                         _setContinuation(o, 1);
                     } else if (int32(uint32(Cmd.callPrior(c))) > 0) {
-                        _push(o, Cmd.switchMon(side, 0, Cmd.callPayload(c)));
+                        _push(o, Cmd.switchMon(side, _slotOfMon(side, self & 3) & 1, Cmd.callPayload(c)));
                     }
                     return o;
                 }
                 if (id == KitIds.MEGA_STAR_BLAST) {
                     if (cont == 0) {
+                        if (_oppSlot(self) == FrameLib.NO_SLOT) {
+                            return o; // legacy: no chosen target, no move (Overclock stays)
+                        }
                         uint256 sideTarget = FrameLib.TARGET_SIDE0 + side;
                         (bool overclocked,) = _findEffect(KitIds.OVERCLOCK, sideTarget);
                         if (overclocked) {
@@ -101,7 +104,10 @@ contract VolthareKit is KitBase {
                         return o;
                     }
                     _push(o, _recAttack(self, rec));
-                    _push(o, Cmd.effectAdd(Cmd.ZAP, 0, _oppLane(self), 0));
+                    uint256 opp = _oppLane(self);
+                    if (opp != NO_LANE) {
+                        _push(o, Cmd.effectAdd(Cmd.ZAP, 0, opp, 0));
+                    }
                     return o;
                 }
             } else if (id == KitIds.PREEMPTIVE_SHOCK && hook == Cmd.HOOK_ABILITY) {
@@ -119,10 +125,11 @@ contract VolthareKit is KitBase {
                     mstore(add(p, 0xa0), "PREEMPTIVE_SHOCK")
                     shockRng := keccak256(p, 0xc0)
                 }
-                // Legacy dispatchCustomAttack: 15 power, 100 accuracy, Lightning Physical, crit 0.
+                // Legacy dispatchCustomAttack: 15 power, 100 accuracy, Lightning Physical, crit 0, at
+                // TargetLib.impliedSinglesTargetBits (the opposing slot 0, in every mode).
                 _push(
                     o,
-                    Cmd.attack(self, _oppSlot(self), SHOCK_POWER, 100, DEFAULT_VOL, LIGHTNING, PHYSICAL, 0, 0, 0)
+                    Cmd.attack(self, (1 - side) << 1, SHOCK_POWER, 100, DEFAULT_VOL, LIGHTNING, PHYSICAL, 0, 0, 0)
                         | Cmd.ATTACK_RNG_NEXT
                 );
                 _push(o, shockRng);
@@ -133,8 +140,12 @@ contract VolthareKit is KitBase {
                 uint256 data = Cmd.callData(c);
                 uint256 owner = data & 0xFF;
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_APPLY) {
-                    // Summoned with data = side; the countdown starts here.
+                    // Summoned with data = side; the countdown starts here. Every occupied lane of the side.
                     _push(o, Cmd.boostAdd(_activeLane(owner), false, _overclockBoost()));
+                    uint256 partner = _partnerLane(owner);
+                    if (partner != NO_LANE) {
+                        _push(o, Cmd.boostAdd(partner, false, _overclockBoost()));
+                    }
                     _setData(o, owner | (OVERCLOCK_DURATION << 8));
                     return o;
                 }
@@ -149,6 +160,10 @@ contract VolthareKit is KitBase {
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_REMOVE) {
                     _push(o, Cmd.boostRemove(_activeLane(owner), false));
+                    uint256 partner = _partnerLane(owner);
+                    if (partner != NO_LANE) {
+                        _push(o, Cmd.boostRemove(partner, false));
+                    }
                     return o;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_IN) {
@@ -176,6 +191,17 @@ contract VolthareKit is KitBase {
             0,
             0
         );
+    }
+
+    /// @dev The side's slot-1 active (2-slot), NO_LANE when vacant or in singles.
+    function _partnerLane(uint256 side) private pure returns (uint256) {
+        unchecked {
+            if (!_twoSlot()) {
+                return NO_LANE;
+            }
+            uint256 mon = _activeAt((side << 1) | 1);
+            return mon == FrameLib.EMPTY_SLOT ? NO_LANE : (side << 2) | mon;
+        }
     }
 
     /// @dev Temp boost: speed x1.25, special defense / 1.25 (25% divide).

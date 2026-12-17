@@ -42,10 +42,12 @@ contract MulongKit is KitBase {
             }
             if (id == KitIds.STORM && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                 // dispatchCustomAttackMulti over every slot from the latched caster (active or not):
-                // singles slots 0 and 2, in slot order, each with its own hash; crit rate 0.
+                // singles slots 0 and 2, 2-slot all four, in slot order, each with its own hash; crit
+                // rate 0. Vacant slots miss; KO'd mons take nothing.
                 uint256 data = Cmd.callData(c);
                 uint256 caster = (data >> 3) & 7;
-                for (uint256 slot; slot < 4; slot += 2) {
+                uint256 stride = _twoSlot() ? 1 : 2;
+                for (uint256 slot; slot < 4; slot += stride) {
                     _push(
                         o,
                         Cmd.attack(caster, slot, STORM_POWER, 100, 10, LIGHTNING, SPECIAL, 0, 0, 0)
@@ -71,8 +73,8 @@ contract MulongKit is KitBase {
                     return o;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
-                    uint256 side = self >> 2;
-                    if (_active(side) != (self & 3) || _moveLimb(side << 1) & 0xFF != NO_OP) {
+                    uint256 restSlot = _slotOfMon(self >> 2, self & 3);
+                    if (restSlot == FrameLib.NO_SLOT || _moveLimb(restSlot) & 0xFF != NO_OP) {
                         return o;
                     }
                     _push(o, Cmd.attack(self, Cmd.callData(c), GRAND_RESPITE_POWER, 100, 10, AIR, SPECIAL, 5, 0, 0));
@@ -85,7 +87,7 @@ contract MulongKit is KitBase {
                     o,
                     Cmd.attack(
                         self,
-                        _lowestSlot(Cmd.callTargetBits(c)),
+                        _oppSlot(self),
                         storm ? CLOUD_STORM_POWER : CLOUD_POWER,
                         100,
                         10,

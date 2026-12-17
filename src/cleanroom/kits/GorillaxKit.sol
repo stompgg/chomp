@@ -24,13 +24,18 @@ contract GorillaxKit is KitBase {
             uint256 hook = Cmd.callHook(c);
             uint256 self = Cmd.callSelfLane(c);
             if (id == KitIds.ROCK_PULL) {
-                bool punish = _moveLimb(_oppSlot(self)) & 0xFF == SWITCH;
                 if (hook == Cmd.HOOK_MOVE_ORDER) {
-                    _setInflight(o, punish ? 7 : 3);
+                    // Legacy priority(): any opposing slot that chose a switch.
+                    uint256 oppSide = 1 - (self >> 2);
+                    bool anySwitch = _moveLimb(oppSide << 1) & 0xFF == SWITCH
+                        || (_twoSlot() && _moveLimb((oppSide << 1) | 1) & 0xFF == SWITCH);
+                    _setInflight(o, anySwitch ? 7 : 3);
                     return o;
                 }
                 if (hook == Cmd.HOOK_MOVE) {
-                    if (punish) {
+                    // The chosen target switched (no chosen slot: the self hit).
+                    uint256 tSlot = _oppSlot(self);
+                    if (tSlot != FrameLib.NO_SLOT && _moveLimb(tSlot) & 0xFF == SWITCH) {
                         _push(o, Cmd.attack(self, _oppSlot(self), OPPONENT_POWER, 100, 10, EARTH, PHYSICAL, 5, 0, 0));
                     } else {
                         _push(o, Cmd.damage(self, _selfHit(self)));
@@ -67,7 +72,8 @@ contract GorillaxKit is KitBase {
             if (t2 != TYPE_NONE) {
                 scaled = TypeCalcLib.getTypeEffectiveness(Type(EARTH), Type(t2), uint32(scaled));
             }
-            uint256 eff = _w(FrameLib.W_EFFSTAT + (self >> 2));
+            uint256 slot = _slotOfMon(self >> 2, self & 3);
+            uint256 eff = _w(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7);
             uint256 atk = FrameLib.effStatOf(eff, 0);
             uint256 def = FrameLib.effStatOf(eff, 1);
             if (atk == 0) {

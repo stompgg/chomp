@@ -146,7 +146,7 @@ contract RubikidKit is KitBase {
                 uint256 actual = idx == SWITCH ? CALL_SWAP : (idx == NO_OP ? CALL_REST : CALL_MOVE);
                 _push(o, _hit(self, oppSlot));
                 if (Cmd.callPayload(c) == actual) {
-                    _setContinuation(o, 1 + (actual << 2) + _active(defSide));
+                    _setContinuation(o, 1 + (actual << 2) + _activeAt(oppSlot));
                 }
                 return o;
             }
@@ -172,13 +172,15 @@ contract RubikidKit is KitBase {
                     )
                 );
             } else if (called == CALL_SWAP) {
-                // SwitchTargetLib.findRandomNonKOed over the side's window [0, 4), mixing the defender side.
+                // SwitchTargetLib.findRandomNonKOed over the side's window [0, 4), mixing the defender side;
+                // 2-slot also excludes the defender's partner.
                 uint256 offset = _hash2(_rng(), defSide);
                 uint256 core = _core();
+                uint256 ally = _twoSlot() ? _activeAt(oppSlot ^ 1) : FrameLib.EMPTY_SLOT;
                 for (uint256 i; i < 4; ++i) {
                     uint256 cand = (i + offset) % 4;
-                    if (cand != defMon && !FrameLib.isKo(FrameLib.laneOf(core, (defSide << 2) | cand))) {
-                        _push(o, Cmd.switchMon(defSide, 0, cand));
+                    if (cand != defMon && cand != ally && !FrameLib.isKo(FrameLib.laneOf(core, (defSide << 2) | cand))) {
+                        _push(o, Cmd.switchMon(defSide, oppSlot & 1, cand));
                         _push(o, _hit(self, oppSlot));
                         break;
                     }
@@ -214,14 +216,15 @@ contract RubikidKit is KitBase {
             }
             (, uint256 bases) = _findEffect(KitIds.ALCHEMIZE_BASES, self);
             uint256 core = _core();
-            uint256 active = _active(side);
+            uint256 active = _activeAt(side << 1);
+            uint256 partner = _twoSlot() ? _activeAt((side << 1) | 1) : FrameLib.EMPTY_SLOT;
             uint256 benched;
             uint256 benchedCount;
             uint256 eligible;
             uint256 count;
             for (uint256 i; i < 4; ++i) {
                 uint256 ln = FrameLib.laneOf(core, (side << 2) | i);
-                if (i == active || FrameLib.isKo(ln)) {
+                if (i == active || i == partner || FrameLib.isKo(ln)) {
                     continue;
                 }
                 benched |= i << (benchedCount << 2);
@@ -254,22 +257,30 @@ contract RubikidKit is KitBase {
         }
     }
 
-    /// @dev Legacy _fromOpposingMove: the damage source is the opposing active's committed move (the
-    ///      same in-lane record, or the same mechanic id).
+    /// @dev Legacy _fromOpposingMove: the damage source is the committed move of an opposing active
+    ///      (the same in-lane record, or the same mechanic id); 2-slot checks both opposing slots.
     function _fromOpposingMove(uint256 side, uint256 source) private pure returns (bool) {
         unchecked {
             uint256 opp = 1 - side;
-            uint256 idx = _moveLimb(opp << 1) & 0xFF;
-            if (idx >= 4) {
-                return false; // switch, rest, or no decision
-            }
-            uint256 rec = FrameLib.recordAt(_w(FrameLib.W_STATIC_M + _activeLane(opp)), idx);
-            uint256 kind = FrameLib.recKind(rec);
-            if (kind == FrameLib.KIND_INLANE) {
-                return source == rec;
-            }
-            if (kind == FrameLib.KIND_MECHANIC) {
-                return source == (FrameLib.KIND_MECHANIC | (FrameLib.recId(rec) << 2));
+            uint256 slots = _twoSlot() ? 2 : 1;
+            for (uint256 k; k < slots; ++k) {
+                uint256 slot = (opp << 1) | k;
+                uint256 mon = _activeAt(slot);
+                if (mon == FrameLib.EMPTY_SLOT) {
+                    continue;
+                }
+                uint256 idx = _moveLimb(slot) & 0xFF;
+                if (idx >= 4) {
+                    continue; // switch, rest, or no decision
+                }
+                uint256 rec = FrameLib.recordAt(_w(FrameLib.W_STATIC_M + ((opp << 2) | mon)), idx);
+                uint256 kind = FrameLib.recKind(rec);
+                if (kind == FrameLib.KIND_INLANE && source == rec) {
+                    return true;
+                }
+                if (kind == FrameLib.KIND_MECHANIC && source == (FrameLib.KIND_MECHANIC | (FrameLib.recId(rec) << 2))) {
+                    return true;
+                }
             }
             return false;
         }

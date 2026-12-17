@@ -67,9 +67,11 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
   - `_removeSelf(o)` removes the instance (on OnApply: refuse to apply, which is the legacy
     `shouldApply` false);
   - `_setInflight(o, v)` sets the PreDamage value, priority or stamina;
-  - `_setContinuation(o, k)` makes the kernel apply the commands, then call `HOOK_MOVE` again with
-    continuation k and the prior result (use it when legacy code reads the result of its own
-    attack);
+  - `_setContinuation(o, k)` makes the kernel apply the commands, then call the same hook again
+    with continuation k and the prior result (the last ATTACK's damage). Use it when legacy code
+    reads the result of its own attack, or reads state after a write that can fire other hooks (Hard
+    Reset reads HP after its stamina change, which Dreamcatcher may have healed). It works for
+    `HOOK_MOVE` and for effect step hooks; an effect's data and removal come from the last header;
   - `_returnWord(o, w)` returns the transformed order word, for OnComputeOrder.
 - **Commands** (`Cmd.*`). Each fires the hooks the legacy call fired:
   - `attack`: legacy `dispatchStandardAttack` / `dispatchCustomAttack`. Explicit attacker lane and
@@ -102,6 +104,56 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
   dynamic (offset, length, padded bytes); see the Carrot Harvest kit. Where legacy hashes
   `address(this)`, give the kit an immutable `RNG_DOMAIN` set in tests to the legacy contract's
   address (see `EmbursaKit`, and pass it in `CleanroomReplayBase._setUpCleanroom`).
+
+## Doubles (2-slot)
+
+`TwoSlotKernel` drives doubles turns over the same applier, effects and damage code. A kit serves
+both modes; put 2-slot behaviour behind `_twoSlot()` where singles semantics differ.
+
+- **Lanes and slots.** 4 mons per side (lane = side * 4 + mon), absolute slot = side * 2 + slot index.
+  Legacy doubles starts with mon 0 in each side's slot 0 and slot 1 empty. `_activeAt(slot)` is a
+  slot's mon (`EMPTY_SLOT` when vacant; in singles the slot-1 lanes are not meaningful, so guard
+  slot-1 reads with `_twoSlot()`). A kit's own slot is `_slotOfMon(side, mon)`: use it for
+  `Cmd.switchMon(side, slot & 1, mon)`, `Cmd.setMoveSlot(slot, ...)`, `_moveLimb(slot)` and the
+  slot's EFFSTAT half (`W_EFFSTAT + side`, shifted by `(slot & 1) << 7`). Never assume slot 0 or
+  `_active(side)`.
+- **Targets.** A move's CALL word carries its chosen `targetBits`. `_oppSlot` / `_oppLane` in a move
+  hook return the lowest chosen slot (it may be an ally or the caster itself), else `NO_SLOT` /
+  `NO_LANE` (legacy `TargetLib.lowestSlot`). In ability and effect hooks they apply legacy
+  `mirrorOpposingSlot`. Never put `NO_LANE` into a command: legacy moves that resolve a defender
+  return early on `NO_SLOT` (`if (targetSlot == NO_SLOT) return;`), before any other write (Q5 and
+  Honey Bribe keep the Heat Beacon, Mega Star Blast keeps Overclock). An ATTACK to slot `NO_SLOT`
+  is a miss, matching `dispatchStandardAttack` with no target bits. Legacy code that names a slot
+  directly is copied as is (Preemptive Shock always hits `impliedSinglesTargetBits`, the opposing
+  slot 0).
+- **Every opposing / own active.** Legacy 2-slot code often loops both slots: Somniphobia tags both
+  opposing actives, Overclock boosts and unboosts the summoner's partner, Storm's
+  `dispatchCustomAttackMulti` sweeps all four slots, Rock Pull's priority checks both opposing
+  slots, Alchemize checks both opposing decisions and skips both own actives, and the
+  `findRandomNonKOed` callers (Pistol Squat, Preordain, Hard Reset) exclude the target slot's
+  partner and switch that slot.
+- **Self-targets.** A move may target its own slot, so legacy reads that follow a write to the
+  caster see it (Honey Bribe heals the target after the self heal).
+- **Pass actives.** Legacy builds one actives word per effect pass, so a hook's slot of its subject
+  is fixed for the pass even after an earlier hook switched that mon out. 2-slot effect hooks get
+  that slot as `Cmd.callSelfSlot(c)` (the subject's slot when the pass began).
+- **Rng.** Odd slots run their move and its commands on `keccak(rng, slot, "SLOT_ACTION")`; effect
+  hooks and abilities fired during the action see the turn rng (legacy `tempRNG`).
+- **Pipelines.** PreDamage, AfterDamage and OnUpdateMonState run on the changed mon's own list, so
+  `callSelfLane` is that mon.
+- **Scheduler caches.** As legacy, the action scheduler reads each slot's speed at the first pick
+  and re-reads only slots whose active's speed changed since (a switch alone keeps the old value),
+  and a slot effect pass rescans its candidates, speeds and listeners only after a switch, a KO or
+  an active's speed change. The kernel tracks both in TMP.
+
+Prove a kit in doubles with:
+
+```bash
+CLEANROOM_DIFF_FOCUS=<monId+1> FOUNDRY_PROFILE=fast forge test --match-path test/cleanroom/CleanroomDoublesDifferential.t.sol --fuzz-runs 500
+```
+
+`CLEANROOM_DIFF_LOG=true` with `-vv` prints each turn's per-slot active, move, extra and record and
+both engines' HP, stamina, status and stat deltas after it.
 
 ## Procedure
 

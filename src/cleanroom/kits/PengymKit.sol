@@ -54,13 +54,18 @@ contract PengymKit is KitBase {
     ///      during the hit, so a side with no candidate skips the continuation.
     function _pistolSquat(Out memory o, uint256 c, uint256 self) private pure returns (Out memory) {
         unchecked {
-            uint256 oppSide = 1 - (self >> 2);
-            uint256 oppMon = _active(oppSide);
+            uint256 tSlot = _oppSlot(self);
+            if (tSlot == FrameLib.NO_SLOT) {
+                return o; // legacy: no chosen target, no move
+            }
+            uint256 oppSide = tSlot >> 1;
+            uint256 oppMon = _activeAt(tSlot);
+            uint256 ally = _twoSlot() ? _activeAt(tSlot ^ 1) : FrameLib.EMPTY_SLOT;
             uint256 offset = _hash2(_rng(), oppSide);
             uint256 target = 4;
             for (uint256 i; i < 4; ++i) {
                 uint256 cand = (i + offset) % 4;
-                if (cand != oppMon && !FrameLib.isKo(_lane((oppSide << 2) | cand))) {
+                if (cand != oppMon && cand != ally && !FrameLib.isKo(_lane((oppSide << 2) | cand))) {
                     target = cand;
                     break;
                 }
@@ -71,7 +76,7 @@ contract PengymKit is KitBase {
                     o,
                     Cmd.attack(
                         self,
-                        _oppSlot(self),
+                        tSlot,
                         FrameLib.recPower(rec),
                         FrameLib.recAccuracy(rec),
                         10,
@@ -88,7 +93,7 @@ contract PengymKit is KitBase {
                 return o;
             }
             if (target < 4 && !FrameLib.isKo(_lane((oppSide << 2) | oppMon))) {
-                _push(o, Cmd.switchMon(oppSide, 0, target));
+                _push(o, Cmd.switchMon(oppSide, tSlot & 1, target));
             }
             return o;
         }

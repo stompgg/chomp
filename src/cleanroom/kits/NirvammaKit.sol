@@ -98,6 +98,9 @@ contract NirvammaKit is KitBase {
                 }
                 if (id == KitIds.EQUILIBRIUM) {
                     uint256 opp = _oppLane(self);
+                    if (opp == NO_LANE) {
+                        return o; // legacy: no chosen target, no move
+                    }
                     int256 aMax = int256(FrameLib.maxHpOf(_staticS(self)));
                     int256 aDelta = FrameLib.hpDeltaOf(_lane(self));
                     int256 dMax = int256(FrameLib.maxHpOf(_staticS(opp)));
@@ -108,7 +111,7 @@ contract NirvammaKit is KitBase {
                     return o;
                 }
             } else if (id == KitIds.HARD_RESET && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
-                return _hardResetAfterMove(o, self, Cmd.callData(c));
+                return _hardResetAfterMove(o, c, self, Cmd.callData(c));
             } else if (id == KitIds.ADAPTOR) {
                 uint256 data = Cmd.callData(c);
                 uint256 source = _compactSource(Cmd.callSource(c));
@@ -131,24 +134,32 @@ contract NirvammaKit is KitBase {
     }
 
     /// @dev Legacy HardReset.onAfterMove, for the acting side's active at the start of the pass.
-    function _hardResetAfterMove(Out memory o, uint256 self, uint256 ed) private pure returns (Out memory) {
+    function _hardResetAfterMove(Out memory o, uint256 c, uint256 self, uint256 ed) private pure returns (Out memory) {
         unchecked {
             uint256 side = self >> 2;
             uint256 mon = self & 3;
-            // The subject is the side's active when the pass began; like the legacy hook context it
+            if (self > 7) {
+                return o; // no subject
+            }
+            // The subject is the acting mon when the pass began; like the legacy hook context its slot
             // stays fixed for the whole pass, even after an earlier instance switched that mon out.
-            if (_moveLimb(side << 1) & 0x7F != NO_OP) {
+            uint256 restSlot = _twoSlot() ? Cmd.callSelfSlot(c) : side << 1;
+            if (_moveLimb(restSlot) & 0x7F != NO_OP) {
                 return o;
             }
             bool isOwnTeam = side == (ed & CASTER_BIT);
             uint256 s = _staticS(self);
             uint256 ln = _lane(self);
             if (isOwnTeam && ed & OWN_FIRED_BIT == 0) {
-                int256 cur = int256(FrameLib.staminaOf(ln)) - int256(FrameLib.baseStaminaOf(s));
-                if (cur < -1) {
-                    _push(o, Cmd.stamina(self, 2));
-                } else if (cur < 0) {
-                    _push(o, Cmd.stamina(self, 1));
+                if (Cmd.callContinuation(c) == 0) {
+                    int256 cur = int256(FrameLib.staminaOf(ln)) - int256(FrameLib.baseStaminaOf(s));
+                    if (cur < 0) {
+                        _push(o, Cmd.stamina(self, cur < -1 ? int256(2) : int256(1)));
+                        // The heal reads HP after the stamina change (an OnUpdateMonState listener such
+                        // as Dreamcatcher may heal in between).
+                        _setContinuation(o, 1);
+                        return o;
+                    }
                 }
                 int256 curHp = FrameLib.hpDeltaOf(ln);
                 int256 heal = int256(FrameLib.maxHpOf(s)) / HP_DENOM;
@@ -158,7 +169,7 @@ contract NirvammaKit is KitBase {
                 if (heal > 0) {
                     _push(o, Cmd.hpDelta(self, heal));
                 }
-                _forceSwap(o, side, mon);
+                _forceSwap(o, side, mon, restSlot);
                 ed |= OWN_FIRED_BIT;
             } else if (!isOwnTeam && ed & OPP_FIRED_BIT == 0) {
                 if (FrameLib.staminaOf(ln) > 0) {
@@ -168,7 +179,7 @@ contract NirvammaKit is KitBase {
                 if (dmg > 0) {
                     _push(o, Cmd.damage(self, dmg));
                 }
-                _forceSwap(o, side, mon);
+                _forceSwap(o, side, mon, restSlot);
                 ed |= OPP_FIRED_BIT;
             } else {
                 return o;
@@ -183,14 +194,15 @@ contract NirvammaKit is KitBase {
     }
 
     /// @dev SwitchTargetLib.findRandomNonKOed over the side's four mons from offset
-    ///      keccak(rng, side), excluding the current mon (singles has no ally lane).
-    function _forceSwap(Out memory o, uint256 side, uint256 current) private pure {
+    ///      keccak(rng, side), excluding the current mon and the ally lane's mon (singles has none).
+    function _forceSwap(Out memory o, uint256 side, uint256 current, uint256 slot) private pure {
         unchecked {
             uint256 offset = _hash2(_rng(), side);
+            uint256 ally = _twoSlot() ? _activeAt(slot ^ 1) : FrameLib.EMPTY_SLOT;
             for (uint256 i; i < 4; ++i) {
                 uint256 candidate = (i + offset) % 4;
-                if (candidate != current && !FrameLib.isKo(_lane((side << 2) | candidate))) {
-                    _push(o, Cmd.switchMon(side, 0, candidate));
+                if (candidate != current && candidate != ally && !FrameLib.isKo(_lane((side << 2) | candidate))) {
+                    _push(o, Cmd.switchMon(side, slot & 1, candidate));
                     return;
                 }
             }

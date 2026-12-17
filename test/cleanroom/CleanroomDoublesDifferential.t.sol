@@ -179,7 +179,17 @@ contract CleanroomDoublesDifferentialTest is CleanroomDifferentialTest, IMatchma
                 for (uint256 l; l < 8; l++) {
                     console.log("  after lane legacy/cr hp", l, uint256(st.hpDelta[l] + 100000), uint256(cs.hpDelta[l] + 100000));
                     console.log("     legacy/cr stamina", uint256(st.stamina[l]), uint256(cs.stamina[l]));
+                    if (st.status[l] != cs.status[l] || st.skip[l] != cs.skip[l] || st.ko[l] != cs.ko[l]) {
+                        console.log("     legacy/cr status*4+skip*2+ko", st.status[l] * 4 + (st.skip[l] ? 2 : 0) + (st.ko[l] ? 1 : 0), cs.status[l] * 4 + (cs.skip[l] ? 2 : 0) + (cs.ko[l] ? 1 : 0));
+                    }
+                    for (uint256 k; k < 5; k++) {
+                        if (st.statDelta[l][k] != cs.statDelta[l][k]) {
+                            console.log("     stat lane*10+k / legacy / cr (+1e4)", l * 10 + k, uint256(st.statDelta[l][k] + 10000), uint256(cs.statDelta[l][k] + 10000));
+                        }
+                    }
                 }
+                console.log("  after slots legacy", sl.actives[0] * 1000 + sl.actives[1] * 100 + sl.actives[2] * 10 + sl.actives[3], sl.flag);
+                console.log("  after slots cr    ", csl.actives[0] * 1000 + csl.actives[1] * 100 + csl.actives[2] * 10 + csl.actives[3], csl.flag);
             }
             // Slot lanes compared below; the singles-shaped fields are not meaningful in doubles.
             cs.actives = st.actives;

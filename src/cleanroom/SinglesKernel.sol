@@ -39,6 +39,11 @@ library SinglesKernel {
     /// @dev TMP bit 1: a 2-slot odd-slot action rng is live in W_RNG; effect hooks see the turn rng,
     ///      stashed at TURN_RNG_OFFSET past the frame (legacy: moves get actionRng, effects tempRNG).
     uint256 internal constant ACTION_RNG_BIT = 2;
+    /// @dev TMP bits 4-7 (2-slot): slots whose active's speed changed since the scheduler last read it
+    ///      (legacy _speedDirtySlots). Bit 8: a switch, KO or active speed change since the last slot
+    ///      effect-pass scan (legacy _effectScanDirty).
+    uint256 internal constant SPEED_DIRTY_SHIFT = 4;
+    uint256 internal constant SCAN_DIRTY_BIT = 1 << 8;
     uint256 internal constant TURN_RNG_OFFSET = 2496;
     /// @dev A bucket longer than this (its third word in use) is compacted at the end of the turn.
     uint256 internal constant COMPACT_AT = 8;
@@ -425,6 +430,7 @@ library SinglesKernel {
                 }
             }
             f.setActiveAt(slot, newMon);
+            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | SCAN_DIRTY_BIT);
             uint256 newLane = (side << 2) | newMon;
             f.ensureStatic(newLane);
             ensureBucket(f, newLane);
@@ -504,9 +510,13 @@ library SinglesKernel {
                 uint256 call = Cmd.packCall(
                     Cmd.HOOK_ABILITY, id & 63, l, f.twoSlot() ? 0 : _impliedTarget(l >> 2), 0, 0, rec
                 );
+                // An ability fired by a move-driven switch reads the turn rng (legacy tempRNG), not the
+                // odd slot's action rng.
+                uint256 savedRng = _enterEffectRng(f);
                 (uint256 hdr, uint256 out) = _invoke(f, id, call);
                 _applyCommands(f, out, Cmd.hdrCount(hdr), id);
                 _release(out);
+                _exitEffectRng(f, savedRng);
             }
         }
     }
@@ -639,6 +649,14 @@ library SinglesKernel {
             uint256 end = base + _len(f, b);
             uint256 i = _scan(f, base, end, mask, bit);
             if (i < end) {
+                if (subject < 8 && f.twoSlot()) {
+                    // Legacy builds a pass's actives word once: the subject's slot when the pass
+                    // began rides along (Cmd.callSelfSlot), tagged by bit 6.
+                    uint256 ss = f.slotOfLane(subject);
+                    if (ss != FrameLib.NO_SLOT) {
+                        subject |= (ss | 4) << 4;
+                    }
+                }
                 f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) + (uint256(1) << DEPTH_SHIFT));
                 while (i < end) {
                     _dispatchEffect(f, i, f.effectAt(i), step, subject, prior);
@@ -722,16 +740,29 @@ library SinglesKernel {
             uint256 call = Cmd.packCall(
                 Cmd.HOOK_STEP_BASE + step,
                 id & 63,
-                subject,
+                subject & 0xF,
                 0,
                 (prior >> 32) & 0xFFF,
                 FrameLib.instData(inst),
                 prior >> 64
             ) | ((prior & 0xFFFFFFFF) << 131);
+            if (subject > 0x3F) {
+                call = (call & ~(uint256(3) << 15)) | (((subject >> 4) & 3) << 15);
+            }
             uint256 savedRng = _enterEffectRng(f);
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
-            _applyCommands(f, out, Cmd.hdrCount(hdr), id);
+            uint256 result = _applyCommands(f, out, Cmd.hdrCount(hdr), id);
             _release(out);
+            // A continuation re-invokes the hook after its commands landed (as for moves), with the
+            // last ATTACK's damage as the prior result; the final header's data / removal apply.
+            uint256 cont = Cmd.hdrContinuation(hdr);
+            while (cont != 0) {
+                call = Cmd.withContinuation(call, cont, result);
+                (hdr, out) = _invoke(f, id, call);
+                result = _applyCommands(f, out, Cmd.hdrCount(hdr), id);
+                _release(out);
+                cont = Cmd.hdrContinuation(hdr);
+            }
             _exitEffectRng(f, savedRng);
             if (step == Cmd.STEP_ON_REMOVE) {
                 return;
@@ -1352,6 +1383,7 @@ library SinglesKernel {
             if (d + int256(FrameLib.maxHpOf(f.staticS(l))) <= 0) {
                 f.setLane(l, ln | FrameLib.KO_BIT);
                 f.setKoOccurred(true);
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | SCAN_DIRTY_BIT);
                 _checkWinner(f, side);
             } else {
                 f.setLane(l, ln);
@@ -1436,9 +1468,11 @@ library SinglesKernel {
         if (value && !was) {
             f.setLane(l, ln | FrameLib.KO_BIT);
             f.setKoOccurred(true);
+            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | SCAN_DIRTY_BIT);
             _checkWinner(f, l >> 2);
         } else if (!value && was) {
             f.setLane(l, ln & ~FrameLib.KO_BIT);
+            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | SCAN_DIRTY_BIT);
         }
         _updateStateHook(f, l, Cmd.VAR_IS_KO, value ? 1 : 0);
     }
@@ -1611,7 +1645,22 @@ library SinglesKernel {
         unchecked {
             uint256 slot = f.slotOfLane(l);
             if (slot != FrameLib.NO_SLOT) {
-                refreshEffStatSlot(f, slot);
+                if (f.twoSlot()) {
+                    // Legacy _markActiveMonSpeedDirty: an active's speed change invalidates the
+                    // scheduler's cached speed for its slot and the effect-pass scan.
+                    uint256 w = FrameLib.W_EFFSTAT + (slot >> 1);
+                    uint256 sh = (slot & 1) << 7;
+                    uint256 before = FrameLib.effStatOf(f.word(w) >> sh, 4);
+                    refreshEffStatSlot(f, slot);
+                    if (FrameLib.effStatOf(f.word(w) >> sh, 4) != before) {
+                        f.setWordRaw(
+                            FrameLib.W_TMP,
+                            f.word(FrameLib.W_TMP) | SCAN_DIRTY_BIT | (uint256(1) << (SPEED_DIRTY_SHIFT + slot))
+                        );
+                    }
+                } else {
+                    refreshEffStatSlot(f, slot);
+                }
             }
         }
     }

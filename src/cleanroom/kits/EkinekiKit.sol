@@ -156,11 +156,9 @@ contract EkinekiKit is KitBase {
             if (t2 != TYPE_NONE) {
                 scaled = TypeCalcLib.getTypeEffectiveness(Type.Liquid, Type(t2), uint32(scaled));
             }
-            uint256 atk = FrameLib.effStatOf(_w(FrameLib.W_EFFSTAT + (self >> 2)), 2);
-            uint256 defSide = defLane >> 2;
-            uint256 def = _active(defSide) == (defLane & 3)
-                ? FrameLib.effStatOf(_w(FrameLib.W_EFFSTAT + defSide), 3)
-                : _foldSpDef(defLane);
+            uint256 atk = _activeEffStat(_slotOfMon(self >> 2, self & 3), 2);
+            uint256 defSlot = _slotOfMon(defLane >> 2, defLane & 3);
+            uint256 def = defSlot != FrameLib.NO_SLOT ? _activeEffStat(defSlot, 3) : _foldSpDef(defLane);
             if (atk == 0) {
                 atk = 1;
             }
@@ -177,6 +175,13 @@ contract EkinekiKit is KitBase {
             }
             uint256 raw = num * scaled * atk * scaling / (def * 100 * den);
             return raw > uint256(uint32(type(int32).max)) ? uint256(uint32(type(int32).max)) : raw;
+        }
+    }
+
+    /// @dev Stat k of the mon active in an absolute slot (its EFFSTAT half).
+    function _activeEffStat(uint256 slot, uint256 k) private pure returns (uint256) {
+        unchecked {
+            return FrameLib.effStatOf(_w(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7), k);
         }
     }
 

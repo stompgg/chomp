@@ -110,7 +110,11 @@ contract InutiaKit is KitBase {
                 return o;
             } else if (id == KitIds.INTERWEAVING) {
                 if (hook == Cmd.HOOK_ABILITY) {
-                    _push(o, Cmd.boostAdd(_oppLane(self), false, Cmd.boostLane(15, false)));
+                    uint256 opp = _oppLane(self);
+                    if (opp == NO_LANE) {
+                        return o; // legacy: no opposing occupant, no ability
+                    }
+                    _push(o, Cmd.boostAdd(opp, false, Cmd.boostLane(15, false)));
                     (bool exists,) = _findEffect(KitIds.INTERWEAVING, self);
                     if (!exists) {
                         _push(o, Cmd.effectAdd(KitIds.INTERWEAVING, 1 << Cmd.STEP_SWITCH_OUT, self, 0));
@@ -118,7 +122,11 @@ contract InutiaKit is KitBase {
                     return o;
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT) {
-                    _push(o, Cmd.boostAdd(_oppLane(self), false, Cmd.boostLane(15, false) << 32));
+                    uint256 opp = _oppLane(self);
+                    if (opp == NO_LANE) {
+                        return o; // legacy: no opposing occupant, data kept
+                    }
+                    _push(o, Cmd.boostAdd(opp, false, Cmd.boostLane(15, false) << 32));
                     _setData(o, 0);
                     return o;
                 }

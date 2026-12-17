@@ -33,8 +33,12 @@ contract XmonKit is KitBase {
             uint256 side = self >> 2;
             if (hook == Cmd.HOOK_MOVE) {
                 if (id == KitIds.CONTAGIOUS_SLUMBER) {
+                    uint256 opp = _oppLane(self);
+                    if (opp == NO_LANE) {
+                        return o; // legacy: no chosen target, no move
+                    }
                     _push(o, Cmd.effectAdd(Cmd.SLEEP, 0, self, 0));
-                    _push(o, Cmd.effectAdd(Cmd.SLEEP, 0, _oppLane(self), 0));
+                    _push(o, Cmd.effectAdd(Cmd.SLEEP, 0, opp, 0));
                     return o;
                 }
                 if (id == KitIds.VITAL_SIPHON) {
@@ -46,6 +50,9 @@ contract XmonKit is KitBase {
                 if (id == KitIds.OLD_VENGEANCE) {
                     uint256 rec = Cmd.callRecord(c);
                     uint256 slot = _oppSlot(self);
+                    if (slot == FrameLib.NO_SLOT) {
+                        return o; // legacy: no chosen target, no move
+                    }
                     _push(
                         o,
                         Cmd.attack(
@@ -76,7 +83,11 @@ contract XmonKit is KitBase {
                 }
                 if (id == KitIds.INVOKE_TABOO) {
                     // Brand the target's submitted regular move (not a switch or a rest).
-                    uint256 idx = _moveLimb(_oppSlot(self)) & 0xFF;
+                    uint256 tSlot = _oppSlot(self);
+                    if (tSlot == FrameLib.NO_SLOT) {
+                        return o; // legacy: no chosen target, no move
+                    }
+                    uint256 idx = _moveLimb(tSlot) & 0xFF;
                     if (idx < 125) {
                         _push(
                             o,
@@ -160,7 +171,8 @@ contract XmonKit is KitBase {
                 return _oldVengeanceFollowUp(o, Cmd.callData(c));
             } else if (id == KitIds.INVOKE_TABOO) {
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
-                    if (_moveLimb(side << 1) & 0xFF == Cmd.callData(c)) {
+                    uint256 ownSlot = _slotOfMon(side, self & 3);
+                    if (ownSlot != FrameLib.NO_SLOT && _moveLimb(ownSlot) & 0xFF == Cmd.callData(c)) {
                         _push(o, Cmd.effectAdd(Cmd.SLEEP, 0, self, 0));
                     }
                     return o;
@@ -259,11 +271,19 @@ contract XmonKit is KitBase {
                     )
                 );
             }
-            // Tag the opposing active (the coordinator's switch-in hook covers later arrivals).
-            uint256 opp = _oppLane(self);
-            (bool tagged,) = _findEffect(KitIds.SOMNIPHOBIA, opp);
-            if (!tagged) {
-                _push(o, Cmd.effectAdd(KitIds.SOMNIPHOBIA, _punisherSteps(), opp, 0));
+            // Tag every on-field opposing mon (the coordinator's switch-in hook covers later arrivals).
+            uint256 oppSide = side ^ 1;
+            uint256 slots = _twoSlot() ? 2 : 1;
+            for (uint256 k; k < slots; ++k) {
+                uint256 mon = _activeAt((oppSide << 1) | k);
+                if (mon == FrameLib.EMPTY_SLOT) {
+                    continue;
+                }
+                uint256 opp = (oppSide << 2) | mon;
+                (bool tagged,) = _findEffect(KitIds.SOMNIPHOBIA, opp);
+                if (!tagged) {
+                    _push(o, Cmd.effectAdd(KitIds.SOMNIPHOBIA, _punisherSteps(), opp, 0));
+                }
             }
             return o;
         }
@@ -278,7 +298,11 @@ contract XmonKit is KitBase {
             uint256 slot = data & 7;
             uint256 casterSide = (data >> 3) & 1;
             uint256 casterMon = (data >> 4) & 7;
-            uint256 defLane = _activeLane(slot >> 1);
+            uint256 defMon = _activeAt(slot);
+            if (defMon == FrameLib.EMPTY_SLOT) {
+                return o;
+            }
+            uint256 defLane = ((slot >> 1) << 2) | defMon;
             uint256 limb = _moveLimb(slot);
             uint256 idx = limb & 0xFF;
             if (idx >= 4) {

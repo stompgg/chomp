@@ -89,6 +89,16 @@ library Cmd {
         }
     }
 
+    /// @notice Self slot: singles, the self lane's side * 2. 2-slot effect hooks: the absolute slot the
+    ///         subject (callSelfLane) held when the effect pass began, as legacy builds one actives word
+    ///         per pass; meaningless for a subject that was benched then.
+    /// @custom:solar-inline always
+    function callSelfSlot(uint256 c) internal pure returns (uint256) {
+        unchecked {
+            return (c >> 15) & 3;
+        }
+    }
+
     /// @custom:solar-inline always
     function callTargetBits(uint256 c) internal pure returns (uint256) {
         unchecked {

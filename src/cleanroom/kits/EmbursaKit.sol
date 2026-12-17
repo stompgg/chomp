@@ -41,6 +41,9 @@ contract EmbursaKit is KitBase {
                     revert UnknownMechanic(id, hook);
                 }
                 uint256 rec = Cmd.callRecord(c);
+                if ((id == KitIds.HONEY_BRIBE || id == KitIds.Q5) && _oppSlot(self) == FrameLib.NO_SLOT) {
+                    return o; // legacy: no chosen target, no move (the beacon stays)
+                }
                 if (id == KitIds.HONEY_BRIBE) {
                     _honeyBribe(o, self);
                     if (beacon) {
@@ -129,7 +132,7 @@ contract EmbursaKit is KitBase {
 
     /// @dev Heal self by max HP / 2^(level+1) and the opposing active by Embursa's max HP / 2^(level+2),
     ///      each capped at full, halve the opponent's special defense (temp) and raise the bribe level.
-    ///      Legacy reads the opponent's HP after the self heal; no roster hook moves it in between.
+    ///      Legacy reads the target's HP after the self heal; no roster hook moves it in between.
     function _honeyBribe(Out memory o, uint256 self) private pure {
         unchecked {
             uint256 opp = _oppLane(self);
@@ -141,8 +144,9 @@ contract EmbursaKit is KitBase {
                 heal = -cur;
             }
             _push(o, Cmd.hpDelta(self, heal));
+            // The target's HP is read after the self heal (a 2-slot self-target sees it).
+            cur = opp == self ? cur + heal : FrameLib.hpDeltaOf(_lane(opp));
             heal = int256(maxHp / (2 * (2 ** (level + 1))));
-            cur = FrameLib.hpDeltaOf(_lane(opp));
             if (cur + heal > 0) {
                 heal = -cur;
             }

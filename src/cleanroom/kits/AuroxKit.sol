@@ -94,7 +94,10 @@ contract AuroxKit is KitBase {
                     // Temp: special attack and speed halved (50% divide).
                     uint256 lanes = (Cmd.boostLane(BIG_BELLOW_PERCENT, false) << 32)
                         | (Cmd.boostLane(BIG_BELLOW_PERCENT, false) << 64);
-                    _push(o, Cmd.boostAdd(_oppLane(self), false, lanes));
+                    uint256 opp = _oppLane(self);
+                    if (opp != NO_LANE) {
+                        _push(o, Cmd.boostAdd(opp, false, lanes));
+                    }
                     return o;
                 }
             } else if (id == KitIds.IRON_WALL) {
