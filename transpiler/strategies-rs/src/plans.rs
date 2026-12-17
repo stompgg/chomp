@@ -1154,13 +1154,13 @@ impl Persona {
         }
     }
 
-    /// The persona's lead rule (`lead.rs`); the Stormcaller leads as the search does.
-    pub fn lead(self) -> Option<crate::lead::Lead> {
+    /// The persona's lead rule (`solo_lead.rs`); the Stormcaller leads as the search does.
+    pub fn lead(self) -> Option<crate::solo_lead::Lead> {
         match self {
-            Persona::Trickster => Some(crate::lead::Lead::Trickster),
+            Persona::Trickster => Some(crate::solo_lead::Lead::Trickster),
             Persona::Stormcaller => None,
-            Persona::Clockwork => Some(crate::lead::Lead::Clockwork),
-            Persona::Ramp => Some(crate::lead::Lead::Ramp),
+            Persona::Clockwork => Some(crate::solo_lead::Lead::Clockwork),
+            Persona::Ramp => Some(crate::solo_lead::Lead::Ramp),
         }
     }
 
@@ -1468,7 +1468,7 @@ impl Bot for PlanBot {
         if let (2, 0, Some(lead)) = (view.switch_flag, b.turn, self.persona.lead()) {
             if self.usable.as_ref().is_some_and(|u| !u.is_empty()) {
                 self.at = (b.me, b.opp, b.turn);
-                return Action::Single(crate::lead::lead_decide(&mut self.inner, ctx, lead));
+                return Action::Single(crate::solo_lead::lead_decide(&mut self.inner, ctx, lead));
             }
         }
         let checked = self.run.as_mut().and_then(|r| (PLANS[r.def].check)(&b, &self.habits, r));

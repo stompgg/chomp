@@ -84,7 +84,7 @@ type Rated = ((Mv, Mv), (bool, Pref));
 type SetScore = Box<dyn Fn(&[crate::plans::Lanes]) -> usize>;
 
 /// Moves above the default priority (`moves.csv` Priority > 0), for the Tempo team set.
-const PRIORITY_MOVES: [&str; 5] = ["Eternal Grudge", "Mega Star Blast", "Old Vengeance", "Sneak Attack", "Holy Molt"];
+pub(crate) const PRIORITY_MOVES: [&str; 5] = ["Eternal Grudge", "Mega Star Blast", "Old Vengeance", "Sneak Attack", "Holy Molt"];
 
 /// Lead pairs the Opener mixes among: within this of the best lead's maximin value.
 const OPENER_LEAD_BAND: f64 = 30.0;
@@ -99,7 +99,7 @@ const DEFAULT_PRIORITY: u32 = 3;
 /// Joint rows added per decision for the rule's own joints.
 const EXTRA_JOINTS: usize = 4;
 /// Stat boosts a mon can stack (repeatable, or a level the mon keeps raising).
-const STACK_MOVES: [&str; 5] = ["Triple Think", "Deadlift", "Get Slippery", "Loop", "Initialize"];
+pub(crate) const STACK_MOVES: [&str; 5] = ["Triple Think", "Deadlift", "Get Slippery", "Loop", "Initialize"];
 /// Below this HP share the Stacker stops stacking and sweeps.
 const STACK_HP: f64 = 0.5;
 /// Boosts the Stacker stacks before sweeping.
@@ -462,11 +462,22 @@ pub struct DuoBot {
     bitmap: u32,
     stall: crate::persona::StallGuard,
     mem: Memory,
+    /// The persona's lead rule (`duo_lead.rs`), if it leads its own way.
+    lead: Option<crate::duo_lead::LeadRule>,
 }
 
 impl DuoBot {
     pub fn new(duo: Duo) -> Self {
-        DuoBot { duo, bitmap: 0, stall: Default::default(), mem: Memory { stint: [(u32::MAX, 0); 2] } }
+        use crate::duo_lead::LeadRule;
+        let lead = match duo {
+            Duo::Splitter => Some(LeadRule::Split),
+            Duo::Tempo => Some(LeadRule::Tempo),
+            Duo::Stacker => Some(LeadRule::Stack),
+            Duo::LateBloomer => Some(LeadRule::Bloom),
+            // Opener mixes its own leads; Bodyguard and Rotation lead as the search does.
+            Duo::Opener | Duo::Bodyguard | Duo::Rotation => None,
+        };
+        DuoBot { duo, bitmap: 0, stall: Default::default(), mem: Memory { stint: [(u32::MAX, 0); 2] }, lead }
     }
 
     /// Book a normal turn's picks: a boost into its slot's stint.
@@ -494,6 +505,12 @@ impl Bot for DuoBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let (sim, seat) = (&mut *ctx.sim, ctx.seat);
         let (bk, side, duo) = (sim.battle_key, seat.cpu, self.duo);
+        if let (Some(rule), 0) = (self.lead, turn_id(sim, bk)) {
+            if let Some(j) = crate::duo_lead::styled_lead(sim, bk, side, rule) {
+                self.bitmap = 0;
+                return Action::Slots([j.0, j.1]);
+            }
+        }
         if duo == Duo::Opener && turn_id(sim, bk) == 0 {
             let leads = crate::doubles::lead_values(sim, bk, side, OPENER_LEAD_BAND);
             let best = leads.iter().map(|(_, v)| *v).fold(f64::NEG_INFINITY, f64::max);

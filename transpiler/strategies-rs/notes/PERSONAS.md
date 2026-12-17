@@ -339,7 +339,7 @@ What each gap got:
   investment): the band's wider guidance pass is what costs, not the rule. Every singles persona now
   does the same (Cost, below).
 
-### Singles leads (`lead.rs`)
+### Singles leads (`solo_lead.rs`)
 
 Every singles persona used to lead as Hell does (a gap above). A lead rule scores the own mons the
 persona wants in front, and the lead pick goes through the band over the search's lead rows (40 /
@@ -402,8 +402,8 @@ What the leads do:
   in 35%.
 - **The below-bar personas.** The Hexer gains (+1.4 paired, -4.5 -> -3.1), just short of the bar
   as a point estimate; Fortress reaches it (-3.2 -> -3.0, Δ +0.2 n.s.); the Stormcaller on its set
-  does not (-3.5 -> -3.8, so it keeps the search's lead). All three ship as exceptions to the bar,
-  as the doubles Hexer does (owner's call).
+  does not (-3.5 -> -3.8, so it keeps the search's lead). All three ship as exceptions to the bar
+  (owner's call).
 - **Cost.** The lead decision is one band pick per game, about 17-18M Ir (roughly one decision);
   per-decision ratios move within the 8-game sampling noise (±0.04).
 
@@ -570,8 +570,9 @@ as a deliberate exception (below).
 
 Pack Hunter, Hex Duo and Ramp were measured before #94 and removed then; their rows are that run's.
 Hexer passed the bar before #94 (-2.4 [-4.0, -0.8]) and missed it after (-3.5); the two intervals
-overlap, so it sits at the bar rather than clearly below it. It ships as an exception: it is the most
-distinct doubles persona (boards +0.165, and the largest distances to the other personas).
+overlap, so it sits at the bar rather than clearly below it. It shipped as an exception: it is the most
+distinct doubles persona (boards +0.165, and the largest distances to the other personas). With its
+lead rule (Leads, below) it is -2.1 [-4.4, +0.0] and passes the bar on its own.
 
 **Redundancy.** `--pair A B B_floor`: A measured against B exactly as a persona against its base,
 from B's floor run. All 55 pairs of the 11 shipped personas, measured after #94, are distinct,
@@ -612,7 +613,7 @@ every one on combos (at least +0.046, Tempo vs Countdown). Before #94:
 - **Brawler / Splitter** (-1.3 / -1.7): opposite target-choice identities (focus fire +3.5pp /
   -5.6pp), both distinct on combos.
 - **Field Lord** (-1.3): four families, and more switching than the base (pivots +1.5pp).
-- **Hexer** (-3.5, shipped as an exception): status first, then cash in, per slot; with opposing-slot
+- **Hexer** (-3.5 before its lead rule, -2.1 with it): status first, then cash in, per slot; with opposing-slot
   status available it is the most distinct doubles persona on boards and in board breadth.
 - **Bodyguard**: -2.3 on random drafts, -0.7 on its set (Aurox / Inutia support moves); pivots
   +3.6pp.
@@ -729,6 +730,104 @@ Notes on the table:
 - **Conclusion:** keep the family, but measure it in trajlab's units (the added row) when comparing
   with the old singles results. In doubles, a setup's lasting HP payoff has not been reached by any
   rule tried.
+
+### Leads (`duo_lead.rs`)
+
+Before this, every doubles persona except the Opener led with the shipped search's maximin pair
+(`doubles::lead_values`), so a persona's game began exactly as the base's did.
+
+**Rule.** A persona with a lead rule ranks each own pair by what its two mons carry, then plays its
+most preferred pair among those whose maximin value is within `LEAD_BAND` (3 eval units) of the
+best. Ties go by value, then by the search's order.
+- The rank asks whether the pair carries the rule's pieces. A tie-break inside a rank uses the
+  pair's threat (each mon's best share of an opposing mon's HP in one hit) or its bulk.
+- A team on which every pair has the same rank lacks the pieces, and the persona keeps the shipped
+  lead.
+- Brawler (hitters) and Fortress (tanks) are pure orderings and always apply.
+- **The lead search is nearly blind.** A team's lead pairs usually sit within a few eval points of
+  each other (for example `-6.0, -6.0, -6.2, ... -6.2`, or `0.0` x 9 then `-0.3` x 3). So bands of
+  3, 10 and 30 choose almost alike: bands 10 and 30 gave byte-identical runs, and band 3 still
+  changes 38-72% of leads. The narrowest band was kept.
+
+| Persona | Lead rule |
+|---|---|
+| Brawler | the pair with the most threat |
+| Hexer | status spreaders (a status move at >= 50%), two if it can |
+| Fortress | the bulkiest pair (base HP x (Def + SpDef)) |
+| Countdown | delayed payoffs (Q5, Grand Respite, Somniphobia, Old Vengeance, Hard Reset, Time Flip) |
+| Field Lord | a field setter |
+| Splitter | two attackers whose best targets differ |
+| Tempo | Time Flip beside a priority move, else Time Flip |
+| Stacker | the stacking mon beside a shield (a guard, debuff or attacker), else the stacking mon |
+| Late Bloomer | the team's ace (the hardest hitter) held back, status / guard pieces in front |
+
+**Measured** (1,000 drafts x 3 opponents; *after* = with its lead rule, *before* = the shipped
+lead; distances from the base's floor, as elsewhere). In the *early boards* column, the figure in
+brackets is the Anchor control (below).
+
+| Persona | Leads differing from base | Win before -> after [95% CI] | after vs sparse / d1 / hard | Distinct, before -> after | Boards | Combos | Early boards (Anchor) | Kept |
+|---|---|---|---|---|---|---|---|---|
+| Brawler | 0.68 | -1.3 -> -0.5 [-2.7, +1.5] | +1.1 / -0.1 / -2.5 | combos -> boards, combos | 0.004 -> 0.037 | 0.043 -> 0.092 | 0.014 -> 0.093 (0.079) | yes |
+| Hexer | 0.56 | -3.5 -> -2.1 [-4.4, +0.0] | -1.8 / -1.8 / -2.9 | 4 -> 4 families | 0.165 -> 0.201 | 0.118 -> 0.141 | 0.155 -> 0.267 (0.225) | yes |
+| Fortress | 0.72 | -0.4 -> -0.0 [-2.2, +2.1] | +0.9 / -0.7 / -0.3 | 3 -> 3 | 0.074 -> 0.086 | 0.054 -> 0.118 | 0.058 -> 0.117 (0.109) | yes |
+| Countdown | 0.66 | +0.7 -> +3.2 [+1.2, +5.3] | +4.0 / +3.9 / +1.8 | 4 -> 4 | 0.116 -> 0.169 | 0.077 -> 0.129 | 0.051 -> 0.164 (0.117) | yes |
+| Field Lord | 0.52 | -1.3 -> -0.3 [-2.2, +1.7] | +0.1 / +1.0 / -2.0 | 4 -> 4 | 0.132 -> 0.144 | 0.073 -> 0.110 | 0.095 -> 0.135 (0.145) | yes |
+| Splitter | 0.54 | -1.7 -> -1.1 [-2.9, +1.0] | -0.4 / -3.1 / +0.1 | combos -> combos | 0.012 -> 0.029 | 0.039 -> 0.076 | 0.015 -> 0.061 (0.080) | yes |
+| Tempo (random) | 0.19 | +0.3 -> +1.2 [-0.0, +2.6] | +2.1 / +0.5 / +1.1 | none -> combos | 0.014 -> 0.020 | 0.022 -> 0.039 | 0.016 -> 0.032 (0.072) | yes |
+| Tempo (its set) | 0.77 | +1.5 -> +3.1 [+0.9, +5.5] | +3.9 / +2.1 / +3.5 | 4 -> 4 | 0.088 -> 0.095 | 0.058 -> 0.128 | 0.032 -> 0.091 | yes |
+| Stacker | 0.53 | +1.7 -> +1.8 [-0.3, +3.8] | +2.3 / +2.1 / +0.9 | combos -> boards, combos | 0.024 -> 0.031 | 0.040 -> 0.077 | 0.037 -> 0.059 (0.077) | yes |
+| Stacker (its set) | 0.67 | +0.6 -> +0.8 [-1.4, +2.8] | +1.2 / +1.9 / -0.9 | combos -> boards, combos | 0.024 -> 0.034 | 0.046 -> 0.091 | 0.044 -> 0.065 | yes |
+| Late Bloomer | 0.76 | -0.5 -> -0.9 [-3.1, +1.3] | +0.8 / -2.6 / -0.7 | 3 -> 3 | 0.063 -> 0.106 | 0.102 -> 0.135 | 0.071 -> 0.181 (0.122) | yes |
+| Sweeper (setup mon up front) | 0.49 | +1.0 -> +0.5 [-1.3, +2.3] | | 3 -> 3 | 0.032 -> 0.034 | 0.051 -> 0.089 | 0.020 -> 0.050 (0.070) | no |
+| Bodyguard (support + hitter) | 0.53 | -2.3 -> -2.6 [-4.7, -0.7] | | combos -> combos | 0.000 -> 0.009 | 0.042 -> 0.087 | 0.001 -> 0.046 (0.070) | no |
+| Rotation (pivots up front) | 0.38 | -0.7 -> -1.0 [-2.9, +0.9] | | combos -> combos | 0.003 -> 0.013 | 0.062 -> 0.078 | 0.027 -> 0.055 (0.071) | no |
+
+**Anchor control.** Any different lead moves a persona's combos (which mons are on the board early
+changes which moves are played). So every persona was also run with one generic rule, "hold the ace
+back" (the singles Anchor's idea): the same lead for all of them, different from the base's in 74%
+of drafts.
+- The Anchor moves combos about as much as the style rules, and so does the Opener's random lead
+  (combos +0.10). Combo gains alone do not show style.
+- Where a style rule beats the Anchor, it adds something of its own: early boards (Hexer, Countdown,
+  Late Bloomer, Fortress, Brawler), or win (Hexer -2.1 vs -5.3 under the Anchor, Countdown +3.2 vs
+  +0.8, Field Lord, Tempo, Brawler, Splitter, Rotation, Bodyguard).
+- The Anchor also erases the metagame spread: every persona leads the same pair.
+
+**Kept.**
+- A rule is kept where it adds identity (a new distinct family, or early boards above the Anchor)
+  or win at no identity cost: Brawler, Hexer, Fortress, Countdown, Field Lord, Splitter, Tempo,
+  Stacker and Late Bloomer.
+- Three rules are dropped; their personas keep the shipped lead:
+  - Sweeper: its setup lead adds nothing over the Anchor and costs 0.5;
+  - Bodyguard: no new family, -0.3;
+  - Rotation: pivot moves are rare (38% of leads change), no new family, -0.3.
+- Hexer now passes the bar (-2.1 [-4.4, +0.0], from -3.5): its status spreaders up front are worth
+  more than the shipped lead.
+- Countdown gains (+3.2 [+1.2, +5.3]): delayed payoffs started on turn 1 pay off before depth 1
+  sees them.
+
+**Metagame.**
+- *Lead spread:* the share of drafts on which two personas field different lead pairs, averaged over
+  all 78 pairs of the 13 doubles personas. It was 0.123 before (only the Opener's pairs differed),
+  0.656 with every rule, and 0.622 with the kept nine.
+- *Distances:* the mean pairwise distance (`--pair` from B's floor) rises from boards 0.070 /
+  combos 0.092 to 0.096 / 0.120 with the kept rules. Every persona's mean distance to the others
+  rises, the three without a lead rule included (their neighbours moved away).
+- All 78 pairs stay distinct.
+- Nearest neighbours that changed:
+  - Countdown: Tempo -> Field Lord (0.082, 0.102), and Field Lord: Tempo -> Countdown;
+  - Fortress: Tempo -> Opener;
+  - Sweeper: Stacker -> Bodyguard;
+  - Tempo: Splitter -> Bodyguard.
+- The closest pairs are still Brawler / Splitter (0.009, 0.081), Bodyguard / Rotation (0.007, 0.062)
+  and Opener / Stacker (0.042, 0.011).
+
+**Cost.**
+- One lead decision costs about 4.9M Ir, once per game: about half a normal decision. The lead
+  values plus the rule's reads of each mon's moves and threats.
+- Decision Ir relative to the shipped search moves by at most +-0.04x, from the changed games, not
+  the lead itself.
+- Shipped outputs are unchanged: gate3 is identical, and no gate run uses a doubles persona.
 
 ## Porting to munch
 

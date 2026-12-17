@@ -46,10 +46,10 @@ pub enum Arch {
 impl Arch {
     /// (delta, cat): the band below the best allowed value inside which preference decides, and the
     /// catastrophe margin that brings forbidden rows back (eval units).
-    /// The persona's lead rule (`lead.rs`); Field Lord and the Ramp's late ordering lead as the
+    /// The persona's lead rule (`solo_lead.rs`); Field Lord and the Ramp's late ordering lead as the
     /// search does.
-    fn lead(self) -> Option<crate::lead::Lead> {
-        use crate::lead::Lead;
+    fn lead(self) -> Option<crate::solo_lead::Lead> {
+        use crate::solo_lead::Lead;
         match self {
             Arch::Sweeper => Some(Lead::Sweeper),
             Arch::Brawler => Some(Lead::Brawler),
@@ -275,7 +275,7 @@ impl Bot for ArchBot {
         }
         if view.switch_flag == 2 && turn_id(ctx.sim, bk) == 0 {
             if let Some(lead) = self.arch.lead() {
-                return Action::Single(crate::lead::lead_decide(&mut self.inner, ctx, lead));
+                return Action::Single(crate::solo_lead::lead_decide(&mut self.inner, ctx, lead));
             }
         }
         if view.switch_flag != 2 || turn_id(ctx.sim, bk) == 0 {
@@ -341,11 +341,22 @@ pub struct DoublesArchBot {
     stint: [(u32, u8); 2],
     base_fields: Option<usize>,
     stall: crate::persona::StallGuard,
+    /// The persona's lead rule (`duo_lead.rs`), if it leads its own way.
+    lead: Option<crate::duo_lead::LeadRule>,
 }
 
 impl DoublesArchBot {
     pub fn new(arch: Arch) -> Self {
-        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, stall: Default::default() }
+        use crate::duo_lead::LeadRule;
+        let lead = match arch {
+            Arch::Brawler => Some(LeadRule::Hitters),
+            Arch::Hexer => Some(LeadRule::Spread),
+            Arch::Fortress => Some(LeadRule::Tanks),
+            Arch::Countdown => Some(LeadRule::Timers),
+            Arch::FieldLord => Some(LeadRule::Field),
+            Arch::Sweeper | Arch::BrawlerOrder => None,
+        };
+        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, stall: Default::default(), lead }
     }
 }
 
@@ -354,6 +365,12 @@ impl Bot for DoublesArchBot {
         use crate::doubles::{active_slots, side_ko_bitmap, side_slots, sparse_styled, EMPTY_LANE};
         let (sim, seat) = (&mut *ctx.sim, ctx.seat);
         let (bk, side) = (sim.battle_key, seat.cpu);
+        if let (Some(rule), 0) = (self.lead, turn_id(sim, bk)) {
+            if let Some(j) = crate::duo_lead::styled_lead(sim, bk, side, rule) {
+                self.bitmap = 0;
+                return Action::Slots([j.0, j.1]);
+            }
+        }
         let field = read_field(sim, seat, bk);
         let base_fields = *self.base_fields.get_or_insert(field.count);
         let slots = active_slots(sim, bk);
