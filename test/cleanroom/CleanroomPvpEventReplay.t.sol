@@ -2,6 +2,7 @@
 pragma solidity ^0.8.0;
 
 import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
+import {CleanroomShellBase} from "../../src/cleanroom/CleanroomShellBase.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {CleanroomDoublesBase} from "./CleanroomDoublesBase.sol";
 import {DoublesHarness} from "./DoublesHarness.sol";
@@ -13,6 +14,8 @@ import {Vm} from "forge-std/Vm.sol";
 ///         records alone are then decoded and replayed (odd games submit through the compact entries), and the replay must reach the same state and
 ///         winner. Singles replays through the PvP shell in a second region (the harness's unsigned
 ///         turn); doubles through the stateless doubles shell, compared with the PvP region's state.
+///         Each game's end record (CleanroomShellBase.PvpEnd: anonymous, topics handle and winner + 1)
+///         must name the winner winnerOf reads, and winnerOf must revert once the region is reused.
 contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
     uint256 constant LIVE_REGION = 11;
     uint256 constant REPLAY_REGION = 12;
@@ -58,6 +61,31 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
         }
     }
 
+    /// @dev Checks the engine's end records (anonymous, two topics: handle, winner + 1) among `logs`:
+    ///      none if `winnerPlusOne` is 0, else exactly one, for `handle`, naming that winner.
+    function _checkEnd(Vm.Log[] memory logs, address engine, uint256 handle, uint256 winnerPlusOne) internal pure {
+        uint256 n;
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter != engine || logs[i].topics.length != 2 || uint256(logs[i].topics[0]) >> 40 != 0) {
+                continue;
+            }
+            n++;
+            assertEq(uint256(logs[i].topics[0]), handle, "end record handle");
+            assertEq(uint256(logs[i].topics[1]), winnerPlusOne, "end record winner");
+            assertEq(logs[i].data.length, 0, "end record data");
+        }
+        assertEq(n, winnerPlusOne == 0 ? 0 : 1, "end records");
+    }
+
+    /// @dev Forfeits `handle` for p0 and checks its end record (p1 wins).
+    function _forfeitChecked(address engine, uint256 handle) internal {
+        vm.recordLogs();
+        vm.prank(p0);
+        (bool ok,) = engine.call(abi.encodeWithSignature("forfeitPvp(uint256,address)", handle, p1));
+        require(ok, "forfeit");
+        _checkEnd(vm.getRecordedLogs(), engine, handle, 2);
+    }
+
     function _signed(uint256 turnId, bytes32 key, uint256 entry, string memory name, address target)
         internal
         view
@@ -81,7 +109,7 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
             // The live region's generation counts p0's starts (only this test starts there).
             uint256 h = (LIVE_REGION << 16) | cr.offerNonces(p0);
             vm.recordLogs();
-            for (uint256 i; i < e.length && cr.results(h) == 0; i++) {
+            for (uint256 i; i < e.length && cr.winnerOf(h) == 0; i++) {
                 (uint256 packed, bytes32 r, bytes32 vs) = _signed(i, bytes32(h), e[i], "CleanroomEngine", address(cr));
                 vm.prank(i % 2 == 0 ? p0 : p1);
                 if (g % 2 == 0) {
@@ -90,9 +118,10 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
                     _callOrBubble(address(cr), _compactTurnCd(LIVE_REGION, packed, r, vs)); // the compact entry
                 }
             }
-            (uint256[] memory hs, uint256[] memory ids, uint256[] memory words) =
-                _records(vm.getRecordedLogs(), address(cr));
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            (uint256[] memory hs, uint256[] memory ids, uint256[] memory words) = _records(logs, address(cr));
             assertGt(words.length, 0, "records");
+            _checkEnd(logs, address(cr), h, cr.winnerOf(h));
 
             // ---- replay: the decoded records only, in a fresh battle between the same teams ----
             vm.prank(p0);
@@ -105,14 +134,23 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
             _assertSame(
                 _frameSnapshot(cr.pvpFrame(h)), _frameSnapshot(cr.pvpFrame(h2)), words.length, "singles replay"
             );
-            assertEq(cr.results(h2) & 0xFF, cr.results(h) & 0xFF, "winner");
-            if (cr.results(h) == 0) {
-                vm.prank(p0);
-                cr.forfeitPvp(h, p1);
+            assertEq(cr.winnerOf(h2), cr.winnerOf(h), "winner");
+            if (cr.winnerOf(h) == 0) {
+                _forfeitChecked(address(cr), h);
                 vm.prank(p0);
                 cr.forfeitPvp(h2, p1);
             }
+            assertEq(cr.winnerOf(h), cr.winnerOf(h2), "winner after the end");
         }
+        // Once a later battle reuses the region, the old handle's result is gone from storage (the end
+        // record is the durable copy): winnerOf reverts.
+        uint256 last = (LIVE_REGION << 16) | cr.offerNonces(p0);
+        bytes memory again = _crPvpStartCd(LIVE_REGION, address(0));
+        vm.prank(p1);
+        _callOrBubble(address(cr), again);
+        vm.expectRevert(CleanroomShellBase.StaleHandle.selector);
+        cr.winnerOf(last);
+        assertEq(cr.winnerOf(last + 1), 0, "new battle in progress");
     }
 
     function _doublesStartCd() internal view returns (bytes memory) {
@@ -150,7 +188,7 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
             _callOrBubble(address(dce), startCd);
             uint256 h = (LIVE_REGION << 16) | dce.offerNonces(p0);
             vm.recordLogs();
-            for (uint256 i; i * 2 < e.length && dce.results(h) == 0; i++) {
+            for (uint256 i; i * 2 < e.length && dce.winnerOf(h) == 0; i++) {
                 (uint256 c, uint256 rv, bytes32 r, bytes32 vs) = _buildSlotTurnSubmissionForDomain(
                     _domainSeparatorFor("CleanroomDoublesEngine", address(dce)),
                     bytes32(h),
@@ -167,9 +205,10 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
                     _callOrBubble(address(dce), _compactSlotTurnCd(LIVE_REGION, c, rv, r, vs));
                 }
             }
-            (uint256[] memory hs, uint256[] memory ids, uint256[] memory words) =
-                _records(vm.getRecordedLogs(), address(dce));
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            (uint256[] memory hs, uint256[] memory ids, uint256[] memory words) = _records(logs, address(dce));
             assertGt(words.length, 0, "records");
+            _checkEnd(logs, address(dce), h, dce.winnerOf(h));
 
             // ---- replay the decoded records through the stateless doubles shell ----
             uint256[] memory pairs = new uint256[](words.length * 2);
@@ -181,7 +220,7 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
             }
             (uint256 winnerPlusOne, uint256 n, uint256[69] memory fr) = dh.previewRaw(p0, cpu, 0, pairs);
             assertEq(n, words.length, "turns replayed");
-            assertEq(winnerPlusOne, dce.results(h) & 0xFF, "winner");
+            assertEq(winnerPlusOne, dce.winnerOf(h), "winner");
 
             uint256 region = uint256(keccak256("chomp.cleanroom.region")) + LIVE_REGION * 128;
             (uint256 core, uint256 p1Vol) =
@@ -192,9 +231,8 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
                 fr[FrameLib.W_P1] & (uint256(0xFFFF) << FrameLib.ACTIVES_SHIFT),
                 "actives"
             );
-            if (dce.results(h) == 0) {
-                vm.prank(p0);
-                dce.forfeitPvp(h, p1);
+            if (dce.winnerOf(h) == 0) {
+                _forfeitChecked(address(dce), h);
             }
         }
     }

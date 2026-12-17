@@ -17,7 +17,8 @@ import {TeamDescLib} from "./TeamDescLib.sol";
 ///         - A dual-signed turn is staged into the region's ring, or run with any staged turns in one
 ///           load and one commit; the load reads only the words a turn touches and the commit writes
 ///           only dirty words.
-///         - Forfeit, stale end and settlement (one result word plus the optional end hook).
+///         - Forfeit, stale end and settlement (the PvpEnd record plus the optional end hook; no
+///           stored result, see winnerOf).
 ///         Each leaf supplies its mode, signed offer, active-slot load, staged-turn runner, turn
 ///         signature scheme and entry points.
 /// @dev Kit code lives in the battle's roster version (CleanroomCatalog.publishRoster: one contract
@@ -50,9 +51,16 @@ abstract contract CleanroomShellBase is EIP712 {
     address public immutable owner;
     CleanroomCatalog public immutable catalog;
 
-    /// @notice One word per finished PvP battle: winner side + 1 | end timestamp << 8.
-    mapping(uint256 => uint256) public results;
     mapping(address => uint256) public offerNonces;
+
+    /// @notice A PvP battle's end record: an anonymous log with two topics, the battle handle then the
+    ///         winner side + 1 (1 = p0, 2 = p1), and no data. Topic 0 is the handle, as in the turn
+    ///         record, so one eth_getLogs filter on the handle returns a battle's turns and its end; the
+    ///         topic count tells them apart (turn: 1, end: 2). The engines' named events carry their
+    ///         signature as topic 0, which is never a handle (handles are below 2^40). Emitted once, at
+    ///         settlement (last turn, forfeit or stale end). There is no stored result: `winnerOf` reads
+    ///         the region while the battle still holds it, and this log is the durable record.
+    event PvpEnd(uint256 indexed handle, uint256 indexed winnerPlusOne) anonymous;
 
     error NotOwner();
     error KitDeployFailed();
@@ -309,8 +317,9 @@ abstract contract CleanroomShellBase is EIP712 {
     ///      16 | p0 salt 104 | p1 move 8 | p1 extra 16 | p1 salt 104 from the low bits; doubles: side
     ///      0's word | side 1's << 128, each slot0 move 8 | slot0 extra 16 | slot1 move 8 | slot1 extra
     ///      16 | salt 80). Every move, payload and salt of every turn is in it, so a battle replays from
-    ///      logs alone. The engine's other events are non-anonymous with at least one indexed field (two
-    ///      topics), so a one-topic log from the engine is always a turn record.
+    ///      logs alone. The engine's other logs have at least two topics (its named events: signature
+    ///      and an indexed field; the anonymous PvpEnd: handle and winner), so a one-topic log from the
+    ///      engine is always a turn record.
     function _emitTurn(uint256 handle, uint256 turnId, uint256 word) internal {
         assembly ("memory-safe") {
             mstore(0x00, shl(240, turnId))
@@ -508,9 +517,19 @@ abstract contract CleanroomShellBase is EIP712 {
         _settlePvp(region, handle, hdr, winnerPlusOne);
     }
 
-    /// @dev Game over: one result word and the end hook (same interface as the legacy engine hooks).
+    /// @notice A PvP battle's winner side + 1 (1 = p0, 2 = p1), or 0 while it is in progress. Read from
+    ///         the region's STATE word, so it answers only while the handle is current: it reverts
+    ///         StaleHandle once a later battle has reused the region (from then on the PvpEnd log is
+    ///         the record). An end hook may call it: the winner is committed before the hook runs.
+    function winnerOf(uint256 handle) external view returns (uint256) {
+        (,, uint256 state) = _regionHeader(handle);
+        return FrameLib.stWinner(state);
+    }
+
+    /// @dev Game over: the PvpEnd record and the end hook (same interface as the legacy engine hooks).
+    ///      The winner is already in the region's STATE word (committed by the caller).
     function _settlePvp(uint256 region, uint256 handle, uint256 hdr, uint256 winnerPlusOne) internal {
-        results[handle] = winnerPlusOne | (block.timestamp << 8);
+        emit PvpEnd(handle, winnerPlusOne);
         if (hdr & HOOK_BIT != 0) {
             IEngineHook(address(uint160(FrameLib.rload(region, FrameLib.R_HOOK)))).onBattleEnd(bytes32(handle));
         }

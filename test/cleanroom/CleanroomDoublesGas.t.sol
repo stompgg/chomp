@@ -107,7 +107,7 @@ contract CleanroomDoublesGasTest is CleanroomDoublesBase {
         cStartMega = lastMega;
         handle = (PVP_REGION << 16) | dce.offerNonces(p0);
         vm.warp(vm.getBlockTimestamp() + 1);
-        for (uint256 i; i * 2 < e.length && dce.results(handle) == 0; i++) {
+        for (uint256 i; i * 2 < e.length && dce.winnerOf(handle) == 0; i++) {
             (uint256 c, uint256 rv, bytes32 r, bytes32 vs) =
                 _signSlotTurn("CleanroomDoublesEngine", address(dce), bytes32(handle), i, e[2 * i], e[2 * i + 1]);
             cTurns += _tx(
@@ -116,7 +116,7 @@ contract CleanroomDoublesGasTest is CleanroomDoublesBase {
             cTurnsMega += lastMega;
             m++;
         }
-        if (dce.results(handle) == 0) {
+        if (dce.winnerOf(handle) == 0) {
             vm.prank(p0);
             dce.forfeitPvp(handle, p1); // a script the clean room has not finished still frees the region
         }
@@ -155,7 +155,7 @@ contract CleanroomDoublesGasTest is CleanroomDoublesBase {
         _crPvpGame(h, e);
         (uint256 cStart, uint256 cStartMega, uint256 cTurns, uint256 cTurnsMega, uint256 m, uint256 handle) =
             _crPvpGame(h, e);
-        uint256 cWinner = dce.results(handle) & 0xFF;
+        uint256 cWinner = dce.winnerOf(handle);
 
         console.log("=== Doubles PvP, signed start + dual-signed slot turns (seed 7 script) ===");
         console.log("  turns legacy / clean-room              :", n, m);

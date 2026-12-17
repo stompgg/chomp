@@ -46,7 +46,7 @@ contract CleanroomEquivalenceTest is CleanroomReplayBase {
             cr.executePvpTurn(handle, e[i]);
             _assertSame(_legacySnapshot(key), _frameSnapshot(cr.pvpFrame(handle)), i, "pvp");
         }
-        assertEq(cr.results(handle) & 0xFF, 2, "p1 wins");
+        assertEq(cr.winnerOf(handle), 2, "p1 wins");
     }
 
     function test_equivalence_cpuShell() public {

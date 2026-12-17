@@ -94,18 +94,18 @@ contract CleanroomDoublesPvpCorpusGasTest is CleanroomDoublesBase {
         t.start += _tx(p1, address(dce), _crStartCd());
         t.startMega += lastMega;
         uint256 handle = (PVP_REGION << 16) | dce.offerNonces(p0);
-        for (uint256 i; i * 2 < e.length && dce.results(handle) == 0; i++) {
+        for (uint256 i; i * 2 < e.length && dce.winnerOf(handle) == 0; i++) {
             (uint256 c, uint256 rv, bytes32 r, bytes32 vs) =
                 _sign("CleanroomDoublesEngine", address(dce), bytes32(handle), i, e[2 * i], e[2 * i + 1]);
             t.turns += _tx(i % 2 == 0 ? p0 : p1, address(dce), _compactSlotTurnCd(PVP_REGION, c, rv, r, vs));
             t.turnsMega += lastMega;
             t.n++;
         }
-        if (dce.results(handle) == 0) {
+        if (dce.winnerOf(handle) == 0) {
             vm.prank(p0);
             dce.forfeitPvp(handle, p1);
         }
-        return (dce.results(handle) & 0xFF) - 1;
+        return dce.winnerOf(handle) - 1;
     }
 
     function _game(uint256 seed, Totals memory l, Totals memory c) internal returns (uint256 turns) {

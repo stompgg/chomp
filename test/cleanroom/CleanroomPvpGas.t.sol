@@ -102,7 +102,7 @@ contract CleanroomPvpGasTest is CleanroomGasBase {
                 t.turnsMega += lastMega;
                 t.n++;
             }
-            w = cr.results(handle) & 0xFF;
+            w = cr.winnerOf(handle);
         }
         require(w == 2, "clean-room PvP replay must finish");
     }
@@ -247,7 +247,7 @@ contract CleanroomPvpGasTest is CleanroomGasBase {
             _tx(p1, address(cr), _crStartCd());
             uint256 handle = (PVP_REGION << 16) | cr.offerNonces(p0);
             vm.warp(vm.getBlockTimestamp() + 1);
-            for (uint256 i; i < e.length && cr.results(handle) == 0; i++) {
+            for (uint256 i; i < e.length && cr.winnerOf(handle) == 0; i++) {
                 (uint256 packed, bytes32 r, bytes32 vs) =
                     _signTurn("CleanroomEngine", address(cr), bytes32(handle), i, e[i]);
                 _part(

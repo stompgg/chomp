@@ -66,11 +66,11 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
             t.turns += _tx(p0, address(cr), abi.encodeCall(cr.executePvpTurn, (h, e[i])));
             t.turnsMega += lastMega;
         }
-        if (cr.results(h) == 0) {
+        if (cr.winnerOf(h) == 0) {
             vm.prank(p0);
             cr.forfeitPvp(h, p1); // a game capped at SINGLES_MAX_TURNS, forfeited by p0 as on legacy
         }
-        return (cr.results(h) & 0xFF) - 1;
+        return cr.winnerOf(h) - 1;
     }
 
     function test_pvpCorpusGas() public {
@@ -86,7 +86,7 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         for (uint256 i; i < replay.length; i++) {
             cr.executePvpTurn(_handle(), replay[i]);
         }
-        require(cr.results(_handle()) != 0, "warm-up game must finish");
+        require(cr.winnerOf(_handle()) != 0, "warm-up game must finish");
 
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         Totals memory c;
@@ -170,17 +170,17 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         t.start += _tx(p1, address(cr), _crPvpStartCd(PVP_REGION, address(0)));
         t.startMega += lastMega;
         uint256 h = _handle();
-        for (uint256 i; i < e.length && cr.results(h) == 0; i++) {
+        for (uint256 i; i < e.length && cr.winnerOf(h) == 0; i++) {
             (uint256 packed, bytes32 r, bytes32 vs) = _signedTurn("CleanroomEngine", address(cr), bytes32(h), i, e[i]);
             t.turns += _tx(i % 2 == 0 ? p0 : p1, address(cr), _compactTurnCd(PVP_REGION, packed, r, vs));
             t.turnsMega += lastMega;
             t.n++;
         }
-        if (cr.results(h) == 0) {
+        if (cr.winnerOf(h) == 0) {
             vm.prank(p0);
             cr.forfeitPvp(h, p1);
         }
-        return (cr.results(h) & 0xFF) - 1;
+        return cr.winnerOf(h) - 1;
     }
 
     /// @notice The same corpus games as production PvP on both engines: signed start, then one signed
