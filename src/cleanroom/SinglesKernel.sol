@@ -797,6 +797,9 @@ library SinglesKernel {
             // A continuation re-invokes the same hook after the commands applied (legacy code that
             // reads state its own writes changed). Only the final header's data / remove / in-flight
             // take effect; the prior result is the hook's own.
+            if (hdr & ((uint256(0x1F) << 131) | 0x18) == 0) {
+                return; // no removal, new data, in-flight value or continuation (a passive reply)
+            }
             while (Cmd.hdrContinuation(hdr) != 0) {
                 call = (call & ~(uint256(0xF) << 127)) | (Cmd.hdrContinuation(hdr) << 127);
                 (hdr, out) = _invoke(f, id, call);
@@ -804,9 +807,6 @@ library SinglesKernel {
                     _applyCommands(f, out, hdr & 7, id, f.rng());
                 }
                 _release(out);
-            }
-            if (hdr & ((uint256(1) << 131) | 0x18) == 0) {
-                return; // no removal, no new data, no in-flight value (the common passive-effect reply)
             }
             if (step == Cmd.STEP_ON_REMOVE) {
                 return;
@@ -1117,6 +1117,11 @@ library SinglesKernel {
             }
             f.setWordRaw(FrameLib.W_DIRTY, d | (uint256(1) << (FrameLib.LOADED_E_SHIFT + b)));
             rebuildBucket(f, b);
+            if (b < 8) {
+                // A mon's STATIC_S word loads with its bucket, so whatever reaches a bench mon (damage
+                // and its KO test, an OnUpdateMonState pass with it as subject) can read max HP.
+                f.ensureStaticS(b);
+            }
         }
     }
 
@@ -1464,8 +1469,6 @@ library SinglesKernel {
             }
             int256 d = FrameLib.hpDeltaOf(ln) - int256(dmg);
             ln = FrameLib.withHpDelta(ln, d);
-            // Damage can reach a bench mon, whose STATIC word the PvP shell has not loaded yet.
-            f.ensureStatic(l);
             if (d + int256(FrameLib.maxHpOf(f.staticS(l))) <= 0) {
                 f.setLane(l, ln | FrameLib.KO_BIT);
                 f.setKoOccurred(true);
@@ -1541,8 +1544,6 @@ library SinglesKernel {
         unchecked {
             _ensureLoaded(f, l);
             if (_laneListens(f, l, Cmd.STEP_UPDATE_STATE)) {
-                // The hooks' subject is the changed mon, which may be benched: load its STATIC word.
-                f.ensureStatic(l);
                 uint256 activeLane = _pipelineLane(f, l);
                 _runEffects(f, activeLane, Cmd.STEP_UPDATE_STATE, l, (stateVar << 32) | (value & 0xFFFFFFFF));
             }

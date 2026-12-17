@@ -96,10 +96,11 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
 - **Reading state.**
   - `_lane(l)` gives HP delta (`FrameLib.hpDeltaOf`, signed; overheal is positive), stamina, status
     class, KO and skip.
-  - `_staticS(l)` gives base stats, types, max HP and mon id. The PvP shell loads a STATIC word
-    lazily: both actives, a mon switching in, the subject of an OnUpdateMonState pass (the changed
-    mon, possibly benched) and a mon taking damage. A word that is not loaded reads as 0 (max HP 0,
-    base stamina 0), with no error. If a move reads a party member other than these (benched STATIC
+  - `_staticS(l)` gives base stats, types, max HP and mon id. The PvP shell loads STATIC words
+    lazily: both of a mon's words when it is active or switches in, and its STATIC_S word whenever
+    its effect bucket loads. A bucket loads when the mon takes damage, is the subject of an
+    OnUpdateMonState pass (the changed mon, possibly benched) or gets an effect. A word that is not
+    loaded reads as 0 (max HP 0, base stamina 0), with no error. If a move reads a party member other than these (benched STATIC
     words), add it to `CAP_ALL_STATICS` in
     `processing/cleanroom/generateRoster.py`.
   - The submitted moves are `_moveLimb(slot)` (index 8 | extraData 16; 125 switch, 126 rest); the

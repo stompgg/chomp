@@ -113,6 +113,8 @@ library FrameLib {
 
     // ---- dirty / loaded ----
     uint256 internal constant LOADED_S_SHIFT = 128;
+    /// @dev PvP shell: the lane's STATIC_S word alone is loaded (ensureStaticS), STATIC_M not yet.
+    uint256 internal constant LOADED_S_ONLY_SHIFT = 136;
     uint256 internal constant LOADED_E_SHIFT = 144;
 
     // =========================================================================================
@@ -635,6 +637,23 @@ library FrameLib {
         setWordRaw(f, W_STATIC_S + l, s);
         setWordRaw(f, W_STATIC_M + l, m);
         setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_SHIFT + l)));
+    }
+
+    /// @dev Lazy load of a lane's STATIC_S word only (max HP, base stats and stamina, types): what a
+    ///      bench mon needs to take damage or be an OnUpdateMonState subject. Its moves (STATIC_M) load
+    ///      with ensureStatic when it switches in.
+    function ensureStaticS(uint256 f, uint256 l) internal view {
+        uint256 d = word(f, W_DIRTY);
+        if ((d >> (LOADED_S_SHIFT + l)) & 0x101 != 0) {
+            return;
+        }
+        uint256 region = word(f, W_REGION);
+        uint256 s;
+        assembly ("memory-safe") {
+            s := sload(add(region, add(8, l)))
+        }
+        setWordRaw(f, W_STATIC_S + l, s);
+        setWordRaw(f, W_DIRTY, d | (uint256(1) << (LOADED_S_ONLY_SHIFT + l)));
     }
 
     /// @notice Effect bucket of a target: lanes 0-7 map to themselves; global (16) and the side
