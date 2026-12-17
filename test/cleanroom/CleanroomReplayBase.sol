@@ -3,7 +3,7 @@ pragma solidity ^0.8.0;
 
 import {INLINE_STAMINA_REGEN_RULESET, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
-import {Battle, MonStats} from "../../src/Structs.sol";
+import {Battle, Mon, MonStats} from "../../src/Structs.sol";
 import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
@@ -66,6 +66,58 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
             | (uint256(s.specialDefense) << 50) | (uint256(s.speed) << 64) | (uint256(s.stamina) << 76)
             | (uint256(uint8(s.type1)) << 80) | (uint256(uint8(s.type2)) << 84) | (monId << 88)
             | (RosterData.ability(monId) << 128);
+    }
+
+    /// @dev `b` with facet `facet` (0-12) folded in, as the registry folds it (RosterLib.applyFacet, which
+    ///      TeamDescLib.t.sol checks against the registry's fold): the stats a legacy team gets.
+    function _foldStats(uint256 monId, MonStats memory b, uint256 facet) internal pure returns (MonStats memory s) {
+        uint256 w = RosterLib.applyFacet(_staticS(monId, b), facet);
+        s = MonStats({
+            hp: uint32(w & 0x3FFF),
+            stamina: b.stamina,
+            speed: uint32((w >> 64) & 0xFFF),
+            attack: uint32((w >> 14) & 0xFFF),
+            defense: uint32((w >> 26) & 0xFFF),
+            specialAttack: uint32((w >> 38) & 0xFFF),
+            specialDefense: uint32((w >> 50) & 0xFFF),
+            type1: b.type1,
+            type2: b.type2
+        });
+    }
+
+    /// @dev One CSV-roster mon on both engines: the legacy Mon (facet-folded stats, the registry move at
+    ///      each picked pool position, in pick order, empty picks dropped) and its clean-room descriptor
+    ///      (TeamDescLib.packMon), with the STATIC words the descriptor decodes to, checked against the
+    ///      words the legacy Mon gives (`s`: stats; `m`: the picked pool records, KIND_EMPTY past them).
+    /// @param picks Four 4-bit pool positions (slot k at bits 4k); PICK_EMPTY ends the list.
+    function _csvMon(uint256 monId, uint256 facet, uint256 picks)
+        internal
+        view
+        returns (Mon memory mon, uint256 desc, uint256 s, uint256 m)
+    {
+        (MonStats memory stats, uint256[] memory words, uint256[] memory abilities) = gachaReg.getMonData(monId);
+        uint256[] memory pool = RosterData.pool(monId);
+        uint256 n;
+        while (n < 4 && (picks >> (n << 2)) & 0xF != TeamDescLib.PICK_EMPTY) {
+            n++;
+        }
+        uint256[] memory moves = new uint256[](n);
+        for (uint256 k; k < 4; k++) {
+            if (k < n) {
+                uint256 pos = (picks >> (k << 2)) & 0xF;
+                moves[k] = words[pos];
+                m |= pool[pos] << (k << 6);
+            } else {
+                m |= uint256(FrameLib.KIND_EMPTY) << (k << 6);
+            }
+        }
+        stats = _foldStats(monId, stats, facet);
+        mon = Mon({stats: stats, ability: _replayAbility(monId, abilities), moves: moves});
+        desc = TeamDescLib.packMon(monId, facet, picks);
+        (uint256 ds, uint256 dm) = TeamDescLib.decode(TeamDescLib.open(catalog.rosterAddress(V_CSV)), desc);
+        require(ds == _staticS(monId, stats), "descriptor STATIC_S differs from the legacy stats");
+        require(dm == m, "descriptor STATIC_M differs from the legacy moves");
+        s = ds;
     }
 
     function _rand(uint256 seed, uint256 salt) internal pure returns (uint256) {

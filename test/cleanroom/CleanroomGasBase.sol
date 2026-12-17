@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {Mon, MonStats} from "../../src/Structs.sol";
+import {SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
+import {Mon} from "../../src/Structs.sol";
 import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
 import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
+import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
+import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {BatchHelper} from "../abstract/BatchHelper.sol";
 import {GasMeasure} from "../abstract/GasMeasure.sol";
 import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
+import {console} from "forge-std/console.sol";
 
 /// @notice Shared plumbing of the clean-room gas suites: the measured transaction, the random corpus
-///         team, and the singles corpus generator. Run gas suites on the default (optimized) profile;
-///         none of them writes snapshots.
+///         team, the singles corpus generator and the corpus coverage report. Run gas suites on the
+///         default (optimized) profile; none of them writes snapshots.
+///         Env: CORPUS_COVERAGE=true makes the generators mirror every corpus game on the clean room and
+///         the corpus suites print what the games covered (_logCoverage). It adds test gas (raise
+///         --gas-limit for the PvP suites on the fast profile); measure with it off.
 abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasure {
     uint256 constant SINGLES_MAX_TURNS = 60; // then a forfeit
     // Singles corpus move mix: switch below 10%, rest below 20%, else a move slot.
@@ -27,10 +34,14 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
     ///      formats (and legacy) all play the same game.
     uint256 saltSeed;
 
+    /// @dev The return word of the last `_tx` (0 if it returned less than 32 bytes).
+    uint256 lastRet;
+
     function setUp() public virtual {
         _setUpLegacy();
         _setUpCleanroom();
         vm.warp(vm.getBlockTimestamp() + 1);
+        covOn = vm.envOr("CORPUS_COVERAGE", false);
     }
 
     /// @dev Addresses cooled before every measured transaction besides its target: each suite's
@@ -73,6 +84,7 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
                 revert(add(ret, 0x20), mload(ret))
             }
         }
+        lastRet = ret.length >= 32 ? abi.decode(ret, (uint256)) : 0;
         lastMega = g + _megaEthExtra(cd, vm.getRecordedLogs());
         legacy.resetCallContext();
     }
@@ -118,23 +130,41 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         );
     }
 
-    /// @dev Random team of four species (repeats allowed) with their default move sets (the first four
-    ///      pool moves, the catalog's selection), on both engines as `player`'s team 0.
+    /// @dev Random team on both engines as `player`'s team 0: four species (repeats allowed), each with a
+    ///      random facet (0-12) and four distinct pool positions drawn from its whole pool in a random
+    ///      order (_csvMon: the legacy Mon gets the facet-folded stats and those moves in that order, the
+    ///      catalog the matching descriptor).
     function _randomTeam(uint256 seed, uint256 side, address player) internal {
         Mon[] memory legacyTeam = new Mon[](4);
         uint256 team;
         for (uint256 i; i < 4; i++) {
-            uint256 monId = _rand(seed, 100 + side * 10 + i) % 16;
-            (MonStats memory stats, uint256[] memory words, uint256[] memory abilities) = gachaReg.getMonData(monId);
-            uint256[] memory moves = new uint256[](words.length < 4 ? words.length : 4);
-            for (uint256 k; k < moves.length; k++) {
-                moves[k] = words[k];
-            }
-            legacyTeam[i] = Mon({stats: stats, ability: _replayAbility(monId, abilities), moves: moves});
-            team |= TeamDescLib.packMon(monId, 0, TeamDescLib.DEFAULT_PICKS) << (i << 5);
+            uint256 r = _rand(seed, 100 + side * 10 + i);
+            uint256 monId = r % 16;
+            uint256 picks = _randomPicks(_rand(r, 1), RosterData.pool(monId).length);
+            (Mon memory mon, uint256 desc,,) = _csvMon(monId, _rand(r, 2) % (TeamDescLib.MAX_FACET + 1), picks);
+            legacyTeam[i] = mon;
+            team |= desc << (i << 5);
         }
         legacyRegistry.setTeam(player, legacyTeam);
         catalog.setTeam(player, 0, V_CSV, team);
+    }
+
+    /// @dev min(4, len) distinct positions of a `len`-move pool in a random order (a partial
+    ///      Fisher-Yates shuffle), as descriptor picks; PICK_EMPTY past them.
+    function _randomPicks(uint256 r, uint256 len) internal pure returns (uint256 picks) {
+        uint256 order = 0xFEDCBA9876543210; // nibble k: position k
+        for (uint256 k; k < 4; k++) {
+            if (k >= len) {
+                picks |= TeamDescLib.PICK_EMPTY << (k << 2);
+                continue;
+            }
+            uint256 j = k + ((r >> (k << 4)) & 0xFFFF) % (len - k);
+            uint256 a = (order >> (k << 2)) & 0xF;
+            uint256 b = (order >> (j << 2)) & 0xF;
+            order = order & ~((uint256(0xF) << (k << 2)) | (uint256(0xF) << (j << 2))) | (b << (k << 2))
+                | (a << (j << 2));
+            picks |= b << (k << 2);
+        }
     }
 
     /// @dev Plays one random singles game on legacy (one entry per call, legal random moves until game
@@ -144,6 +174,7 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         uint256[] memory buf = new uint256[](SINGLES_MAX_TURNS);
         uint256 n;
         ReplaySnapshot memory st = _legacyPickState(key);
+        uint256 h = covOn ? _covStartSingles() : 0;
         for (uint256 t; t < SINGLES_MAX_TURNS && st.winner == 2; t++) {
             uint256 r = _rand(seed, 1000 + t);
             bool turn0 = st.turnId == 0;
@@ -151,6 +182,17 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
             uint256 m1 = _pick(r >> 128, st, 1, turn0 || st.flag == 1, CORPUS_SWITCH_PCT, CORPUS_REST_PCT);
             uint256 entry = saltSeed == 0 ? _entry(m0, m1, r) : _seededSaltEntry(m0, m1, t);
             _corpusStep(key, entry);
+            if (covOn) {
+                // Only the sides that act: both on turn 0 and full turns, the switching side otherwise.
+                if (turn0 || st.flag != 1) {
+                    _covChoice(st.actives[0], m0);
+                }
+                if (turn0 || st.flag != 0) {
+                    _covChoice(4 + st.actives[1], m1);
+                }
+                cr.executePvpTurn(h, entry);
+                _covFrame(cr.pvpFrame(h));
+            }
             buf[n++] = entry;
             if (legacy.getBattleContext(key).winnerIndex != 2) {
                 finished = true; // snapshot views read freed storage once the battle is over
@@ -215,5 +257,243 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
     function _set(address a, address b) internal pure returns (address[] memory s) {
         s = new address[](2);
         (s[0], s[1]) = (a, b);
+    }
+
+    // =========================================================================================
+    // Corpus coverage (CORPUS_COVERAGE=true)
+    // =========================================================================================
+
+    /// @dev The clean-room region the coverage mirror of a singles corpus game runs in.
+    uint256 constant COV_REGION = 250;
+    /// @dev Status classes 1-6, as both engines number them.
+    string[7] covStatusNames = ["", "burn", "frostbite", "sleep", "panic", "zap", "blessed"];
+
+    bool covOn;
+    /// @dev The current game's match descriptor (lane l's mon at 32l).
+    uint256 covMatch;
+    uint256 covGames;
+    uint256 covTurns;
+    uint256[16] covSpecies; // team slots per species
+    uint256[13] covFacet; // team slots per facet
+    uint256[16][16] covMoveTeam; // [species][pool position]: team slots holding the move
+    uint256[16][16] covMoveUsed; // [species][pool position]: times an acting mon chose it
+    uint256[3] covChoices; // acting choices: move, switch, rest
+    uint256[7] covStatusAny; // turns ending with the status on a live mon
+    uint256[7] covStatusActive; // turns ending with the status on an active
+    uint256[7] covStatusOnsets; // lanes that end a turn with the status and did not start it with it
+    uint256 covPrevStatus; // the last frame's status nibble per lane (4 bits per lane)
+    uint256 covBoostTurns; // turns ending with a live boost source
+    uint256 covBoostSum;
+    uint256 covBoostMax;
+    uint256 covLocalTurns; // turns ending with a live mon-local effect instance
+    uint256 covLocalSum;
+    uint256 covLocalMax;
+    uint256 covGlobalSum; // global and side-marker instances (bucket 8)
+    uint256 covGlobalMax;
+    uint256 covEffWordSum; // stored EFFECT words in use (bucket word counts)
+
+    /// @dev Records the current catalog match (both team 0s) as a new coverage game.
+    function _covTeams() internal returns (uint256 desc) {
+        (, desc) = catalog.getMatchDesc(p0, 0, p1, 0);
+        covMatch = desc;
+        covPrevStatus = 0;
+        covGames++;
+        for (uint256 l; l < 8; l++) {
+            uint256 mon = TeamDescLib.monAt(desc, l);
+            uint256 row = mon & TeamDescLib.ROW_MASK;
+            covSpecies[row]++;
+            covFacet[(mon >> TeamDescLib.FACET_SHIFT) & 0xF]++;
+            for (uint256 k; k < 4; k++) {
+                uint256 pos = (mon >> (TeamDescLib.PICKS_SHIFT + (k << 2))) & 0xF;
+                if (pos != TeamDescLib.PICK_EMPTY) {
+                    covMoveTeam[row][pos]++;
+                }
+            }
+        }
+    }
+
+    /// @dev Starts the clean-room mirror of a singles corpus game; returns its handle.
+    function _covStartSingles() internal returns (uint256) {
+        uint256 desc = _covTeams();
+        vm.prank(p0);
+        return cr.startPvpDesc(COV_REGION, p1, V_CSV, desc);
+    }
+
+    /// @dev One acting mon's choice (`limb`: move 8 | extra 16) by lane (side * 4 + mon).
+    function _covChoice(uint256 lane, uint256 limb) internal {
+        uint256 idx = limb & 0xFF;
+        if (idx < 4) {
+            uint256 mon = TeamDescLib.monAt(covMatch, lane);
+            covMoveUsed[mon & TeamDescLib.ROW_MASK][(mon >> (TeamDescLib.PICKS_SHIFT + (idx << 2))) & 0xF]++;
+            covChoices[0]++;
+        } else {
+            covChoices[idx == SWITCH_MOVE_INDEX ? 1 : 2]++;
+        }
+    }
+
+    /// @dev The state a turn ended in (the mirror's frame): statuses, boost sources, effect instances.
+    function _covFrame(uint256[69] memory fr) internal {
+        covTurns++;
+        uint256 c = fr[FrameLib.W_CORE];
+        uint256 p1w = fr[FrameLib.W_P1];
+        uint256 activeLanes;
+        for (uint256 i; i < 4; i++) {
+            uint256 a = (p1w >> (FrameLib.ACTIVES_SHIFT + (i << 2))) & 0xF;
+            if (a != 0xF) {
+                activeLanes |= 1 << ((i >> 1) * 4 + a);
+            }
+        }
+        uint256 seenAny;
+        uint256 seenActive;
+        uint256 prev = covPrevStatus;
+        uint256 next;
+        for (uint256 l; l < 8; l++) {
+            uint256 ln = FrameLib.laneOf(c, l);
+            uint256 st = FrameLib.statusOf(ln);
+            next |= st << (l << 2);
+            if (st != 0 && st != (prev >> (l << 2)) & 0xF) {
+                covStatusOnsets[st]++;
+            }
+            if (st != 0 && !FrameLib.isKo(ln)) {
+                seenAny |= 1 << st;
+                if ((activeLanes >> l) & 1 != 0) {
+                    seenActive |= 1 << st;
+                }
+            }
+        }
+        covPrevStatus = next;
+        for (uint256 s = 1; s < 7; s++) {
+            covStatusAny[s] += (seenAny >> s) & 1;
+            covStatusActive[s] += (seenActive >> s) & 1;
+        }
+        uint256 boosts = FrameLib.boostCountOf(c);
+        covBoostTurns += boosts != 0 ? 1 : 0;
+        covBoostSum += boosts;
+        covBoostMax = boosts > covBoostMax ? boosts : covBoostMax;
+        uint256 local;
+        uint256 global;
+        for (uint256 b; b < FrameLib.BUCKETS; b++) {
+            uint256 words = FrameLib.bucketWordsOf(p1w, b);
+            covEffWordSum += words;
+            for (uint256 j; j < words * 4; j++) {
+                uint256 slot = b * FrameLib.BUCKET_SLOTS + j;
+                if ((fr[FrameLib.W_EFFECT + (slot >> 2)] >> ((slot & 3) << 6)) & 0xFFFF != 0) {
+                    if (b == FrameLib.GLOBAL_BUCKET) {
+                        global++;
+                    } else {
+                        local++;
+                    }
+                }
+            }
+        }
+        covLocalTurns += local != 0 ? 1 : 0;
+        covLocalSum += local;
+        covLocalMax = local > covLocalMax ? local : covLocalMax;
+        covGlobalSum += global;
+        covGlobalMax = global > covGlobalMax ? global : covGlobalMax;
+    }
+
+    /// @dev `part` of `whole` in basis points.
+    function _bps(uint256 part, uint256 whole) internal pure returns (string memory) {
+        return vm.toString(whole == 0 ? 0 : part * 10000 / whole);
+    }
+
+    /// @dev `x / n` with two decimals.
+    function _dec2(uint256 x, uint256 n) internal pure returns (string memory) {
+        uint256 v = n == 0 ? 0 : x * 100 / n;
+        uint256 f = v % 100;
+        return string.concat(vm.toString(v / 100), ".", f < 10 ? "0" : "", vm.toString(f));
+    }
+
+    /// @dev Prints the coverage of the games generated so far (CORPUS_COVERAGE=true only).
+    function _logCoverage(string memory name) internal view {
+        if (!covOn) {
+            return;
+        }
+        uint256 choices = covChoices[0] + covChoices[1] + covChoices[2];
+        console.log(string.concat("=== Coverage: ", name, " ==="));
+        console.log(
+            string.concat(
+                "  games ",
+                vm.toString(covGames),
+                ", turns ",
+                vm.toString(covTurns),
+                ", acting choices ",
+                vm.toString(choices),
+                " (move / switch / rest bps: ",
+                _bps(covChoices[0], choices),
+                " / ",
+                _bps(covChoices[1], choices),
+                " / ",
+                _bps(covChoices[2], choices),
+                ")"
+            )
+        );
+        string memory line = "  facets (team slots, facet:count):";
+        for (uint256 f; f < 13; f++) {
+            line = string.concat(line, " ", vm.toString(f), ":", vm.toString(covFacet[f]));
+        }
+        console.log(line);
+        console.log("  species: team slots | per pool position, team slots / times chosen");
+        for (uint256 id; id < 16; id++) {
+            line = string.concat("    ", vm.toString(id), ": ", vm.toString(covSpecies[id]), " |");
+            uint256 len = RosterData.pool(id).length;
+            for (uint256 pos; pos < len; pos++) {
+                line = string.concat(
+                    line,
+                    " p",
+                    vm.toString(pos),
+                    " ",
+                    vm.toString(covMoveTeam[id][pos]),
+                    "/",
+                    vm.toString(covMoveUsed[id][pos])
+                );
+            }
+            console.log(line);
+        }
+        line = "  status share of turns, bps (live mon / an active):";
+        for (uint256 st = 1; st < 7; st++) {
+            line = string.concat(
+                line,
+                " ",
+                covStatusNames[st],
+                " ",
+                _bps(covStatusAny[st], covTurns),
+                "/",
+                _bps(covStatusActive[st], covTurns)
+            );
+        }
+        console.log(line);
+        line = "  status onsets (a lane gaining it), per 100 turns:";
+        for (uint256 st = 1; st < 7; st++) {
+            line = string.concat(line, " ", covStatusNames[st], " ", _dec2(covStatusOnsets[st] * 100, covTurns));
+        }
+        console.log(line);
+        console.log(
+            string.concat(
+                "  boost sources: turns with one ",
+                _bps(covBoostTurns, covTurns),
+                " bps, mean ",
+                _dec2(covBoostSum, covTurns),
+                ", max ",
+                vm.toString(covBoostMax)
+            )
+        );
+        console.log(
+            string.concat(
+                "  effect instances: turns with a mon-local one ",
+                _bps(covLocalTurns, covTurns),
+                " bps; mean mon-local ",
+                _dec2(covLocalSum, covTurns),
+                " (max ",
+                vm.toString(covLocalMax),
+                "), global ",
+                _dec2(covGlobalSum, covTurns),
+                " (max ",
+                vm.toString(covGlobalMax),
+                "); EFFECT words in use, mean ",
+                _dec2(covEffWordSum, covTurns)
+            )
+        );
     }
 }

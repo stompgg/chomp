@@ -134,6 +134,7 @@ contract CleanroomDoublesPvpCorpusGasTest is CleanroomDoublesBase {
                 console.log("game / turns", g, n);
             }
         }
+        _logCoverage("doubles PvP corpus (the doubles CPU corpus's games plus one warm-up)");
         console.log("=== Doubles PvP corpus: the doubles corpus as one signed tx per turn, signed start ===");
         console.log("  games / turns legacy / clean-room      :", games, l.n, c.n);
         console.log("  per turn  legacy / clean-room std      :", l.turns / l.n, c.turns / c.n);

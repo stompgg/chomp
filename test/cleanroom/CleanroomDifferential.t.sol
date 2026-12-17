@@ -3,13 +3,11 @@ pragma solidity ^0.8.0;
 
 import "../../src/Structs.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
-import {RosterData} from "../../src/cleanroom/RosterData.sol";
-import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {DifferentialBase} from "./DifferentialBase.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {console} from "forge-std/console.sol";
 
-/// @notice Two-engine differential: random teams over every species, random move selections and random
+/// @notice Two-engine differential: random teams over every species, random facets and move selections, random
 ///         legal-ish turns, played on the legacy Engine (one batched entry per turn) and the clean-room
 ///         PvP shell, with the full snapshot compared after every turn. A failing seed reproduces with
 ///         `forge test --match-test testFuzz_differential --fuzz-seed`; set CLEANROOM_DIFF_SEED to replay one.
@@ -19,19 +17,12 @@ contract CleanroomDifferentialTest is DifferentialBase {
     uint256 constant SWITCH_PCT = 12;
     uint256 constant REST_PCT = 22;
 
-    /// @dev A team of four copies of one species, each holding only the move at pool position `pos`.
+    /// @dev A team of four copies of one species (facet 0), each holding only the move at pool position
+    ///      `pos`.
     function _monoSide(uint256 monId, uint256 pos) internal view returns (Side memory out) {
         out.legacy = new Mon[](4);
-        (MonStats memory stats, uint256[] memory words, uint256[] memory abilities) = gachaReg.getMonData(monId);
-        uint256 m = RosterData.pool(monId)[pos];
-        for (uint256 k = 1; k < 4; k++) {
-            m |= uint256(FrameLib.KIND_EMPTY) << (k << 6);
-        }
         for (uint256 i; i < 4; i++) {
-            uint256[] memory moves = new uint256[](1);
-            moves[0] = words[pos];
-            out.legacy[i] = Mon({stats: stats, ability: _replayAbility(monId, abilities), moves: moves});
-            _setMon(out, i, TeamDescLib.packMon(monId, 0, pos | 0xFFF0), _staticS(monId, stats), m);
+            _setMon(out, i, monId, 0, pos | 0xFFF0);
         }
     }
 

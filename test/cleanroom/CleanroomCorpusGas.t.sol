@@ -8,11 +8,12 @@ import {PackedEncoder} from "./PackedEncoder.sol";
 import {console} from "forge-std/console.sol";
 
 /// @notice Gas over a corpus of games rather than one replay: CORPUS_GAMES seeded games (default 24),
-///         each with random teams drawn from all 16 species (default move sets: the first four pool
-///         moves, the catalog's selection) and legal random moves, generated on the legacy Engine
+///         each with random teams drawn from all 16 species (each mon a random facet and four random
+///         pool moves in a random order: _randomTeam) and legal random moves, generated on the legacy Engine
 ///         until game over (60-turn cap, then a forfeit). Each game is then measured in the PvE shape on
 ///         both engines: legacy start tx + one executeBatchedTurns tx on a recycled key, against the
-///         clean-room stateless tx. Reports totals, per-game and per-turn averages, and the spread.
+///         clean-room stateless tx. Reports totals, per-game and per-turn averages, and the spread, and
+///         checks both engines reach the same winner in every game and format.
 ///         Default profile: `forge test --match-path test/cleanroom/CleanroomCorpusGas.t.sol -vv`.
 contract CleanroomCorpusGasTest is CleanroomGasBase {
     function _cooled() internal view override returns (address[] memory) {
@@ -56,6 +57,7 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
             bytes memory raw = abi.encodePacked(_rawEntries(e), uint8(0xFF), new bytes(18));
             uint256 c = _tx(p0, address(cr), abi.encodeCall(cr.playCpuGameRaw, (cpu, 0, raw)));
             uint256 cMega = lastMega;
+            assertEq(lastRet, legacy.getBattleContext(key).winnerIndex + 1, string.concat("game ", vm.toString(g), " winner"));
 
             lTotal += ls + lb;
             lTotalMega += lsMega + lbMega;
@@ -75,6 +77,7 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
             }
         }
         saltSeed = 0;
+        _logCoverage("singles CPU corpus (seeded salts)");
         console.log("=== Corpus: random teams over all 16 species, legal random moves ===");
         console.log("  games / turns                       :", games, turns);
         console.log("  legacy total     std / mega         :", lTotal, lTotalMega);
@@ -179,10 +182,12 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
                 vm.prank(p0);
                 legacy.forfeit(key);
             }
+            uint256 w = legacy.getBattleContext(key).winnerIndex + 1;
 
             bytes memory rawB = abi.encodePacked(_rawEntries(e), uint8(0xFF), new bytes(18));
             cd = abi.encodeCall(cr.playCpuGameRaw, (cpu, 0, rawB));
             _add(raw, _tx(p0, address(cr), cd), lastMega, cd, rawB.length);
+            assertEq(lastRet, w, "winner");
             {
                 (uint256 a, uint256 b) = _cdCost(abi.encodeCall(cr.playCpuGameRaw, (cpu, 0, _randomSalts(rawB, seed))));
                 (uint256 c, uint256 d) = _cdCost(cd);
@@ -193,18 +198,22 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
             bytes memory sB = PackedEncoder.singlesSeeded(ef);
             cd = abi.encodeCall(cr.playCpuGame, (cpu, 0, bytes16(uint128(saltSeed)), sB));
             _add(seeded, _tx(p0, address(cr), cd), lastMega, cd, sB.length);
+            assertEq(lastRet, w, "winner");
 
             bytes memory fB = PackedEncoder.singlesFixed(saltSeed, ef);
             cd = abi.encodeCall(cr.playCpuGamePacked, (cpu, 0, fB));
             _add(fixedL, _tx(p0, address(cr), cd), lastMega, cd, fB.length);
+            assertEq(lastRet, w, "winner");
             fixedBits += fB.length * 8 - 64;
 
             cd = abi.encodePacked(cr.playCpuGamePackedCompact.selector, cpu, uint32(0), fB);
             _add(compact, _tx(p0, address(cr), cd), lastMega, cd, fB.length);
+            assertEq(lastRet, w, "winner");
 
             bytes memory pB = PackedEncoder.singlesPrefix(saltSeed, ef);
             cd = abi.encodeCall(cr.playCpuGamePackedPrefix, (cpu, 0, pB));
             _add(prefix, _tx(p0, address(cr), cd), lastMega, cd, pB.length);
+            assertEq(lastRet, w, "winner");
             prefixNoPayloadBits += PackedEncoder.singlesPrefixBitsNoPayload(e);
         }
         saltSeed = 0;

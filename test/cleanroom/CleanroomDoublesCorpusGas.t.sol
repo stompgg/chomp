@@ -7,10 +7,11 @@ import {PackedEncoder} from "./PackedEncoder.sol";
 import {console} from "forge-std/console.sol";
 
 /// @notice Doubles twin of CleanroomCorpusGasTest: CORPUS_GAMES seeded doubles games (default 24) with
-///         random teams drawn from all 16 species (default move sets) and legal random slot moves aimed
+///         random teams drawn from all 16 species (random facets and pool moves) and legal random slot moves aimed
 ///         at live opposing slots, generated on the legacy Engine (80-turn cap, then a forfeit), then
 ///         measured in the PvE shape: legacy startBattleWithMode(DOUBLES) + one executeBatchedSlotTurns
-///         on a recycled key, against the clean-room doubles shell's single stateless tx.
+///         on a recycled key, against the clean-room doubles shell's single stateless tx. Checks both
+///         engines reach the same winner in every finished game.
 ///         Default profile: `forge test --match-path test/cleanroom/CleanroomDoublesCorpusGas.t.sol -vv`.
 contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
     function test_doublesCorpusGas() public {
@@ -27,7 +28,7 @@ contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
             _randomTeam(seed, 0, p0);
             _randomTeam(seed, 1, p1);
             vm.warp(vm.getBlockTimestamp() + 1);
-            (uint256[] memory e,) = _generateDoubles(seed, 1000);
+            (uint256[] memory e, bool finished) = _generateDoubles(seed, 1000);
 
             (bytes32 key,) = legacy.computeBattleKey(p0, p1);
             uint256 ls = _tx(
@@ -45,6 +46,12 @@ contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
 
             uint256 c = _tx(p0, address(dce), abi.encodeCall(dce.playDoublesRaw, (cpu, 0, e)));
             uint256 cMega = lastMega;
+            // A game capped at DOUBLES_MAX_TURNS ends unfinished on the clean room (no forfeit marker).
+            assertEq(
+                lastRet,
+                finished ? legacy.getBattleContext(key).winnerIndex + 1 : 0,
+                string.concat("game ", vm.toString(g), " winner")
+            );
 
             lTotal += ls + lb;
             lTotalMega += lsMega + lbMega;
@@ -63,6 +70,7 @@ contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
                 console.log("   legacy / clean-room", ls + lb, c);
             }
         }
+        _logCoverage("doubles CPU corpus (random salts)");
         console.log("=== Doubles corpus: random teams over all 16 species, legal random slot moves ===");
         console.log("  games / turns                       :", games, turns);
         console.log("  legacy total     std / mega         :", lTotal, lTotalMega);
@@ -96,7 +104,7 @@ contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
             _randomTeam(seed, 1, p1);
             vm.warp(vm.getBlockTimestamp() + 1);
             saltSeed = uint64(_rand(seed, 0x5EED));
-            (uint256[] memory e,) = _generateDoubles(seed, 1000);
+            (uint256[] memory e, bool finished) = _generateDoubles(seed, 1000);
             turns += e.length / 2;
 
             (bytes32 key,) = legacy.computeBattleKey(p0, p1);
@@ -118,6 +126,8 @@ contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
             bytes memory cd = abi.encodeCall(dce.playDoublesRaw, (cpu, 0, e));
             raw[0] += _tx(p0, address(dce), cd);
             raw[1] += lastMega;
+            uint256 w = finished ? legacy.getBattleContext(key).winnerIndex + 1 : 0;
+            assertEq(lastRet, w, "raw winner");
             {
                 (uint256 a, uint256 b) = _cdCost(cd);
                 rawCd[0] += a;
@@ -137,6 +147,7 @@ contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
             cd = abi.encodeCall(dce.playDoublesPacked, (cpu, 0, pB));
             packed[0] += _tx(p0, address(dce), cd);
             packed[1] += lastMega;
+            assertEq(lastRet, w, "packed winner");
             (uint256 ps, uint256 pm) = _cdCost(cd);
             packedCd[0] += ps;
             packedCd[1] += pm;

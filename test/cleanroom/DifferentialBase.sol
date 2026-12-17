@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {Mon, MonStats} from "../../src/Structs.sol";
-import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
+import {Mon} from "../../src/Structs.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
@@ -10,7 +9,8 @@ import {ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {console} from "forge-std/console.sol";
 
 /// @notice Shared plumbing of the two-engine differentials: random teams over every species with random
-///         move selections, the clean-room team words, and the per-turn log.
+///         facets and move selections (CleanroomReplayBase._csvMon), the clean-room team words, and the
+///         per-turn log.
 ///         Env: CLEANROOM_DIFF_SEED replays one seed; CLEANROOM_DIFF_FOCUS = mon id + 1 puts that species
 ///         in slot 0 of both teams; CLEANROOM_DIFF_LOG=true (with -vv) logs every turn.
 abstract contract DifferentialBase is CleanroomReplayBase {
@@ -33,52 +33,40 @@ abstract contract DifferentialBase is CleanroomReplayBase {
         diffFocus = vm.envOr("CLEANROOM_DIFF_FOCUS", uint256(0));
     }
 
-    /// @dev A random team: four species (any of the 16), each with up to four distinct pool positions in
-    ///      a random order.
+    /// @dev A random team: four species (any of the 16), each with a random facet (0-12) and up to four
+    ///      distinct pool positions in a random order.
     function _side(uint256 seed, uint256 side) internal view returns (Side memory out) {
         out.legacy = new Mon[](4);
         for (uint256 i; i < 4; i++) {
             uint256 r = _rand(seed, 100 + side * 10 + i);
             uint256 monId = diffFocus != 0 && i == 0 ? diffFocus - 1 : r % 16;
-            (MonStats memory stats, uint256[] memory words, uint256[] memory abilities) = gachaReg.getMonData(monId);
-            uint256[] memory pool = RosterData.pool(monId);
-            uint256 unpicked = (uint256(1) << pool.length) - 1;
-            uint256[] memory sel = new uint256[](4);
+            uint256 poolLen = RosterData.pool(monId).length;
+            uint256 unpicked = (uint256(1) << poolLen) - 1;
             uint256 n;
-            uint256 m;
             uint256 picks;
             for (uint256 k; k < 16 && n < 4; k++) {
-                uint256 pos = (r >> (8 + 4 * k)) % pool.length;
+                uint256 pos = (r >> (8 + 4 * k)) % poolLen;
                 if ((unpicked >> pos) & 1 != 0) {
                     unpicked &= ~(uint256(1) << pos);
-                    sel[n] = words[pos];
-                    m |= pool[pos] << (n << 6);
                     picks |= pos << (n << 2);
                     n++;
                 }
             }
             for (uint256 k = n; k < 4; k++) {
-                m |= uint256(FrameLib.KIND_EMPTY) << (k << 6);
                 picks |= TeamDescLib.PICK_EMPTY << (k << 2);
             }
-            uint256[] memory moves = new uint256[](n);
-            for (uint256 k; k < n; k++) {
-                moves[k] = sel[k];
-            }
-            out.legacy[i] = Mon({stats: stats, ability: _replayAbility(monId, abilities), moves: moves});
-            _setMon(out, i, TeamDescLib.packMon(monId, 0, picks), _staticS(monId, stats), m);
+            _setMon(out, i, monId, _rand(r, 13) % 13, picks);
         }
     }
 
-    /// @dev Puts mon `i`'s descriptor in `out`, with its decoded STATIC words, after checking that they
-    ///      equal the words the legacy side's stats and move list give (`s`, `m`).
-    function _setMon(Side memory out, uint256 i, uint256 mon, uint256 s, uint256 m) internal view {
-        (uint256 ds, uint256 dm) = TeamDescLib.decode(TeamDescLib.open(catalog.rosterAddress(V_CSV)), mon);
-        require(ds == s, "descriptor STATIC_S differs from the legacy stats");
-        require(dm == m, "descriptor STATIC_M differs from the legacy moves");
-        out.s[i] = ds;
-        out.m[i] = dm;
-        out.desc |= mon << (i << 5);
+    /// @dev Puts mon `i` (_csvMon: the legacy Mon, its descriptor and the STATIC words it decodes to,
+    ///      checked against each other) in `out`.
+    function _setMon(Side memory out, uint256 i, uint256 monId, uint256 facet, uint256 picks) internal view {
+        (Mon memory mon, uint256 desc, uint256 s, uint256 m) = _csvMon(monId, facet, picks);
+        out.legacy[i] = mon;
+        out.s[i] = s;
+        out.m[i] = m;
+        out.desc |= desc << (i << 5);
     }
 
     /// @dev Sets both legacy teams and returns the clean-room team words

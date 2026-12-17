@@ -105,11 +105,13 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
             }
         }
         Totals memory l = legacyTotals;
+        _logCoverage("singles PvP corpus");
         console.log("=== PvP corpus: the singles corpus as one tx per turn (unsigned turns, signed start) ===");
         console.log("  games / turns                          :", games, turns);
         console.log("  per turn  legacy / clean-room std      :", l.turns / turns, c.turns / turns);
         console.log("  per turn  legacy / clean-room mega     :", l.turnsMega / turns, c.turnsMega / turns);
         console.log("  start tx  legacy / clean-room std      :", l.start / games, c.start / games);
+        console.log("  start tx  legacy / clean-room mega     :", l.startMega / games, c.startMega / games);
         console.log(
             "  per game  legacy / clean-room std      :", (l.start + l.turns) / games, (c.start + c.turns) / games
         );
@@ -210,6 +212,7 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
                     (c.start + ct.start, c.startMega + ct.startMega, c.turns + ct.turns, c.turnsMega + ct.turnsMega, c.n + ct.n);
             }
         }
+        _logCoverage("singles PvP corpus, signed (the unsigned suite's games plus one warm-up)");
         console.log("=== PvP corpus, production-signed: signed start, one signed submit-and-execute per turn ===");
         console.log("  games / turns legacy / clean-room      :", games, l.n, c.n);
         console.log("  per turn  legacy / clean-room std      :", l.turns / l.n, c.turns / c.n);

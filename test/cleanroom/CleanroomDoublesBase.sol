@@ -3,8 +3,10 @@ pragma solidity ^0.8.0;
 
 import {BATTLE_MODE_DOUBLES, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
 import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
+import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {CleanroomGasBase} from "./CleanroomGasBase.sol";
+import {DoublesHarness} from "./DoublesHarness.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
 
 /// @notice Shared plumbing of the doubles gas suites: both engines with every kit, this contract as the
@@ -16,11 +18,28 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
     uint256 constant DOUBLES_REST_PCT = 15;
 
     CleanroomDoublesEngine dce;
+    /// @dev The coverage mirror (CORPUS_COVERAGE=true): each corpus game replayed on the doubles kernel.
+    DoublesHarness covDh;
 
     function setUp() public virtual override {
         super.setUp();
         dce = new CleanroomDoublesEngine(catalog);
         _approveMatchmaker(address(this));
+        if (covOn) {
+            covDh = new DoublesHarness(catalog);
+        }
+    }
+
+    /// @dev Starts the clean-room mirror of a doubles corpus game.
+    function _covStartDoubles() internal {
+        uint256 desc = _covTeams();
+        uint256 roster = TeamDescLib.open(catalog.rosterAddress(V_CSV));
+        uint256[16] memory w;
+        for (uint256 l; l < 8; l++) {
+            uint256 at = (l >> 2) * 8 + (l & 3);
+            (w[at], w[at + 4]) = TeamDescLib.decode(roster, TeamDescLib.monAt(desc, l));
+        }
+        covDh.startWords(p0, p1, V_CSV, w);
     }
 
     function _cooled() internal view virtual override returns (address[] memory) {
@@ -68,6 +87,9 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
         uint256[] memory buf = new uint256[](DOUBLES_MAX_TURNS * 2);
         uint256 n;
         ReplaySnapshot memory st = _legacyPickState(key);
+        if (covOn) {
+            _covStartDoubles();
+        }
         for (uint256 t; t < DOUBLES_MAX_TURNS; t++) {
             uint256[4] memory act = legacy.getActiveSlots(key);
             uint256 r = _rand(seed, saltBase + t);
@@ -84,6 +106,18 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
             }
             legacy.executeBatchedSlotTurns(key, pair);
             legacy.resetCallContext();
+            if (covOn) {
+                // Acting slots only: every slot on a full turn (an empty one only on turn 0, its
+                // send-in), the masked slots on a forced-switch turn.
+                for (uint256 s; s < 4; s++) {
+                    bool acts = st.flag == 2 ? (act[s] != 0xFF || st.turnId == 0) : (st.flag & (1 << s)) != 0;
+                    if (acts) {
+                        _covChoice((s >> 1) * 4 + (act[s] == 0xFF ? 0 : act[s]), pair[s >> 1] >> ((s & 1) * 24));
+                    }
+                }
+                covDh.step(pair[0], pair[1]);
+                _covFrame(covDh.frame());
+            }
             buf[n++] = pair[0];
             buf[n++] = pair[1];
             if (legacy.getBattleContext(key).winnerIndex != 2) {
