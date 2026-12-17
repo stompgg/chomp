@@ -82,7 +82,7 @@ contract AuroxKit is KitBase {
                         _push(o, _recAttack(self, _oppSlot(self), rec, 0, 0));
                         _setContinuation(o, 1);
                     } else if (_prior(c) > 0) {
-                        uint256 maxHp = FrameLib.maxHpOf(_staticS(self));
+                        uint256 maxHp = _maxHp(self);
                         _push(o, Cmd.damage(self, maxHp * BULL_RUSH_SELF_DAMAGE_PERCENT / 100));
                     }
                     return o;
@@ -120,7 +120,7 @@ contract AuroxKit is KitBase {
     /// @dev Legacy heal of `percent` of max HP, capped at full (see _capHeal).
     function _healUpTo(uint256 l, int256 percent) private pure returns (int256) {
         unchecked {
-            return _cappedHeal(l, int256(FrameLib.maxHpOf(_staticS(l))) * percent / 100);
+            return _cappedHeal(l, int256(_maxHp(l)) * percent / 100);
         }
     }
 }

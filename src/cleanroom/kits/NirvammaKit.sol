@@ -110,10 +110,10 @@ contract NirvammaKit is KitBase {
                     if (opp == NO_LANE) {
                         return o; // legacy: no chosen target, no move
                     }
-                    int256 aMax = int256(FrameLib.maxHpOf(_staticS(self)));
-                    int256 aDelta = FrameLib.hpDeltaOf(_lane(self));
-                    int256 dMax = int256(FrameLib.maxHpOf(_staticS(opp)));
-                    int256 dDelta = FrameLib.hpDeltaOf(_lane(opp));
+                    int256 aMax = int256(_maxHp(self));
+                    int256 aDelta = _hpDelta(self);
+                    int256 dMax = int256(_maxHp(opp));
+                    int256 dDelta = _hpDelta(opp);
                     int256 avg = ((aMax + aDelta) * 1000 / aMax + (dMax + dDelta) * 1000 / dMax) / 2;
                     _setPermille(o, self, aMax, aDelta, avg);
                     _setPermille(o, opp, dMax, dDelta, avg);

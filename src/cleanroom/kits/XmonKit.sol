@@ -101,7 +101,7 @@ contract XmonKit is KitBase {
                         (bool exists, uint256 data) = _findEffect(KitIds.SOMNIPHOBIA, FrameLib.TARGET_GLOBAL);
                         uint256 lane = exists ? _somniLane(data, side ^ 1) : 0;
                         if (lane != 0) {
-                            uint256 dmg = (FrameLib.maxHpOf(_staticS(self)) / 8) * (lane >> SOMNI_STACK_SHIFT);
+                            uint256 dmg = (_maxHp(self) / 8) * (lane >> SOMNI_STACK_SHIFT);
                             if (dmg > 0) {
                                 _push(o, Cmd.damage(self, dmg));
                             }
@@ -167,7 +167,7 @@ contract XmonKit is KitBase {
             } else if (id == KitIds.DREAMCATCHER && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_UPDATE_STATE) {
                 // Heal max HP / 16 (capped at full) whenever the changed mon gains stamina.
                 if (Cmd.callPayload(c) == Cmd.VAR_STAMINA && _prior(c) > 0) {
-                    int256 heal = _cappedHeal(self, int256(FrameLib.maxHpOf(_staticS(self)) / 16));
+                    int256 heal = _cappedHeal(self, int256(_maxHp(self) / 16));
                     if (heal > 0) {
                         _push(o, Cmd.hpDelta(self, heal));
                     }

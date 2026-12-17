@@ -143,6 +143,14 @@ abstract contract KitBase {
         }
     }
 
+    /// @notice A lane's max HP (0 when its STATIC_S word is not loaded; see PORTING.md).
+    /// @custom:solar-inline always
+    function _maxHp(uint256 l) internal pure returns (uint256) {
+        unchecked {
+            return FrameLib.maxHpOf(_staticS(l));
+        }
+    }
+
     /// @notice A lane's signed HP delta from max HP (overheal is positive).
     /// @custom:solar-inline always
     function _hpDelta(uint256 l) internal pure returns (int256) {
@@ -156,7 +164,7 @@ abstract contract KitBase {
     /// @custom:solar-inline always
     function _currentHp(uint256 l) internal pure returns (uint256) {
         unchecked {
-            int256 cur = int256(FrameLib.maxHpOf(_staticS(l))) + _hpDelta(l);
+            int256 cur = int256(_maxHp(l)) + _hpDelta(l);
             return cur > 0 ? uint256(cur) : 0;
         }
     }

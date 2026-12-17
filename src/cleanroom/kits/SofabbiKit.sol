@@ -32,9 +32,9 @@ contract SofabbiKit is KitBase {
                         _push(o, _hit(self, _oppSlot(self), chance, uint256(Type.Cyber)));
                     } else if (chance <= 205) {
                         // The opponent's stats drive a max-HP hit on Sofabbi's own slot.
-                        _push(o, _hit(opp, _ownSlot(self), FrameLib.maxHpOf(_staticS(self)), uint256(Type.Cyber)));
+                        _push(o, _hit(opp, _ownSlot(self), _maxHp(self), uint256(Type.Cyber)));
                     } else {
-                        _push(o, _hit(self, _oppSlot(self), FrameLib.maxHpOf(_staticS(opp)), uint256(Type.Cyber)));
+                        _push(o, _hit(self, _oppSlot(self), _maxHp(opp), uint256(Type.Cyber)));
                     }
                     return o;
                 }
@@ -57,7 +57,7 @@ contract SofabbiKit is KitBase {
                 }
                 if (id == KitIds.SNACK_BREAK) {
                     (, uint256 level) = _findEffect(KitIds.SNACK_LEVEL, self);
-                    uint256 maxHp = FrameLib.maxHpOf(_staticS(self));
+                    uint256 maxHp = _maxHp(self);
                     // Legacy: heal max HP / 2^(level+1), capped at full.
                     _push(o, Cmd.hpDelta(self, _cappedHeal(self, int256(maxHp / (2 * (2 ** level))))));
                     if (level < 3) {

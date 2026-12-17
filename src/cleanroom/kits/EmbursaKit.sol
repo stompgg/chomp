@@ -129,7 +129,7 @@ contract EmbursaKit is KitBase {
         unchecked {
             uint256 opp = _oppLane(self);
             (, uint256 level) = _findEffect(KitIds.BRIBE_LEVEL, self);
-            uint256 maxHp = FrameLib.maxHpOf(_staticS(self));
+            uint256 maxHp = _maxHp(self);
             int256 cur = _hpDelta(self);
             int256 heal = _capHeal(cur, int256(maxHp / (2 * (2 ** level))));
             _push(o, Cmd.hpDelta(self, heal));

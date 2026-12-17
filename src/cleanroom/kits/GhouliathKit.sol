@@ -87,7 +87,7 @@ contract GhouliathKit is KitBase {
                                 KitIds.RISE_FROM_THE_GRAVE_REVIVE,
                                 1 << Cmd.STEP_ROUND_END,
                                 FrameLib.TARGET_GLOBAL,
-                                (FrameLib.maxHpOf(_staticS(self)) << 5) | (REVIVAL_DELAY << 3) | self
+                                (_maxHp(self) << 5) | (REVIVAL_DELAY << 3) | self
                             )
                         );
                         _removeSelf(o);

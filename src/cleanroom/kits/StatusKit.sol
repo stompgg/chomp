@@ -120,7 +120,7 @@ contract StatusKit is KitBase {
                 return o;
             }
             if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_REMOVE) {
-                int256 heal = _cappedHeal(self, int256(FrameLib.maxHpOf(_staticS(self)) / 16));
+                int256 heal = _cappedHeal(self, int256(_maxHp(self) / 16));
                 if (heal != 0) {
                     _push(o, Cmd.hpDelta(self, heal));
                 }

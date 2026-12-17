@@ -52,7 +52,7 @@ contract GorillaxKit is KitBase {
                 }
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
                     if (charges >= 3) {
-                        _push(o, Cmd.hpDelta(self, int256(FrameLib.maxHpOf(_staticS(self)) / 6)));
+                        _push(o, Cmd.hpDelta(self, int256(_maxHp(self) / 6)));
                         _setData(o, 0);
                     }
                     return o;
