@@ -289,11 +289,4 @@ abstract contract KitBase {
             return ((slot >> 1) << 2) | mon;
         }
     }
-
-    /// @custom:solar-inline always
-    function _mech(uint256 kitId, uint256 localId) internal pure returns (uint256) {
-        unchecked {
-            return (kitId << 6) | localId;
-        }
-    }
 }

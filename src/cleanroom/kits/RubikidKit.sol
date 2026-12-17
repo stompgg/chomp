@@ -278,7 +278,7 @@ contract RubikidKit is KitBase {
                 if (kind == FrameLib.KIND_INLANE && source == rec) {
                     return true;
                 }
-                if (kind == FrameLib.KIND_MECHANIC && source == (FrameLib.KIND_MECHANIC | (FrameLib.recId(rec) << 2))) {
+                if (kind == FrameLib.KIND_MECHANIC && source == Cmd.mechanicSource(FrameLib.recId(rec))) {
                     return true;
                 }
             }

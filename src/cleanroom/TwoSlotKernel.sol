@@ -17,26 +17,16 @@ import {SinglesKernel as K} from "./SinglesKernel.sol";
 library TwoSlotKernel {
     using FrameLib for uint256;
 
-    uint256 internal constant SWITCH = 125;
-    uint256 internal constant NO_OP = 126;
-    uint256 internal constant SWITCH_PRIORITY = 6;
-    uint256 internal constant NO_SLOT = 0xFF;
-    uint256 internal constant NO_SUBJECT = 0xF;
     /// @dev Locked-priorities word: 4 x 32-bit priority lanes, then a 32-bit speed XOR lane per slot
     ///      (all ones for a slot an OnComputeOrder hook ranked slower-first).
     uint256 internal constant REVERSED_SPEED_SHIFT = 128;
-    uint256 internal constant ORDER_EXEMPT_BIT = 49;
-    uint256 internal constant ORDER_SLOWER_FIRST_BIT = 48;
-    uint256 internal constant ORDER_PRIORITY_SHIFT = 32;
-
-    error GameAlreadyOver();
 
     /// @notice Runs one 2-slot turn. `moves`: the MOVES word (limb per absolute slot at slot * 64).
     /// @return winnerPlusOne 0 while the game goes on, else winner side + 1.
     function turn(uint256 f, uint256 moves, uint256 turnRng) internal returns (uint256) {
         unchecked {
             if (f.winner() != 0) {
-                revert GameAlreadyOver();
+                revert K.GameAlreadyOver();
             }
             uint256 stored = f.storedFlag();
             uint256 tid = f.turnId();
@@ -76,7 +66,7 @@ library TwoSlotKernel {
                 locked = _applyOrderHooks(f, locked);
             }
             if (K._globalListens(f, Cmd.STEP_ROUND_START)) {
-                K._runEffects(f, FrameLib.TARGET_GLOBAL, Cmd.STEP_ROUND_START, NO_SUBJECT, 0);
+                K._runEffects(f, FrameLib.TARGET_GLOBAL, Cmd.STEP_ROUND_START, K.NO_SUBJECT, 0);
                 if (f.winner() != 0) {
                     return true;
                 }
@@ -95,7 +85,7 @@ library TwoSlotKernel {
             for (uint256 pick; pick < 4; ++pick) {
                 uint256 slot;
                 (slot, speeds) = _pickNext(f, locked, acted, turnRng, pick, tid == 0, speeds);
-                if (slot == NO_SLOT) {
+                if (slot == FrameLib.NO_SLOT) {
                     break;
                 }
                 acted |= 1 << slot;
@@ -121,14 +111,14 @@ library TwoSlotKernel {
                         f,
                         FrameLib.TARGET_GLOBAL,
                         Cmd.STEP_AFTER_MOVE,
-                        mon == FrameLib.EMPTY_SLOT ? NO_SUBJECT : l,
+                        mon == FrameLib.EMPTY_SLOT ? K.NO_SUBJECT : l,
                         0
                     );
                 }
                 if (f.winner() != 0) {
                     return true;
                 }
-                if (alive && f.moveLimb(slot) & 0xFF == NO_OP) {
+                if (alive && f.moveLimb(slot) & 0xFF == K.NO_OP) {
                     uint256 now_ = f.activeAt(slot);
                     if (now_ != FrameLib.EMPTY_SLOT) {
                         K._regenLane(f, (side << 2) | now_);
@@ -152,7 +142,7 @@ library TwoSlotKernel {
             }
 
             if (K._globalListens(f, Cmd.STEP_ROUND_END)) {
-                K._runEffects(f, FrameLib.TARGET_GLOBAL, Cmd.STEP_ROUND_END, NO_SUBJECT, 0);
+                K._runEffects(f, FrameLib.TARGET_GLOBAL, Cmd.STEP_ROUND_END, K.NO_SUBJECT, 0);
                 if (f.winner() != 0) {
                     return true;
                 }
@@ -183,7 +173,7 @@ library TwoSlotKernel {
                 uint256 mon = f.activeAt(s);
                 uint256 prio;
                 if (mon == FrameLib.EMPTY_SLOT) {
-                    prio = SWITCH_PRIORITY;
+                    prio = K.SWITCH_PRIORITY;
                 } else {
                     uint256 limb = f.moveLimb(s);
                     prio = K._movePriorityAt(f, ((s >> 1) << 2) | mon, limb, (limb >> 20) & 0xF);
@@ -218,8 +208,7 @@ library TwoSlotKernel {
     }
 
     /// @dev Legacy _applyOrderHooks over lock-time speeds: hooks on the global bucket, then on the
-    ///      actives' buckets in slot order. Exempt lanes keep their locked priority; others take the
-    ///      hooked priority (clamped below switch) and the slower-first flag.
+    ///      actives' buckets in slot order; each slot's result follows K._hookedOrderLane.
     function _applyOrderHooks(uint256 f, uint256 locked) private returns (uint256 out) {
         unchecked {
             uint256 order;
@@ -236,18 +225,11 @@ library TwoSlotKernel {
                 }
             }
             for (uint256 s; s < 4; ++s) {
-                uint256 prio = (locked >> (s << 5)) & 0xFFFFFFFF;
-                if ((order >> ((s << 6) + ORDER_EXEMPT_BIT)) & 1 == 0) {
-                    uint256 h = hooked >> (s << 6);
-                    prio = (h >> ORDER_PRIORITY_SHIFT) & 0xFFFF;
-                    if (prio >= SWITCH_PRIORITY) {
-                        prio = SWITCH_PRIORITY - 1;
-                    }
-                    if ((h >> ORDER_SLOWER_FIRST_BIT) & 1 != 0) {
-                        out |= uint256(0xFFFFFFFF) << (REVERSED_SPEED_SHIFT + (s << 5));
-                    }
+                uint256 lane = K._hookedOrderLane((order >> (s << 6)) & type(uint64).max, hooked >> (s << 6));
+                if ((lane >> K.ORDER_SLOWER_FIRST_BIT) & 1 != 0) {
+                    out |= uint256(0xFFFFFFFF) << (REVERSED_SPEED_SHIFT + (s << 5));
                 }
-                out |= prio << (s << 5);
+                out |= ((lane >> K.ORDER_PRIORITY_SHIFT) & 0xFFFF) << (s << 5);
             }
         }
     }
@@ -267,7 +249,7 @@ library TwoSlotKernel {
         uint256 cachedSpeeds
     ) private pure returns (uint256 best, uint256 speeds) {
         unchecked {
-            best = NO_SLOT;
+            best = FrameLib.NO_SLOT;
             speeds = cachedSpeeds;
             uint256 dirty = 0xF;
             if (pick != 0) {
@@ -311,7 +293,7 @@ library TwoSlotKernel {
                 }
                 uint256 rank =
                     (((locked >> (s << 5)) & 0xFFFFFFFF) << 128) | (speed << 64) | uint64(h >> (s << 6));
-                if (best == NO_SLOT || rank > bestRank) {
+                if (best == FrameLib.NO_SLOT || rank > bestRank) {
                     best = s;
                     bestRank = rank;
                 }
@@ -338,7 +320,7 @@ library TwoSlotKernel {
                 if (f.turnId() != 0) {
                     return;
                 }
-                idx = SWITCH;
+                idx = K.SWITCH;
             } else {
                 uint256 ln = f.lane(l);
                 if (ln & FrameLib.SKIP_BIT != 0) {
@@ -351,12 +333,12 @@ library TwoSlotKernel {
                 if (!forced && ko) {
                     return;
                 }
-                if ((f.turnId() == 0 || ko) && idx != SWITCH) {
-                    idx = SWITCH;
+                if ((f.turnId() == 0 || ko) && idx != K.SWITCH) {
+                    idx = K.SWITCH;
                     extra = _firstLegal(f, s);
                 }
             }
-            if (idx == SWITCH) {
+            if (idx == K.SWITCH) {
                 uint256 target = extra & 0xFFF;
                 bool mustFill = mon == FrameLib.EMPTY_SLOT || FrameLib.isKo(f.lane(l));
                 if (mustFill && !K._legalSlotTarget(f, s, target)) {
@@ -538,7 +520,7 @@ library TwoSlotKernel {
                 if (listeners & remaining == 0) {
                     break; // no listener left to reach: the remaining picks run nothing
                 }
-                uint256 slot = NO_SLOT;
+                uint256 slot = FrameLib.NO_SLOT;
                 while (pick < 4 && remaining != 0) {
                     uint256 best = _bestPick(rng, pickBase + pick, remaining, speeds);
                     uint256 bit = uint256(1) << best;
@@ -550,7 +532,7 @@ library TwoSlotKernel {
                         break;
                     }
                 }
-                if (slot == NO_SLOT) {
+                if (slot == FrameLib.NO_SLOT) {
                     break;
                 }
                 if (f.winner() != 0) {
@@ -601,12 +583,12 @@ library TwoSlotKernel {
                 mstore(0x20, seed)
                 h := keccak256(0x00, 0x40)
             }
-            best = NO_SLOT;
+            best = FrameLib.NO_SLOT;
             uint256 bestRank;
             for (uint256 s; s < 4; ++s) {
                 if (remaining & (1 << s) != 0) {
                     uint256 rank = (uint256(uint64(speeds >> (s << 6))) << 64) | uint64(h >> (s << 6));
-                    if (best == NO_SLOT || rank > bestRank) {
+                    if (best == FrameLib.NO_SLOT || rank > bestRank) {
                         best = s;
                         bestRank = rank;
                     }

@@ -532,14 +532,6 @@ library FrameLib {
     }
 
     /// @custom:solar-inline always
-    function setActive(uint256 f, uint256 side, uint256 mon) internal pure {
-        unchecked {
-            uint256 sh = ACTIVES_SHIFT + (side << 3);
-            setWord(f, W_P1, (word(f, W_P1) & ~(uint256(0xF) << sh)) | (mon << sh));
-        }
-    }
-
-    /// @custom:solar-inline always
     function twoSlot(uint256 f) internal pure returns (bool) {
         unchecked {
             return (word(f, W_P0) >> MODE_SHIFT) & 3 != 0;

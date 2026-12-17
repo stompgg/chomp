@@ -77,7 +77,6 @@ library KitIds {
     uint256 internal constant OLD_VENGEANCE = (XMON << 6) | 4;
     uint256 internal constant INVOKE_TABOO = (XMON << 6) | 5;
     uint256 internal constant DREAMCATCHER = (XMON << 6) | 6;
-    uint256 internal constant SOMNIPHOBIA_PUNISHER = (XMON << 6) | 7;
     // Glob (Water Claw and Holy Water Claw are in-lane)
     uint256 internal constant HOLY_MOLT = (GLOB << 6) | 1;
     uint256 internal constant GET_SLIPPERY = (GLOB << 6) | 4;

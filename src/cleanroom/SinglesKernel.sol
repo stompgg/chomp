@@ -183,9 +183,25 @@ library SinglesKernel {
         return (((lane >> ORDER_PRIORITY_SHIFT) & 0xFFFF) << 32) | speed;
     }
 
+    /// @dev One slot's lane after the OnComputeOrder hooks (legacy _applyOrderHooks): an exempt input
+    ///      lane is kept; any other takes the hooked priority, clamped below SWITCH_PRIORITY, and the
+    ///      hooked slower-first bit, over its own speed. `hooked` is the hooks' output lane (high bits
+    ///      ignored).
+    function _hookedOrderLane(uint256 lane, uint256 hooked) internal pure returns (uint256) {
+        unchecked {
+            if ((lane >> ORDER_EXEMPT_BIT) & 1 != 0) {
+                return lane;
+            }
+            uint256 pr = (hooked >> ORDER_PRIORITY_SHIFT) & 0xFFFF;
+            if (pr >= SWITCH_PRIORITY) {
+                pr = SWITCH_PRIORITY - 1;
+            }
+            return (lane & 0xFFFFFFFF) | (pr << ORDER_PRIORITY_SHIFT) | (hooked & (uint256(1) << ORDER_SLOWER_FIRST_BIT));
+        }
+    }
+
     /// @dev Legacy _hookedPriorityPlayerIndex: hooks run on the global bucket in list order, then on the
-    ///      actives' buckets in slot order, each transforming the previous output. Exempt lanes keep
-    ///      their inputs; others take the hooked priority (clamped below switch) and slower-first bit.
+    ///      actives' buckets in slot order, each transforming the previous output (see _hookedOrderLane).
     function _hookedFirst(uint256 f, uint256 p0, uint256 p1, uint256 s0, uint256 s1, uint256 turnRng)
         internal
         returns (uint256)
@@ -196,25 +212,8 @@ library SinglesKernel {
             uint256 out = _runOrderHooks(f, FrameLib.TARGET_GLOBAL, order);
             out = _runOrderHooks(f, f.active(0), out);
             out = _runOrderHooks(f, 4 | f.active(1), out);
-            uint256 k0;
-            uint256 k1;
-            for (uint256 slot; slot < 4; slot += 2) {
-                uint256 lane = (order >> (slot << 6)) & 0xFFFFFFFFFFFFFFFF;
-                if ((lane >> ORDER_EXEMPT_BIT) & 1 == 0) {
-                    uint256 hooked = out >> (slot << 6);
-                    uint256 pr = (hooked >> ORDER_PRIORITY_SHIFT) & 0xFFFF;
-                    if (pr >= SWITCH_PRIORITY) {
-                        pr = SWITCH_PRIORITY - 1;
-                    }
-                    lane = (lane & 0xFFFFFFFF) | (pr << ORDER_PRIORITY_SHIFT)
-                        | (hooked & (uint256(1) << ORDER_SLOWER_FIRST_BIT));
-                }
-                if (slot == 0) {
-                    k0 = _orderKey(lane);
-                } else {
-                    k1 = _orderKey(lane);
-                }
-            }
+            uint256 k0 = _orderKey(_hookedOrderLane(order & type(uint64).max, out));
+            uint256 k1 = _orderKey(_hookedOrderLane((order >> 128) & type(uint64).max, out >> 128));
             if (k0 != k1) {
                 return k0 > k1 ? 0 : 1;
             }
@@ -222,18 +221,23 @@ library SinglesKernel {
         }
     }
 
-    /// @dev OnComputeOrder over one bucket. The order word goes to the kit as the calldata word after
-    ///      the frame; the kit returns the transformed word as its first output word.
+    /// @dev OnComputeOrder over one bucket's listeners (its step index), in insertion order. The order
+    ///      word goes to the kit as the calldata word after the frame; the kit returns the transformed
+    ///      word as its first output word. Hooks are read-only, so the listener set cannot change.
     function _runOrderHooks(uint256 f, uint256 target, uint256 order) internal returns (uint256) {
         unchecked {
             uint256 b = FrameLib.bucketOf(target);
-            uint256 bit = uint256(1) << (16 + Cmd.STEP_COMPUTE_ORDER);
-            uint256 mask = (uint256(1) << 27) | bit;
             uint256 base = b * FrameLib.BUCKET_SLOTS;
-            uint256 end = base + _len(f, b);
-            uint256 i = _scan(f, base, end, mask, bit);
-            while (i < end) {
-                uint256 inst = f.effectAt(i);
+            uint256 ip = f + IDX_OFFSET + (b << 5);
+            uint256 sh = Cmd.STEP_COMPUTE_ORDER << 4;
+            uint256 bits;
+            assembly ("memory-safe") {
+                bits := and(shr(sh, mload(ip)), 0xFFF)
+            }
+            while (bits != 0) {
+                uint256 j = _lowestBit(bits);
+                bits &= bits - 1;
+                uint256 inst = f.effectAt(base + j);
                 uint256 id = FrameLib.instId(inst);
                 uint256 call = Cmd.packCall(
                     Cmd.HOOK_STEP_BASE + Cmd.STEP_COMPUTE_ORDER,
@@ -252,7 +256,6 @@ library SinglesKernel {
                     order := mload(add(out, 0x20))
                 }
                 _release(out);
-                i = _scan(f, i + 1, end, mask, bit);
             }
             return order;
         }
@@ -865,7 +868,7 @@ library SinglesKernel {
                 uint256 degree = FrameLib.instData(inst) & 0x3;
                 denom = degree == 3 ? 4 : (degree == 2 ? 8 : 16);
             }
-            _dealDamage(f, l, FrameLib.maxHpOf(f.staticS(l)) / denom, _mechSource(FrameLib.instId(inst)));
+            _dealDamage(f, l, FrameLib.maxHpOf(f.staticS(l)) / denom, Cmd.mechanicSource(FrameLib.instId(inst)));
         }
     }
 
@@ -1272,12 +1275,6 @@ library SinglesKernel {
         return (f.word(FrameLib.W_TMP) >> (GLOBAL_UNION_SHIFT + step)) & 1 != 0;
     }
 
-    /// @custom:solar-inline always
-    function _hasGlobal(uint256 f) internal pure returns (bool) {
-        // Any global instance with a lifecycle step (side markers have none and never run).
-        return (f.word(FrameLib.W_TMP) >> GLOBAL_UNION_SHIFT) & 0xFFF != 0;
-    }
-
     // =========================================================================================
     // Commands
     // =========================================================================================
@@ -1303,9 +1300,9 @@ library SinglesKernel {
                             r := mload(add(out, shl(5, add(i, 1))))
                         }
                     }
-                    result = _attack(f, cmd, r, _mechSource(issuer));
+                    result = _attack(f, cmd, r, Cmd.mechanicSource(issuer));
                 } else if (op == Cmd.OP_DAMAGE) {
-                    _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF, _mechSource(issuer));
+                    _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF, Cmd.mechanicSource(issuer));
                 } else if (op == Cmd.OP_HP_DELTA) {
                     _hpDelta(f, (cmd >> 8) & 0xF, int256(int32(uint32(cmd >> 16))));
                 } else if (op == Cmd.OP_STAMINA) {
@@ -1364,14 +1361,6 @@ library SinglesKernel {
     // =========================================================================================
     // Damage
     // =========================================================================================
-
-    /// @dev Damage source of a mechanic's commands (see `_dealDamage`): its id as a kind-1 record.
-    /// @custom:solar-inline always
-    function _mechSource(uint256 id) internal pure returns (uint256) {
-        unchecked {
-            return FrameLib.KIND_MECHANIC | (id << 2);
-        }
-    }
 
     /// @param r The attack's rng: the turn rng, or the operand word of an ATTACK_RNG_NEXT attack.
     /// @param source The damage source handed to AfterDamage hooks (see `_dealDamage`).
@@ -1488,7 +1477,7 @@ library SinglesKernel {
     }
 
     /// @param source What dealt the damage (legacy `source`): the in-lane move's record, or a
-    ///        mechanic's id as a kind-1 record (`_mechSource`). AfterDamage hooks receive it in the
+    ///        mechanic's id as a kind-1 record (`Cmd.mechanicSource`). AfterDamage hooks receive it in the
     ///        CALL word's record field (`Cmd.callSource`).
     function _dealDamage(uint256 f, uint256 l, uint256 dmg, uint256 source) internal {
         unchecked {
