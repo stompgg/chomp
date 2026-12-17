@@ -31,10 +31,10 @@ library SinglesKernel {
 
     // TMP word: bit 0 KO occurred | lane step unions 8 x 12 @16 | global union 12 @112
     //           | bucket lengths 9 x 4 @128 (memory only; the stored word counts are in P1)
-    uint256 private constant UNION_SHIFT = 16;
-    uint256 private constant GLOBAL_UNION_SHIFT = 112;
-    uint256 private constant LEN_SHIFT = 128;
-    uint256 private constant INFLIGHT_SHIFT = 192; // TMP: in-flight PreDamage value (int32)
+    uint256 internal constant UNION_SHIFT = 16;
+    uint256 internal constant GLOBAL_UNION_SHIFT = 112;
+    uint256 internal constant LEN_SHIFT = 128;
+    uint256 internal constant INFLIGHT_SHIFT = 192; // TMP: in-flight PreDamage value (int32)
 
     error GameAlreadyOver();
     error KitCallFailed();
@@ -78,8 +78,8 @@ library SinglesKernel {
                 );
                 flag = _handleMove(f, other, flag);
                 if (tid == 0) {
-                    _activateAbility(f, prio);
-                    _activateAbility(f, other);
+                    _activateAbility(f, (prio << 2) | f.active(prio));
+                    _activateAbility(f, (other << 2) | f.active(other));
                 }
                 flag = _afterMovePhase(f, other, flag);
                 flag = _roundPhase(f, prio, other, Cmd.STEP_ROUND_END, flag);
@@ -109,7 +109,7 @@ library SinglesKernel {
     // Turn order
     // =========================================================================================
 
-    function _priorityPlayer(uint256 f, uint256 p0Limb, uint256 p1Limb, uint256 turnRng) private returns (uint256) {
+    function _priorityPlayer(uint256 f, uint256 p0Limb, uint256 p1Limb, uint256 turnRng) internal returns (uint256) {
         unchecked {
             uint256 p0 = _movePriority(f, 0, p0Limb);
             uint256 p1 = _movePriority(f, 1, p1Limb);
@@ -130,26 +130,26 @@ library SinglesKernel {
 
     // OnComputeOrder word: one 64-bit lane per absolute slot: speed 32 | priority 16 @32
     // | slower-first @48 | exempt @49 (legacy TargetLib.order*). Singles slots 1 and 3 are empty and exempt.
-    uint256 private constant ORDER_PRIORITY_SHIFT = 32;
-    uint256 private constant ORDER_SLOWER_FIRST_BIT = 48;
-    uint256 private constant ORDER_EXEMPT_BIT = 49;
+    uint256 internal constant ORDER_PRIORITY_SHIFT = 32;
+    uint256 internal constant ORDER_SLOWER_FIRST_BIT = 48;
+    uint256 internal constant ORDER_EXEMPT_BIT = 49;
 
     /// @dev Any OnComputeOrder subscriber among the global and the active mons' instances.
-    function _orderHooked(uint256 f) private pure returns (bool) {
+    function _orderHooked(uint256 f) internal pure returns (bool) {
         uint256 tmp = f.word(FrameLib.W_TMP);
         uint256 bit = uint256(1) << Cmd.STEP_COMPUTE_ORDER;
         return (tmp >> GLOBAL_UNION_SHIFT) & bit != 0 || (tmp >> (UNION_SHIFT + 12 * f.active(0))) & bit != 0
             || (tmp >> (UNION_SHIFT + 12 * (4 | f.active(1)))) & bit != 0;
     }
 
-    function _orderLane(uint256 priority, uint256 speed) private pure returns (uint256 lane) {
+    function _orderLane(uint256 priority, uint256 speed) internal pure returns (uint256 lane) {
         lane = speed | (priority << ORDER_PRIORITY_SHIFT);
         if (priority >= SWITCH_PRIORITY) {
             lane |= uint256(1) << ORDER_EXEMPT_BIT;
         }
     }
 
-    function _orderKey(uint256 lane) private pure returns (uint256) {
+    function _orderKey(uint256 lane) internal pure returns (uint256) {
         uint256 speed = lane & 0xFFFFFFFF;
         if ((lane >> ORDER_SLOWER_FIRST_BIT) & 1 != 0) {
             speed = 0xFFFFFFFF - speed;
@@ -161,7 +161,7 @@ library SinglesKernel {
     ///      actives' buckets in slot order, each transforming the previous output. Exempt lanes keep
     ///      their inputs; others take the hooked priority (clamped below switch) and slower-first bit.
     function _hookedFirst(uint256 f, uint256 p0, uint256 p1, uint256 s0, uint256 s1, uint256 turnRng)
-        private
+        internal
         returns (uint256)
     {
         unchecked {
@@ -198,7 +198,7 @@ library SinglesKernel {
 
     /// @dev OnComputeOrder over one bucket. The order word goes to the kit as the calldata word after
     ///      the frame; the kit returns the transformed word as its first output word.
-    function _runOrderHooks(uint256 f, uint256 target, uint256 order) private returns (uint256) {
+    function _runOrderHooks(uint256 f, uint256 target, uint256 order) internal returns (uint256) {
         unchecked {
             uint256 b = FrameLib.bucketOf(target);
             uint256 bit = uint256(1) << (16 + Cmd.STEP_COMPUTE_ORDER);
@@ -219,9 +219,9 @@ library SinglesKernel {
                     0
                 );
                 assembly ("memory-safe") {
-                    mstore(add(f, 1952), order) // FRAME_BYTES: the extra calldata word
+                    mstore(add(f, 2208), order) // FRAME_BYTES: the extra calldata word
                 }
-                (, uint256 out) = _invokeLen(f, id, call, 2016);
+                (, uint256 out) = _invokeLen(f, id, call, 2272);
                 assembly ("memory-safe") {
                     order := mload(add(out, 0x20))
                 }
@@ -232,7 +232,7 @@ library SinglesKernel {
         }
     }
 
-    function _movePriority(uint256 f, uint256 side, uint256 limb) private returns (uint256) {
+    function _movePriority(uint256 f, uint256 side, uint256 limb) internal returns (uint256) {
         unchecked {
             uint256 idx = limb & 0xFF;
             if (idx == SWITCH) {
@@ -260,7 +260,7 @@ library SinglesKernel {
     }
 
     /// @custom:solar-inline always
-    function _impliedTarget(uint256 side) private pure returns (uint256) {
+    function _impliedTarget(uint256 side) internal pure returns (uint256) {
         unchecked {
             return uint256(1) << ((1 - side) << 1);
         }
@@ -270,7 +270,7 @@ library SinglesKernel {
     // Moves and switches
     // =========================================================================================
 
-    function _handleMove(uint256 f, uint256 side, uint256 prevFlag) private returns (uint256 flag) {
+    function _handleMove(uint256 f, uint256 side, uint256 prevFlag) internal returns (uint256 flag) {
         unchecked {
             flag = prevFlag;
             uint256 limb = f.moveLimb(side << 1);
@@ -301,7 +301,7 @@ library SinglesKernel {
                 if (f.turnId() != 0 && target == mon) {
                     return flag;
                 }
-                _handleSwitch(f, side, target, mon);
+                _handleSwitch(f, side << 1, target, mon);
             } else if (idx < 4) {
                 uint256 rec = FrameLib.recordAt(f.staticM(l), idx);
                 uint256 kind = FrameLib.recKind(rec);
@@ -354,7 +354,7 @@ library SinglesKernel {
         }
     }
 
-    function _runMoveResolver(uint256 f, uint256 l, uint256 rec, uint256 payload) private {
+    function _runMoveResolver(uint256 f, uint256 l, uint256 rec, uint256 payload) internal {
         unchecked {
             uint256 id = FrameLib.recId(rec);
             if (FrameLib.recParams(rec) & FrameLib.CAP_ALL_STATICS != 0) {
@@ -376,7 +376,7 @@ library SinglesKernel {
         }
     }
 
-    function _firstNonKo(uint256 f, uint256 side) private pure returns (uint256) {
+    function _firstNonKo(uint256 f, uint256 side) internal pure returns (uint256) {
         unchecked {
             for (uint256 i; i < 4; ++i) {
                 if (!FrameLib.isKo(f.lane((side << 2) | i))) {
@@ -387,24 +387,29 @@ library SinglesKernel {
         }
     }
 
-    function _handleSwitch(uint256 f, uint256 side, uint256 newMon, uint256 curMon) private {
+    /// @param slot Absolute slot (singles: side * 2). `curMon` may be EMPTY_SLOT (a doubles send-in).
+    function _handleSwitch(uint256 f, uint256 slot, uint256 newMon, uint256 curMon) internal {
         unchecked {
+            uint256 side = slot >> 1;
             uint256 curLane = (side << 2) | curMon;
-            if (!FrameLib.isKo(f.lane(curLane))) {
+            if (curMon != FrameLib.EMPTY_SLOT && !FrameLib.isKo(f.lane(curLane))) {
                 if (_laneListens(f, curLane, Cmd.STEP_SWITCH_OUT)) {
                     _runEffects(f, curLane, Cmd.STEP_SWITCH_OUT, curLane, 0);
                 }
-                // Temp boost expiry, after the switch-out pass (it observes the boosted stats).
-                _expireTempBoosts(f, curLane);
+                // Temp boost expiry, after the switch-out pass (it observes the boosted stats). The
+                // legacy 2-slot switch (_handleSlotSwitch) never expires temp boosts; mirrored here.
+                if (!f.twoSlot()) {
+                    _expireTempBoosts(f, curLane);
+                }
                 if (_hasGlobal(f)) {
                     _runEffects(f, FrameLib.TARGET_GLOBAL, Cmd.STEP_SWITCH_OUT, curLane, 0);
                 }
             }
-            f.setActive(side, newMon);
+            f.setActiveAt(slot, newMon);
             uint256 newLane = (side << 2) | newMon;
             f.ensureStatic(newLane);
             ensureBucket(f, newLane);
-            refreshEffStat(f, side);
+            refreshEffStatSlot(f, slot);
             if (_laneListens(f, newLane, Cmd.STEP_SWITCH_IN)) {
                 _runEffects(f, newLane, Cmd.STEP_SWITCH_IN, newLane, 0);
             }
@@ -412,14 +417,14 @@ library SinglesKernel {
                 _runEffects(f, FrameLib.TARGET_GLOBAL, Cmd.STEP_SWITCH_IN, newLane, 0);
             }
             if (f.turnId() != 0 && !FrameLib.isKo(f.lane(newLane))) {
-                _activateAbility(f, side);
+                _activateAbility(f, newLane);
             }
         }
     }
 
     /// @dev A move-driven switch (SWITCH command): the legacy singles path validates, switches,
     ///      then rewrites the STORED switch flag from a fresh KO check.
-    function _switchFromCommand(uint256 f, uint256 side, uint256 mon) private {
+    function _switchFromCommand(uint256 f, uint256 side, uint256 mon) internal {
         unchecked {
             uint256 cur = f.active(side);
             if (mon >= 4 || FrameLib.isKo(f.lane((side << 2) | mon))) {
@@ -428,7 +433,7 @@ library SinglesKernel {
             if (f.turnId() != 0 && mon == cur) {
                 return;
             }
-            _handleSwitch(f, side, mon, cur);
+            _handleSwitch(f, side << 1, mon, cur);
             if (f.winner() != 0) {
                 return;
             }
@@ -436,9 +441,33 @@ library SinglesKernel {
         }
     }
 
-    function _activateAbility(uint256 f, uint256 side) private {
+    /// @dev 2-slot move-driven switch (legacy _switchActiveMonForSlotInternal): slot legality, the
+    ///      same-mon rule, then the slot switch; no flag rewrite (the end-of-turn mask covers it).
+    function _slotSwitchFromCommand(uint256 f, uint256 slot, uint256 mon) internal {
         unchecked {
-            uint256 l = (side << 2) | f.active(side);
+            uint256 cur = f.activeAt(slot);
+            if (!_legalSlotTarget(f, slot, mon)) {
+                return;
+            }
+            if (f.turnId() != 0 && mon == cur) {
+                return;
+            }
+            _handleSwitch(f, slot, mon, cur);
+        }
+    }
+
+    /// @dev Legacy _isLegalSlotSwitchTarget (doubles): on the roster, not KO'd, not the ally's active.
+    function _legalSlotTarget(uint256 f, uint256 slot, uint256 mon) internal pure returns (bool) {
+        unchecked {
+            if (mon >= 4 || FrameLib.isKo(f.lane(((slot >> 1) << 2) | mon))) {
+                return false;
+            }
+            return mon != f.activeAt(slot ^ 1);
+        }
+    }
+
+    function _activateAbility(uint256 f, uint256 l) internal {
+        unchecked {
             uint256 rec = FrameLib.abilityOf(f.staticS(l));
             uint256 kind = FrameLib.recKind(rec);
             uint256 id = FrameLib.recId(rec);
@@ -453,7 +482,7 @@ library SinglesKernel {
                         f.ensureStatic(i);
                     }
                 }
-                uint256 call = Cmd.packCall(Cmd.HOOK_ABILITY, id & 63, l, _impliedTarget(side), 0, 0, rec);
+                uint256 call = Cmd.packCall(Cmd.HOOK_ABILITY, id & 63, l, _impliedTarget(l >> 2), 0, 0, rec);
                 (uint256 hdr, uint256 out) = _invoke(f, id, call);
                 _applyCommands(f, out, Cmd.hdrCount(hdr), id);
                 _release(out);
@@ -466,7 +495,7 @@ library SinglesKernel {
     // =========================================================================================
 
     /// @custom:solar-inline always
-    function _checkKo(uint256 f, uint256 prio) private pure returns (uint256) {
+    function _checkKo(uint256 f, uint256 prio) internal pure returns (uint256) {
         unchecked {
             if (f.winner() != 0) {
                 return 0;
@@ -494,7 +523,7 @@ library SinglesKernel {
         }
     }
 
-    function _checkWinner(uint256 f, uint256 side) private pure {
+    function _checkWinner(uint256 f, uint256 side) internal pure {
         unchecked {
             if (f.winner() != 0) {
                 return;
@@ -514,7 +543,10 @@ library SinglesKernel {
     // Effect passes
     // =========================================================================================
 
-    function _roundPhase(uint256 f, uint256 prio, uint256 other, uint256 step, uint256 flag) private returns (uint256) {
+    function _roundPhase(uint256 f, uint256 prio, uint256 other, uint256 step, uint256 flag)
+        internal
+        returns (uint256)
+    {
         unchecked {
             if (_hasGlobal(f)) {
                 flag = _handleEffects(f, 2, true, step, flag);
@@ -525,7 +557,7 @@ library SinglesKernel {
         }
     }
 
-    function _afterMovePhase(uint256 f, uint256 side, uint256 flag) private returns (uint256) {
+    function _afterMovePhase(uint256 f, uint256 side, uint256 flag) internal returns (uint256) {
         unchecked {
             flag = _handleEffects(f, side, false, Cmd.STEP_AFTER_MOVE, flag);
             if (_hasGlobal(f)) {
@@ -544,7 +576,7 @@ library SinglesKernel {
 
     /// @param player 0/1, or 2 for a round-level global pass.
     function _handleEffects(uint256 f, uint256 player, bool global, uint256 step, uint256 flag)
-        private
+        internal
         returns (uint256)
     {
         unchecked {
@@ -575,7 +607,7 @@ library SinglesKernel {
     /// @dev Runs every live instance in `target`'s bucket that listens at `step`, in insertion order.
     ///      The bucket length is re-read after each dispatch, so an instance appended to the same
     ///      target during the pass also runs (the legacy dirty-count rule).
-    function _runEffects(uint256 f, uint256 target, uint256 step, uint256 subject, uint256 prior) private {
+    function _runEffects(uint256 f, uint256 target, uint256 step, uint256 subject, uint256 prior) internal {
         unchecked {
             uint256 b = FrameLib.bucketOf(target);
             ensureBucket(f, b);
@@ -596,7 +628,7 @@ library SinglesKernel {
     /// @dev First index in [i, n) whose instance satisfies inst & mask == want, else n. Word-parallel:
     ///      mask and want only use bits below 33 of a lane, so adding 2^63 - 1 to each masked lane of
     ///      (word xor want) sets that lane's top bit unless the lane matched, with no carry across lanes.
-    function _scan(uint256 f, uint256 i, uint256 n, uint256 mask, uint256 want) private pure returns (uint256 r) {
+    function _scan(uint256 f, uint256 i, uint256 n, uint256 mask, uint256 want) internal pure returns (uint256 r) {
         assembly ("memory-safe") {
             r := n
             if lt(i, n) {
@@ -626,14 +658,14 @@ library SinglesKernel {
 
     /// @dev Live length of a bucket (one past its last live instance).
     /// @custom:solar-inline always
-    function _len(uint256 f, uint256 b) private pure returns (uint256) {
+    function _len(uint256 f, uint256 b) internal pure returns (uint256) {
         unchecked {
             return (f.word(FrameLib.W_TMP) >> (LEN_SHIFT + (b << 2))) & 0xF;
         }
     }
 
     /// @dev Sets a bucket's length and, when its word count changes, the stored count in P1.
-    function _setLen(uint256 f, uint256 b, uint256 len) private pure {
+    function _setLen(uint256 f, uint256 b, uint256 len) internal pure {
         unchecked {
             uint256 sh = LEN_SHIFT + (b << 2);
             f.setWordRaw(FrameLib.W_TMP, (f.word(FrameLib.W_TMP) & ~(uint256(0xF) << sh)) | (len << sh));
@@ -649,7 +681,9 @@ library SinglesKernel {
     /// @dev `prior` carries the hook's 32-bit prior result in its low bits and, for OnUpdateMonState,
     ///      the state-variable id above them (sent as the CALL payload). PreDamage hooks read and
     ///      update the in-flight damage in TMP, so each sees the previous one's output.
-    function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 subject, uint256 prior) private {
+    function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 subject, uint256 prior)
+        internal
+    {
         unchecked {
             uint256 id = FrameLib.instId(inst);
             if (id == Cmd.BURN || id == Cmd.FROSTBITE) {
@@ -688,7 +722,7 @@ library SinglesKernel {
 
     /// @dev Kit 0 inline: Burn (RoundEnd maxHp / 16, 8, 4 by degree) and Frostbite (RoundEnd maxHp / 16).
     ///      Their stat debuffs are implied by the status nibble in the fold; max HP comes from the frame.
-    function _builtinHook(uint256 f, uint256 inst, uint256 step) private {
+    function _builtinHook(uint256 f, uint256 inst, uint256 step) internal {
         unchecked {
             if (step != Cmd.STEP_ROUND_END) {
                 return;
@@ -707,7 +741,7 @@ library SinglesKernel {
     // Effect list
     // =========================================================================================
 
-    function _find(uint256 f, uint256 id, uint256 target) private view returns (uint256) {
+    function _find(uint256 f, uint256 id, uint256 target) internal view returns (uint256) {
         unchecked {
             uint256 b = FrameLib.bucketOf(target);
             ensureBucket(f, b);
@@ -719,7 +753,7 @@ library SinglesKernel {
     }
 
     /// @custom:solar-inline always
-    function _setEffectData(uint256 f, uint256 i, uint256 data) private pure {
+    function _setEffectData(uint256 f, uint256 i, uint256 data) internal pure {
         unchecked {
             uint256 inst = f.effectAt(i);
             uint256 updated = (inst & ~(FrameLib.DATA_MASK << FrameLib.DATA_SHIFT))
@@ -730,7 +764,7 @@ library SinglesKernel {
         }
     }
 
-    function _append(uint256 f, uint256 inst) private view {
+    function _append(uint256 f, uint256 inst) internal view {
         unchecked {
             uint256 b = FrameLib.bucketOf((inst >> 28) & 0x1F);
             ensureBucket(f, b);
@@ -744,7 +778,7 @@ library SinglesKernel {
         }
     }
 
-    function _addEffect(uint256 f, uint256 id, uint256 steps, uint256 target, uint256 data, bool upsert) private {
+    function _addEffect(uint256 f, uint256 id, uint256 steps, uint256 target, uint256 data, bool upsert) internal {
         unchecked {
             if (id < 16) {
                 _addStatus(f, id, target);
@@ -774,7 +808,7 @@ library SinglesKernel {
     ///      escalates, its degree capped at 3); a free lane applies. Burn and Frostbite are inline;
     ///      Sleep, Panic, Zap and Blessed run their OnApply (and Sleep's apply condition) in the
     ///      status kit before the instance and the status nibble are written.
-    function _addStatus(uint256 f, uint256 cls, uint256 l) private {
+    function _addStatus(uint256 f, uint256 cls, uint256 l) internal {
         unchecked {
             uint256 ln = f.lane(l);
             uint256 cur = FrameLib.statusOf(ln);
@@ -810,11 +844,17 @@ library SinglesKernel {
             _append(f, FrameLib.packInstance(cls, steps, l, data));
             ln = f.lane(l);
             f.setLane(l, (ln & ~(FrameLib.STATUS_MASK << FrameLib.STATUS_SHIFT)) | (cls << FrameLib.STATUS_SHIFT));
+            // A fresh application carries its debuff again (legacy onApply adds a new boost source).
+            uint256 p1 = f.word(FrameLib.W_P1);
+            uint256 off = uint256(1) << (FrameLib.DEBUFF_OFF_SHIFT + l);
+            if (p1 & off != 0) {
+                f.setWord(FrameLib.W_P1, p1 & ~off);
+            }
             _refreshIfActive(f, l);
         }
     }
 
-    function _onApply(uint256 f, uint256 id, uint256 target, uint256 data) private returns (bool refused, uint256) {
+    function _onApply(uint256 f, uint256 id, uint256 target, uint256 data) internal returns (bool refused, uint256) {
         (uint256 hdr, uint256 out) = _invoke(
             f,
             id,
@@ -830,7 +870,7 @@ library SinglesKernel {
         return (false, Cmd.hdrHasData(hdr) ? Cmd.hdrData(hdr) : data);
     }
 
-    function _removeEffectAt(uint256 f, uint256 i) private {
+    function _removeEffectAt(uint256 f, uint256 i) internal {
         unchecked {
             uint256 inst = f.effectAt(i);
             uint256 id = FrameLib.instId(inst);
@@ -860,7 +900,7 @@ library SinglesKernel {
         }
     }
 
-    function _statusClear(uint256 f, uint256 l, uint256 expected) private {
+    function _statusClear(uint256 f, uint256 l, uint256 expected) internal {
         unchecked {
             uint256 cls = FrameLib.statusOf(f.lane(l));
             if (cls == 0 || (expected != 0 && cls != expected)) {
@@ -919,7 +959,7 @@ library SinglesKernel {
 
     /// @dev TMP union bits contributed by one instance of bucket b (none for a tombstone or a marker).
     /// @custom:solar-inline always
-    function _unionBits(uint256 b, uint256 inst) private pure returns (uint256) {
+    function _unionBits(uint256 b, uint256 inst) internal pure returns (uint256) {
         unchecked {
             if (inst & 0xFFFF == 0) {
                 return 0;
@@ -936,14 +976,14 @@ library SinglesKernel {
     }
 
     /// @custom:solar-inline always
-    function _laneListens(uint256 f, uint256 l, uint256 step) private pure returns (bool) {
+    function _laneListens(uint256 f, uint256 l, uint256 step) internal pure returns (bool) {
         unchecked {
             return (f.word(FrameLib.W_TMP) >> (UNION_SHIFT + 12 * l + step)) & 1 != 0;
         }
     }
 
     /// @custom:solar-inline always
-    function _hasGlobal(uint256 f) private pure returns (bool) {
+    function _hasGlobal(uint256 f) internal pure returns (bool) {
         // Any global instance with a lifecycle step (side markers have none and never run).
         return (f.word(FrameLib.W_TMP) >> GLOBAL_UNION_SHIFT) & 0xFFF != 0;
     }
@@ -953,7 +993,7 @@ library SinglesKernel {
     // =========================================================================================
 
     /// @return result Damage of the last ATTACK (the continuation's prior result).
-    function _applyCommands(uint256 f, uint256 out, uint256 n, uint256 issuer) private returns (uint256 result) {
+    function _applyCommands(uint256 f, uint256 out, uint256 n, uint256 issuer) internal returns (uint256 result) {
         unchecked {
             for (uint256 i; i < n; ++i) {
                 uint256 cmd;
@@ -995,7 +1035,7 @@ library SinglesKernel {
                 } else if (op == Cmd.OP_STATUS_CLEAR) {
                     _statusClear(f, (cmd >> 8) & 0xF, (cmd >> 12) & 0xF);
                 } else if (op == Cmd.OP_SET_MOVE) {
-                    uint256 sh = ((cmd >> 8) & 1) << 7;
+                    uint256 sh = (((cmd >> 8) & 1) << 7) | (((cmd >> 9) & 1) << 6);
                     uint256 mv = f.word(FrameLib.W_MOVES);
                     f.setWordRaw(FrameLib.W_MOVES, (mv & ~(uint256(0xFFFFFF) << sh)) | (((cmd >> 16) & 0xFFFFFF) << sh));
                 } else if (op == Cmd.OP_SET_SKIP) {
@@ -1008,7 +1048,11 @@ library SinglesKernel {
                 } else if (op == Cmd.OP_BOOST_CLEAR) {
                     _boostClear(f, (cmd >> 8) & 0xF);
                 } else if (op == Cmd.OP_SWITCH) {
-                    _switchFromCommand(f, (cmd >> 8) & 1, (cmd >> 12) & 0xF);
+                    if (f.twoSlot()) {
+                        _slotSwitchFromCommand(f, (((cmd >> 8) & 1) << 1) | ((cmd >> 9) & 1), (cmd >> 12) & 0xF);
+                    } else {
+                        _switchFromCommand(f, (cmd >> 8) & 1, (cmd >> 12) & 0xF);
+                    }
                 } else {
                     revert Unsupported(op);
                 }
@@ -1022,18 +1066,21 @@ library SinglesKernel {
 
     /// @dev Damage source of a mechanic's commands (see `_dealDamage`): its id as a kind-1 record.
     /// @custom:solar-inline always
-    function _mechSource(uint256 id) private pure returns (uint256) {
+    function _mechSource(uint256 id) internal pure returns (uint256) {
         unchecked {
             return FrameLib.KIND_MECHANIC | (id << 2);
         }
     }
 
     /// @param source The damage source handed to AfterDamage hooks (see `_dealDamage`).
-    function _attack(uint256 f, uint256 cmd, uint256 source) private returns (uint256 dmg) {
+    function _attack(uint256 f, uint256 cmd, uint256 source) internal returns (uint256 dmg) {
         unchecked {
-            uint256 targetSlot = (cmd >> 12) & 7;
-            uint256 defSide = targetSlot >> 1;
-            uint256 defLane = (defSide << 2) | f.active(defSide);
+            uint256 defSlot = (cmd >> 12) & 7;
+            uint256 defMon = f.activeAt(defSlot);
+            if (defMon == FrameLib.EMPTY_SLOT) {
+                return 0;
+            }
+            uint256 defLane = ((defSlot >> 1) << 2) | defMon;
             uint256 power = (cmd >> 16) & 0xFFFF;
             uint256 attackerSide = ((cmd >> 8) & 0xF) >> 2;
             uint256 r = f.rng();
@@ -1048,7 +1095,7 @@ library SinglesKernel {
                     // Legacy dispatchCustomAttackMulti: one hash per target slot over the attacker mix.
                     assembly ("memory-safe") {
                         mstore(0x00, h)
-                        mstore(0x20, targetSlot)
+                        mstore(0x20, defSlot)
                         h := keccak256(0x00, 0x40)
                     }
                 }
@@ -1088,7 +1135,7 @@ library SinglesKernel {
     /// @dev AttackCalculator._calculateDamageCore over frame stats. `landed` is false on a type
     ///      immunity (scaled power 0).
     function _damage(uint256 f, uint256 cmd, uint256 defLane, uint256 power, uint256 h)
-        private
+        internal
         view
         returns (uint256 dmg, bool landed)
     {
@@ -1133,7 +1180,7 @@ library SinglesKernel {
     /// @param source What dealt the damage (legacy `source`): the in-lane move's record, or a
     ///        mechanic's id as a kind-1 record (`_mechSource`). AfterDamage hooks receive it in the
     ///        CALL word's record field (`Cmd.callSource`).
-    function _dealDamage(uint256 f, uint256 l, uint256 dmg, uint256 source) private {
+    function _dealDamage(uint256 f, uint256 l, uint256 dmg, uint256 source) internal {
         unchecked {
             if (f.winner() != 0) {
                 return;
@@ -1147,7 +1194,7 @@ library SinglesKernel {
                 // Victim-side effects compose the in-flight value in list order (legacy tempPreDamage).
                 uint256 tmp = f.word(FrameLib.W_TMP) & ~(uint256(0xFFFFFFFF) << INFLIGHT_SHIFT);
                 f.setWordRaw(FrameLib.W_TMP, tmp | ((dmg & 0xFFFFFFFF) << INFLIGHT_SHIFT));
-                uint256 activeLane = (side << 2) | f.active(side);
+                uint256 activeLane = _pipelineLane(f, l);
                 _runEffects(f, activeLane, Cmd.STEP_PRE_DAMAGE, activeLane, 0);
                 int256 v = int256(int32(uint32(f.word(FrameLib.W_TMP) >> INFLIGHT_SHIFT)));
                 if (v <= 0) {
@@ -1169,14 +1216,28 @@ library SinglesKernel {
                 f.setLane(l, ln);
             }
             if (_laneListens(f, l, Cmd.STEP_AFTER_DAMAGE)) {
-                uint256 activeLane = (side << 2) | f.active(side);
+                uint256 activeLane = _pipelineLane(f, l);
                 _runEffects(f, activeLane, Cmd.STEP_AFTER_DAMAGE, activeLane, (dmg & 0xFFFFFFFF) | (source << 64));
             }
         }
     }
 
+    /// @dev The list a mon-state pipeline (PreDamage, AfterDamage, OnUpdateMonState) runs on: the
+    ///      changed mon's side's active in singles (legacy _runEffects), the mon's own list in 2-slot
+    ///      modes (legacy _runEffectsForMon).
+    /// @custom:solar-inline always
+    function _pipelineLane(uint256 f, uint256 l) internal pure returns (uint256) {
+        unchecked {
+            if (f.twoSlot()) {
+                return l;
+            }
+            uint256 side = l >> 2;
+            return (side << 2) | f.active(side);
+        }
+    }
+
     /// @dev Heal / drain without KO logic (legacy updateMonState(Hp)).
-    function _hpDelta(uint256 f, uint256 l, int256 amount) private {
+    function _hpDelta(uint256 f, uint256 l, int256 amount) internal {
         unchecked {
             uint256 ln = f.lane(l);
             // Heals and drains carry no KO logic and do not clamp (legacy updateMonState(Hp)):
@@ -1186,7 +1247,7 @@ library SinglesKernel {
         }
     }
 
-    function _staminaDelta(uint256 f, uint256 l, int256 delta) private {
+    function _staminaDelta(uint256 f, uint256 l, int256 delta) internal {
         unchecked {
             uint256 ln = f.lane(l);
             int256 st = int256(FrameLib.staminaOf(ln)) + delta;
@@ -1200,9 +1261,12 @@ library SinglesKernel {
         }
     }
 
-    function _regen(uint256 f, uint256 side) private {
+    function _regen(uint256 f, uint256 side) internal {
+        _regenLane(f, (side << 2) | f.active(side));
+    }
+
+    function _regenLane(uint256 f, uint256 l) internal {
         unchecked {
-            uint256 l = (side << 2) | f.active(side);
             uint256 ln = f.lane(l);
             uint256 st = FrameLib.staminaOf(ln);
             if (st >= FrameLib.baseStaminaOf(f.staticS(l))) {
@@ -1215,18 +1279,17 @@ library SinglesKernel {
 
     /// @dev OnUpdateMonState fires on the changed mon's side's active list (the legacy singles
     ///      pipeline), with the state-variable id and the signed value added.
-    function _updateStateHook(uint256 f, uint256 l, uint256 stateVar, uint256 value) private {
+    function _updateStateHook(uint256 f, uint256 l, uint256 stateVar, uint256 value) internal {
         unchecked {
             if (_laneListens(f, l, Cmd.STEP_UPDATE_STATE)) {
-                uint256 side = l >> 2;
-                uint256 activeLane = (side << 2) | f.active(side);
+                uint256 activeLane = _pipelineLane(f, l);
                 _runEffects(f, activeLane, Cmd.STEP_UPDATE_STATE, l, (stateVar << 32) | (value & 0xFFFFFFFF));
             }
         }
     }
 
     /// @dev Legacy updateMonState(IsKnockedOut): a new KO locks the winner at once; clearing revives.
-    function _setKo(uint256 f, uint256 l, bool value) private {
+    function _setKo(uint256 f, uint256 l, bool value) internal {
         uint256 ln = f.lane(l);
         bool was = FrameLib.isKo(ln);
         if (value && !was) {
@@ -1245,13 +1308,13 @@ library SinglesKernel {
     // =========================================================================================
 
     /// @custom:solar-inline always
-    function _statLaneShift(uint256 k) private pure returns (uint256) {
+    function _statLaneShift(uint256 k) internal pure returns (uint256) {
         unchecked {
             return k == 4 ? 21 : 64 + (k << 4);
         }
     }
 
-    function _boostAdd(uint256 f, uint256 l, bool perm, uint256 lanes, uint256 issuer) private {
+    function _boostAdd(uint256 f, uint256 l, bool perm, uint256 lanes, uint256 issuer) internal {
         uint256 hookBefore = _boostListeners(f, l);
         unchecked {
             uint256 n = f.boostCount();
@@ -1296,10 +1359,21 @@ library SinglesKernel {
         }
     }
 
-    /// @dev clearAllStatBoosts: drops every source on the mon, perm and temp.
-    function _boostClear(uint256 f, uint256 l) private {
+    /// @dev clearAllStatBoosts: drops every source on the mon, perm and temp, including the Burn /
+    ///      Frostbite debuff implied by its status (legacy kept it as the status's Perm boost source).
+    function _boostClear(uint256 f, uint256 l) internal {
         unchecked {
             uint256 before = _boostListeners(f, l);
+            bool implied;
+            {
+                uint256 status = FrameLib.statusOf(f.lane(l));
+                uint256 p1 = f.word(FrameLib.W_P1);
+                uint256 off = uint256(1) << (FrameLib.DEBUFF_OFF_SHIFT + l);
+                if ((status == Cmd.BURN || status == Cmd.FROSTBITE) && p1 & off == 0) {
+                    implied = true;
+                    f.setWord(FrameLib.W_P1, p1 | off);
+                }
+            }
             uint256 n = f.boostCount();
             uint256 kept = n;
             uint256 j;
@@ -1313,8 +1387,10 @@ library SinglesKernel {
                     f.setBoostAt(j, f.boostAt(kept));
                 }
             }
-            if (kept != n) {
-                f.setBoostCount(kept);
+            if (kept != n || implied) {
+                if (kept != n) {
+                    f.setBoostCount(kept);
+                }
                 _refreshIfActive(f, l);
                 _fireBoostHooks(f, l, before);
             }
@@ -1322,13 +1398,13 @@ library SinglesKernel {
     }
 
     /// @dev Folded stats before a boost change when the mon has OnUpdateMonState listeners (else 0).
-    function _boostListeners(uint256 f, uint256 l) private pure returns (uint256) {
+    function _boostListeners(uint256 f, uint256 l) internal pure returns (uint256) {
         return _laneListens(f, l, Cmd.STEP_UPDATE_STATE) ? _foldAll(f, l) | (uint256(1) << 255) : 0;
     }
 
     /// @dev Legacy _applyBoostsWithListeners: OnUpdateMonState per changed stat, in lane order
     ///      (attack, defense, spAtk, spDef, speed), with the signed change.
-    function _fireBoostHooks(uint256 f, uint256 l, uint256 before) private {
+    function _fireBoostHooks(uint256 f, uint256 l, uint256 before) internal {
         unchecked {
             if (before == 0) {
                 return;
@@ -1343,7 +1419,7 @@ library SinglesKernel {
         }
     }
 
-    function _boostRemove(uint256 f, uint256 l, bool perm, uint256 issuer) private {
+    function _boostRemove(uint256 f, uint256 l, bool perm, uint256 issuer) internal {
         uint256 hookBefore = _boostListeners(f, l);
         unchecked {
             uint256 n = f.boostCount();
@@ -1364,7 +1440,7 @@ library SinglesKernel {
         }
     }
 
-    function _expireTempBoosts(uint256 f, uint256 l) private {
+    function _expireTempBoosts(uint256 f, uint256 l) internal {
         uint256 hookBefore = _boostListeners(f, l);
         unchecked {
             uint256 n = f.boostCount();
@@ -1390,11 +1466,11 @@ library SinglesKernel {
     }
 
     /// @custom:solar-inline always
-    function _refreshIfActive(uint256 f, uint256 l) private view {
+    function _refreshIfActive(uint256 f, uint256 l) internal view {
         unchecked {
-            uint256 side = l >> 2;
-            if (f.active(side) == (l & 3)) {
-                refreshEffStat(f, side);
+            uint256 slot = f.slotOfLane(l);
+            if (slot != FrameLib.NO_SLOT) {
+                refreshEffStatSlot(f, slot);
             }
         }
     }
@@ -1405,12 +1481,27 @@ library SinglesKernel {
         f.setWordRaw(FrameLib.W_EFFSTAT + side, _foldAll(f, l));
     }
 
-    /// @custom:solar-inline always
-    function _effStat(uint256 f, uint256 l, uint256 k) private view returns (uint256) {
+    /// @notice EFFSTAT for one absolute slot: slot index 0 in the side word's low 128 bits, slot index 1
+    ///         (doubles) in the high 128.
+    function refreshEffStatSlot(uint256 f, uint256 slot) internal pure {
         unchecked {
-            uint256 side = l >> 2;
-            if (f.active(side) == (l & 3)) {
-                return FrameLib.effStatOf(f.word(FrameLib.W_EFFSTAT + side), k);
+            uint256 side = slot >> 1;
+            uint256 mon = f.activeAt(slot);
+            uint256 sh = (slot & 1) << 7;
+            uint256 w = f.word(FrameLib.W_EFFSTAT + side) & ~(((uint256(1) << 128) - 1) << sh);
+            if (mon != FrameLib.EMPTY_SLOT) {
+                w |= _foldAll(f, (side << 2) | mon) << sh;
+            }
+            f.setWordRaw(FrameLib.W_EFFSTAT + side, w);
+        }
+    }
+
+    /// @custom:solar-inline always
+    function _effStat(uint256 f, uint256 l, uint256 k) internal view returns (uint256) {
+        unchecked {
+            uint256 slot = f.slotOfLane(l);
+            if (slot != FrameLib.NO_SLOT) {
+                return FrameLib.effStatOf(f.word(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7), k);
             }
             f.ensureStatic(l);
             return (_foldAll(f, l) >> (k << 4)) & 0xFFFF;
@@ -1425,11 +1516,15 @@ library SinglesKernel {
     /// @notice StatBoostLib aggregation for all five stats of lane l in one pass over the sources:
     ///         base * prod(factor^count) / 100^(sum of counts), at least 1, capped at 16 bits. A burned
     ///         mon carries Burn's implied /50% attack factor, a frostbitten one Frostbite's /50%
-    ///         special-attack factor (each exactly the legacy per-source boost it replaces).
-    function _foldAll(uint256 f, uint256 l) private pure returns (uint256 w) {
+    ///         special-attack factor (each exactly the legacy per-source boost it replaces),
+    ///         unless clearAllStatBoosts dropped it (P1 DEBUFF_OFF bit).
+    function _foldAll(uint256 f, uint256 l) internal pure returns (uint256 w) {
         uint256 s = f.word(FrameLib.W_STATIC_S + l);
         uint256 n = f.boostCount();
         uint256 status = FrameLib.statusOf(f.lane(l));
+        if ((f.word(FrameLib.W_P1) >> (FrameLib.DEBUFF_OFF_SHIFT + l)) & 1 != 0) {
+            status = 0; // the implied debuff was cleared
+        }
         bool burned = status == Cmd.BURN;
         bool frostbitten = status == Cmd.FROSTBITE;
         assembly ("memory-safe") {
@@ -1528,13 +1623,13 @@ library SinglesKernel {
     /// @dev STATICCALLs the mechanic's kit with [CALL word | frame] (the word before the frame is
     ///      reserved for the CALL word). The return buffer is bump-allocated; callers release it
     ///      once its commands are applied (calls nest LIFO).
-    function _invoke(uint256 f, uint256 mechId, uint256 callWord) private view returns (uint256 hdr, uint256 out) {
-        return _invokeLen(f, mechId, callWord, 1984);
+    function _invoke(uint256 f, uint256 mechId, uint256 callWord) internal view returns (uint256 hdr, uint256 out) {
+        return _invokeLen(f, mechId, callWord, 2240);
     }
 
-    /// @dev `len`: calldata bytes from the CALL word (1984 = CALL + frame; 2016 adds the extra word).
+    /// @dev `len`: calldata bytes from the CALL word (2240 = CALL + frame; 2272 adds the extra word).
     function _invokeLen(uint256 f, uint256 mechId, uint256 callWord, uint256 len)
-        private
+        internal
         view
         returns (uint256 hdr, uint256 out)
     {
@@ -1561,11 +1656,11 @@ library SinglesKernel {
 
     /// @dev Kit addresses, direct-mapped by kit id into the eight words after the frame: one
     ///      derivation per kit per transaction.
-    function _kit(uint256 f, uint256 kitId) private view returns (address a) {
+    function _kit(uint256 f, uint256 kitId) internal view returns (address a) {
         uint256 slot;
         uint256 e;
         assembly ("memory-safe") {
-            slot := add(add(f, 1984), shl(5, and(kitId, 7))) // after the frame and the extra word
+            slot := add(add(f, 2240), shl(5, and(kitId, 7))) // after the frame and the extra word
             e := mload(slot)
         }
         if (e >> 160 == kitId + 1) {
@@ -1577,7 +1672,7 @@ library SinglesKernel {
         }
     }
 
-    function _release(uint256 out) private pure {
+    function _release(uint256 out) internal pure {
         unchecked {
             assembly ("memory-safe") {
                 mstore(0x40, out)

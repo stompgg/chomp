@@ -187,8 +187,9 @@ replace the once-per-battle guards and flags that use `setGlobalKV` today.
 Source, 128 bits (two limbs). Limb 0: source mechanic id 16, target lane 4, perm 1, the fifth
 stat lane 16, spare 27. Limb 1: stat lanes 0-3 at 16 bits each. A stat lane is today's
 `StatBoostLib` lane unchanged (percent 8, count 7, multiply 1). Same multiplicative per-source
-semantics, same 127-stack ceiling, keyed by mechanic id instead of `msg.sender`. Count is the 4-bit field in CORE (cap
-15, 8 words). Temp sources on a lane are dropped by the switch-out path as today.
+semantics, same 127-stack ceiling, keyed by mechanic id instead of `msg.sender`. Count is the 5-bit field in CORE (cap
+31, 16 words): a KO'd mon keeps its Temp sources (only a live switch-out drops them), so a long
+game with several boosting mechanics outgrew the first draft's 15. Temp sources on a lane are dropped by the switch-out path as today.
 
 Three sources per word was the first draft. It needs 4-bit stack counts (cap 15), which a
 stacking ability such as Up Only can exceed in a long game. Two per word keeps exact parity and

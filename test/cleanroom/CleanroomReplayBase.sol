@@ -10,8 +10,10 @@ import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
 import {GhouliathKit} from "../../src/cleanroom/kits/GhouliathKit.sol";
 import {GlobKit} from "../../src/cleanroom/kits/GlobKit.sol";
 import {GorillaxKit} from "../../src/cleanroom/kits/GorillaxKit.sol";
+import {IblivionKit} from "../../src/cleanroom/kits/IblivionKit.sol";
 import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
 import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
+import {MalalienKit} from "../../src/cleanroom/kits/MalalienKit.sol";
 import {MulongKit} from "../../src/cleanroom/kits/MulongKit.sol";
 import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
 import {RubikidKit} from "../../src/cleanroom/kits/RubikidKit.sol";
@@ -57,6 +59,8 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         cr.publishKit(KitIds.PENGYM, type(PengymKit).creationCode);
         cr.publishKit(KitIds.GORILLAX, type(GorillaxKit).creationCode);
         cr.publishKit(KitIds.GHOULIATH, type(GhouliathKit).creationCode);
+        cr.publishKit(KitIds.MALALIEN, type(MalalienKit).creationCode);
+        cr.publishKit(KitIds.IBLIVION, type(IblivionKit).creationCode);
         cr.publishKit(KitIds.GLOB, type(GlobKit).creationCode);
         cr.publishKit(KitIds.MULONG, type(MulongKit).creationCode);
         cr.publishKit(KitIds.RUBIKID, type(RubikidKit).creationCode);
@@ -121,7 +125,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         }
     }
 
-    function _frameSnapshot(uint256[61] memory fr) internal view returns (ReplaySnapshot memory s) {
+    function _frameSnapshot(uint256[69] memory fr) internal view returns (ReplaySnapshot memory s) {
         uint256 c = fr[FrameLib.W_CORE];
         int256[5][8] memory d = cr.statDeltas(fr);
         for (uint256 l; l < 8; l++) {
