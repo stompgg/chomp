@@ -36,11 +36,10 @@ import {PanicStatus} from "../../src/effects/status/PanicStatus.sol";
 import {SleepStatus} from "../../src/effects/status/SleepStatus.sol";
 import {ZapStatus} from "../../src/effects/status/ZapStatus.sol";
 import {GachaTeamRegistry} from "../../src/game-layer/GachaTeamRegistry.sol";
-import {BattleOfferLib} from "../../src/matchmaker/BattleOfferLib.sol";
 import {SignedMatchmaker} from "../../src/matchmaker/SignedMatchmaker.sol";
 import {IGachaRNG} from "../../src/rng/IGachaRNG.sol";
-import {IRandomnessOracle} from "../../src/rng/IRandomnessOracle.sol";
 import {TypeCalculator} from "../../src/types/TypeCalculator.sol";
+import {defaultBattle, signOffer} from "../abstract/SlotWire.sol";
 import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
 import {ReplayData} from "./ReplayData.sol";
 
@@ -136,49 +135,65 @@ abstract contract LegacyReplayBase is
         team = new Mon[](4);
         for (uint256 i; i < 4; i++) {
             (, uint256[] memory moves, uint256[] memory abilities) = gachaReg.getMonData(ids[i]);
-            uint256 ability = abilities.length > 0 ? abilities[0] : 0;
-            if (ids[i] == ReplayData.EMBURSA_ID) {
-                ability = ((ability >> 160) << 160) | uint256(uint160(ReplayData.MAINNET_TINDERCLAWS));
-            }
-            team[i] = Mon({stats: stats[i], ability: ability, moves: moves});
+            team[i] = Mon({stats: stats[i], ability: _replayAbility(ids[i], abilities), moves: moves});
         }
     }
 
-    function _legacyStart() internal returns (bytes32 key) {
-        address[] memory makersToAdd = new address[](1);
-        makersToAdd[0] = address(legacyMaker);
+    /// @dev A species' legacy ability word (0 if none). Embursa's points at the replay's Tinderclaws
+    ///      address (the same code is etched there in setup): the Embursa kit's rng domain.
+    function _replayAbility(uint256 monId, uint256[] memory abilities) internal pure returns (uint256 ability) {
+        ability = abilities.length > 0 ? abilities[0] : 0;
+        if (monId == ReplayData.EMBURSA_ID) {
+            ability = ((ability >> 160) << 160) | uint256(uint160(ReplayData.MAINNET_TINDERCLAWS));
+        }
+    }
+
+    /// @dev Both players approve `maker` as a matchmaker on the legacy Engine.
+    function _approveMatchmaker(address maker) internal {
+        address[] memory makers = new address[](1);
+        makers[0] = maker;
         vm.prank(p0);
-        legacy.updateMatchmakers(makersToAdd, new address[](0));
+        legacy.updateMatchmakers(makers, new address[](0));
         vm.prank(p1);
-        legacy.updateMatchmakers(makersToAdd, new address[](0));
-        bytes32 pairHash;
-        (key, pairHash) = legacy.computeBattleKey(p0, p1);
-        BattleOffer memory offer = BattleOffer({
-            battle: Battle({
-                p0: p0,
-                p0TeamIndex: 0,
-                p1: p1,
-                p1TeamIndex: 0,
-                p2: address(0),
-                p2TeamIndex: 0,
-                p3: address(0),
-                p3TeamIndex: 0,
-                teamRegistry: legacyRegistry,
-                rngOracle: IRandomnessOracle(address(0)),
-                ruleset: IRuleset(INLINE_STAMINA_REGEN_RULESET),
-                moveManager: address(legacyMgr),
-                matchmaker: legacyMaker,
-                engineHooks: new IEngineHook[](0)
-            }),
-            pairHashNonce: legacy.pairHashNonces(pairHash),
-            battleMode: BATTLE_MODE_SINGLES
-        });
-        bytes32 digest = legacyMaker.hashTypedData(BattleOfferLib.hashBattleOfferForSigning(offer, 0));
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(P0_PK, digest);
+        legacy.updateMatchmakers(makers, new address[](0));
+    }
+
+    /// @dev Calldata of a p0-signed SignedMatchmaker.startGame for p0 vs p1 on the legacy Engine (team 0
+    ///      each, inline stamina regen), submitted by p1.
+    function _legacyStartCd(address moveManager, IEngineHook[] memory hooks, uint8 mode)
+        internal
+        view
+        returns (bytes memory)
+    {
+        (, bytes32 pairHash) = legacy.computeBattleKey(p0, p1);
+        Battle memory battle = defaultBattle(p0, p1, legacyRegistry, moveManager, legacyMaker);
+        battle.ruleset = IRuleset(INLINE_STAMINA_REGEN_RULESET);
+        battle.engineHooks = hooks;
+        BattleOffer memory offer =
+            BattleOffer({battle: battle, pairHashNonce: legacy.pairHashNonces(pairHash), battleMode: mode});
         bytes[4] memory seatSigs;
-        seatSigs[0] = abi.encodePacked(r, s, v);
+        seatSigs[0] = signOffer(legacyMaker, P0_PK, offer, 0);
+        return abi.encodeCall(legacyMaker.startGame, (offer, 0, seatSigs));
+    }
+
+    /// @dev Starts the replay's singles battle (legacy SignedCommitManager as move manager).
+    function _legacyStart() internal returns (bytes32 key) {
+        _approveMatchmaker(address(legacyMaker));
+        (key,) = legacy.computeBattleKey(p0, p1);
+        bytes memory cd = _legacyStartCd(address(legacyMgr), new IEngineHook[](0), BATTLE_MODE_SINGLES);
         vm.prank(p1);
-        legacyMaker.startGame(offer, 0, seatSigs);
+        _callOrBubble(address(legacyMaker), cd);
+    }
+
+    /// @dev A call that re-raises the callee's revert data.
+    function _callOrBubble(address to, bytes memory cd) internal returns (bytes memory ret) {
+        bool ok;
+        (ok, ret) = to.call(cd);
+        if (!ok) {
+            assembly ("memory-safe") {
+                revert(add(ret, 0x20), mload(ret))
+            }
+        }
     }
 
     function _legacyStep(bytes32 key, uint256 entry) internal {
@@ -206,6 +221,23 @@ abstract contract LegacyReplayBase is
                 s.statDelta[lane][2] = _d(st.specialAttackDelta);
                 s.statDelta[lane][3] = _d(st.specialDefenceDelta);
                 s.statDelta[lane][4] = _d(st.speedDelta);
+            }
+        }
+        BattleContext memory ctx = legacy.getBattleContext(key);
+        s.actives[0] = ctx.p0ActiveMonIndex;
+        s.actives[1] = ctx.p1ActiveMonIndex;
+        s.flag = ctx.playerSwitchForTurnFlag;
+        s.winner = ctx.winnerIndex;
+        s.turnId = ctx.turnId;
+    }
+
+    /// @dev The part of `_legacySnapshot` the random-game generators read (KO, actives, flag, winner, turn
+    ///      id) in three views instead of eleven.
+    function _legacyPickState(bytes32 key) internal view returns (ReplaySnapshot memory s) {
+        for (uint256 side; side < 2; side++) {
+            uint256 ko = legacy.getKOBitmap(key, side);
+            for (uint256 m; m < 4; m++) {
+                s.ko[side * 4 + m] = (ko >> m) & 1 != 0;
             }
         }
         BattleContext memory ctx = legacy.getBattleContext(key);

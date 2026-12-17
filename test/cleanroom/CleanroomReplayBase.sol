@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {MonStats} from "../../src/Structs.sol";
+import {INLINE_STAMINA_REGEN_RULESET, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
+import {IRuleset} from "../../src/IRuleset.sol";
+import {Battle, MonStats} from "../../src/Structs.sol";
 import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
-import {Cmd} from "../../src/cleanroom/Cmd.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {AuroxKit} from "../../src/cleanroom/kits/AuroxKit.sol";
@@ -22,37 +23,24 @@ import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
 import {RubikidKit} from "../../src/cleanroom/kits/RubikidKit.sol";
 import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
 import {StatusKit} from "../../src/cleanroom/kits/StatusKit.sol";
-import {XmonKit} from "../../src/cleanroom/kits/XmonKit.sol";
 import {VolthareKit} from "../../src/cleanroom/kits/VolthareKit.sol";
-import {IEffect} from "../../src/effects/IEffect.sol";
+import {XmonKit} from "../../src/cleanroom/kits/XmonKit.sol";
+import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
+import {defaultBattle} from "../abstract/SlotWire.sol";
 import {CleanroomHarness} from "./CleanroomHarness.sol";
 import {LegacyReplayBase, ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {ReplayData} from "./ReplayData.sol";
 
-/// @notice Both engines over the 27-entry mainnet replay: the legacy stack (LegacyReplayBase) and the
-///         clean-room engine with the replay's mechanics ported to records and kits.
 interface IKitPublisher {
     function publishKit(uint256 kitId, bytes calldata initcode) external returns (address);
 }
 
+/// @notice Both engines over the 27-entry mainnet replay: the legacy stack (LegacyReplayBase) and the
+///         clean-room engine with the replay's mechanics ported to records and kits.
 abstract contract CleanroomReplayBase is LegacyReplayBase {
     CleanroomCatalog catalog;
     CleanroomHarness cr;
     address cpu;
-
-    // Types / classes (Enums.sol order)
-    uint256 constant EARTH = 2;
-    uint256 constant FIRE = 4;
-    uint256 constant METAL = 5;
-    uint256 constant ICE = 6;
-    uint256 constant NATURE = 7;
-    uint256 constant FAITH = 9;
-    uint256 constant AIR = 10;
-    uint256 constant CYBER = 12;
-    uint256 constant PHYSICAL = 0;
-    uint256 constant SPECIAL = 1;
-    uint256 constant SELF = 2;
-    uint256 constant OTHER = 3;
 
     function _setUpCleanroom() internal {
         {
@@ -60,15 +48,13 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
             uint256[16] memory abilities;
             for (uint256 id; id < 16; id++) {
                 pools[id] = _poolWord(id);
-                abilities[id] = _ability(id);
+                abilities[id] = RosterData.ability(id);
             }
             catalog = new CleanroomCatalog(pools, abilities);
         }
         cr = new CleanroomHarness(catalog);
         cpu = p1;
-        // Kit 0: Sleep, Panic, Zap and Blessed (Burn and Frostbite are kernel built-ins).
         _publishKits(IKitPublisher(address(cr)));
-        _setPools();
         catalog.setTeam(p0, 0, _members(ReplayData.p0Ids(), ReplayData.p0Stats()));
         catalog.setTeam(p1, 0, _members(ReplayData.p1Ids(), ReplayData.p1Stats()));
     }
@@ -106,39 +92,63 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         }
     }
 
-    /// @dev Species pools now live in the catalog's code table (written at construction).
-    function _setPools() internal {}
-
-    /// @dev Ability record derived from the legacy registry word: an inline singleton ability (tag 1)
-    ///      becomes a kind-0 self-registering effect with the legacy steps; anything else a kind-1 kit
-    ///      call at switch-in.
-    function _ability(uint256 monId) internal view returns (uint256) {
-        (,, uint256[] memory abilities) = gachaReg.getMonData(monId);
-        if (abilities.length == 0) {
-            return FrameLib.packRecord(2, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-        }
-        uint256 id = (RosterData.kitOf(monId) << 6) | (RosterData.pool(monId).length + 1);
-        uint256 word = abilities[0];
-        if (word >> 248 == 1) {
-            uint256 steps = IEffect(address(uint160(word))).getStepsBitmap() & 0x3FF;
-            return FrameLib.packRecord(0, id, 0, 0, 0, 0, 0, 0, 0, steps);
-        }
-        // Rubikid's Alchemize reads its benched teammates' base stamina.
-        uint256 params = monId == 15 ? FrameLib.CAP_ALL_STATICS : 0;
-        return FrameLib.packRecord(1, id, 0, 0, 0, 0, 0, 0, 0, params);
-    }
-
-    function _members(uint256[4] memory ids, MonStats[4] memory st) internal view returns (uint256[4] memory w) {
+    function _members(uint256[4] memory ids, MonStats[4] memory st) internal pure returns (uint256[4] memory w) {
         for (uint256 i; i < 4; i++) {
             w[i] = _staticS(ids[i], st[i]);
         }
     }
 
-    function _staticS(uint256 monId, MonStats memory s) internal view returns (uint256) {
+    /// @dev A mon's STATIC_S word: base stats, stamina, types, mon id and ability record.
+    function _staticS(uint256 monId, MonStats memory s) internal pure returns (uint256) {
         return uint256(s.hp) | (uint256(s.attack) << 14) | (uint256(s.defense) << 26) | (uint256(s.specialAttack) << 38)
             | (uint256(s.specialDefense) << 50) | (uint256(s.speed) << 64) | (uint256(s.stamina) << 76)
             | (uint256(uint8(s.type1)) << 80) | (uint256(uint8(s.type2)) << 84) | (monId << 88)
-            | (_ability(monId) << 128);
+            | (RosterData.ability(monId) << 128);
+    }
+
+    function _rand(uint256 seed, uint256 salt) internal pure returns (uint256) {
+        return uint256(keccak256(abi.encode(seed, salt)));
+    }
+
+    /// @dev A (p0 | p1) singles wire entry: each half is move 8 | extra 16 | salt 104, salts from `r`.
+    function _entry(uint256 m0, uint256 m1, uint256 r) internal pure returns (uint256) {
+        return m0 | (uint256(uint104(r >> 40)) << 24) | (m1 << 128) | (uint256(uint104(r >> 144)) << 152);
+    }
+
+    /// @dev One singles side's random move (move 8 | extra 8) for the coming turn, from the current
+    ///      legacy state: a switch below `switchPct`% (or when forced), a rest below `restPct`%, else a
+    ///      move slot with a small payload (party index or mode).
+    function _pick(
+        uint256 r,
+        ReplaySnapshot memory st,
+        uint256 side,
+        bool mustSwitch,
+        uint256 switchPct,
+        uint256 restPct
+    ) internal pure returns (uint256) {
+        uint256 roll = r % 100;
+        if (mustSwitch || roll < switchPct) {
+            // A random live, non-active mon (an invalid target is a no-op on both engines).
+            uint256 target = (r >> 8) % 4;
+            for (uint256 k; k < 4; k++) {
+                uint256 t = (target + k) % 4;
+                if (!st.ko[side * 4 + t] && (t != st.actives[side] || st.turnId == 0)) {
+                    target = t;
+                    break;
+                }
+            }
+            return SWITCH_MOVE_INDEX | (target << 8);
+        }
+        if (roll < restPct) {
+            return NO_OP_MOVE_INDEX;
+        }
+        return ((r >> 16) % 4) | (((r >> 24) % 4) << 8);
+    }
+
+    /// @dev A doubles Battle on the legacy Engine with this contract as matchmaker and move manager.
+    function _doublesBattle() internal view returns (Battle memory b) {
+        b = defaultBattle(p0, p1, legacyRegistry, address(this), IMatchmaker(address(this)));
+        b.ruleset = IRuleset(INLINE_STAMINA_REGEN_RULESET);
     }
 
     /// @dev Legacy wire words -> 19-byte raw CPU entries.

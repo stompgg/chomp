@@ -2,150 +2,38 @@
 pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
-import "../../src/Structs.sol";
-import {Vm} from "forge-std/Vm.sol";
-import {console} from "forge-std/console.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
-import {IRuleset} from "../../src/IRuleset.sol";
-import {ITeamRegistry} from "../../src/game-layer/ITeamRegistry.sol";
-import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
-import {IRandomnessOracle} from "../../src/rng/IRandomnessOracle.sol";
 import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
-import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
-import {GasMeasure} from "../abstract/GasMeasure.sol";
-import {SignedCommitLib} from "../../src/commit-manager/SignedCommitLib.sol";
-import {BattleOfferLib} from "../../src/matchmaker/BattleOfferLib.sol";
 import {MockOnBattleEndHook} from "../mocks/MockOnBattleEndHook.sol";
-import {CleanroomReplayBase, IKitPublisher} from "./CleanroomReplayBase.sol";
-import {ReplaySnapshot} from "./LegacyReplayBase.sol";
+import {CleanroomDoublesBase} from "./CleanroomDoublesBase.sol";
+import {console} from "forge-std/console.sol";
 
 /// @notice Doubles PvE shape, end to end on both engines over the replay teams: the legacy Engine's
 ///         startBattleWithMode(DOUBLES) tx plus one executeBatchedSlotTurns tx (storage key reused, as
 ///         the singles benchmark does) against the clean-room doubles shell's single stateless tx.
 ///         The turn script is generated once from legal random picks on the legacy engine (fixed seed)
 ///         and played until game over.
-contract CleanroomDoublesGasTest is CleanroomReplayBase, GasMeasure, IMatchmaker {
-    CleanroomDoublesEngine dce;
-    uint256 lastMega;
+contract CleanroomDoublesGasTest is CleanroomDoublesBase {
+    uint256 constant SCRIPT_SEED = 7;
+    uint256 constant PVP_REGION = 6;
 
-    function setUp() public {
-        _setUpLegacy();
-        _setUpCleanroom();
-        dce = new CleanroomDoublesEngine(catalog);
-        _publishKits(IKitPublisher(address(dce)));
-        vm.warp(vm.getBlockTimestamp() + 1);
-        address[] memory toAdd = new address[](1);
-        toAdd[0] = address(this);
-        vm.prank(p0);
-        legacy.updateMatchmakers(toAdd, new address[](0));
-        vm.prank(p1);
-        legacy.updateMatchmakers(toAdd, new address[](0));
-    }
-
-    function _battle() internal view returns (Battle memory) {
-        return Battle({
-            p0: p0,
-            p0TeamIndex: 0,
-            p1: p1,
-            p1TeamIndex: 0,
-            p2: address(0),
-            p2TeamIndex: 0,
-            p3: address(0),
-            p3TeamIndex: 0,
-            teamRegistry: ITeamRegistry(address(legacyRegistry)),
-            rngOracle: IRandomnessOracle(address(0)),
-            ruleset: IRuleset(INLINE_STAMINA_REGEN_RULESET),
-            moveManager: address(this),
-            matchmaker: IMatchmaker(address(this)),
-            engineHooks: new IEngineHook[](0)
-        });
-    }
-
-    function _tx(address from, address to, bytes memory cd) internal returns (uint256 g) {
-        vm.cool(to);
-        vm.cool(address(catalog));
-        vm.cool(address(legacyRegistry));
-        vm.recordLogs();
-        vm.prank(from);
-        uint256 g0 = gasleft();
-        (bool ok,) = to.call(cd);
-        g = g0 - gasleft();
-        require(ok, "measured tx reverted");
-        lastMega = g + _megaEthExtra(cd, vm.getRecordedLogs());
-        legacy.resetCallContext();
-    }
-
-    function _limb(uint256 r, ReplaySnapshot memory st, uint256[4] memory act, uint256 slot, bool mustSwitch)
-        internal
-        pure
-        returns (uint256)
-    {
-        uint256 side = slot >> 1;
-        if (mustSwitch || r % 100 < 8) {
-            uint256 target = (r >> 8) % 4;
-            for (uint256 k; k < 4; k++) {
-                uint256 t = (target + k) % 4;
-                if (!st.ko[side * 4 + t] && t != act[slot] && t != act[slot ^ 1]) {
-                    target = t;
-                    break;
-                }
-            }
-            return SWITCH_MOVE_INDEX | (target << 8);
-        }
-        if (r % 100 < 15) {
-            return NO_OP_MOVE_INDEX;
-        }
-        // A move at a live opposing slot.
-        uint256 opp = (side ^ 1) * 2 + ((r >> 32) & 1);
-        if (act[opp] == 0xFF || st.ko[(side ^ 1) * 4 + act[opp]]) {
-            opp ^= 1;
-        }
-        return ((r >> 16) % 4) | ((((r >> 24) % 4) | ((uint256(1) << opp) << 12)) << 8);
-    }
-
-    /// @dev Plays a legal random doubles game on the legacy engine and returns its wire-word pairs.
-    function _script(uint256 seed) internal returns (uint256[] memory entries, bytes32 key) {
-        (key,) = legacy.computeBattleKey(p0, p1);
-        legacy.startBattleWithMode(_battle(), BATTLE_MODE_DOUBLES);
-        uint256[] memory buf = new uint256[](160);
-        uint256 n;
-        ReplaySnapshot memory st = _legacySnapshot(key);
-        for (uint256 t; t < 80 && st.winner == 2; t++) {
-            uint256[4] memory act = legacy.getActiveSlots(key);
-            uint256 flag = legacy.getBattleContext(key).playerSwitchForTurnFlag;
-            uint256 r = uint256(keccak256(abi.encode(seed, t)));
-            uint256[2] memory side;
-            for (uint256 s; s < 4; s++) {
-                bool forced = flag != 2 && (flag & (1 << s)) != 0;
-                uint256 limb = _limb(uint256(keccak256(abi.encode(r, s))), st, act, s, forced || st.turnId == 0);
-                side[s >> 1] |= limb << ((s & 1) * 24);
-            }
-            side[0] |= uint256(uint80(r >> 48)) << 48;
-            side[1] |= uint256(uint80(r >> 160)) << 48;
-            uint256[] memory pair = new uint256[](2);
-            pair[0] = side[0];
-            pair[1] = side[1];
-            legacy.executeBatchedSlotTurns(key, pair);
-            legacy.resetCallContext();
-            buf[n++] = side[0];
-            buf[n++] = side[1];
-            st = _legacySnapshot(key);
-        }
-        require(st.winner != 2, "script must finish");
-        entries = new uint256[](n);
-        for (uint256 i; i < n; i++) {
-            entries[i] = buf[i];
-        }
+    /// @dev The seed-7 script (turn t's rng is `_rand(7, t)`); it must reach game over.
+    function _script() internal returns (uint256[] memory entries) {
+        bool finished;
+        (entries, finished) = _generateDoubles(SCRIPT_SEED, 0);
+        require(finished, "script must finish");
     }
 
     function test_doublesEndToEnd() public {
-        (uint256[] memory entries,) = _script(7);
+        uint256[] memory entries = _script();
         uint256 turns = entries.length / 2;
         (bytes32 key,) = legacy.computeBattleKey(p0, p1); // the next battle's key (nonce-derived)
 
         // ---- legacy: start tx + one batched tx on the reused key ----
         uint256 lStart = _tx(
-            address(this), address(legacy), abi.encodeCall(legacy.startBattleWithMode, (_battle(), BATTLE_MODE_DOUBLES))
+            address(this),
+            address(legacy),
+            abi.encodeCall(legacy.startBattleWithMode, (_doublesBattle(), BATTLE_MODE_DOUBLES))
         );
         uint256 lStartMega = lastMega;
         uint256 lBatch =
@@ -154,16 +42,10 @@ contract CleanroomDoublesGasTest is CleanroomReplayBase, GasMeasure, IMatchmaker
         uint256 legacyWinner = legacy.getBattleContext(key).winnerIndex;
 
         // ---- clean room: one stateless tx ----
-        vm.recordLogs();
         uint256 cr1 = _tx(p0, address(dce), abi.encodeCall(dce.playDoublesRaw, (cpu, 0, entries)));
         uint256 cr1Mega = lastMega;
-        uint256 crWinner;
-        {
-            vm.prank(p0);
-            (bool ok, bytes memory ret) = address(dce).call(abi.encodeCall(dce.playDoublesRaw, (cpu, 0, entries)));
-            require(ok, "replay call");
-            crWinner = abi.decode(ret, (uint256));
-        }
+        vm.prank(p0);
+        uint256 crWinner = dce.playDoublesRaw(cpu, 0, entries);
 
         console.log("=== Doubles PvE, replay teams, legal random script (seed 7) ===");
         console.log("  turns                                  :", turns);
@@ -178,32 +60,10 @@ contract CleanroomDoublesGasTest is CleanroomReplayBase, GasMeasure, IMatchmaker
         );
         console.log("  winner legacy / clean-room (side, side+1):", legacyWinner, crWinner);
     }
+
     // ---------------------------------------------------------------------------------------------
     // Doubles PvP: signed start + one dual-signed submit-and-execute per turn on both engines
     // ---------------------------------------------------------------------------------------------
-
-    function _digest(string memory name, address verifyingContract, bytes32 structHash)
-        internal
-        view
-        returns (bytes32)
-    {
-        bytes32 domain = keccak256(
-            abi.encode(
-                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-                keccak256(bytes(name)),
-                keccak256("1"),
-                block.chainid,
-                verifyingContract
-            )
-        );
-        return keccak256(abi.encodePacked("\x19\x01", domain, structHash));
-    }
-
-    function _compact(uint256 pk, bytes32 digest) internal pure returns (bytes32 r, bytes32 vs) {
-        (uint8 v, bytes32 rr, bytes32 s_) = vm.sign(pk, digest);
-        r = rr;
-        vs = s_ | bytes32(uint256(v - 27) << 255);
-    }
 
     /// @dev Committer side word, revealer side word and the revealer's slot-reveal signature.
     function _signSlotTurn(string memory name, address target, bytes32 key, uint256 turnId, uint256 a, uint256 b)
@@ -211,33 +71,10 @@ contract CleanroomDoublesGasTest is CleanroomReplayBase, GasMeasure, IMatchmaker
         view
         returns (uint256 committer, uint256 revealer, bytes32 r, bytes32 vs)
     {
-        bool even = turnId % 2 == 0;
-        (committer, revealer) = even ? (a, b) : (b, a);
-        bytes32 structHash = SignedCommitLib.hashDualSignedSlotReveal(
-            SignedCommitLib.DualSignedSlotReveal({
-                battleKey: key,
-                turnId: uint64(turnId),
-                committerMovesHash: keccak256(abi.encodePacked(committer)),
-                revealerSidePacked: revealer
-            })
-        );
-        (r, vs) = _compact(even ? P1_PK : P0_PK, _digest(name, target, structHash));
-    }
-
-    function _legacyPvpStartCd(bytes32 pairHash, MockOnBattleEndHook h) internal view returns (bytes memory) {
-        IEngineHook[] memory hooks = new IEngineHook[](1);
-        hooks[0] = h;
-        Battle memory b = _battle();
-        b.moveManager = BUILTIN_DUAL_SIGNED_MANAGER;
-        b.matchmaker = legacyMaker;
-        b.engineHooks = hooks;
-        BattleOffer memory offer =
-            BattleOffer({battle: b, pairHashNonce: legacy.pairHashNonces(pairHash), battleMode: BATTLE_MODE_DOUBLES});
-        bytes32 digest = legacyMaker.hashTypedData(BattleOfferLib.hashBattleOfferForSigning(offer, 0));
-        (uint8 v, bytes32 r, bytes32 s_) = vm.sign(P0_PK, digest);
-        bytes[4] memory seatSigs;
-        seatSigs[0] = abi.encodePacked(r, s_, v);
-        return abi.encodeCall(legacyMaker.startGame, (offer, 0, seatSigs));
+        return
+            _buildSlotTurnSubmissionForDomain(
+                _domainSeparatorFor(name, target), key, uint64(turnId), a, b, P0_PK, P1_PK
+            );
     }
 
     function _crPvpStartCd(MockOnBattleEndHook h) internal view returns (bytes memory) {
@@ -246,7 +83,9 @@ contract CleanroomDoublesGasTest is CleanroomReplayBase, GasMeasure, IMatchmaker
         });
         bytes32 structHash = keccak256(
             abi.encode(
-                keccak256("DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"),
+                keccak256(
+                    "DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"
+                ),
                 o.p0,
                 o.p1,
                 o.p0Team,
@@ -255,8 +94,9 @@ contract CleanroomDoublesGasTest is CleanroomReplayBase, GasMeasure, IMatchmaker
                 o.nonce
             )
         );
-        (bytes32 r, bytes32 vs) = _compact(P0_PK, _digest("CleanroomDoublesEngine", address(dce), structHash));
-        return abi.encodeCall(dce.startDoublesPvpSigned, (6, o, r, vs));
+        (bytes32 r, bytes32 vs) =
+            _signTypedCompact(P0_PK, _domainSeparatorFor("CleanroomDoublesEngine", address(dce)), structHash);
+        return abi.encodeCall(dce.startDoublesPvpSigned, (PVP_REGION, o, r, vs));
     }
 
     function _crPvpGame(MockOnBattleEndHook h, uint256[] memory e)
@@ -265,7 +105,7 @@ contract CleanroomDoublesGasTest is CleanroomReplayBase, GasMeasure, IMatchmaker
     {
         cStart = _tx(p1, address(dce), _crPvpStartCd(h));
         cStartMega = lastMega;
-        handle = (6 << 16) | dce.offerNonces(p0);
+        handle = (PVP_REGION << 16) | dce.offerNonces(p0);
         vm.warp(vm.getBlockTimestamp() + 1);
         for (uint256 i; i * 2 < e.length && dce.results(handle) == 0; i++) {
             (uint256 c, uint256 rv, bytes32 r, bytes32 vs) =
@@ -283,18 +123,15 @@ contract CleanroomDoublesGasTest is CleanroomReplayBase, GasMeasure, IMatchmaker
     }
 
     function test_doublesPvpEndToEnd() public {
-        (uint256[] memory e,) = _script(7);
+        uint256[] memory e = _script();
         MockOnBattleEndHook h = new MockOnBattleEndHook();
-        address[] memory makers = new address[](1);
-        makers[0] = address(legacyMaker);
-        vm.prank(p0);
-        legacy.updateMatchmakers(makers, new address[](0));
-        vm.prank(p1);
-        legacy.updateMatchmakers(makers, new address[](0));
+        _approveMatchmaker(address(legacyMaker));
 
         // ---- legacy ----
-        (bytes32 key, bytes32 pairHash) = legacy.computeBattleKey(p0, p1);
-        bytes memory cd = _legacyPvpStartCd(pairHash, h);
+        (bytes32 key,) = legacy.computeBattleKey(p0, p1);
+        IEngineHook[] memory hooks = new IEngineHook[](1);
+        hooks[0] = h;
+        bytes memory cd = _legacyStartCd(BUILTIN_DUAL_SIGNED_MANAGER, hooks, BATTLE_MODE_DOUBLES);
         uint256 lStart = _tx(p1, address(legacyMaker), cd);
         uint256 lStartMega = lastMega;
         vm.warp(vm.getBlockTimestamp() + 1);
@@ -314,7 +151,7 @@ contract CleanroomDoublesGasTest is CleanroomReplayBase, GasMeasure, IMatchmaker
         }
         uint256 lWinner = legacy.getBattleContext(key).winnerIndex;
 
-        // ---- clean room: one unmeasured game recycles region 6 (legacy reuses its storage key too) ----
+        // ---- clean room: one unmeasured game recycles the region (legacy reuses its storage key too) ----
         _crPvpGame(h, e);
         (uint256 cStart, uint256 cStartMega, uint256 cTurns, uint256 cTurnsMega, uint256 m, uint256 handle) =
             _crPvpGame(h, e);

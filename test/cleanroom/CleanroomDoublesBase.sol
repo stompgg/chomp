@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: AGPL-3.0
+pragma solidity ^0.8.0;
+
+import {BATTLE_MODE_DOUBLES, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
+import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
+import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
+import {CleanroomGasBase} from "./CleanroomGasBase.sol";
+import {IKitPublisher} from "./CleanroomReplayBase.sol";
+import {ReplaySnapshot} from "./LegacyReplayBase.sol";
+
+/// @notice Shared plumbing of the doubles gas suites: both engines with every kit, this contract as the
+///         legacy matchmaker and move manager, and the random doubles script generator.
+abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
+    uint256 constant DOUBLES_MAX_TURNS = 80; // then a forfeit
+    // Script move mix per slot: switch below 8%, rest below 15%, else a move at a live opposing slot.
+    uint256 constant DOUBLES_SWITCH_PCT = 8;
+    uint256 constant DOUBLES_REST_PCT = 15;
+
+    CleanroomDoublesEngine dce;
+
+    function setUp() public virtual override {
+        super.setUp();
+        dce = new CleanroomDoublesEngine(catalog);
+        _publishKits(IKitPublisher(address(dce)));
+        _approveMatchmaker(address(this));
+    }
+
+    function _cooled() internal view virtual override returns (address[] memory) {
+        return _set(address(catalog), address(legacyRegistry));
+    }
+
+    /// @dev One slot's random limb (move 8 | extra 16) from the current legacy state.
+    function _limb(uint256 r, ReplaySnapshot memory st, uint256[4] memory act, uint256 slot, bool mustSwitch)
+        internal
+        pure
+        returns (uint256)
+    {
+        uint256 side = slot >> 1;
+        if (mustSwitch || r % 100 < DOUBLES_SWITCH_PCT) {
+            uint256 target = (r >> 8) % 4;
+            for (uint256 k; k < 4; k++) {
+                uint256 t = (target + k) % 4;
+                if (!st.ko[side * 4 + t] && t != act[slot] && t != act[slot ^ 1]) {
+                    target = t;
+                    break;
+                }
+            }
+            return SWITCH_MOVE_INDEX | (target << 8);
+        }
+        if (r % 100 < DOUBLES_REST_PCT) {
+            return NO_OP_MOVE_INDEX;
+        }
+        // A move at a live opposing slot.
+        uint256 opp = (side ^ 1) * 2 + ((r >> 32) & 1);
+        if (act[opp] == 0xFF || st.ko[(side ^ 1) * 4 + act[opp]]) {
+            opp ^= 1;
+        }
+        return ((r >> 16) % 4) | ((((r >> 24) % 4) | ((uint256(1) << opp) << 12)) << 8);
+    }
+
+    /// @dev Plays a legal random doubles game on the legacy Engine (one turn per call, until game over
+    ///      or DOUBLES_MAX_TURNS, then a forfeit) and returns its wire-word pairs. Turn t's rng is
+    ///      `_rand(seed, saltBase + t)`.
+    function _generateDoubles(uint256 seed, uint256 saltBase)
+        internal
+        returns (uint256[] memory entries, bool finished)
+    {
+        (bytes32 key,) = legacy.computeBattleKey(p0, p1);
+        legacy.startBattleWithMode(_doublesBattle(), BATTLE_MODE_DOUBLES);
+        uint256[] memory buf = new uint256[](DOUBLES_MAX_TURNS * 2);
+        uint256 n;
+        ReplaySnapshot memory st = _legacyPickState(key);
+        for (uint256 t; t < DOUBLES_MAX_TURNS; t++) {
+            uint256[4] memory act = legacy.getActiveSlots(key);
+            uint256 r = _rand(seed, saltBase + t);
+            uint256[] memory pair = new uint256[](2);
+            for (uint256 s; s < 4; s++) {
+                bool forced = st.flag != 2 && (st.flag & (1 << s)) != 0;
+                pair[s >> 1] |= _limb(_rand(r, s), st, act, s, forced || st.turnId == 0) << ((s & 1) * 24);
+            }
+            pair[0] |= uint256(uint80(r >> 48)) << 48;
+            pair[1] |= uint256(uint80(r >> 160)) << 48;
+            legacy.executeBatchedSlotTurns(key, pair);
+            legacy.resetCallContext();
+            buf[n++] = pair[0];
+            buf[n++] = pair[1];
+            if (legacy.getBattleContext(key).winnerIndex != 2) {
+                finished = true; // snapshot views read freed storage once the battle is over
+                break;
+            }
+            st = _legacyPickState(key);
+        }
+        if (!finished) {
+            vm.prank(p0);
+            legacy.forfeit(key);
+        }
+        entries = _prefix(buf, n);
+    }
+}

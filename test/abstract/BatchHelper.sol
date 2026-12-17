@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
 
+import {SignedCommitLib} from "../../src/commit-manager/SignedCommitLib.sol";
 import {SignedCommitHelper} from "./SignedCommitHelper.sol";
 
 /// @notice Test helpers for the batched per-turn-submission flow (SINGLE-SIG model).
@@ -150,6 +151,57 @@ abstract contract BatchHelper is SignedCommitHelper {
         packedMoves = uint256(cM) | (uint256(cE) << 8) | (uint256(cS) << 24) | (uint256(rM) << 128)
             | (uint256(rE) << 136) | (uint256(rS) << 152);
         (r, vs) = _compactSig(sig);
+    }
+
+    /// @notice A single-sig turn submission from a (p0 | p1) wire entry (each half move 8 | extra 16 |
+    ///         salt 104) under any EIP-712 domain (`_domainSeparatorFor`): the committer-first packing
+    ///         (parity: even turns p0 commits) and the revealer's compact signature.
+    function _buildTurnSubmissionForDomain(
+        bytes32 domainSeparator,
+        bytes32 battleKey,
+        uint64 turnId,
+        uint256 entry,
+        uint256 p0Pk,
+        uint256 p1Pk
+    ) internal pure returns (uint256 packedMoves, bytes32 r, bytes32 vs) {
+        bool even = turnId % 2 == 0;
+        packedMoves = even ? entry : (entry >> 128) | (entry << 128);
+        bytes32 structHash = SignedCommitLib.hashDualSignedReveal(
+            SignedCommitLib.DualSignedReveal({
+                battleKey: battleKey,
+                turnId: turnId,
+                committerMoveHash: keccak256(
+                    abi.encodePacked(uint8(packedMoves), uint104(packedMoves >> 24), uint16(packedMoves >> 8))
+                ),
+                revealerMoveIndex: uint8(packedMoves >> 128),
+                revealerSalt: uint104(packedMoves >> 152),
+                revealerExtraData: uint16(packedMoves >> 136)
+            })
+        );
+        (r, vs) = _signTypedCompact(even ? p1Pk : p0Pk, domainSeparator, structHash);
+    }
+
+    /// @notice `_buildSlotTurnSubmissionForEngine` under any EIP-712 domain (`_domainSeparatorFor`).
+    function _buildSlotTurnSubmissionForDomain(
+        bytes32 domainSeparator,
+        bytes32 battleKey,
+        uint64 turnId,
+        uint256 side0Word,
+        uint256 side1Word,
+        uint256 p0Pk,
+        uint256 p1Pk
+    ) internal pure returns (uint256 committerPacked, uint256 revealerPacked, bytes32 r, bytes32 vs) {
+        bool even = turnId % 2 == 0;
+        (committerPacked, revealerPacked) = even ? (side0Word, side1Word) : (side1Word, side0Word);
+        bytes32 structHash = SignedCommitLib.hashDualSignedSlotReveal(
+            SignedCommitLib.DualSignedSlotReveal({
+                battleKey: battleKey,
+                turnId: turnId,
+                committerMovesHash: keccak256(abi.encodePacked(committerPacked)),
+                revealerSidePacked: revealerPacked
+            })
+        );
+        (r, vs) = _signTypedCompact(even ? p1Pk : p0Pk, domainSeparator, structHash);
     }
 
     /// @dev Split a 65-byte (r,s,v) signature into the EIP-2098 compact (r, vs) form the Engine expects.
