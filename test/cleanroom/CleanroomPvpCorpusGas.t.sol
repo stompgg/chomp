@@ -91,7 +91,9 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         Totals memory c;
         uint256 turns;
+        uint256 mark = _memMark(); // each game reuses the last one's memory
         for (uint256 g; g < games; g++) {
+            _memRelease(mark);
             uint256 seed = _corpusGame(0xC0FFEE, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             (uint256[] memory e,) = _generateSingles(seed);
@@ -192,7 +194,9 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         Signed memory l;
         Signed memory c;
+        uint256 mark = _memMark(); // each game reuses the last one's memory
         for (uint256 g; g <= games; g++) {
+            _memRelease(mark);
             // Game index `games` first, unmeasured: it recycles the legacy key and the region.
             uint256 seed = _corpusGame(0xC0FFEE, g == 0 ? 0xFFFF : g - 1);
             vm.warp(vm.getBlockTimestamp() + 1);

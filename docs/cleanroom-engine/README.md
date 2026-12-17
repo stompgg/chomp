@@ -73,9 +73,10 @@ move's team slots and times chosen, acting choices, the share of turns each stat
 its onsets, and boost sources and effect instances per turn. It adds test gas: on the fast profile
 pass `--gas-limit 4000000000`, and measure with it off.
 
-Test-gas headroom: the signed singles PvP corpus test uses 1.00B of the 1.07B per-test gas limit on the
-fast profile (0.87B on the default profile), so the 24-game default cannot grow without a larger
-`gas_limit`. The other corpus tests use 0.4-0.7B.
+Test-gas headroom: the corpus loops release each game's memory before the next (`_memMark` /
+`_memRelease`), so test gas grows linearly with games. The signed singles PvP corpus test, the largest,
+uses 0.88B of the 1.07B per-test gas limit on the fast profile, room for about 29 games; the other
+corpus tests use 0.44-0.72B.
 
 The single-game suites break one shape down further:
 - `CleanroomGas`: the 27-entry replay as one CPU tx, marginal and no-op entry costs,

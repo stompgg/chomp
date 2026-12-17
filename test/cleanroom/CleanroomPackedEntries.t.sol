@@ -111,7 +111,9 @@ contract CleanroomPackedEntriesTest is CleanroomDoublesBase {
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         uint256 turns;
         uint256 finishedGames;
+        uint256 mark = _memMark(); // each game reuses the last one's memory
         for (uint256 g; g < games; g++) {
+            _memRelease(mark);
             uint256 seed = _corpusGame(0xC0FFEE, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             saltSeed = uint64(_rand(seed, 0x5EED));
@@ -137,7 +139,9 @@ contract CleanroomPackedEntriesTest is CleanroomDoublesBase {
     function test_packedDoublesCorpus() public {
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         uint256 finishedGames;
+        uint256 mark = _memMark(); // each game reuses the last one's memory
         for (uint256 g; g < games; g++) {
+            _memRelease(mark);
             uint256 seed = _corpusGame(0xD0B1E5, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             saltSeed = uint64(_rand(seed, 0x5EED));

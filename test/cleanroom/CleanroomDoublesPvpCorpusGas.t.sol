@@ -128,7 +128,9 @@ contract CleanroomDoublesPvpCorpusGasTest is CleanroomDoublesBase {
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         Totals memory l;
         Totals memory c;
+        uint256 mark = _memMark(); // each game reuses the last one's memory
         for (uint256 g; g < games; g++) {
+            _memRelease(mark);
             uint256 n = _game(g, l, c);
             if (vm.envOr("CORPUS_LOG", false)) {
                 console.log("game / turns", g, n);

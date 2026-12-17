@@ -256,6 +256,23 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         entries = _prefix(buf, n);
     }
 
+    /// @dev The free memory pointer, to pass to `_memRelease` at the end of a corpus game. Memory is never
+    ///      freed otherwise, so a corpus loop's expansion cost grows quadratically with its games; the
+    ///      release lets each game reuse the last one's memory. Use it only where nothing allocated after
+    ///      the mark is read after the release. Measured transactions are unaffected: the measured window
+    ///      (_tx) expands no memory.
+    function _memMark() internal pure returns (uint256 m) {
+        assembly ("memory-safe") {
+            m := mload(0x40)
+        }
+    }
+
+    function _memRelease(uint256 m) internal pure {
+        assembly ("memory-safe") {
+            mstore(0x40, m)
+        }
+    }
+
     /// @dev A (p0 | p1) wire entry with entry t's seeded salts (see saltSeed).
     function _seededSaltEntry(uint256 m0, uint256 m1, uint256 t) internal view returns (uint256) {
         return m0 | (((saltSeed << 16) | (t + 1)) << 24) | (m1 << 128);

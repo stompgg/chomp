@@ -31,7 +31,9 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
         uint256 turns;
         uint256 best = type(uint256).max;
         uint256 worst;
+        uint256 mark = _memMark(); // each game reuses the last one's memory
         for (uint256 g; g < games; g++) {
+            _memRelease(mark);
             uint256 seed = _corpusGame(0xC0FFEE, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             // Seeded salts (p1 salt 0) so legacy's keccak(p0Salt, p1Salt) equals the CPU shell's
@@ -161,7 +163,9 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
         uint256 rawRandomCdMega;
         uint256 prefixNoPayloadBits;
         uint256 fixedBits;
+        uint256 mark = _memMark(); // each game reuses the last one's memory
         for (uint256 g; g < games; g++) {
+            _memRelease(mark);
             uint256 seed = _corpusGame(0xC0FFEE, g);
             vm.warp(vm.getBlockTimestamp() + 1);
             saltSeed = uint64(_rand(seed, 0x5EED));
