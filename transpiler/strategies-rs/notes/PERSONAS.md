@@ -222,8 +222,7 @@ moves, ally or team targets, second bench switches, or payload moves.
 
 ### Doubles roster
 
-Orderings (per slot, the singles rules): Brawler, Sweeper, Fortress, Countdown, Field Lord. Hexer was
-measured and removed (below).
+Orderings (per slot, the singles rules): Brawler, Sweeper, Hexer, Fortress, Countdown, Field Lord.
 The plan personas (Trickster, Stormcaller, Clockwork, the Ramp's plans) are not ported. A
 `ramp-doubles` that played the plain search and then the Brawler's ordering from turn 10 was
 measured and removed (below).
@@ -261,7 +260,8 @@ Column notes:
 - *Set* rows: the persona and both base runs on the persona's team set.
 
 **Win-cost bar** (decided): the point estimate must be >= -3.0 points. The shipped doubles search
-beats d1 55.9% head to head, so a -3 persona stays above d1 and far above doubles-hard.
+beats d1 55.9% head to head, so a -3 persona stays above d1 and far above doubles-hard. Hexer ships
+as a deliberate exception (below).
 
 | Persona | Win [95% CI] | vs sparse / d1 / hard | Distinct families | High-stakes (sig.) | Other signatures | Cost | Verdict |
 |---|---|---|---|---|---|---|---|
@@ -277,19 +277,19 @@ beats d1 55.9% head to head, so a -3 persona stays above d1 and far above double
 | Splitter | -1.7 [-3.2, -0.2] | -1.5 / -3.4 / -0.1 | combos | open, ffko, rubi (combos) | focus -5.6pp | 1.22x | ship |
 | Bodyguard (random) | -2.3 [-3.8, -0.7] | -2.5 / -3.8 / -0.5 | combos | open, ffko, rubi (combos) | pivots +3.6pp | 1.12x | ship |
 | Bodyguard (set) | -0.7 [-2.4, +1.0] | -0.9 / -0.1 / -1.3 | combos, payoff hits | open, ffko, rubi | support +5.4pp, ally support +1.1pp, focus -3.9pp | | ship (its set) |
-| Hexer | -3.5 [-5.3, -1.8] | -3.5 / -4.3 / -2.6 | boards +0.165, combos, board breadth, payoff hits | open, ffko, rubi | support +3.6pp | 1.28x | removed (bar) |
+| Hexer | -3.5 [-5.3, -1.8] | -3.5 / -4.3 / -2.6 | boards +0.165, combos, board breadth, payoff hits | open, ffko, rubi | support +3.6pp | 1.28x | ship (exception) |
 | Pack Hunter | -3.2 [-4.7, -1.6] | -4.3 / -4.2 / -1.1 | combos | | focus +14.6pp | 1.20x | removed (bar) |
 | Hex Duo | -3.3 [-4.8, -1.6] | -2.5 / -3.5 / -3.7 | boards, combos, board breadth, payoff hits | | support +4.1pp | 1.18x | removed (bar) |
 | Ramp (doubles) | +0.5 [-0.1, +1.2] | | none (boards and combos 0.000) | | | 0.98x | removed (not distinct) |
 
 Pack Hunter, Hex Duo and Ramp were measured before #94 and removed then; their rows are that run's.
-Hexer passed the bar before #94 (-2.4 [-4.0, -0.8]) and failed it after; the two intervals overlap,
-so it sits at the bar rather than clearly below it. It is the most distinct doubles persona (boards
-+0.165), and the singles ordering is unchanged, so restoring it is the one `config.rs` row.
+Hexer passed the bar before #94 (-2.4 [-4.0, -0.8]) and missed it after (-3.5); the two intervals
+overlap, so it sits at the bar rather than clearly below it. It ships as an exception: it is the most
+distinct doubles persona (boards +0.165, and the largest distances to the other personas).
 
 **Redundancy.** `--pair A B B_floor`: A measured against B exactly as a persona against its base,
-from B's floor run. All 55 pairs of the 11 personas measured after #94 (the 10 shipped plus Hexer)
-are distinct, every one on combos (at least +0.046, Tempo vs Countdown). Before #94:
+from B's floor run. All 55 pairs of the 11 shipped personas, measured after #94, are distinct,
+every one on combos (at least +0.046, Tempo vs Countdown). Before #94:
 - Hex Duo vs Hexer: boards +0.005 (not distinct), combos +0.074.
 - Pack Hunter vs Brawler: boards +0.004, combos +0.062.
 - Ramp vs Brawler: combos +0.057, but the Ramp is not distinct from the base (it differs only after
@@ -326,6 +326,8 @@ are distinct, every one on combos (at least +0.046, Tempo vs Countdown). Before 
 - **Brawler / Splitter** (-1.3 / -1.7): opposite target-choice identities (focus fire +3.5pp /
   -5.6pp), both distinct on combos.
 - **Field Lord** (-1.3): four families, and more switching than the base (pivots +1.5pp).
+- **Hexer** (-3.5, shipped as an exception): status first, then cash in, per slot; with opposing-slot
+  status available it is the most distinct doubles persona on boards and in board breadth.
 - **Bodyguard**: -2.3 on random drafts, -0.7 on its set (Aurox / Inutia support moves); pivots
   +3.6pp.
 

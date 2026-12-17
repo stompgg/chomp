@@ -61,6 +61,7 @@ pub const CONFIGS: &[(&str, Policy)] = {
         // Doubles personas: the singles personas' rules over the doubles Hell, per slot.
         ("brawler-doubles", DoublesSparse(Some(Style::Arch(Brawler)))),
         ("sweeper-doubles", DoublesSparse(Some(Style::Arch(Sweeper)))),
+        ("hexer-doubles", DoublesSparse(Some(Style::Arch(Hexer)))),
         ("fortress-doubles", DoublesSparse(Some(Style::Arch(Fortress)))),
         ("countdown-doubles", DoublesSparse(Some(Style::Arch(Countdown)))),
         ("fieldlord-doubles", DoublesSparse(Some(Style::Arch(FieldLord)))),
