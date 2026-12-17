@@ -57,15 +57,13 @@ library FrameLib {
     //   f + 0     the frame words (FRAME_BYTES)
     //   f + 2208  EXTRA word: a hook's extra calldata word (OnComputeOrder's order word); a call
     //             that sends it is CALL_LEN_EXTRA bytes
-    //   f + 2240  reserved, unused (RESERVED_WORDS)
-    //   f + 2528  step index: one word per bucket (IDX_OFFSET)
-    //   f + 2816  kit address cache: one word per kit id (KIT_CACHE_OFFSET)
-    //   f + 3840  end of the frame allocation (FRAME_ALLOC)
+    //   f + 2240  step index: one word per bucket (IDX_OFFSET)
+    //   f + 2528  kit address cache: one word per kit id (KIT_CACHE_OFFSET)
+    //   f + 3552  end of the frame allocation (FRAME_ALLOC)
     uint256 internal constant CALL_LEN = 32 + FRAME_BYTES;
     uint256 internal constant EXTRA_OFFSET = FRAME_BYTES;
     uint256 internal constant CALL_LEN_EXTRA = CALL_LEN + 32;
-    uint256 internal constant RESERVED_WORDS = 9;
-    uint256 internal constant IDX_OFFSET = EXTRA_OFFSET + 32 + RESERVED_WORDS * 32;
+    uint256 internal constant IDX_OFFSET = EXTRA_OFFSET + 32;
     uint256 internal constant KIT_CACHE_OFFSET = IDX_OFFSET + BUCKETS * 32;
     uint256 internal constant KIT_CACHE_WORDS = 32;
     uint256 internal constant FRAME_ALLOC = KIT_CACHE_OFFSET + KIT_CACHE_WORDS * 32;
