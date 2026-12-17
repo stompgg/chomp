@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 
 use chomp_engine::Engine;
-use chomp_engine::Enums::Type;
+use chomp_engine::Enums::{MoveClass, Type};
 use chomp_rt::{B256, U256};
 
 use crate::bot::{Action, BotConfig, Bot, DecisionCtx};
@@ -39,8 +39,8 @@ use crate::persona::band_decide;
 use crate::roster::addr_of;
 use crate::sim::{HypoMove, Sim};
 use crate::view::{
-    capture_view, decode_meta, front_of, is_statused, mon_status_class, move_slot, skips_turn,
-    slot_is_damaging, turn_id, BattleView, Mv, Seat, NO_OP_INDEX, STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, STATUS_SLEEP,
+    capture_view, decode_meta, front_of, is_statused, mon_status_class, move_slot, read_team, skips_turn,
+    turn_id, BattleView, Mv, Seat, NO_OP_INDEX, STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, STATUS_SLEEP,
     STATUS_ZAP, SWITCH_MOVE_INDEX, VCPU,
 };
 
@@ -63,8 +63,8 @@ impl Kit {
             for i in 0..4 {
                 if let Some(w) = move_slot(sim, seat, bk, VCPU, m, i) {
                     l[i] = crate::roster::move_name_of(w);
-                    d[i] = slot_is_damaging(sim, bk, w);
                     let meta = decode_meta(sim, seat, bk, VCPU, m, w);
+                    d[i] = matches!(meta.moveClass, MoveClass::Physical | MoveClass::Special);
                     (p[i], ty[i]) = (meta.basePower, meta.moveType);
                 }
             }
@@ -244,7 +244,7 @@ fn probe_lands(sim: &mut Sim, seat: Seat, bk: B256, b: &Board, opp: Option<Mv>) 
 }
 
 fn opp_hp_sum(sim: &mut Sim, seat: Seat, bk: B256, n_opp: usize) -> i64 {
-    (0..n_opp).map(|m| crate::view::mon_current_hp(sim, seat, bk, 0, m).max(0)).sum()
+    read_team(sim, bk, seat.phys(0), 0, 0).iter().take(n_opp).map(|m| m.hp.max(0)).sum()
 }
 
 /// Turns since `mon`'s Chronoffense anchor, as the move would count them this turn.
@@ -1277,7 +1277,7 @@ impl PlanBot {
         Board {
             own_hp: view.p1.iter().map(|m| m.hp).collect(),
             own_max: view.p1.iter().map(|m| m.max_hp).collect(),
-            me_skip: me < n && skips_turn(sim, seat, bk, VCPU, me),
+            me_skip: me < n && skips_turn(mon_status_class(sim, seat, bk, VCPU, me), &view.p1[me]),
             me_boosted: me < n && view.p1[me].stat_sat_score() > 0.05,
             field: read_field(sim, seat, bk),
             chrono,

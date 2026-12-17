@@ -25,7 +25,7 @@ use crate::roster::move_name_of;
 use crate::search::RootValues;
 use crate::sim::Sim;
 use crate::view::{
-    front_of, is_statused, mon_current_hp, mon_current_stamina, mon_status_class, move_slot, skips_turn, turn_id, Mv,
+    front_of, is_statused, mon_status_class, move_slot, skips_turn, turn_id, Mv,
     NO_OP_INDEX, STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, VCPU, VOPP,
 };
 
@@ -237,16 +237,18 @@ impl Bot for ArchBot {
         let front = front_of(view, ctx.peek);
         let opp = ctx.peek.unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
         let lanes: Lanes = std::array::from_fn(|i| move_slot(ctx.sim, seat, bk, VCPU, me, i).and_then(move_name_of));
+        let (mine, theirs) = (&view.p1[me], &view.p0[front]);
+        let front_status = mon_status_class(ctx.sim, seat, bk, VOPP, front);
         let facts = Facts {
-            hp: frac(view.p1[me].hp, view.p1[me].max_hp),
-            stamina: mon_current_stamina(ctx.sim, seat, bk, VCPU, me),
-            boosted: view.p1[me].stat_sat_score() > BOOSTED,
+            hp: frac(mine.hp, mine.max_hp),
+            stamina: mine.stamina(),
+            boosted: mine.stat_sat_score() > BOOSTED,
             setup_lane: lane_has(&lanes, &|r| r == Role::Setup),
             fields: field.count.saturating_sub(base_fields),
-            front_status: mon_status_class(ctx.sim, seat, bk, VOPP, front),
-            front_skips: skips_turn(ctx.sim, seat, bk, VOPP, front),
-            own_hp_abs: mon_current_hp(ctx.sim, seat, bk, VCPU, me),
-            front_hp_abs: mon_current_hp(ctx.sim, seat, bk, VOPP, front),
+            front_status,
+            front_skips: skips_turn(front_status, theirs),
+            own_hp_abs: mine.hp,
+            front_hp_abs: theirs.hp,
             field,
         };
         let (arch, used) = (self.arch, self.used);

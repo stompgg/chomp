@@ -536,10 +536,9 @@ pub fn is_statused(class: u8) -> bool {
     (STATUS_BURN..=STATUS_ZAP).contains(&class)
 }
 
-/// The mon skips its next action: the engine's skip flag, asleep, or zapped.
-pub fn skips_turn(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> bool {
-    let c = mon_status_class(sim, seat, bk, vp, mon);
-    c == STATUS_SLEEP || c == STATUS_ZAP || mon_skip_turn(sim, seat, bk, vp, mon)
+/// The mon skips its next action: asleep or zapped (status `class`), or the engine's skip flag.
+pub fn skips_turn(class: u8, mon: &MonSnap) -> bool {
+    class == STATUS_SLEEP || class == STATUS_ZAP || mon.skip
 }
 
 /// The opposing mon that will be in front when moves land: the peeked switch target when the
