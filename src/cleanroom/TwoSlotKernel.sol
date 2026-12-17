@@ -370,7 +370,9 @@ library TwoSlotKernel {
             if (cost == FrameLib.DYNAMIC_STAMINA) {
                 uint256 id = FrameLib.recId(rec);
                 (uint256 hdr, uint256 out) = K._invoke(
-                    f, id, Cmd.packCall(Cmd.HOOK_MOVE_STAMINA, id & 63, l, targetBits, extra & 0xFFF, 0, rec)
+                    f,
+                    id,
+                    Cmd.packCall(Cmd.HOOK_MOVE_STAMINA, id & 63, l, Cmd.sideSlot(l), targetBits, extra & 0xFFF, 0, rec)
                 );
                 K._release(out);
                 cost = Cmd.hdrInflight(hdr);

@@ -219,10 +219,12 @@ library SinglesKernel {
                 bits &= bits - 1;
                 uint256 inst = f.effectAt(base + j);
                 uint256 id = FrameLib.instId(inst);
+                uint256 self = target < 16 ? target : NO_SUBJECT;
                 uint256 call = Cmd.packCall(
                     Cmd.HOOK_STEP_BASE + Cmd.STEP_COMPUTE_ORDER,
                     id & 63,
-                    target < 16 ? target : NO_SUBJECT,
+                    self,
+                    Cmd.sideSlot(self),
                     0,
                     0,
                     FrameLib.instData(inst),
@@ -266,7 +268,7 @@ library SinglesKernel {
             }
             uint256 id = FrameLib.recId(rec);
             uint256 call =
-                Cmd.packCall(Cmd.HOOK_MOVE_ORDER, id & 63, l, targetBits, (limb >> 8) & 0xFFF, 0, rec);
+                Cmd.packCall(Cmd.HOOK_MOVE_ORDER, id & 63, l, Cmd.sideSlot(l), targetBits, (limb >> 8) & 0xFFF, 0, rec);
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
             _release(out);
             return Cmd.hdrInflight(hdr) & 0xF;
@@ -332,7 +334,16 @@ library SinglesKernel {
                     (uint256 hdr, uint256 out) = _invoke(
                         f,
                         id,
-                        Cmd.packCall(Cmd.HOOK_MOVE_STAMINA, id & 63, l, _impliedTarget(side), extra & 0xFFF, 0, rec)
+                        Cmd.packCall(
+                            Cmd.HOOK_MOVE_STAMINA,
+                            id & 63,
+                            l,
+                            Cmd.sideSlot(l),
+                            _impliedTarget(side),
+                            extra & 0xFFF,
+                            0,
+                            rec
+                        )
                     );
                     _release(out);
                     cost = Cmd.hdrInflight(hdr);
@@ -398,7 +409,7 @@ library SinglesKernel {
                     f.ensureStatic(i);
                 }
             }
-            uint256 call = Cmd.packCall(Cmd.HOOK_MOVE, id & 63, l, targetBits, payload, 0, rec);
+            uint256 call = Cmd.packCall(Cmd.HOOK_MOVE, id & 63, l, Cmd.sideSlot(l), targetBits, payload, 0, rec);
             while (true) {
                 uint256 hdr;
                 uint256 out;
@@ -531,7 +542,7 @@ library SinglesKernel {
                     }
                 }
                 uint256 call = Cmd.packCall(
-                    Cmd.HOOK_ABILITY, id & 63, l, f.twoSlot() ? 0 : _impliedTarget(l >> 2), 0, 0, rec
+                    Cmd.HOOK_ABILITY, id & 63, l, Cmd.sideSlot(l), f.twoSlot() ? 0 : _impliedTarget(l >> 2), 0, 0, rec
                 );
                 (uint256 hdr, uint256 out) = _invoke(f, id, call);
                 _applyCommands(f, out, Cmd.hdrCount(hdr), id, f.rng());
@@ -680,21 +691,23 @@ library SinglesKernel {
                 bits := and(shr(sh, mload(ip)), 0xFFF)
             }
             if (bits != 0) {
+                uint256 selfSlot = Cmd.sideSlot(subject);
                 if (subject < 8 && f.twoSlot()) {
                     // Legacy builds a pass's actives word once: the subject's slot when the pass
-                    // began rides along (Cmd.callSelfSlot), tagged by bit 6.
+                    // began rides along (Cmd.callSelfSlot).
                     uint256 ss = f.slotOfLane(subject);
                     if (ss != FrameLib.NO_SLOT) {
-                        subject |= (ss | 4) << 4;
+                        selfSlot = ss;
                     }
                 }
+                uint256 callBase = _hookCall(step, subject, selfSlot, prior);
                 // Indices are stable during a pass (compaction waits for depth 0). The index is re-read
                 // after every dispatch above the slot just run: removals drop out and instances
                 // appended during the pass run too (the legacy dirty-count rule).
                 f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) + (uint256(1) << FrameLib.TMP_DEPTH_SHIFT));
                 while (bits != 0) {
                     uint256 j = _lowestBit(bits);
-                    _dispatchEffect(f, base + j, f.effectAt(base + j), step, subject, prior);
+                    _dispatchEffect(f, base + j, f.effectAt(base + j), step, callBase);
                     assembly ("memory-safe") {
                         bits := and(and(shr(sh, mload(ip)), 0xFFF), not(sub(shl(add(j, 1), 1), 1)))
                     }
@@ -770,34 +783,41 @@ library SinglesKernel {
         }
     }
 
-    /// @dev `prior` carries the hook's 32-bit prior result in its low bits and, for OnUpdateMonState,
-    ///      the state-variable id above them (sent as the CALL payload). PreDamage hooks read and
-    ///      update the in-flight damage in TMP, so each sees the previous one's output. For
+    /// @dev A hook pass's CALL word before the instance's local id and data (_dispatchEffect adds
+    ///      them). `prior` carries the hook's 32-bit prior result in its low bits and, for
+    ///      OnUpdateMonState, the state-variable id above them (sent as the CALL payload); for
     ///      PreDamage / AfterDamage, bits 64+ hold the damage source (sent as the CALL record).
     /// @custom:solar-inline always
-    function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 subject, uint256 prior)
+    function _hookCall(uint256 step, uint256 subject, uint256 selfSlot, uint256 prior)
         internal
+        pure
+        returns (uint256)
     {
+        unchecked {
+            return Cmd.withContinuation(
+                Cmd.packCall(
+                    Cmd.HOOK_STEP_BASE + step, 0, subject, selfSlot, 0, (prior >> 32) & 0xFFF, 0, prior >> 64
+                ),
+                0,
+                prior
+            );
+        }
+    }
+
+    /// @dev Runs one instance's hook. `callBase` is the pass's _hookCall word. PreDamage hooks read and
+    ///      update the in-flight damage in TMP (sent as the prior result), so each sees the previous
+    ///      one's output.
+    /// @custom:solar-inline always
+    function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 callBase) internal {
         unchecked {
             uint256 id = FrameLib.instId(inst);
             if (id == Cmd.BURN || id == Cmd.FROSTBITE) {
                 _builtinHook(f, inst, step);
                 return;
             }
+            uint256 call = callBase | Cmd.packCall(0, id & 63, 0, 0, 0, 0, FrameLib.instData(inst), 0);
             if (step == Cmd.STEP_PRE_DAMAGE) {
-                prior = (prior & ~uint256(0xFFFFFFFF)) | ((f.word(FrameLib.W_TMP) >> FrameLib.TMP_INFLIGHT_SHIFT) & 0xFFFFFFFF);
-            }
-            uint256 call = Cmd.packCall(
-                Cmd.HOOK_STEP_BASE + step,
-                id & 63,
-                subject & 0xF,
-                0,
-                (prior >> 32) & 0xFFF,
-                FrameLib.instData(inst),
-                prior >> 64
-            ) | ((prior & 0xFFFFFFFF) << 131);
-            if (subject > 0x3F) {
-                call = (call & ~(uint256(3) << 15)) | (((subject >> 4) & 3) << 15);
+                call = Cmd.withContinuation(call, 0, f.word(FrameLib.W_TMP) >> FrameLib.TMP_INFLIGHT_SHIFT);
             }
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
             uint256 result;
@@ -1036,12 +1056,11 @@ library SinglesKernel {
     }
 
     function _onApply(uint256 f, uint256 id, uint256 target, uint256 data) internal returns (bool refused, uint256) {
+        uint256 self = target < 16 ? target : NO_SUBJECT;
         (uint256 hdr, uint256 out) = _invoke(
             f,
             id,
-            Cmd.packCall(
-                Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_APPLY, id & 63, target < 16 ? target : NO_SUBJECT, 0, 0, data, 0
-            )
+            Cmd.packCall(Cmd.HOOK_STEP_BASE + Cmd.STEP_ON_APPLY, id & 63, self, Cmd.sideSlot(self), 0, 0, data, 0)
         );
         _applyCommands(f, out, Cmd.hdrCount(hdr), id, f.rng());
         _release(out);
@@ -1066,7 +1085,8 @@ library SinglesKernel {
             }
             if ((FrameLib.instSteps(inst) >> Cmd.STEP_ON_REMOVE) & 1 != 0) {
                 f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) + (uint256(1) << FrameLib.TMP_DEPTH_SHIFT));
-                _dispatchEffect(f, i, inst, Cmd.STEP_ON_REMOVE, target < 16 ? target : NO_SUBJECT, 0);
+                uint256 subject = target < 16 ? target : NO_SUBJECT;
+                _dispatchEffect(f, i, inst, Cmd.STEP_ON_REMOVE, _hookCall(Cmd.STEP_ON_REMOVE, subject, Cmd.sideSlot(subject), 0));
                 f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) - (uint256(1) << FrameLib.TMP_DEPTH_SHIFT));
             }
             // Tombstone: clear only the id and set the spare step bit, so a stored EFFECT word never

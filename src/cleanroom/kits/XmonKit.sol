@@ -355,11 +355,18 @@ contract XmonKit is KitBase {
             uint256 mech = FrameLib.recId(rec);
             uint256 kitId = mech >> 6;
             uint256 callWord = Cmd.packCall(
-                Cmd.HOOK_MOVE_STAMINA, mech & 63, lane, uint256(1) << ((1 - (lane >> 2)) << 1), payload, 0, rec
+                Cmd.HOOK_MOVE_STAMINA,
+                mech & 63,
+                lane,
+                Cmd.sideSlot(lane),
+                uint256(1) << ((1 - (lane >> 2)) << 1),
+                payload,
+                0,
+                rec
             );
             bool ok;
             uint256 hdr;
-            uint256 len = FrameLib.FRAME_BYTES + 32; // CALL word + frame
+            uint256 len = FrameLib.CALL_LEN;
             assembly ("memory-safe") {
                 let m := mload(0x40)
                 mstore(0x00, caller())

@@ -89,9 +89,9 @@ library Cmd {
         }
     }
 
-    /// @notice Self slot: singles, the self lane's side * 2. 2-slot effect hooks: the absolute slot the
-    ///         subject (callSelfLane) held when the effect pass began, as legacy builds one actives word
-    ///         per pass; meaningless for a subject that was benched then.
+    /// @notice Self slot: the self lane's side * 2 (Cmd.sideSlot). 2-slot effect passes: the absolute
+    ///         slot the subject (callSelfLane) held when the pass began, as legacy builds one actives
+    ///         word per pass; still side * 2 for a subject that was benched then.
     /// @custom:solar-inline always
     function callSelfSlot(uint256 c) internal pure returns (uint256) {
         unchecked {
@@ -161,19 +161,30 @@ library Cmd {
         }
     }
 
+    /// @notice The self slot of a call that tracks none (moves, abilities, singles effect hooks): the
+    ///         self lane's side's slot index 0, absolute slot side * 2. 2 for NO_SUBJECT (unused).
+    /// @custom:solar-inline always
+    function sideSlot(uint256 selfLane) internal pure returns (uint256) {
+        unchecked {
+            return (selfLane >> 1) & 2;
+        }
+    }
+
+    /// @param selfSlot An absolute slot (< 4): Cmd.sideSlot(selfLane), or a 2-slot effect pass's
+    ///        subject slot (callSelfSlot).
     /// @custom:solar-inline always
     function packCall(
         uint256 hook,
         uint256 localId,
         uint256 selfLane,
+        uint256 selfSlot,
         uint256 targetBits,
         uint256 payload,
         uint256 data,
         uint256 record
     ) internal pure returns (uint256) {
         unchecked {
-            // Singles: the self slot is the side's slot 0 (absolute slot side * 2).
-            return hook | (localId << 5) | (selfLane << 11) | (((selfLane >> 2) << 1) << 15) | (targetBits << 17)
+            return hook | (localId << 5) | (selfLane << 11) | (selfSlot << 15) | (targetBits << 17)
                 | (payload << 21) | (data << 33) | (record << 169);
         }
     }
