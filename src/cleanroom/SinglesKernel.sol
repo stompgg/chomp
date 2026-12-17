@@ -349,7 +349,8 @@ library SinglesKernel {
                             5,
                             FrameLib.recId(rec),
                             FrameLib.recEffectChance(rec)
-                        )
+                        ),
+                        rec
                     );
                 } else {
                     _runMoveResolver(f, l, rec, extra & 0xFFF);
@@ -490,6 +491,11 @@ library SinglesKernel {
                     _addEffect(f, id, FrameLib.recParams(rec), l, 0, false);
                 }
             } else if (kind == 1) {
+                if (FrameLib.recParams(rec) & FrameLib.CAP_ALL_STATICS != 0) {
+                    for (uint256 i; i < 8; ++i) {
+                        f.ensureStatic(i);
+                    }
+                }
                 uint256 call = Cmd.packCall(
                     Cmd.HOOK_ABILITY, id & 63, l, f.twoSlot() ? 0 : _impliedTarget(l >> 2), 0, 0, rec
                 );
@@ -553,7 +559,10 @@ library SinglesKernel {
     // Effect passes
     // =========================================================================================
 
-    function _roundPhase(uint256 f, uint256 prio, uint256 other, uint256 step, uint256 flag) internal returns (uint256) {
+    function _roundPhase(uint256 f, uint256 prio, uint256 other, uint256 step, uint256 flag)
+        internal
+        returns (uint256)
+    {
         unchecked {
             if (_hasGlobal(f)) {
                 flag = _handleEffects(f, 2, true, step, flag);
@@ -688,7 +697,9 @@ library SinglesKernel {
     /// @dev `prior` carries the hook's 32-bit prior result in its low bits and, for OnUpdateMonState,
     ///      the state-variable id above them (sent as the CALL payload). PreDamage hooks read and
     ///      update the in-flight damage in TMP, so each sees the previous one's output.
-    function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 subject, uint256 prior) internal {
+    function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 subject, uint256 prior)
+        internal
+    {
         unchecked {
             uint256 id = FrameLib.instId(inst);
             if (id == Cmd.BURN || id == Cmd.FROSTBITE) {
@@ -699,7 +710,13 @@ library SinglesKernel {
                 prior = (f.word(FrameLib.W_TMP) >> INFLIGHT_SHIFT) & 0xFFFFFFFF;
             }
             uint256 call = Cmd.packCall(
-                Cmd.HOOK_STEP_BASE + step, id & 63, subject, 0, (prior >> 32) & 0xFFF, FrameLib.instData(inst), 0
+                Cmd.HOOK_STEP_BASE + step,
+                id & 63,
+                subject,
+                0,
+                (prior >> 32) & 0xFFF,
+                FrameLib.instData(inst),
+                prior >> 64
             ) | ((prior & 0xFFFFFFFF) << 131);
             uint256 savedRng = _enterEffectRng(f);
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
@@ -734,7 +751,7 @@ library SinglesKernel {
                 uint256 degree = FrameLib.instData(inst) & 0x3;
                 denom = degree == 3 ? 4 : (degree == 2 ? 8 : 16);
             }
-            _dealDamage(f, l, FrameLib.maxHpOf(f.staticS(l)) / denom);
+            _dealDamage(f, l, FrameLib.maxHpOf(f.staticS(l)) / denom, _mechSource(FrameLib.instId(inst)));
         }
     }
 
@@ -1067,9 +1084,9 @@ library SinglesKernel {
                 }
                 uint256 op = cmd & 0xFF;
                 if (op == Cmd.OP_ATTACK) {
-                    result = _attack(f, cmd);
+                    result = _attack(f, cmd, _mechSource(issuer));
                 } else if (op == Cmd.OP_DAMAGE) {
-                    _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF);
+                    _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF, _mechSource(issuer));
                 } else if (op == Cmd.OP_HP_DELTA) {
                     _hpDelta(f, (cmd >> 8) & 0xF, int256(int32(uint32(cmd >> 16))));
                 } else if (op == Cmd.OP_STAMINA) {
@@ -1129,7 +1146,16 @@ library SinglesKernel {
     // Damage
     // =========================================================================================
 
-    function _attack(uint256 f, uint256 cmd) internal returns (uint256 dmg) {
+    /// @dev Damage source of a mechanic's commands (see `_dealDamage`): its id as a kind-1 record.
+    /// @custom:solar-inline always
+    function _mechSource(uint256 id) internal pure returns (uint256) {
+        unchecked {
+            return FrameLib.KIND_MECHANIC | (id << 2);
+        }
+    }
+
+    /// @param source The damage source handed to AfterDamage hooks (see `_dealDamage`).
+    function _attack(uint256 f, uint256 cmd, uint256 source) internal returns (uint256 dmg) {
         unchecked {
             uint256 defSlot = (cmd >> 12) & 7;
             if (defSlot > 3) {
@@ -1156,6 +1182,14 @@ library SinglesKernel {
                         h := keccak256(0x00, 0x40)
                     }
                 }
+                if (cmd & Cmd.ATTACK_SLOT_HASH != 0) {
+                    // Legacy dispatchCustomAttackMulti: one hash per target slot over the attacker mix.
+                    assembly ("memory-safe") {
+                        mstore(0x00, h)
+                        mstore(0x20, defSlot)
+                        h := keccak256(0x00, 0x40)
+                    }
+                }
                 uint256 acc = (cmd >> 32) & 0xFF;
                 if (acc < 100 && uint64(h) % 100 >= acc) {
                     return 0;
@@ -1163,7 +1197,7 @@ library SinglesKernel {
                 bool landed;
                 (dmg, landed) = _damage(f, cmd, defLane, power, h);
                 if (dmg > 0 && landed) {
-                    _dealDamage(f, defLane, dmg);
+                    _dealDamage(f, defLane, dmg, source);
                 }
             }
             uint256 effId = (cmd >> 64) & 0xFFFF;
@@ -1234,7 +1268,10 @@ library SinglesKernel {
         }
     }
 
-    function _dealDamage(uint256 f, uint256 l, uint256 dmg) internal {
+    /// @param source What dealt the damage (legacy `source`): the in-lane move's record, or a
+    ///        mechanic's id as a kind-1 record (`_mechSource`). AfterDamage hooks receive it in the
+    ///        CALL word's record field (`Cmd.callSource`).
+    function _dealDamage(uint256 f, uint256 l, uint256 dmg, uint256 source) internal {
         unchecked {
             if (f.winner() != 0) {
                 return;
@@ -1271,7 +1308,7 @@ library SinglesKernel {
             }
             if (_laneListens(f, l, Cmd.STEP_AFTER_DAMAGE)) {
                 uint256 activeLane = _pipelineLane(f, l);
-                _runEffects(f, activeLane, Cmd.STEP_AFTER_DAMAGE, activeLane, dmg & 0xFFFFFFFF);
+                _runEffects(f, activeLane, Cmd.STEP_AFTER_DAMAGE, activeLane, (dmg & 0xFFFFFFFF) | (source << 64));
             }
         }
     }

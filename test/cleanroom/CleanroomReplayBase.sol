@@ -8,12 +8,15 @@ import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
 import {GhouliathKit} from "../../src/cleanroom/kits/GhouliathKit.sol";
+import {GlobKit} from "../../src/cleanroom/kits/GlobKit.sol";
 import {GorillaxKit} from "../../src/cleanroom/kits/GorillaxKit.sol";
 import {IblivionKit} from "../../src/cleanroom/kits/IblivionKit.sol";
 import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
 import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
 import {MalalienKit} from "../../src/cleanroom/kits/MalalienKit.sol";
+import {MulongKit} from "../../src/cleanroom/kits/MulongKit.sol";
 import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
+import {RubikidKit} from "../../src/cleanroom/kits/RubikidKit.sol";
 import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
 import {StatusKit} from "../../src/cleanroom/kits/StatusKit.sol";
 import {XmonKit} from "../../src/cleanroom/kits/XmonKit.sol";
@@ -24,6 +27,10 @@ import {ReplayData} from "./ReplayData.sol";
 
 /// @notice Both engines over the 27-entry mainnet replay: the legacy stack (LegacyReplayBase) and the
 ///         clean-room engine with the replay's mechanics ported to records and kits.
+interface IKitPublisher {
+    function publishKit(uint256 kitId, bytes calldata initcode) external returns (address);
+}
+
 abstract contract CleanroomReplayBase is LegacyReplayBase {
     CleanroomCatalog catalog;
     CleanroomHarness cr;
@@ -48,21 +55,30 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         cr = new CleanroomHarness(catalog);
         cpu = p1;
         // Kit 0: Sleep, Panic, Zap and Blessed (Burn and Frostbite are kernel built-ins).
-        cr.publishKit(0, type(StatusKit).creationCode);
-        cr.publishKit(
-            KitIds.EMBURSA, abi.encodePacked(type(EmbursaKit).creationCode, abi.encode(ReplayData.MAINNET_TINDERCLAWS))
-        );
-        cr.publishKit(KitIds.SOFABBI, type(SofabbiKit).creationCode);
-        cr.publishKit(KitIds.INUTIA, type(InutiaKit).creationCode);
-        cr.publishKit(KitIds.PENGYM, type(PengymKit).creationCode);
-        cr.publishKit(KitIds.GORILLAX, type(GorillaxKit).creationCode);
-        cr.publishKit(KitIds.GHOULIATH, type(GhouliathKit).creationCode);
-        cr.publishKit(KitIds.MALALIEN, type(MalalienKit).creationCode);
-        cr.publishKit(KitIds.IBLIVION, type(IblivionKit).creationCode);
-        cr.publishKit(KitIds.XMON, type(XmonKit).creationCode);
+        _publishKits(IKitPublisher(address(cr)));
         _setPools();
         catalog.setTeam(p0, 0, _members(ReplayData.p0Ids(), ReplayData.p0Stats()));
         catalog.setTeam(p1, 0, _members(ReplayData.p1Ids(), ReplayData.p1Stats()));
+    }
+
+    /// @dev Publishes every ported kit on a clean-room engine (singles or doubles).
+    function _publishKits(IKitPublisher t) internal {
+        // Kit 0: Sleep, Panic, Zap and Blessed (Burn and Frostbite are kernel built-ins).
+        t.publishKit(0, type(StatusKit).creationCode);
+        t.publishKit(
+            KitIds.EMBURSA, abi.encodePacked(type(EmbursaKit).creationCode, abi.encode(ReplayData.MAINNET_TINDERCLAWS))
+        );
+        t.publishKit(KitIds.SOFABBI, type(SofabbiKit).creationCode);
+        t.publishKit(KitIds.INUTIA, type(InutiaKit).creationCode);
+        t.publishKit(KitIds.PENGYM, type(PengymKit).creationCode);
+        t.publishKit(KitIds.GORILLAX, type(GorillaxKit).creationCode);
+        t.publishKit(KitIds.GHOULIATH, type(GhouliathKit).creationCode);
+        t.publishKit(KitIds.MALALIEN, type(MalalienKit).creationCode);
+        t.publishKit(KitIds.IBLIVION, type(IblivionKit).creationCode);
+        t.publishKit(KitIds.XMON, type(XmonKit).creationCode);
+        t.publishKit(KitIds.GLOB, type(GlobKit).creationCode);
+        t.publishKit(KitIds.MULONG, type(MulongKit).creationCode);
+        t.publishKit(KitIds.RUBIKID, type(RubikidKit).creationCode);
     }
 
     /// @dev Catalog pool word for a species: the generated records of its first four pool positions
@@ -75,7 +91,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
     }
 
     function _setPools() internal {
-        uint256[7] memory ids = [uint256(0), 1, 4, 5, 6, 7, 10];
+        uint256[10] memory ids = [uint256(0), 1, 4, 5, 6, 7, 10, 13, 14, 15];
         for (uint256 i; i < ids.length; i++) {
             catalog.setPool(ids[i], _poolWord(ids[i]));
         }
@@ -95,7 +111,9 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
             uint256 steps = IEffect(address(uint160(word))).getStepsBitmap() & 0x3FF;
             return FrameLib.packRecord(0, id, 0, 0, 0, 0, 0, 0, 0, steps);
         }
-        return FrameLib.packRecord(1, id, 0, 0, 0, 0, 0, 0, 0, 0);
+        // Rubikid's Alchemize reads its benched teammates' base stamina.
+        uint256 params = monId == 15 ? FrameLib.CAP_ALL_STATICS : 0;
+        return FrameLib.packRecord(1, id, 0, 0, 0, 0, 0, 0, 0, params);
     }
 
     function _members(uint256[4] memory ids, MonStats[4] memory st) internal view returns (uint256[4] memory w) {

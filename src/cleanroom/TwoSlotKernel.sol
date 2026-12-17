@@ -411,7 +411,8 @@ library TwoSlotKernel {
                         5,
                         FrameLib.recId(rec),
                         FrameLib.recEffectChance(rec)
-                    )
+                    ),
+                    rec
                 );
             } else {
                 K._runMoveResolverAt(f, l, rec, extra & 0xFFF, targetBits);

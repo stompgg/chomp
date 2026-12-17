@@ -90,7 +90,17 @@ contract XmonKit is KitBase {
                     }
                     return o;
                 }
-            } else if (id == KitIds.SOMNIPHOBIA_PUNISHER) {
+            } else if (
+                id == KitIds.SOMNIPHOBIA
+                    && (
+                        hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_UPDATE_STATE
+                            || hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_OUT
+                            || (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END && self < 8)
+                    )
+            ) {
+                // The per-mon punisher: the Somniphobia id on a lane target (the coordinator is the
+                // global instance). One id for both, as legacy's one contract, so a damage source
+                // check (Alchemize) sees the punisher's hits as Somniphobia's.
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_UPDATE_STATE) {
                     // `self` is the mon whose stamina changed (the holder's side).
                     if (Cmd.callPayload(c) == Cmd.VAR_STAMINA && int32(uint32(Cmd.callPrior(c))) > 0) {
@@ -121,9 +131,9 @@ contract XmonKit is KitBase {
                 if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_SWITCH_IN) {
                     // Tag an arrival while the opposing side's lane is live.
                     if (_somniLane(data, side ^ 1) != 0) {
-                        (bool tagged,) = _findEffect(KitIds.SOMNIPHOBIA_PUNISHER, self);
+                        (bool tagged,) = _findEffect(KitIds.SOMNIPHOBIA, self);
                         if (!tagged) {
-                            _push(o, Cmd.effectAdd(KitIds.SOMNIPHOBIA_PUNISHER, _punisherSteps(), self, 0));
+                            _push(o, Cmd.effectAdd(KitIds.SOMNIPHOBIA, _punisherSteps(), self, 0));
                         }
                     }
                     return o;
@@ -251,9 +261,9 @@ contract XmonKit is KitBase {
             }
             // Tag the opposing active (the coordinator's switch-in hook covers later arrivals).
             uint256 opp = _oppLane(self);
-            (bool tagged,) = _findEffect(KitIds.SOMNIPHOBIA_PUNISHER, opp);
+            (bool tagged,) = _findEffect(KitIds.SOMNIPHOBIA, opp);
             if (!tagged) {
-                _push(o, Cmd.effectAdd(KitIds.SOMNIPHOBIA_PUNISHER, _punisherSteps(), opp, 0));
+                _push(o, Cmd.effectAdd(KitIds.SOMNIPHOBIA, _punisherSteps(), opp, 0));
             }
             return o;
         }

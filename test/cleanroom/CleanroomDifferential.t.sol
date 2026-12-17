@@ -7,6 +7,7 @@ import {RosterData} from "../../src/cleanroom/RosterData.sol";
 import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {ReplayData} from "./ReplayData.sol";
+import {console} from "forge-std/console.sol";
 
 /// @notice Two-engine differential: random teams (from the species whose ported pool positions are
 ///         listed in `_allowed`), random move selections, and random legal-ish turns, played on the
@@ -55,6 +56,15 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
         }
         if (monId == 10) {
             return 0x1F; // Xmon: Contagious Slumber, Vital Siphon, Somniphobia, Old Vengeance, Invoke Taboo
+        }
+        if (monId == 13) {
+            return 0x0F; // Glob: Holy Molt, Water Claw, Holy Water Claw, Get Slippery
+        }
+        if (monId == 14) {
+            return 0x0F; // Mulong: Summon Storm, Grand Respite, Thunderclap, Cloud Strike
+        }
+        if (monId == 15) {
+            return 0x0F; // Rubikid: Brain Scramble, Color Launch, Time Flip, Preordain
         }
         return 0;
     }
@@ -152,6 +162,13 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
         }
         vm.prank(p0);
         uint256 handle = cr.startPvpWords(9, p1, w);
+        if (vm.envOr("CLEANROOM_DIFF_LOG", false)) {
+            for (uint256 i; i < 8; i++) {
+                uint256 sw = w[(i >> 2) * 8 + (i & 3)];
+                console.log("lane/monId/stamina", i, (sw >> 88) & 0xFF, (sw >> 76) & 0xF);
+                console.log("   moves", w[(i >> 2) * 8 + 4 + (i & 3)]);
+            }
+        }
 
         ReplaySnapshot memory st = _legacySnapshot(key);
         for (uint256 t; t < MAX_TURNS && st.winner == 2; t++) {
@@ -160,6 +177,9 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
             uint256 m0 = _pick(r, st, 0, turn0 || st.flag == 0);
             uint256 m1 = _pick(r >> 128, st, 1, turn0 || st.flag == 1);
             uint256 entry = m0 | ((uint256(uint104(r >> 40))) << 24) | (m1 << 128) | (uint256(uint104(r >> 144)) << 152);
+            if (vm.envOr("CLEANROOM_DIFF_LOG", false)) {
+                console.log("turn", t, m0, m1);
+            }
             _legacyStep(key, entry);
             vm.prank(p0);
             cr.executePvpTurn(handle, entry);

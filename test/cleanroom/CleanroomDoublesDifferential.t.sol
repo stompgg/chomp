@@ -9,19 +9,10 @@ import {IRuleset} from "../../src/IRuleset.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {ITeamRegistry} from "../../src/game-layer/ITeamRegistry.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
-import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
-import {StatusKit} from "../../src/cleanroom/kits/StatusKit.sol";
-import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
-import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
-import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
-import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
-import {GorillaxKit} from "../../src/cleanroom/kits/GorillaxKit.sol";
-import {GhouliathKit} from "../../src/cleanroom/kits/GhouliathKit.sol";
-import {MalalienKit} from "../../src/cleanroom/kits/MalalienKit.sol";
-import {IblivionKit} from "../../src/cleanroom/kits/IblivionKit.sol";
 import {CleanroomDifferentialTest} from "./CleanroomDifferential.t.sol";
 import {DoublesHarness} from "./DoublesHarness.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
+import {IKitPublisher} from "./CleanroomReplayBase.sol";
 import {ReplayData} from "./ReplayData.sol";
 import {console} from "forge-std/console.sol";
 
@@ -35,17 +26,7 @@ contract CleanroomDoublesDifferentialTest is CleanroomDifferentialTest, IMatchma
     function setUp() public override {
         super.setUp();
         dh = new DoublesHarness(catalog);
-        dh.publishKit(0, type(StatusKit).creationCode);
-        dh.publishKit(
-            KitIds.EMBURSA, abi.encodePacked(type(EmbursaKit).creationCode, abi.encode(ReplayData.MAINNET_TINDERCLAWS))
-        );
-        dh.publishKit(KitIds.SOFABBI, type(SofabbiKit).creationCode);
-        dh.publishKit(KitIds.INUTIA, type(InutiaKit).creationCode);
-        dh.publishKit(KitIds.PENGYM, type(PengymKit).creationCode);
-        dh.publishKit(KitIds.GORILLAX, type(GorillaxKit).creationCode);
-        dh.publishKit(KitIds.GHOULIATH, type(GhouliathKit).creationCode);
-        dh.publishKit(KitIds.MALALIEN, type(MalalienKit).creationCode);
-        dh.publishKit(KitIds.IBLIVION, type(IblivionKit).creationCode);
+        _publishKits(IKitPublisher(address(dh)));
     }
 
     /// @dev The singles fuzz case is covered by its own suite.
