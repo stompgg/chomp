@@ -78,19 +78,35 @@ library FrameLib {
     uint256 internal constant FRAME_ALLOC = LOADED_HDR_OFFSET + 64;
 
     // ---- PvP storage region (slot offsets from the region's first slot) ----
-    //   0 P0 (with the roster version @ROSTER_SHIFT) | 1 P1 (stable: address, rule bits, staged turns)
-    //   | 2 STATE (every per-turn field, packed; ST_* below) | 3 end hook | 4 match descriptor (TeamDescLib)
-    //   | 40-66 EFFECT (bucket b at 40 + 3b) | 80-95 BOOST | 96-111 staged-turn ring
-    //   (5-39, 67-79 and 112+ unused). The STATIC words are not stored: the PvP shell decodes them
-    //   from the descriptor and the battle's roster table on demand.
-    uint256 internal constant R_P0 = 0;
-    uint256 internal constant R_P1 = 1;
+    //   0 HDR (what a battle fixes at start, HDR_* below) | 2 STATE (every per-turn field, ST_* below)
+    //   | 3 end hook | 4 match descriptor (TeamDescLib) | 40-66 EFFECT (bucket b at 40 + 3b)
+    //   | 80-95 BOOST | 96-111 staged-turn ring (1, 5-39, 67-79 and 112+ unused). A turn reads three
+    //   header slots (HDR, STATE, descriptor). The STATIC words are not stored: the PvP shell decodes
+    //   them from the descriptor and the battle's roster table on demand.
+    uint256 internal constant R_HDR = 0;
     uint256 internal constant R_STATE = 2;
     uint256 internal constant R_HOOK = 3;
     uint256 internal constant R_DESC = 4;
     uint256 internal constant R_EFFECT = 40;
     uint256 internal constant R_BOOST = 80;
     uint256 internal constant R_RING = 96;
+
+    // ---- PvP storage HDR word: the battle's fixed fields and P1's rarely changing bits ----
+    //   0-159    pair hash: the low 160 bits of keccak256(abi.encode(p0, p1)). Turns check the
+    //            committer (msg.sender) and the recovered revealer against it in turn order, so the
+    //            two addresses need no slot of their own.
+    //   160-233  generation 16 | mode 2 | start timestamp 40 | roster version 16 (frame P0 bits)
+    //   234      end hook rule bit (frame P1 bit 176)
+    //   235-242  implied-debuff-off bits (frame P1 184-191)
+    //   243-248  turns staged in the ring and not yet run (frame P1 250-255, the shell's field)
+    //   249-255  spare
+    uint256 internal constant HDR_P0_MASK = (uint256(1) << 234) - 1;
+    uint256 internal constant HDR_PAIR_MASK = (uint256(1) << 160) - 1;
+    uint256 internal constant HDR_HOOK_SHIFT = 234;
+    uint256 internal constant HDR_DEBUFF_SHIFT = 235;
+    uint256 internal constant HDR_BUFFERED_SHIFT = 243;
+    /// @dev Frame P1 bits 250-255: the shell's staged-turn count (HDR_BUFFERED_SHIFT in storage).
+    uint256 internal constant P1_BUFFERED_SHIFT = 250;
 
     // ---- PvP storage STATE word: what a turn changes, in one slot ----
     //   The frame's CORE and the per-turn half of its P1 (actives, bucket word counts) are unpacked
@@ -903,6 +919,35 @@ library FrameLib {
     function stWithWinner(uint256 st, uint256 winnerPlusOne) internal pure returns (uint256) {
         unchecked {
             return (st & ~(uint256(3) << ST_WINNER_SHIFT)) | (winnerPlusOne << ST_WINNER_SHIFT);
+        }
+    }
+
+    /// @notice Frame P0 and the stable P1 bits (rule bit, debuff bits, staged count) from a HDR word.
+    /// @custom:solar-inline always
+    function hdrFrameWords(uint256 h) internal pure returns (uint256 p0Word, uint256 p1Stable) {
+        unchecked {
+            p0Word = h & HDR_P0_MASK;
+            p1Stable = (((h >> HDR_HOOK_SHIFT) & 1) << 176) | (((h >> HDR_DEBUFF_SHIFT) & 0xFF) << DEBUFF_OFF_SHIFT)
+                | ((h >> HDR_BUFFERED_SHIFT) & 0x3F) << P1_BUFFERED_SHIFT;
+        }
+    }
+
+    /// @notice The HDR word of frame P0 and P1 (inverse of hdrFrameWords).
+    /// @custom:solar-inline always
+    function hdrOf(uint256 p0Word, uint256 p1Word) internal pure returns (uint256) {
+        unchecked {
+            return (p0Word & HDR_P0_MASK) | (((p1Word >> 176) & 1) << HDR_HOOK_SHIFT)
+                | (((p1Word >> DEBUFF_OFF_SHIFT) & 0xFF) << HDR_DEBUFF_SHIFT)
+                | (((p1Word >> P1_BUFFERED_SHIFT) & 0x3F) << HDR_BUFFERED_SHIFT);
+        }
+    }
+
+    /// @notice A battle's pair hash (HDR bits 0-159).
+    function pairHash(address p0, address p1) internal pure returns (uint256 h) {
+        assembly ("memory-safe") {
+            mstore(0x00, p0)
+            mstore(0x20, p1)
+            h := and(keccak256(0x00, 0x40), HDR_PAIR_MASK)
         }
     }
 

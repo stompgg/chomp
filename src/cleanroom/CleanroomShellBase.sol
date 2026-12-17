@@ -35,10 +35,10 @@ abstract contract CleanroomShellBase is EIP712 {
     uint256 internal constant GEN_MASK = 0xFFFF;
     uint256 internal constant START_MASK = 0xFFFFFFFFFF; // P0 start timestamp, 40 bits
     uint256 internal constant MAX_BATTLE_DURATION = 1 hours;
-    /// @dev P1 rule bit: the region has an end hook (address at FrameLib.R_HOOK).
-    uint256 internal constant HOOK_BIT = 1 << 176;
-    /// @dev P1 bits 250-255 (stored and frame): turns staged in the ring and not yet run.
-    uint256 internal constant BUFFERED_SHIFT = 250;
+    /// @dev HDR rule bit: the region has an end hook (address at FrameLib.R_HOOK).
+    uint256 internal constant HOOK_BIT = uint256(1) << FrameLib.HDR_HOOK_SHIFT;
+    /// @dev HDR bits 243-248: turns staged in the ring and not yet run (frame P1 bits 250-255).
+    uint256 internal constant BUFFERED_SHIFT = FrameLib.HDR_BUFFERED_SHIFT;
     uint256 internal constant BUFFERED_MASK = 0x3F;
     /// @dev The staged-turn ring at FrameLib.R_RING, indexed by turn id.
     uint256 internal constant RING_SIZE = 16;
@@ -60,7 +60,7 @@ abstract contract CleanroomShellBase is EIP712 {
     error NotAPlayer();
     error BadNonce();
     error InvalidSignature();
-    error NotCommitter();
+    error NotPlayers();
     error BufferFull();
     error GameAlreadyOver();
     error NotStale();
@@ -203,24 +203,24 @@ abstract contract CleanroomShellBase is EIP712 {
         returns (uint256 handle)
     {
         uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
-        uint256 oldP0 = FrameLib.rload(region, FrameLib.R_P0);
-        if (oldP0 != 0 && FrameLib.stWinner(FrameLib.rload(region, FrameLib.R_STATE)) == 0) {
-            if (block.timestamp < _startOf(oldP0) + MAX_BATTLE_DURATION) {
+        uint256 oldHdr = FrameLib.rload(region, FrameLib.R_HDR);
+        if (oldHdr != 0 && FrameLib.stWinner(FrameLib.rload(region, FrameLib.R_STATE)) == 0) {
+            if (block.timestamp < _startOf(oldHdr) + MAX_BATTLE_DURATION) {
                 revert RegionBusy();
             }
         }
         (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
-        handle = _writeRegion(regionIndex, oldP0, p0, p1, version, desc, endHook);
+        handle = _writeRegion(regionIndex, oldHdr, p0, p1, version, desc, endHook);
     }
 
-    /// @dev Writes a battle's start words (P0 with the roster version, P1, CORE, hook, the match
-    ///      descriptor) into a region whose previous P0 is `oldP0`, bumping its generation. Does not
+    /// @dev Writes a battle's start words (HDR with the pair hash and roster version, STATE, hook, the
+    ///      match descriptor) into a region whose previous HDR is `oldHdr`, bumping its generation. Does not
     ///      check the region is free. The battle is pinned to roster `version`: its STATIC words are
     ///      decoded from the descriptor and that roster (TeamDescLib) each time a turn needs them, so a
     ///      later roster version never changes it.
     function _writeRegion(
         uint256 regionIndex,
-        uint256 oldP0,
+        uint256 oldHdr,
         address p0,
         address p1,
         uint256 version,
@@ -232,13 +232,17 @@ abstract contract CleanroomShellBase is EIP712 {
             revert UnknownRoster();
         }
         uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
-        uint256 gen = ((oldP0 >> FrameLib.GEN_SHIFT) + 1) & GEN_MASK;
-        uint256 newP0 = uint256(uint160(p0)) | (gen << FrameLib.GEN_SHIFT) | (_mode() << FrameLib.MODE_SHIFT)
-            | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT) | (version << FrameLib.ROSTER_SHIFT);
-        uint256 newP1 = uint256(uint160(p1)) | FrameLib.START_ACTIVES | (endHook != address(0) ? HOOK_BIT : 0);
-        FrameLib.rstore(region, FrameLib.R_P0, newP0);
-        FrameLib.rstore(region, FrameLib.R_P1, newP1);
-        FrameLib.rstore(region, FrameLib.R_STATE, FrameLib.packState(TeamDescLib.initialCore(roster, desc), newP1));
+        uint256 gen = ((oldHdr >> FrameLib.GEN_SHIFT) + 1) & GEN_MASK;
+        FrameLib.rstore(
+            region,
+            FrameLib.R_HDR,
+            FrameLib.pairHash(p0, p1) | (gen << FrameLib.GEN_SHIFT) | (_mode() << FrameLib.MODE_SHIFT)
+                | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT) | (version << FrameLib.ROSTER_SHIFT)
+                | (endHook != address(0) ? HOOK_BIT : 0)
+        );
+        FrameLib.rstore(
+            region, FrameLib.R_STATE, FrameLib.packState(TeamDescLib.initialCore(roster, desc), FrameLib.START_ACTIVES)
+        );
         if (endHook != address(0)) {
             FrameLib.rstore(region, FrameLib.R_HOOK, uint256(uint160(endHook)));
         }
@@ -257,57 +261,47 @@ abstract contract CleanroomShellBase is EIP712 {
         _finishPvp(f, region, handle, winnerPlusOne);
     }
 
-    /// @dev A region's stored header words (P0, P1, STATE) for `handle`; reverts if the region has been
+    /// @dev A region's stored header words (HDR, STATE) for `handle`; reverts if the region has been
     ///      reused since.
-    function _regionHeader(uint256 handle)
-        internal
-        view
-        returns (uint256 region, uint256 p0Word, uint256 p1Word, uint256 state)
-    {
+    function _regionHeader(uint256 handle) internal view returns (uint256 region, uint256 hdr, uint256 state) {
         region = REGION_BASE + (handle >> HANDLE_INDEX_SHIFT) * REGION_WORDS;
-        p0Word = FrameLib.rload(region, FrameLib.R_P0);
-        p1Word = FrameLib.rload(region, FrameLib.R_P1);
+        hdr = FrameLib.rload(region, FrameLib.R_HDR);
         state = FrameLib.rload(region, FrameLib.R_STATE);
-        if ((p0Word >> FrameLib.GEN_SHIFT) & GEN_MASK != handle & GEN_MASK) {
+        if ((hdr >> FrameLib.GEN_SHIFT) & GEN_MASK != handle & GEN_MASK) {
             revert StaleHandle();
         }
     }
 
     /// @dev The header of a region with room in its ring for one more staged turn.
-    function _stagingHeader(uint256 handle)
-        internal
-        view
-        returns (uint256 region, uint256 p0Word, uint256 p1Word, uint256 state)
-    {
-        (region, p0Word, p1Word, state) = _regionHeader(handle);
-        if (_buffered(p1Word) >= RING_SIZE) {
+    function _stagingHeader(uint256 handle) internal view returns (uint256 region, uint256 hdr, uint256 state) {
+        (region, hdr, state) = _regionHeader(handle);
+        if (_buffered(hdr) >= RING_SIZE) {
             revert BufferFull();
         }
     }
 
-    /// @dev Appends a validated turn word to the ring (the count lives in the stored P1).
-    function _stage(uint256 region, uint256 p1Word, uint256 state, uint256 word) internal {
-        FrameLib.rstore(
-            region, FrameLib.R_RING + ((FrameLib.stTurnId(state) + _buffered(p1Word)) & (RING_SIZE - 1)), word
-        );
-        FrameLib.rstore(region, FrameLib.R_P1, p1Word + (uint256(1) << BUFFERED_SHIFT));
+    /// @dev Appends a validated turn word to the ring (the count lives in HDR).
+    function _stage(uint256 region, uint256 hdr, uint256 state, uint256 word) internal {
+        FrameLib.rstore(region, FrameLib.R_RING + ((FrameLib.stTurnId(state) + _buffered(hdr)) & (RING_SIZE - 1)), word);
+        FrameLib.rstore(region, FrameLib.R_HDR, hdr + (uint256(1) << BUFFERED_SHIFT));
     }
 
     /// @dev The turn a signature covers (after the staged ones) and whether it is even (p0 commits,
-    ///      p1 reveals) or odd. Reverts once the game is over or if msg.sender is not the committer.
-    ///      `state` is the stored STATE word; `p1Word` the stored or frame P1 (both carry the staged count).
-    function _committerTurn(uint256 p0Word, uint256 p1Word, uint256 state)
-        internal
-        view
-        returns (uint256 turnId, bool even)
-    {
+    ///      p1 reveals) or odd. Reverts once the game is over. `hdr` and `state` are the stored words.
+    function _committerTurn(uint256 hdr, uint256 state) internal pure returns (uint256 turnId, bool even) {
         if (FrameLib.stWinner(state) != 0) {
             revert GameAlreadyOver();
         }
-        turnId = FrameLib.stTurnId(state) + _buffered(p1Word);
+        turnId = FrameLib.stTurnId(state) + _buffered(hdr);
         even = turnId & 1 == 0;
-        if (msg.sender != address(uint160(even ? p0Word : p1Word))) {
-            revert NotCommitter();
+    }
+
+    /// @dev The committer must be msg.sender and `revealer` the other player: their pair, in turn order
+    ///      (p0 commits even turns), must hash to the battle's pair hash.
+    function _checkPlayers(uint256 hdr, bool even, address revealer) internal view {
+        uint256 h = even ? FrameLib.pairHash(msg.sender, revealer) : FrameLib.pairHash(revealer, msg.sender);
+        if (h != hdr & FrameLib.HDR_PAIR_MASK) {
+            revert NotPlayers();
         }
     }
 
@@ -326,11 +320,11 @@ abstract contract CleanroomShellBase is EIP712 {
     /// @dev Runs the staged turns in order and clears the count.
     function _drain(uint256 f, uint256 region) internal returns (uint256 winnerPlusOne) {
         uint256 p1 = f.word(FrameLib.W_P1);
-        uint256 buffered = _buffered(p1);
+        uint256 buffered = (p1 >> FrameLib.P1_BUFFERED_SHIFT) & BUFFERED_MASK;
         if (buffered == 0) {
             return 0;
         }
-        f.setWord(FrameLib.W_P1, p1 & ~(BUFFERED_MASK << BUFFERED_SHIFT));
+        f.setWord(FrameLib.W_P1, p1 & ~(BUFFERED_MASK << FrameLib.P1_BUFFERED_SHIFT));
         uint256 first = f.turnId();
         for (uint256 k; k < buffered; ++k) {
             winnerPlusOne = _runStaged(f, FrameLib.rload(region, FrameLib.R_RING + ((first + k) & (RING_SIZE - 1))));
@@ -343,18 +337,18 @@ abstract contract CleanroomShellBase is EIP712 {
     /// @dev A frame over the region's header words, boost words and actives (the mode's load).
     function _loadPvp(uint256 handle) internal view returns (uint256 f, uint256 region) {
         f = _newFrame();
-        uint256 p0Word;
-        uint256 p1Word;
+        uint256 hdr;
         uint256 state;
-        (region, p0Word, p1Word, state) = _regionHeader(handle);
+        (region, hdr, state) = _regionHeader(handle);
         (uint256 core, uint256 p1Vol) = FrameLib.unpackState(state);
+        (uint256 p0Word, uint256 p1Stable) = FrameLib.hdrFrameWords(hdr);
         f.setWordRaw(FrameLib.W_CORE, core);
         f.setWordRaw(FrameLib.W_P0, p0Word);
-        f.setWordRaw(FrameLib.W_P1, p1Word | p1Vol);
+        f.setWordRaw(FrameLib.W_P1, p1Stable | p1Vol);
         uint256 stash = f + FrameLib.LOADED_HDR_OFFSET;
         assembly ("memory-safe") {
             mstore(stash, state)
-            mstore(add(stash, 0x20), p1Word)
+            mstore(add(stash, 0x20), hdr)
         }
         f.setWordRaw(FrameLib.W_REGION, region);
         f.setDesc(FrameLib.rload(region, FrameLib.R_DESC));
@@ -370,11 +364,12 @@ abstract contract CleanroomShellBase is EIP712 {
         _loadActives(f, f.word(FrameLib.W_P1));
     }
 
-    /// @dev The region's STATE word as `_loadPvp` read it.
-    function _loadedState(uint256 f) internal pure returns (uint256 st) {
+    /// @dev The region's STATE and HDR words as `_loadPvp` read them.
+    function _loadedHeader(uint256 f) internal pure returns (uint256 hdr, uint256 st) {
         uint256 stash = f + FrameLib.LOADED_HDR_OFFSET;
         assembly ("memory-safe") {
             st := mload(stash)
+            hdr := mload(add(stash, 0x20))
         }
     }
 
@@ -382,12 +377,13 @@ abstract contract CleanroomShellBase is EIP712 {
     function _finishPvp(uint256 f, uint256 region, uint256 handle, uint256 winnerPlusOne) internal {
         _commitPvp(f, region);
         if (winnerPlusOne != 0) {
-            _settlePvp(region, handle, f.word(FrameLib.W_P1), winnerPlusOne);
+            (uint256 hdr,) = _loadedHeader(f);
+            _settlePvp(region, handle, hdr, winnerPlusOne);
         }
     }
 
-    /// @dev Writes only words that changed: STATE (CORE plus P1's per-turn bits) when its packed value
-    ///      differs from the loaded one, P1's stable bits likewise, and dirty EFFECT and BOOST words.
+    /// @dev Writes only words that changed: STATE (CORE plus P1's per-turn bits) and HDR (P1's other
+    ///      bits) when their packed values differ from the loaded ones, and dirty EFFECT and BOOST words.
     ///      EFFECT and BOOST words entirely past the live counts are stale by definition and are never
     ///      written (and so never cleared to zero).
     function _commitPvp(uint256 f, uint256 region) internal {
@@ -395,20 +391,14 @@ abstract contract CleanroomShellBase is EIP712 {
         uint256 c = f.core();
         uint256 p1Word = f.word(FrameLib.W_P1);
         uint256 st = FrameLib.packState(c, p1Word);
-        uint256 loadedSt;
-        uint256 loadedP1;
-        uint256 stash = f + FrameLib.LOADED_HDR_OFFSET;
-        assembly ("memory-safe") {
-            loadedSt := mload(stash)
-            loadedP1 := mload(add(stash, 0x20))
-        }
+        (uint256 loadedHdr, uint256 loadedSt) = _loadedHeader(f);
         if (st != loadedSt) {
             FrameLib.rstore(region, FrameLib.R_STATE, st);
         }
         if (d & (1 << FrameLib.W_P1) != 0) {
-            uint256 stable = p1Word & ~FrameLib.P1_VOLATILE_MASK;
-            if (stable != loadedP1) {
-                FrameLib.rstore(region, FrameLib.R_P1, stable);
+            uint256 h = FrameLib.hdrOf(f.word(FrameLib.W_P0), p1Word) | (loadedHdr & FrameLib.HDR_PAIR_MASK);
+            if (h != loadedHdr) {
+                FrameLib.rstore(region, FrameLib.R_HDR, h);
             }
         }
         // EFFECT words: bucket b's first (word count) words, dirty ones only.
@@ -436,51 +426,53 @@ abstract contract CleanroomShellBase is EIP712 {
     // PvP end
     // =========================================================================================
 
-    /// @notice Concede: the other side wins.
-    function forfeitPvp(uint256 handle) external {
-        (uint256 region, uint256 p0Word, uint256 p1Word, uint256 state) = _liveRegion(handle);
+    /// @notice Concede: the other side wins. `opponent` is the other player (the region stores only
+    ///         the pair's hash).
+    function forfeitPvp(uint256 handle, address opponent) external {
+        (uint256 region, uint256 hdr, uint256 state) = _liveRegion(handle);
+        uint256 pair = hdr & FrameLib.HDR_PAIR_MASK;
         uint256 winnerPlusOne;
-        if (msg.sender == address(uint160(p0Word))) {
+        if (FrameLib.pairHash(msg.sender, opponent) == pair) {
             winnerPlusOne = 2;
-        } else if (msg.sender == address(uint160(p1Word))) {
+        } else if (FrameLib.pairHash(opponent, msg.sender) == pair) {
             winnerPlusOne = 1;
         } else {
             revert NotAPlayer();
         }
-        _endRegion(region, handle, p1Word, state, winnerPlusOne);
+        _endRegion(region, handle, hdr, state, winnerPlusOne);
     }
 
     /// @notice Anyone may end a battle older than MAX_BATTLE_DURATION; p0 is credited (legacy end()).
     function endStalePvp(uint256 handle) external {
-        (uint256 region, uint256 p0Word, uint256 p1Word, uint256 state) = _liveRegion(handle);
-        if (block.timestamp < _startOf(p0Word) + MAX_BATTLE_DURATION) {
+        (uint256 region, uint256 hdr, uint256 state) = _liveRegion(handle);
+        if (block.timestamp < _startOf(hdr) + MAX_BATTLE_DURATION) {
             revert NotStale();
         }
-        _endRegion(region, handle, p1Word, state, 1);
+        _endRegion(region, handle, hdr, state, 1);
     }
 
     function _liveRegion(uint256 handle)
         internal
         view
-        returns (uint256 region, uint256 p0Word, uint256 p1Word, uint256 state)
+        returns (uint256 region, uint256 hdr, uint256 state)
     {
-        (region, p0Word, p1Word, state) = _regionHeader(handle);
+        (region, hdr, state) = _regionHeader(handle);
         if (FrameLib.stWinner(state) != 0) {
             revert GameAlreadyOver();
         }
     }
 
-    function _endRegion(uint256 region, uint256 handle, uint256 p1Word, uint256 state, uint256 winnerPlusOne)
+    function _endRegion(uint256 region, uint256 handle, uint256 hdr, uint256 state, uint256 winnerPlusOne)
         internal
     {
         FrameLib.rstore(region, FrameLib.R_STATE, FrameLib.stWithWinner(state, winnerPlusOne));
-        _settlePvp(region, handle, p1Word, winnerPlusOne);
+        _settlePvp(region, handle, hdr, winnerPlusOne);
     }
 
     /// @dev Game over: one result word and the end hook (same interface as the legacy engine hooks).
-    function _settlePvp(uint256 region, uint256 handle, uint256 p1Word, uint256 winnerPlusOne) internal {
+    function _settlePvp(uint256 region, uint256 handle, uint256 hdr, uint256 winnerPlusOne) internal {
         results[handle] = winnerPlusOne | (block.timestamp << 8);
-        if (p1Word & HOOK_BIT != 0) {
+        if (hdr & HOOK_BIT != 0) {
             IEngineHook(address(uint160(FrameLib.rload(region, FrameLib.R_HOOK)))).onBattleEnd(bytes32(handle));
         }
     }
@@ -489,11 +481,13 @@ abstract contract CleanroomShellBase is EIP712 {
     // Word decoders
     // =========================================================================================
 
-    function _startOf(uint256 p0Word) internal pure returns (uint256) {
-        return (p0Word >> FrameLib.START_SHIFT) & START_MASK;
+    /// @dev The start timestamp of a HDR or frame P0 word.
+    function _startOf(uint256 hdr) internal pure returns (uint256) {
+        return (hdr >> FrameLib.START_SHIFT) & START_MASK;
     }
 
-    function _buffered(uint256 p1Word) internal pure returns (uint256) {
-        return (p1Word >> BUFFERED_SHIFT) & BUFFERED_MASK;
+    /// @dev The staged-turn count of a HDR word.
+    function _buffered(uint256 hdr) internal pure returns (uint256) {
+        return (hdr >> BUFFERED_SHIFT) & BUFFERED_MASK;
     }
 }

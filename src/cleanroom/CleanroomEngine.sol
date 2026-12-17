@@ -534,8 +534,8 @@ contract CleanroomEngine is CleanroomShellBase {
         returns (uint256 winnerPlusOne)
     {
         (uint256 f, uint256 region) = _loadPvp(handle);
-        uint256 packed =
-            _validateTurn(handle, f.word(FrameLib.W_P0), f.word(FrameLib.W_P1), _loadedState(f), packedMoves, r, vs);
+        (uint256 hdr, uint256 state) = _loadedHeader(f);
+        uint256 packed = _validateTurn(handle, hdr, state, packedMoves, r, vs);
         emit TurnMoves(uint40(handle), packed);
         winnerPlusOne = _drainThenRun(f, region, handle, packed);
     }
@@ -543,24 +543,21 @@ contract CleanroomEngine is CleanroomShellBase {
     /// @notice Stages a signed turn without executing it (one ring word); executeBuffered or the
     ///         next submitTurnAndExecute runs it.
     function submitTurn(uint256 handle, uint256 packedMoves, bytes32 r, bytes32 vs) external {
-        (uint256 region, uint256 p0Word, uint256 p1Word, uint256 state) = _stagingHeader(handle);
-        uint256 packed = _validateTurn(handle, p0Word, p1Word, state, packedMoves, r, vs);
-        _stage(region, p1Word, state, packed);
+        (uint256 region, uint256 hdr, uint256 state) = _stagingHeader(handle);
+        uint256 packed = _validateTurn(handle, hdr, state, packedMoves, r, vs);
+        _stage(region, hdr, state, packed);
         emit TurnMoves(uint40(handle), packed);
     }
 
     /// @dev The revealer signs (handle, turn id, committer move hash, own move); the committer must be
-    ///      msg.sender. Returns the turn as a (p0 | p1) word.
-    function _validateTurn(
-        uint256 handle,
-        uint256 p0Word,
-        uint256 p1Word,
-        uint256 state,
-        uint256 packedMoves,
-        bytes32 r,
-        bytes32 vs
-    ) internal view returns (uint256 packed) {
-        (uint256 turnId, bool even) = _committerTurn(p0Word, p1Word, state);
+    ///      msg.sender and the pair (committer, revealer) must be the battle's players in turn order.
+    ///      Returns the turn as a (p0 | p1) word.
+    function _validateTurn(uint256 handle, uint256 hdr, uint256 state, uint256 packedMoves, bytes32 r, bytes32 vs)
+        internal
+        view
+        returns (uint256 packed)
+    {
+        (uint256 turnId, bool even) = _committerTurn(hdr, state);
         bytes32 committerMoveHash =
             keccak256(abi.encodePacked(uint8(packedMoves), uint104(packedMoves >> 24), uint16(packedMoves >> 8)));
         bytes32 digest = _hashTypedData(
@@ -575,9 +572,7 @@ contract CleanroomEngine is CleanroomShellBase {
                 })
             )
         );
-        if (ECDSA.recover(digest, r, vs) != address(uint160(even ? p1Word : p0Word))) {
-            revert InvalidSignature();
-        }
+        _checkPlayers(hdr, even, ECDSA.recover(digest, r, vs));
         packed = even ? packedMoves : (packedMoves >> 128) | (packedMoves << 128);
     }
 

@@ -105,7 +105,7 @@ contract CleanroomDoublesPvpCorpusGasTest is CleanroomDoublesBase {
         }
         if (dce.results(handle) == 0) {
             vm.prank(p0);
-            dce.forfeitPvp(handle);
+            dce.forfeitPvp(handle, p1);
         }
         return (dce.results(handle) & 0xFF) - 1;
     }

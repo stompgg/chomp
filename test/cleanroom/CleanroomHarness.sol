@@ -62,17 +62,18 @@ contract CleanroomHarness is CleanroomEngine {
 
     /// @notice Test-only PvP start from an explicit match descriptor (TeamDescLib), bypassing the catalog.
     function startPvpDesc(uint256 regionIndex, address p1, uint256 version, uint256 desc) external returns (uint256) {
-        uint256 oldP0 = FrameLib.rload(REGION_BASE + regionIndex * REGION_WORDS, FrameLib.R_P0);
-        return _writeRegion(regionIndex, oldP0, msg.sender, p1, version, desc, address(0));
+        uint256 oldHdr = FrameLib.rload(REGION_BASE + regionIndex * REGION_WORDS, FrameLib.R_HDR);
+        return _writeRegion(regionIndex, oldHdr, msg.sender, p1, version, desc, address(0));
     }
 
     /// @notice A PvP battle's region rebuilt as a frame (all STATIC words loaded).
     function pvpFrame(uint256 handle) external view returns (uint256[69] memory out) {
         uint256 region = REGION_BASE + (handle >> HANDLE_INDEX_SHIFT) * REGION_WORDS;
         (uint256 core, uint256 p1Vol) = FrameLib.unpackState(FrameLib.rload(region, FrameLib.R_STATE));
+        (uint256 p0Word, uint256 p1Stable) = FrameLib.hdrFrameWords(FrameLib.rload(region, FrameLib.R_HDR));
         out[FrameLib.W_CORE] = core;
-        out[FrameLib.W_P0] = FrameLib.rload(region, FrameLib.R_P0);
-        out[FrameLib.W_P1] = FrameLib.rload(region, FrameLib.R_P1) | p1Vol;
+        out[FrameLib.W_P0] = p0Word;
+        out[FrameLib.W_P1] = p1Stable | p1Vol;
         uint256 desc = FrameLib.rload(region, FrameLib.R_DESC);
         address roster = _rosterOf((out[FrameLib.W_P0] >> FrameLib.ROSTER_SHIFT) & TeamDescLib.MAX_VERSION);
         for (uint256 i; i < 8; ++i) {

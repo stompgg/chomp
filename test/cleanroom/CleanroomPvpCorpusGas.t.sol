@@ -68,7 +68,7 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         }
         if (cr.results(h) == 0) {
             vm.prank(p0);
-            cr.forfeitPvp(h); // a game capped at SINGLES_MAX_TURNS, forfeited by p0 as on legacy
+            cr.forfeitPvp(h, p1); // a game capped at SINGLES_MAX_TURNS, forfeited by p0 as on legacy
         }
         return (cr.results(h) & 0xFF) - 1;
     }
@@ -179,7 +179,7 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         }
         if (cr.results(h) == 0) {
             vm.prank(p0);
-            cr.forfeitPvp(h);
+            cr.forfeitPvp(h, p1);
         }
         return (cr.results(h) & 0xFF) - 1;
     }

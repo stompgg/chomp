@@ -118,7 +118,7 @@ contract CleanroomDoublesGasTest is CleanroomDoublesBase {
         }
         if (dce.results(handle) == 0) {
             vm.prank(p0);
-            dce.forfeitPvp(handle); // a script the clean room has not finished still frees the region
+            dce.forfeitPvp(handle, p1); // a script the clean room has not finished still frees the region
         }
     }
 
