@@ -221,7 +221,8 @@ and medium are just `hard` taking a random legal action some of the time, so the
 more satisfying to beat than one that flails.
 
 - **Unexploitable rather than strong.** Nash mixing over the per-turn matrix game already
-  exists (`--mixed`, regret matching). Measured against fixed bots it *loses* to plain
+  exists (`BotConfig::search_mixed`, regret matching; no tool flag sets it since `tracesearch`
+  folded into `trace`). Measured against fixed bots it *loses* to plain
   maximin — but that is the point: it cannot be pattern-read, which matters against a human
   who plays fifty games and not one.
 - **Personality bots.** A pilot that always leads the same mon, always sets up first, or
