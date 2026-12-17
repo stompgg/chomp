@@ -263,6 +263,74 @@ pub(crate) fn band_pick<B: Band, P: Ord>(sim: &mut Sim, rv: &mut B, forbid: &[bo
     ref_i
 }
 
+/// The doubles personas' loop breaker, after the singles search's (`bots.rs`): a position that
+/// recurs [`STALL_REPEATS`] times within the last [`STALL_WINDOW`] decisions is a loop, and every
+/// joint played there within the window is vetoed (vetoing only the last one lets two no-ops
+/// alternate forever). Production ends a stall on the duration timeout, which the human wins.
+#[derive(Default)]
+pub(crate) struct StallGuard {
+    history: Vec<(u64, crate::doubles::Joint)>,
+}
+
+const STALL_REPEATS: usize = 3;
+const STALL_WINDOW: usize = 12;
+
+impl StallGuard {
+    /// The joints vetoed at the current position (and the position, recorded for [`Self::record`]).
+    pub(crate) fn vetoes(&mut self, sim: &mut Sim) -> Vec<crate::doubles::Joint> {
+        let sig = doubles_sig(sim);
+        let window = &self.history[self.history.len().saturating_sub(STALL_WINDOW)..];
+        let seen = window.iter().filter(|(s, _)| *s == sig).count();
+        let vetoed = if seen >= STALL_REPEATS { window.iter().filter(|(s, _)| *s == sig).map(|(_, j)| *j).collect() } else { Vec::new() };
+        self.history.push((sig, (Mv::NO_OP, Mv::NO_OP)));
+        vetoed
+    }
+
+    pub(crate) fn record(&mut self, joint: crate::doubles::Joint) {
+        if let Some(last) = self.history.last_mut() {
+            last.1 = joint;
+        }
+    }
+}
+
+/// Cheap doubles position signature: the active lanes, every mon's HP and stamina.
+fn doubles_sig(sim: &mut Sim) -> u64 {
+    let bk = sim.battle_key;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |x: i64| {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    };
+    for l in crate::doubles::active_slots(sim, bk) {
+        mix(l as i64);
+    }
+    for side in 0..2u8 {
+        for m in crate::view::read_team(sim, bk, chomp_rt::U256::from(side), 0, 0).iter() {
+            mix(m.hp);
+            mix(m.stamina());
+        }
+    }
+    h
+}
+
+/// `pick` unless the stall guard vetoed it; then the best other row by full-depth value among the
+/// two best by guidance (the pick when every row is vetoed).
+pub(crate) fn avoid(sim: &mut Sim, jv: &mut crate::doubles::JointValues, pick: usize, vetoed: &[crate::doubles::Joint]) -> usize {
+    if !vetoed.contains(&jv.rows[pick]) {
+        return pick;
+    }
+    let mut order: Vec<usize> = (0..jv.rows.len()).filter(|&i| !vetoed.contains(&jv.rows[i])).collect();
+    order.sort_by(|&a, &c| jv.guide[c].total_cmp(&jv.guide[a]));
+    let mut best = (pick, f64::NEG_INFINITY);
+    for i in order.into_iter().take(ALLOWED_PROBES) {
+        let v = jv.deepen(sim, i, f64::NEG_INFINITY);
+        if v > best.1 || best.0 == pick {
+            best = (i, v);
+        }
+    }
+    best.0
+}
+
 /// Rows the doubles search adds at most per decision for the personas' own moves.
 const EXTRA_ROWS: usize = 4;
 

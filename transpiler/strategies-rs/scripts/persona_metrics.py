@@ -33,9 +33,13 @@ Families, each candidate vs base. A free decision is a turn line with turn > 0 a
 * arc: HP advantage minus the base's, turns 3-7 and 11-15 (a ramping CPU trails early, leads late).
 * win: per draft, the candidate's score minus the base's (draws count 1/2).
 * doubles: focus fire (both slots hitting the same opposing slot), double switches, pivots (free
-  switches per slot decision), ally targeting, support (non-damaging) moves, double-KO turns, and
+  switches per slot decision), ally support (a move aimed at or naming the ally), support
+  (non-damaging) moves, double-KO turns, and
   lead pairs that differ from the base's on the same draft (minus the floor's).
-* high-stakes: boards and combos restricted to turns 1-3 before any KO.
+* high-stakes: boards and combos restricted to turns 1-3 before any KO, and in doubles to
+  focus-fire-only KO states (the log's `ffko`: an opposing mon only both actives together can KO)
+  and to boards with a Rubikid active; `ffko focus` is the share of those states the candidate
+  answers by focusing both slots on one target, minus the base's.
 
 Distances get a permutation null (candidate and base games exchanged per draft); means get a paired
 bootstrap over drafts. A family is DISTINCT when significant (one-sided p < 0.05, or a 95% interval
@@ -63,6 +67,14 @@ SIG_RATE, SIG_VISITS = 5.0, 20
 def move_classes(root):
     with open(os.path.join(root, "drool", "moves.csv"), newline="") as f:
         return {r["Name"]: r["Class"] for r in csv.DictReader(f)}
+
+
+def mon_id(root, name):
+    with open(os.path.join(root, "drool", "mons.csv"), newline="") as f:
+        return next((int(r["Id"]) for r in csv.DictReader(f) if r["Name"] == name), None)
+
+
+RUBIKID = None  # Rubikid's mon id, read with the move classes
 
 
 class Game:
@@ -93,6 +105,7 @@ class Game:
     def _derive(self):
         me, opp = self.me, 1 - self.me
         self.boards, self.combos, self.early_boards, self.early_combos = [], [], [], []
+        self.ffko_boards, self.ffko_combos, self.rubi_boards, self.rubi_combos = [], [], [], []
         self.swings, self.hits = [], 0
         # Per turn: HP lost per side, and whether an opposing mon took a big hit or fell.
         dmg = {}
@@ -122,10 +135,14 @@ class Game:
                 self.boards.append(board)
                 if prev is not None:
                     self.combos.append((prev, action))
-                if t <= 3 and not kos_seen:
-                    self.early_boards.append(board)
-                    if prev is not None:
-                        self.early_combos.append((prev, action))
+                # High-stakes subsets: the opening at 4v4, focus-fire-only KO states, Rubikid boards.
+                for cond, bs, cs in ((t <= 3 and not kos_seen, self.early_boards, self.early_combos),
+                                     (me in e.get("ffko", []), self.ffko_boards, self.ffko_combos),
+                                     (any(b["mon"] == RUBIKID for b in e["before"]), self.rubi_boards, self.rubi_combos)):
+                    if cond:
+                        bs.append(board)
+                        if prev is not None:
+                            cs.append((prev, action))
                 prev = action
                 for a in mine:
                     if "name" in a and not self.damaging(a):
@@ -138,7 +155,7 @@ class Game:
                         self.swings.append(swing)
                         self.hits += hit
                 if self.doubles:
-                    self._doubles_rates(mine)
+                    self._doubles_rates(mine, e)
             lost, _ = dmg[t]
             hp[0] -= lost[0]
             hp[1] -= lost[1]
@@ -155,8 +172,9 @@ class Game:
         the game's end."""
         return self.adv.get(t, self.final if t > self.last else 0.0)
 
-    def _doubles_rates(self, mine):
+    def _doubles_rates(self, mine, e):
         me, d = self.me, self.dbl
+        own = {b["slot"]: b["mon"] for b in e["before"] if b["side"] == me}
         d["decisions"] += 1
         d["slot decisions"] += len(mine)
         switches = sum(1 for a in mine if "switch" in a)
@@ -165,9 +183,16 @@ class Game:
         moves = [a for a in mine if "name" in a]
         d["moves"] += len(moves)
         d["support"] += sum(1 for a in moves if not self.damaging(a))
-        d["ally"] += sum(1 for a in moves if any(x // 2 == me for x in a.get("target", [])))
+        # Ally support: a move aimed at the own side's other slot, or naming the ally (Sanctify).
+        ally = lambda a: own.get(1 - a["slot"])
+        d["ally"] += sum(1 for a in moves if any(x == 2 * me + 1 - a["slot"] for x in a.get("target", []))
+                         or (a.get("names", {}).get("side") == me and a["names"]["mon"] == ally(a)))
         hits = [tuple(a.get("target", [])) for a in mine if self.damaging(a)]
-        d["focus"] += len(hits) == 2 and hits[0] == hits[1] and len(hits[0]) == 1 and hits[0][0] // 2 != me
+        focus = len(hits) == 2 and hits[0] == hits[1] and len(hits[0]) == 1 and hits[0][0] // 2 != me
+        d["focus"] += focus
+        if me in e.get("ffko", []):
+            d["ffko"] += 1
+            d["ffko focus"] += focus
 
 
 def load(path, classes):
@@ -335,7 +360,8 @@ def single(args, classes):
     doubles = any(g.doubles for g in C.values())
     print(f"{C[keys[0]].pilot} vs {B[keys[0]].pilot}: {len(keys)} drafts ({'doubles' if doubles else 'singles'})")
     rows = []
-    for name, field in (("boards", "boards"), ("combos", "combos"), ("early boards", "early_boards"), ("early combos", "early_combos")):
+    subsets = [("early", "early")] + ([("ffko", "ffko"), ("rubikid", "rubi")] if doubles else [])
+    for name, field in [("boards", "boards"), ("combos", "combos")] + [(f"{n} {f}", f"{p}_{f}") for n, p in subsets for f in ("boards", "combos")]:
         obs, p = distance(keys, C, B, F, field, args.perms, rng)
         rows.append(row(name, obs, p=p))
     for name, field in (("board breadth", "boards"), ("combo breadth", "combos")):
@@ -355,8 +381,9 @@ def single(args, classes):
     rows.append(row("win", obs, ci=ci))
     if doubles:
         for name, num, den in (("focus fire", "focus", "decisions"), ("double switch", "double switch", "decisions"),
-                               ("pivot", "switches", "slot decisions"), ("ally targeting", "ally", "moves"),
-                               ("support moves", "support", "moves"), ("double-KO turns", "double ko", "ko turns")):
+                               ("pivot", "switches", "slot decisions"), ("ally support", "ally", "moves"),
+                               ("support moves", "support", "moves"), ("double-KO turns", "double ko", "ko turns"),
+                               ("ffko focus", "ffko focus", "ffko")):
             obs, ci = ratio_diff(keys, C, B, lambda g, n=num: g.dbl[n], lambda g, d=den: g.dbl[d], args.boots, rng)
             rows.append(row(name, obs, ci=ci))
         obs, ci = mean_diff(keys, lambda k: (C[k].lead != B[k].lead) - (F[k].lead != B[k].lead), args.boots, rng)
@@ -394,6 +421,8 @@ def main():
     ap.add_argument("--root", default=os.environ.get("CHOMP_ROOT", "."), help="repo root, for drool/moves.csv")
     args = ap.parse_args()
     classes = move_classes(args.root)
+    global RUBIKID
+    RUBIKID = mon_id(args.root, "Rubikid")
     if not args.pair and not args.floor:
         ap.error("a candidate run takes CAND BASE FLOOR")
     rows = pair(args, classes) if args.pair else single(args, classes)

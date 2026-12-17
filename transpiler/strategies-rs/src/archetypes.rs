@@ -283,11 +283,12 @@ pub struct DoublesArchBot {
     base_fields: Option<usize>,
     /// Plays the plain search until this turn (the Ramp's opening).
     from_turn: u64,
+    stall: crate::persona::StallGuard,
 }
 
 impl DoublesArchBot {
     pub fn new(arch: Arch, from_turn: u64) -> Self {
-        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, from_turn }
+        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, from_turn, stall: Default::default() }
     }
 }
 
@@ -338,7 +339,7 @@ impl Bot for DoublesArchBot {
         }
         let used = [self.stint[0].1, self.stint[1].1];
         let bitmap = self.bitmap;
-        let mut rule = |sim: &mut Sim, jv: &mut crate::doubles::JointValues| -> usize {
+        let rule = |sim: &mut Sim, jv: &mut crate::doubles::JointValues| -> usize {
             let Some(arch) = arch else { return jv.hell };
             // Per slot: (forbid, preference) of every move it may play, offered by the search or not.
             let mut slot_rule: [Vec<(Mv, (bool, Pref))>; 2] = [Vec::new(), Vec::new()];
@@ -369,7 +370,13 @@ impl Bot for DoublesArchBot {
                 .unzip();
             crate::persona::band_pick(sim, jv, &forbid, &pref, delta, cat)
         };
-        let (a, b) = sparse_styled(sim, bk, side, &mut self.bitmap, &mut rule);
+        let vetoed = self.stall.vetoes(sim);
+        let mut guarded = |sim: &mut Sim, jv: &mut crate::doubles::JointValues| {
+            let i = rule(sim, jv);
+            crate::persona::avoid(sim, jv, i, &vetoed)
+        };
+        let (a, b) = sparse_styled(sim, bk, side, &mut self.bitmap, &mut guarded);
+        self.stall.record((a, b));
         for (s, m) in [(0, a), (1, b)] {
             if m.move_index < 4 {
                 self.stint[s].1 |= 1 << m.move_index;

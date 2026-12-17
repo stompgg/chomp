@@ -206,11 +206,15 @@ pub fn role_team(roster: &Roster, rng: &mut crate::jsrng::JsRng, score: &dyn Fn(
 /// A persona's team set: one role-filling team ([`role_team`], scored by how many of the persona's
 /// plans it supports) per draft, reproducible from `wseed`.
 pub fn persona_team_set(roster: &Roster, persona: crate::plans::Persona, drafts: usize, wseed: u32) -> Vec<FixedTeam> {
-    let score = |t: &[crate::plans::Lanes]| persona.support(t).len();
+    team_set(roster, &|t: &[crate::plans::Lanes]| persona.support(t).len(), drafts, wseed)
+}
+
+/// One role-filling team ([`role_team`] under `score`) per draft, reproducible from `wseed`.
+pub fn team_set(roster: &Roster, score: &dyn Fn(&[crate::plans::Lanes]) -> usize, drafts: usize, wseed: u32) -> Vec<FixedTeam> {
     (0..drafts)
         .map(|d| {
             (0..10_000u32)
-                .find_map(|k| role_team(roster, &mut crate::jsrng::derive(wseed ^ 0x5e75, (d as u32) * 10_000 + k), &score))
+                .find_map(|k| role_team(roster, &mut crate::jsrng::derive(wseed ^ 0x5e75, (d as u32) * 10_000 + k), score))
                 .expect("set: no role-filling team")
         })
         .collect()

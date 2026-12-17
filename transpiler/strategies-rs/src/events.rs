@@ -23,10 +23,13 @@
 //! - `actions`: each acting slot's choice: a move lane (and the move's name), a switch target (mon
 //!   id) or a rest. A side missing here did not act (a forced-switch turn). In doubles a move whose
 //!   target nibble names slots also carries `"target":[abs, ...]`, the absolute slots it names
-//!   (`side * 2 + slot`).
+//!   (`side * 2 + slot`), and a move taking a team-index payload carries `"names":{"side":s,"mon":id}`,
+//!   the team member it names (Sanctify, Gilded Recovery, Sneak Attack).
 //! - `damage`: every mon whose HP fell during the turn, and by how much (negative = healed).
 //! - `kos`: the mons knocked out this turn. `switches`: the actives that changed.
 //! - `fields`: the battlefield effects up before the turn, by contract name.
+//! - `ffko` (doubles): the sides for which, before the turn, some standing opposing mon falls only
+//!   to both actives together (each one's best quoted damage alone short of its HP, the sum not).
 //!
 //! Each game ends with a result line, carrying both teams (mon id and max HP per team slot):
 //! `{"game":0,"seed":10000,"teams":[[{"mon":10,"max_hp":311},...],[...]],"winner":1,"turns":37}`.
@@ -36,12 +39,14 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
+use chomp_engine::moves::MoveSlotLib;
 use chomp_engine::Engine;
 use chomp_rt::{Address, U256};
 
 use crate::bot::{Action, BattleMode};
 use crate::doubles::{active_slots, side_ko_bitmap, EMPTY_LANE};
 use crate::game::{play, run_batch, Match, Observer, Outcome, Turn};
+use crate::roster::{input_type_of, InputType};
 use crate::sim::Sim;
 use crate::view::{mon_status_class, read_team, MonSnap, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX};
 
@@ -60,6 +65,22 @@ fn board(sim: &mut Sim) -> Board {
     Board { mons, ko, actives: [[lanes[0], lanes[1]], [lanes[2], lanes[3]]] }
 }
 
+/// Some standing opposing mon only the two own actives together can knock out this turn: each one's
+/// best quoted damage alone falls short of its HP, their sum does not (doubles; `side` attacking).
+fn focus_only_ko(sim: &mut Sim, b: &Board, side: u8) -> bool {
+    let live = |s: usize, i: u32| i != EMPTY_LANE && b.ko[s] & (1 << i) == 0;
+    let (own, opp) = (side as usize, 1 - side as usize);
+    let mine: Vec<usize> = b.actives[own].iter().filter(|&&i| live(own, i)).map(|&i| i as usize).collect();
+    if mine.len() < 2 {
+        return false;
+    }
+    b.actives[opp].iter().filter(|&&i| live(opp, i)).any(|&t| {
+        let hp = b.mons[opp][t as usize].hp;
+        let d: Vec<i64> = mine.iter().map(|&m| crate::duo::best_damage(sim, sim.battle_key, side, m, t as usize)).collect();
+        d.iter().all(|&x| x < hp) && d.iter().sum::<i64>() >= hp
+    })
+}
+
 /// The battlefield effects up, by contract name.
 fn fields(sim: &mut Sim, names: &HashMap<Address, String>) -> Vec<String> {
     let (effs, _) = Engine::getEffects(&mut sim.world, sim.battle_key, U256::from(2u64), U256::from(2u64));
@@ -72,7 +93,7 @@ pub struct EventLog<'m> {
     game: usize,
     /// Contract address -> name, for the field names.
     names: &'m HashMap<Address, String>,
-    pre: Option<(Board, Vec<String>)>,
+    pre: Option<(Board, Vec<String>, Vec<u8>)>,
     /// Each side's max HP per team slot (read at the first turn).
     max_hp: Option<[Vec<i64>; 2]>,
     out: String,
@@ -96,11 +117,12 @@ impl Observer for EventLog<'_> {
     fn before_execute(&mut self, sim: &mut Sim, _turn: &Turn) {
         let b = board(sim);
         self.max_hp.get_or_insert_with(|| b.mons.clone().map(|side| side.iter().map(|m| m.max_hp).collect()));
-        self.pre = Some((b, fields(sim, self.names)));
+        let ffko = if self.lanes() == 2 { [0u8, 1].into_iter().filter(|&s| focus_only_ko(sim, &b, s)).collect() } else { Vec::new() };
+        self.pre = Some((b, fields(sim, self.names), ffko));
     }
 
     fn after_execute(&mut self, sim: &mut Sim, turn: &Turn) {
-        let ((pre, fields), post) = (self.pre.take().expect("before_execute ran"), board(sim));
+        let ((pre, fields, ffko), post) = (self.pre.take().expect("before_execute ran"), board(sim));
         let obs = Seat { cpu: 1 }; // virtual index == physical side
         let mode = if self.m.mode == BattleMode::Singles { "singles" } else { "doubles" };
         let [p0, p1] = self.m.pilots.map(|p| p.name);
@@ -143,12 +165,20 @@ impl Observer for EventLog<'_> {
                         let word = self.m.teams[side].get(i).and_then(|mon| mon.moves.get(lane as usize)).copied();
                         let name = word.and_then(crate::roster::move_name_of).unwrap_or("?");
                         let nibble = mv.extra_data >> 12;
-                        let target = if self.lanes() == 2 && nibble != 0 {
+                        let mut target = if self.lanes() == 2 && nibble != 0 {
                             let abs: Vec<String> = (0..4).filter(|a| nibble & (1 << a) != 0).map(|a| a.to_string()).collect();
                             format!(r#","target":[{}]"#, abs.join(","))
                         } else {
                             String::new()
                         };
+                        let named = match word.filter(|w| self.lanes() == 2 && !MoveSlotLib::isInline(*w)).map(|w| input_type_of(MoveSlotLib::toIMoveSet(w))) {
+                            Some(InputType::SelfMon) => Some(side),
+                            Some(InputType::OpponentMon) => Some(1 - side),
+                            _ => None,
+                        };
+                        if let Some(s) = named {
+                            let _ = write!(target, r#","names":{{"side":{s},"mon":{}}}"#, self.mon(s, (mv.extra_data & 0xfff) as u32));
+                        }
                         format!(r#""move":{lane},"name":{}{target}"#, json_str(name))
                     }
                 };
@@ -190,6 +220,10 @@ impl Observer for EventLog<'_> {
         o.push_str(r#"],"fields":["#);
         for (k, f) in fields.iter().enumerate() {
             let _ = write!(o, "{}{}", if k == 0 { "" } else { "," }, json_str(f));
+        }
+        if self.lanes() == 2 {
+            let sides: Vec<String> = ffko.iter().map(|s| s.to_string()).collect();
+            let _ = write!(o, r#"],"ffko":[{}"#, sides.join(","));
         }
         o.push_str("]}\n");
         self.out.push_str(o);

@@ -42,6 +42,35 @@ pub enum Duo {
 }
 
 impl Duo {
+    pub fn parse(name: &str) -> Option<Duo> {
+        crate::config::CONFIGS.iter().find_map(|(n, p)| match p {
+            crate::config::Policy::DoublesDuo(d) if *n == name => Some(*d),
+            _ => None,
+        })
+    }
+
+    /// The team-set score for a persona whose rule needs specific pieces (`--team set:NAME`): how
+    /// many of them a team's loadouts carry, 0 when it cannot play its rule at all.
+    pub fn set_score(self) -> Option<impl Fn(&[crate::plans::Lanes]) -> usize> {
+        fn count(t: &[crate::plans::Lanes], pred: &dyn Fn(&str) -> bool) -> usize {
+            t.iter().flat_map(|l| l.iter().flatten()).filter(|n| pred(n)).count()
+        }
+        fn mons(t: &[crate::plans::Lanes], pred: &dyn Fn(&str) -> bool) -> usize {
+            t.iter().filter(|l| l.iter().flatten().any(|n| pred(n))).count()
+        }
+        let status = |n: &str| roles_of(n).any(|r| matches!(r, Role::Status(_, c) if c >= 50));
+        let cash = |n: &str| roles_of(n).any(|r| matches!(r, Role::CashIn(_)));
+        let score: Option<Box<dyn Fn(&[crate::plans::Lanes]) -> usize>> = match self {
+            // Time Flip, plus as many priority moves as fit.
+            Duo::Tempo => Some(Box::new(move |t| if count(t, &|n| n == "Time Flip") > 0 { 1 + count(t, &|n| PRIORITY_MOVES.contains(&n)) } else { 0 })),
+            Duo::Bodyguard => Some(Box::new(move |t| count(t, &|n| ["Sanctify", "Gilded Recovery", "Big Bellow"].contains(&n)))),
+            // A primer and a cash-in on different mons.
+            Duo::HexDuo => Some(Box::new(move |t| if mons(t, &cash) > 0 && mons(t, &|n| status(n) || cash(n)) >= 2 { mons(t, &status) + mons(t, &cash) } else { 0 })),
+            _ => None,
+        };
+        score
+    }
+
     /// (delta, cat), as for the orderings.
     fn band(self) -> (f64, f64) {
         match self {
@@ -50,6 +79,9 @@ impl Duo {
         }
     }
 }
+
+/// Moves above the default priority (`moves.csv` Priority > 0), for the Tempo team set.
+const PRIORITY_MOVES: [&str; 5] = ["Eternal Grudge", "Mega Star Blast", "Old Vengeance", "Sneak Attack", "Holy Molt"];
 
 /// Lead pairs the Opener mixes among: within this of the best lead's maximin value.
 const OPENER_LEAD_BAND: f64 = 30.0;
@@ -136,7 +168,7 @@ fn frac(hp: i64, max: i64) -> f64 {
 }
 
 /// The most damage `att` (on `att_side`) estimates against `def`, over its quoted moves.
-fn best_damage(sim: &mut Sim, bk: B256, att_side: u8, att: usize, def: usize) -> i64 {
+pub(crate) fn best_damage(sim: &mut Sim, bk: B256, att_side: u8, att: usize, def: usize) -> i64 {
     let obs = Seat { cpu: 1 };
     let mut best = 0;
     for lane in 0..4 {
@@ -372,11 +404,12 @@ fn extend_joints(sim: &mut Sim, jv: &mut JointValues, rated: &[((Mv, Mv), (bool,
 pub struct DuoBot {
     duo: Duo,
     bitmap: u32,
+    stall: crate::persona::StallGuard,
 }
 
 impl DuoBot {
     pub fn new(duo: Duo) -> Self {
-        DuoBot { duo, bitmap: 0 }
+        DuoBot { duo, bitmap: 0, stall: Default::default() }
     }
 }
 
@@ -394,7 +427,7 @@ impl Bot for DuoBot {
         }
         let (delta, cat) = duo.band();
         let bitmap = self.bitmap;
-        let mut rule = |sim: &mut Sim, jv: &mut JointValues| -> usize {
+        let rule = |sim: &mut Sim, jv: &mut JointValues| -> usize {
             let b = Board::read(sim, bk, side);
             if duo == Duo::Opener && b.turn > OPENER_TURNS {
                 return jv.hell;
@@ -431,7 +464,13 @@ impl Bot for DuoBot {
                 .unzip();
             band_pick(sim, jv, &forbid, &pref, delta, cat)
         };
-        let (a, c) = sparse_styled(sim, bk, side, &mut self.bitmap, &mut rule);
+        let vetoed = self.stall.vetoes(sim);
+        let mut guarded = |sim: &mut Sim, jv: &mut JointValues| {
+            let i = rule(sim, jv);
+            crate::persona::avoid(sim, jv, i, &vetoed)
+        };
+        let (a, c) = sparse_styled(sim, bk, side, &mut self.bitmap, &mut guarded);
+        self.stall.record((a, c));
         Action::Slots([a, c])
     }
 }
