@@ -216,7 +216,7 @@ contract CleanroomEngine {
     // =========================================================================================
     // Storage-backed PvP shell (signatures and stage-then-drain are milestone 3)
     // Region words: 0 P0 | 1 P1 | 2 CORE | 8-15 STATIC_S | 24-31 STATIC_M | 40-66 EFFECT buckets (3 words
-    // each, bucket b at 40 + 3b) | 80-87 BOOST
+    // each, bucket b at 40 + 3b) | 80-95 BOOST
     // =========================================================================================
 
     function startPvp(uint256 regionIndex, address p1, uint256 teamIndices) external returns (uint256 handle) {
@@ -378,8 +378,8 @@ contract CleanroomEngine {
         assembly ("memory-safe") {
             let p := mload(0x40)
             f := add(p, 0x20)
-            mstore(0x40, add(f, 2240)) // frame 1952 + extra calldata word + kit cache 256
-            codecopy(p, codesize(), 2272)
+            mstore(0x40, add(f, 2496)) // frame 2208 + extra calldata word + kit cache 256
+            codecopy(p, codesize(), 2528)
         }
     }
 }

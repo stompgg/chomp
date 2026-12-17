@@ -32,6 +32,12 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
         if (monId == 1) {
             return 0x0E; // Inutia: Initialize, Big Bite, Hit And Dip
         }
+        if (monId == 2) {
+            return 0x1F; // Malalien: all five
+        }
+        if (monId == 3) {
+            return 0x0F; // Iblivion: all four
+        }
         if (monId == 4) {
             return 0x0E; // Gorillax: Pound Ground, Blow, Throw Pebble
         }

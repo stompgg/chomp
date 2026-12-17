@@ -16,11 +16,11 @@ contract CleanroomHarness is CleanroomEngine {
     /// @notice The CPU shell's frame after the first `n` raw entries (no settlement, no event).
     function previewRaw(address p0, address cpu, uint256 teamIndices, bytes calldata entries, uint256 n)
         external
-        returns (uint256[61] memory out)
+        returns (uint256[69] memory out)
     {
         uint256 f = _cpuFrame(p0, cpu, teamIndices);
         _runRaw(f, entries, n);
-        for (uint256 i; i < 61; ++i) {
+        for (uint256 i; i < FrameLib.FRAME_WORDS; ++i) {
             out[i] = f.word(i);
         }
     }
@@ -62,7 +62,7 @@ contract CleanroomHarness is CleanroomEngine {
     }
 
     /// @notice A PvP battle's region rebuilt as a frame (all STATIC words loaded).
-    function pvpFrame(uint256 handle) external view returns (uint256[61] memory out) {
+    function pvpFrame(uint256 handle) external view returns (uint256[69] memory out) {
         uint256 region = REGION_BASE + (handle >> 16) * REGION_WORDS;
         uint256 v;
         assembly ("memory-safe") {
@@ -93,7 +93,7 @@ contract CleanroomHarness is CleanroomEngine {
             }
             out[FrameLib.W_EFFECT + i] = v;
         }
-        for (uint256 j; j < 8; ++j) {
+        for (uint256 j; j < 16; ++j) {
             assembly ("memory-safe") {
                 v := sload(add(region, add(80, j)))
             }
@@ -102,7 +102,7 @@ contract CleanroomHarness is CleanroomEngine {
     }
 
     /// @notice Boosted minus base stat for every lane (atk, def, spAtk, spDef, speed).
-    function statDeltas(uint256[61] memory frame) external pure returns (int256[5][8] memory d) {
+    function statDeltas(uint256[69] memory frame) external pure returns (int256[5][8] memory d) {
         uint256 f;
         assembly ("memory-safe") {
             f := frame
