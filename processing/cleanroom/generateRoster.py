@@ -14,7 +14,7 @@ TYPES = ["Yin", "Yang", "Earth", "Liquid", "Fire", "Metal", "Ice", "Nature", "Li
 CLASSES = ["Physical", "Special", "Self", "Other"]
 # Kit moves that read party members' STATIC words beyond the two actives: the PvP shell loads every
 # STATIC word before calling them (record params bit 11).
-CAP_ALL_STATICS = {"Guest Feature"}
+CAP_ALL_STATICS = {"Guest Feature", "Sneak Attack"}
 STATUS_IDS = {"BurnStatus": 1, "FrostbiteStatus": 2, "SleepStatus": 3, "PanicStatus": 4, "ZapStatus": 5,
               "BlessedStatus": 6}
 

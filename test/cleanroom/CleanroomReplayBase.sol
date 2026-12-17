@@ -6,10 +6,12 @@ import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {Cmd} from "../../src/cleanroom/Cmd.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {RosterData} from "../../src/cleanroom/RosterData.sol";
+import {EkinekiKit} from "../../src/cleanroom/kits/EkinekiKit.sol";
 import {EmbursaKit} from "../../src/cleanroom/kits/EmbursaKit.sol";
 import {GorillaxKit} from "../../src/cleanroom/kits/GorillaxKit.sol";
 import {InutiaKit} from "../../src/cleanroom/kits/InutiaKit.sol";
 import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
+import {NirvammaKit} from "../../src/cleanroom/kits/NirvammaKit.sol";
 import {PengymKit} from "../../src/cleanroom/kits/PengymKit.sol";
 import {SofabbiKit} from "../../src/cleanroom/kits/SofabbiKit.sol";
 import {StatusKit} from "../../src/cleanroom/kits/StatusKit.sol";
@@ -43,6 +45,7 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         catalog = new CleanroomCatalog();
         cr = new CleanroomHarness(catalog);
         cpu = p1;
+        cr.publishKit(0, type(StatusKit).creationCode);
         cr.publishKit(
             KitIds.EMBURSA, abi.encodePacked(type(EmbursaKit).creationCode, abi.encode(ReplayData.MAINNET_TINDERCLAWS))
         );
@@ -50,6 +53,8 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
         cr.publishKit(KitIds.INUTIA, type(InutiaKit).creationCode);
         cr.publishKit(KitIds.PENGYM, type(PengymKit).creationCode);
         cr.publishKit(KitIds.GORILLAX, type(GorillaxKit).creationCode);
+        cr.publishKit(KitIds.EKINEKI, type(EkinekiKit).creationCode);
+        cr.publishKit(KitIds.NIRVAMMA, type(NirvammaKit).creationCode);
         _setPools();
         catalog.setTeam(p0, 0, _members(ReplayData.p0Ids(), ReplayData.p0Stats()));
         catalog.setTeam(p1, 0, _members(ReplayData.p1Ids(), ReplayData.p1Stats()));

@@ -44,6 +44,12 @@ contract CleanroomDifferentialTest is CleanroomReplayBase {
         if (monId == 7) {
             return 0x06; // Embursa: Set Ablaze, Heat Beacon
         }
+        if (monId == 11) {
+            return 0x0F; // Ekineki: Bubble Bop, Sneak Attack, Nine Nine Nine, Overflow
+        }
+        if (monId == 12) {
+            return 0x1F; // Nirvamma: Hard Reset, Scary Numbers, Chronoffense, Modal Bolt, Equilibrium
+        }
         return 0;
     }
 

@@ -339,7 +339,9 @@ library SinglesKernel {
                             5,
                             FrameLib.recId(rec),
                             FrameLib.recEffectChance(rec)
-                        )
+                        ),
+                        f.rng(),
+                        rec
                     );
                 } else {
                     _runMoveResolver(f, l, rec, extra & 0xFFF);
@@ -642,7 +644,8 @@ library SinglesKernel {
 
     /// @dev `prior` carries the hook's 32-bit prior result in its low bits and, for OnUpdateMonState,
     ///      the state-variable id above them (sent as the CALL payload). PreDamage hooks read and
-    ///      update the in-flight damage in TMP, so each sees the previous one's output.
+    ///      update the in-flight damage in TMP, so each sees the previous one's output. For
+    ///      PreDamage / AfterDamage, bits 64+ hold the damage source (sent as the CALL record).
     function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 subject, uint256 prior) private {
         unchecked {
             uint256 id = FrameLib.instId(inst);
@@ -651,10 +654,16 @@ library SinglesKernel {
                 return;
             }
             if (step == Cmd.STEP_PRE_DAMAGE) {
-                prior = (f.word(FrameLib.W_TMP) >> INFLIGHT_SHIFT) & 0xFFFFFFFF;
+                prior = (prior & ~uint256(0xFFFFFFFF)) | ((f.word(FrameLib.W_TMP) >> INFLIGHT_SHIFT) & 0xFFFFFFFF);
             }
             uint256 call = Cmd.packCall(
-                Cmd.HOOK_STEP_BASE + step, id & 63, subject, 0, (prior >> 32) & 0xFFF, FrameLib.instData(inst), 0
+                Cmd.HOOK_STEP_BASE + step,
+                id & 63,
+                subject,
+                0,
+                (prior >> 32) & 0xFFF,
+                FrameLib.instData(inst),
+                prior >> 64
             ) | ((prior & 0xFFFFFFFF) << 131);
             (uint256 hdr, uint256 out) = _invoke(f, id, call);
             _applyCommands(f, out, Cmd.hdrCount(hdr), id);
@@ -687,7 +696,7 @@ library SinglesKernel {
                 uint256 degree = FrameLib.instData(inst) & 0x3;
                 denom = degree == 3 ? 4 : (degree == 2 ? 8 : 16);
             }
-            _dealDamage(f, l, FrameLib.maxHpOf(f.staticS(l)) / denom);
+            _dealDamage(f, l, FrameLib.maxHpOf(f.staticS(l)) / denom, Cmd.mechanicSource(FrameLib.instId(inst)));
         }
     }
 
@@ -923,9 +932,12 @@ library SinglesKernel {
         }
     }
 
+    /// @dev A lane's step union is only known once its bucket is loaded (the PvP shell loads a bench
+    ///      mon's bucket lazily), so load it first: damage and state changes can reach bench mons.
     /// @custom:solar-inline always
-    function _laneListens(uint256 f, uint256 l, uint256 step) private pure returns (bool) {
+    function _laneListens(uint256 f, uint256 l, uint256 step) private view returns (bool) {
         unchecked {
+            ensureBucket(f, l);
             return (f.word(FrameLib.W_TMP) >> (UNION_SHIFT + 12 * l + step)) & 1 != 0;
         }
     }
@@ -950,9 +962,17 @@ library SinglesKernel {
                 }
                 uint256 op = cmd & 0xFF;
                 if (op == Cmd.OP_ATTACK) {
-                    result = _attack(f, cmd);
+                    uint256 r = f.rng();
+                    if (cmd & Cmd.ATTACK_RNG_WORD != 0) {
+                        // Explicit rng (legacy dispatchStandardAttack's rng argument): the next word.
+                        ++i;
+                        assembly ("memory-safe") {
+                            r := mload(add(out, shl(5, add(i, 1))))
+                        }
+                    }
+                    result = _attack(f, cmd, r, Cmd.mechanicSource(issuer));
                 } else if (op == Cmd.OP_DAMAGE) {
-                    _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF);
+                    _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF, Cmd.mechanicSource(issuer));
                 } else if (op == Cmd.OP_HP_DELTA) {
                     _hpDelta(f, (cmd >> 8) & 0xF, int256(int32(uint32(cmd >> 16))));
                 } else if (op == Cmd.OP_STAMINA) {
@@ -1008,13 +1028,14 @@ library SinglesKernel {
     // Damage
     // =========================================================================================
 
-    function _attack(uint256 f, uint256 cmd) private returns (uint256 dmg) {
+    /// @param r The attack's rng (the turn rng unless the command supplied one).
+    /// @param source The damage source handed to PreDamage / AfterDamage hooks.
+    function _attack(uint256 f, uint256 cmd, uint256 r, uint256 source) private returns (uint256 dmg) {
         unchecked {
             uint256 defSide = ((cmd >> 12) & 7) >> 1;
             uint256 defLane = (defSide << 2) | f.active(defSide);
             uint256 power = (cmd >> 16) & 0xFFFF;
             uint256 attackerSide = ((cmd >> 8) & 0xF) >> 2;
-            uint256 r = f.rng();
             if (power > 0) {
                 uint256 h;
                 assembly ("memory-safe") {
@@ -1029,7 +1050,7 @@ library SinglesKernel {
                 bool landed;
                 (dmg, landed) = _damage(f, cmd, defLane, power, h);
                 if (dmg > 0 && landed) {
-                    _dealDamage(f, defLane, dmg);
+                    _dealDamage(f, defLane, dmg, source);
                 }
             }
             uint256 effId = (cmd >> 64) & 0xFFFF;
@@ -1100,7 +1121,9 @@ library SinglesKernel {
         }
     }
 
-    function _dealDamage(uint256 f, uint256 l, uint256 dmg) private {
+    /// @param source Legacy damage source identity (Cmd.mechanicSource of the issuer, or an in-lane
+    ///        move's record), passed to PreDamage / AfterDamage hooks in the CALL record field.
+    function _dealDamage(uint256 f, uint256 l, uint256 dmg, uint256 source) private {
         unchecked {
             if (f.winner() != 0) {
                 return;
@@ -1115,7 +1138,7 @@ library SinglesKernel {
                 uint256 tmp = f.word(FrameLib.W_TMP) & ~(uint256(0xFFFFFFFF) << INFLIGHT_SHIFT);
                 f.setWordRaw(FrameLib.W_TMP, tmp | ((dmg & 0xFFFFFFFF) << INFLIGHT_SHIFT));
                 uint256 activeLane = (side << 2) | f.active(side);
-                _runEffects(f, activeLane, Cmd.STEP_PRE_DAMAGE, activeLane, 0);
+                _runEffects(f, activeLane, Cmd.STEP_PRE_DAMAGE, activeLane, source << 64);
                 int256 v = int256(int32(uint32(f.word(FrameLib.W_TMP) >> INFLIGHT_SHIFT)));
                 if (v <= 0) {
                     return;
@@ -1137,7 +1160,7 @@ library SinglesKernel {
             }
             if (_laneListens(f, l, Cmd.STEP_AFTER_DAMAGE)) {
                 uint256 activeLane = (side << 2) | f.active(side);
-                _runEffects(f, activeLane, Cmd.STEP_AFTER_DAMAGE, activeLane, dmg & 0xFFFFFFFF);
+                _runEffects(f, activeLane, Cmd.STEP_AFTER_DAMAGE, activeLane, (dmg & 0xFFFFFFFF) | (source << 64));
             }
         }
     }
@@ -1289,7 +1312,7 @@ library SinglesKernel {
     }
 
     /// @dev Folded stats before a boost change when the mon has OnUpdateMonState listeners (else 0).
-    function _boostListeners(uint256 f, uint256 l) private pure returns (uint256) {
+    function _boostListeners(uint256 f, uint256 l) private view returns (uint256) {
         return _laneListens(f, l, Cmd.STEP_UPDATE_STATE) ? _foldAll(f, l) | (uint256(1) << 255) : 0;
     }
 

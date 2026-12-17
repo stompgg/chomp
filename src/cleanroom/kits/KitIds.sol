@@ -10,6 +10,8 @@ library KitIds {
     uint256 internal constant SOFABBI = 6;
     uint256 internal constant PENGYM = 7;
     uint256 internal constant EMBURSA = 8;
+    uint256 internal constant EKINEKI = 12;
+    uint256 internal constant NIRVAMMA = 13;
 
     // Embursa
     uint256 internal constant HONEY_BRIBE = (EMBURSA << 6) | 1;
@@ -40,4 +42,20 @@ library KitIds {
     // Gorillax
     uint256 internal constant ROCK_PULL = (GORILLAX << 6) | 1;
     uint256 internal constant ANGERY = (GORILLAX << 6) | 5;
+    // Ekineki
+    uint256 internal constant BUBBLE_BOP = (EKINEKI << 6) | 1;
+    uint256 internal constant SNEAK_ATTACK = (EKINEKI << 6) | 2;
+    uint256 internal constant NINE_NINE_NINE = (EKINEKI << 6) | 3;
+    uint256 internal constant OVERFLOW = (EKINEKI << 6) | 4;
+    uint256 internal constant SAVIOR_COMPLEX = (EKINEKI << 6) | 5;
+    uint256 internal constant NINE_NINE_NINE_MARKER = (EKINEKI << 6) | 6;
+    uint256 internal constant SAVIOR_COMPLEX_MARKER = (EKINEKI << 6) | 7;
+    // Nirvamma
+    uint256 internal constant HARD_RESET = (NIRVAMMA << 6) | 1;
+    uint256 internal constant CHRONOFFENSE = (NIRVAMMA << 6) | 3;
+    uint256 internal constant MODAL_BOLT = (NIRVAMMA << 6) | 4;
+    uint256 internal constant EQUILIBRIUM = (NIRVAMMA << 6) | 5;
+    uint256 internal constant ADAPTOR = (NIRVAMMA << 6) | 6;
+    uint256 internal constant CHRONOFFENSE_MARKER = (NIRVAMMA << 6) | 7;
+    uint256 internal constant MODAL_BOLT_MARKER = (NIRVAMMA << 6) | 8;
 }
