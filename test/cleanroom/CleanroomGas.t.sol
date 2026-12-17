@@ -2,78 +2,27 @@
 pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
-import "../../src/Structs.sol";
+import {IEngineHook} from "../../src/IEngineHook.sol";
+import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
+import {CleanroomGasBase} from "./CleanroomGasBase.sol";
+import {ReplayData} from "./ReplayData.sol";
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {console} from "forge-std/console.sol";
-
-import {IEngineHook} from "../../src/IEngineHook.sol";
-import {IRuleset} from "../../src/IRuleset.sol";
-import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
-import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
-import {KitIds} from "../../src/cleanroom/kits/KitIds.sol";
-import {BattleOfferLib} from "../../src/matchmaker/BattleOfferLib.sol";
-import {IRandomnessOracle} from "../../src/rng/IRandomnessOracle.sol";
-import {GasMeasure} from "../abstract/GasMeasure.sol";
-import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
-import {ReplayData} from "./ReplayData.sol";
 
 /// @notice Milestone-1 gas criteria 2-6 (ARCHITECTURE.md section 9), measured beside the legacy
 ///         Engine on the same 27-entry mainnet replay. Run on the default (optimized) profile:
 ///         `forge test --match-path test/cleanroom/CleanroomGas.t.sol -vv`. Writes no snapshots.
-contract CleanroomGasTest is CleanroomReplayBase, GasMeasure {
-    uint256 lastMega;
+contract CleanroomGasTest is CleanroomGasBase {
+    uint256 constant PVP_REGION = 3;
 
-    function setUp() public {
-        _setUpLegacy();
-        _setUpCleanroom();
-        vm.warp(vm.getBlockTimestamp() + 1);
+    function _cooled() internal view override returns (address[] memory s) {
+        s = new address[](1);
+        s[0] = address(catalog);
     }
 
     // ---------------------------------------------------------------------------------------------
     // helpers
     // ---------------------------------------------------------------------------------------------
-
-    function _tx(address from, address to, bytes memory cd) internal returns (uint256 g) {
-        vm.cool(to);
-        vm.cool(address(catalog));
-        vm.recordLogs();
-        vm.prank(from);
-        uint256 g0 = gasleft();
-        (bool ok,) = to.call(cd);
-        g = g0 - gasleft();
-        require(ok, "measured tx reverted");
-        lastMega = g + _megaEthExtra(cd, vm.getRecordedLogs());
-        legacy.resetCallContext();
-    }
-
-    function _legacyStartCalldata() internal view returns (bytes memory) {
-        (, bytes32 pairHash) = legacy.computeBattleKey(p0, p1);
-        BattleOffer memory offer = BattleOffer({
-            battle: Battle({
-                p0: p0,
-                p0TeamIndex: 0,
-                p1: p1,
-                p1TeamIndex: 0,
-                p2: address(0),
-                p2TeamIndex: 0,
-                p3: address(0),
-                p3TeamIndex: 0,
-                teamRegistry: legacyRegistry,
-                rngOracle: IRandomnessOracle(address(0)),
-                ruleset: IRuleset(INLINE_STAMINA_REGEN_RULESET),
-                moveManager: address(legacyMgr),
-                matchmaker: legacyMaker,
-                engineHooks: new IEngineHook[](0)
-            }),
-            pairHashNonce: legacy.pairHashNonces(pairHash),
-            battleMode: BATTLE_MODE_SINGLES
-        });
-        bytes32 digest = legacyMaker.hashTypedData(BattleOfferLib.hashBattleOfferForSigning(offer, 0));
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(P0_PK, digest);
-        bytes[4] memory seatSigs;
-        seatSigs[0] = abi.encodePacked(r, s, v);
-        return abi.encodeCall(legacyMaker.startGame, (offer, 0, seatSigs));
-    }
 
     /// @dev Legacy steady state: one full battle on the key first, so later ones recycle storage.
     function _warmLegacy() internal returns (bytes32 key) {
@@ -106,7 +55,7 @@ contract CleanroomGasTest is CleanroomReplayBase, GasMeasure {
     function test_gas_statelessCpuGame() public {
         // ---- legacy: separate start tx + one batched tx, reused storage key ----
         _warmLegacy();
-        bytes memory startCd = _legacyStartCalldata();
+        bytes memory startCd = _legacyStartCd(address(legacyMgr), new IEngineHook[](0), BATTLE_MODE_SINGLES);
         (bytes32 key,) = legacy.computeBattleKey(p0, p1);
         vm.cool(address(legacyRegistry));
         vm.cool(address(legacyMaker));
@@ -178,7 +127,8 @@ contract CleanroomGasTest is CleanroomReplayBase, GasMeasure {
 
     function test_gas_pvpPerTurn() public {
         uint256[] memory e = ReplayData.entries();
-        bool[] memory mvm = _moveVsMove(e);
+        // Move-vs-move entries: a full turn (stored flag 2) where both sides choose a regular move.
+        bool[] memory mvm = new bool[](e.length);
 
         // ---- legacy per-turn (CPU path, no signature) on a reused key ----
         _warmLegacy();
@@ -188,6 +138,8 @@ contract CleanroomGasTest is CleanroomReplayBase, GasMeasure {
         uint256 legacyMvmMega;
         uint256 legacyAll;
         for (uint256 i; i < e.length; i++) {
+            mvm[i] =
+                legacy.getBattleContext(key).playerSwitchForTurnFlag == 2 && uint8(e[i]) < 4 && uint8(e[i] >> 128) < 4;
             one[0] = e[i];
             uint256 g = _tx(address(legacyMgr), address(legacy), abi.encodeCall(legacy.executeBatchedTurns, (key, one)));
             legacyAll += g;
@@ -199,13 +151,13 @@ contract CleanroomGasTest is CleanroomReplayBase, GasMeasure {
 
         // ---- clean-room PvP shell: warm the region with one finished battle, then measure ----
         vm.prank(p0);
-        uint256 h = cr.startPvp(3, p1, 0);
+        uint256 h = cr.startPvp(PVP_REGION, p1, 0);
         for (uint256 i; i < e.length; i++) {
             vm.prank(p0);
             cr.executePvpTurn(h, e[i]);
         }
         vm.prank(p0);
-        h = cr.startPvp(3, p1, 0);
+        h = cr.startPvp(PVP_REGION, p1, 0);
         uint256 crMvm;
         uint256 crMvmMega;
         uint256 crAll;
@@ -224,7 +176,7 @@ contract CleanroomGasTest is CleanroomReplayBase, GasMeasure {
 
         // ---- storage / account tally on a third, storage-congruent battle (recording perturbs gas) ----
         vm.prank(p0);
-        h = cr.startPvp(3, p1, 0);
+        h = cr.startPvp(PVP_REGION, p1, 0);
         Tally memory mvmTally;
         uint256 kitCalls;
         for (uint256 i; i < e.length; i++) {
@@ -251,20 +203,6 @@ contract CleanroomGasTest is CleanroomReplayBase, GasMeasure {
         console.log("  clean-room kit calls avg (x100)               :", kitCalls * 100 / nMvm);
         console.log("  all 27 entries, legacy / clean-room total std :", legacyAll, crAll);
         console.log("  all 27 entries, clean-room total mega         :", crAllMega);
-    }
-
-    function _moveVsMove(uint256[] memory e) internal returns (bool[] memory mvm) {
-        // A full turn (stored flag 2) where both sides choose a regular move.
-        mvm = new bool[](e.length);
-        bytes memory raw = _rawEntries(e);
-        for (uint256 i; i < e.length; i++) {
-            uint256 flag = 2;
-            if (i > 0) {
-                uint256[69] memory fr = cr.previewRaw(p0, cpu, 0, raw, i);
-                flag = FrameLib.flagOf(fr[FrameLib.W_CORE]);
-            }
-            mvm[i] = flag == 2 && uint8(e[i]) < 4 && uint8(e[i] >> 128) < 4;
-        }
     }
 
     function _kitCalls(Vm.AccountAccess[] memory acc) internal view returns (uint256 n) {

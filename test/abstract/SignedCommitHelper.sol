@@ -143,4 +143,25 @@ abstract contract SignedCommitHelper is Test {
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(privateKey, digest);
         return abi.encodePacked(r, s, v);
     }
+
+    /// @notice EIP-712 domain separator for any (name, version "1") domain.
+    function _domainSeparatorFor(string memory name, address verifyingContract) internal view returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                _SIGNED_COMMIT_DOMAIN_TYPEHASH, keccak256(bytes(name)), keccak256("1"), block.chainid, verifyingContract
+            )
+        );
+    }
+
+    /// @notice Sign an EIP-712 struct hash under `domainSeparator`, in the EIP-2098 compact (r, vs) form.
+    function _signTypedCompact(uint256 privateKey, bytes32 domainSeparator, bytes32 structHash)
+        internal
+        pure
+        returns (bytes32 r, bytes32 vs)
+    {
+        (uint8 v, bytes32 rr, bytes32 s) =
+            vm.sign(privateKey, keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash)));
+        r = rr;
+        vs = s | bytes32(uint256(v - 27) << 255);
+    }
 }
