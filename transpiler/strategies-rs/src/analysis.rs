@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use crate::arena::{build_doubles_specs, build_specs, build_specs_full, build_specs_with, STRAT_PAIRS};
+use crate::arena::{build_doubles_specs, build_specs_full, STRAT_PAIRS};
 use crate::doubles::{run_doubles_games_instrumented, DoublesInstr};
 use crate::game::{run_games_instrumented, InstrRecord, BotName};
 use crate::roster::{self, Roster};
@@ -91,54 +91,24 @@ pub struct MonAnalysis {
     pub ko_incidental: u32,
 }
 
-/// Draw the same 4v4 field as the plain arena, run it instrumented, fold per-mon.
+/// Draw the arena's 4v4 field, run it instrumented, fold per-mon. `pairs` overrides the [p1, p0]
+/// pilot rotation (default: the standard basket); `rotate` equips a uniform 4-subset of each
+/// drafted mon's catalog instead of lanes 0-3; `field` installs a battlefield ruleset.
+#[allow(clippy::too_many_arguments)]
 pub fn run_mon_analysis(
     roster: &Roster,
     games: usize,
     wseed: u32,
     seed_base: u32,
     threads: usize,
-    progress: Option<MonProgress>,
-) -> MonAnalysis {
-    let book = roster::address_book();
-    let (specs, _pair_of) = build_specs(roster, games, wseed, seed_base);
-    run_folded(&specs, progress, |c| run_games_instrumented(c, &book, threads), fold)
-}
-
-/// Same, with an explicit [p1, p0] pilot rotation (e.g. a no-peek-vs-peek matched-draft split).
-pub fn run_mon_analysis_with(
-    roster: &Roster,
-    games: usize,
-    wseed: u32,
-    seed_base: u32,
-    threads: usize,
-    pairs: &[(BotName, BotName)],
-    progress: Option<MonProgress>,
-) -> MonAnalysis {
-    let book = roster::address_book();
-    let (specs, _pair_of) = build_specs_with(roster, games, wseed, seed_base, pairs);
-    run_folded(&specs, progress, |c| run_games_instrumented(c, &book, threads), fold)
-}
-
-/// Singles analysis over the standard pilot basket with loadout rotation — each drafted slot equips
-/// a uniform 4-subset of that mon's catalog instead of always lanes 0-3.
-pub fn run_mon_analysis_rotated(
-    roster: &Roster,
-    games: usize,
-    wseed: u32,
-    seed_base: u32,
-    threads: usize,
     pairs: Option<&[(BotName, BotName)]>,
-    progress: Option<MonProgress>,
+    rotate: bool,
     field: crate::sim::Field,
+    progress: Option<MonProgress>,
 ) -> MonAnalysis {
     let book = roster::address_book();
-    let default_pairs: Vec<(BotName, BotName)> = STRAT_PAIRS
-        .iter()
-        .map(|&(p1, p0)| (p1, p0))
-        .collect();
-    let pairs = pairs.unwrap_or(&default_pairs);
-    let (specs, _) = build_specs_full(roster, games, wseed, seed_base, pairs, true, field);
+    let pairs = pairs.unwrap_or(STRAT_PAIRS);
+    let (specs, _) = build_specs_full(roster, games, wseed, seed_base, pairs, rotate, field);
     run_folded(&specs, progress, |c| run_games_instrumented(c, &book, threads), fold)
 }
 

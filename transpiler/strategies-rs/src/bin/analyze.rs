@@ -6,10 +6,7 @@
 //! Data (drool/*.csv, src/mons/*.json) is read relative to CHOMP_ROOT.
 
 use chomp_strategies::cli::{arg, arg_u, chomp_root};
-use chomp_strategies::analysis::{
-    run_doubles_mon_analysis, run_mon_analysis, run_mon_analysis_rotated, run_mon_analysis_with,
-    MonAnalysis,
-};
+use chomp_strategies::analysis::{run_doubles_mon_analysis, run_mon_analysis, MonAnalysis};
 use chomp_strategies::bots;
 use chomp_strategies::roster::load_roster;
 
@@ -56,7 +53,7 @@ fn main() {
     let stream = args.iter().any(|a| a == "--progress");
     let reporter = |a: &MonAnalysis, done: usize, total: usize| {
         let mut ids: Vec<u32> = a.per_mon.keys().copied().collect();
-        ids.sort_by(|&x, &y| a.per_mon[&y].win_rate().partial_cmp(&a.per_mon[&x].win_rate()).unwrap());
+        ids.sort_by(|&x, &y| a.per_mon[&y].win_rate().partial_cmp(&a.per_mon[&x].win_rate()).unwrap().then(x.cmp(&y)));
         let line = ids
             .iter()
             .map(|id| format!("{} {:.1}", roster.mon_name(*id), a.per_mon[id].win_rate() * 100.0))
@@ -68,30 +65,24 @@ fn main() {
 
     let started = std::time::Instant::now();
     let a = if mode == "doubles" {
+        // Doubles specs carry no battlefield ruleset.
+        assert!(field == chomp_strategies::sim::Field::None, "--field is singles-only");
         run_doubles_mon_analysis(&roster, games, seed, seed_base, threads, rotate, search_depth, progress)
     } else {
-        match (&p1, &p0) {
+        let pair = match (&p1, &p0) {
             (Some(p1s), Some(p0s)) => {
-                let pair = (
-                    bots::parse(p1s).expect("bad --p1 strategy"),
-                    bots::parse(p0s).expect("bad --p0 strategy"),
-                );
                 eprintln!("  pilots: p1={p1s} vs p0={p0s}");
-                if rotate {
-                    run_mon_analysis_rotated(&roster, games, seed, seed_base, threads, Some(&[pair]), progress, field)
-                } else {
-                    run_mon_analysis_with(&roster, games, seed, seed_base, threads, &[pair], progress)
-                }
+                Some([(bots::parse(p1s).expect("bad --p1 strategy"), bots::parse(p0s).expect("bad --p0 strategy"))])
             }
-            _ if rotate => run_mon_analysis_rotated(&roster, games, seed, seed_base, threads, None, progress, field),
-            _ => run_mon_analysis(&roster, games, seed, seed_base, threads, progress),
-        }
+            _ => None,
+        };
+        run_mon_analysis(&roster, games, seed, seed_base, threads, pair.as_ref().map(|p| &p[..]), rotate, field, progress)
     };
     let elapsed = started.elapsed().as_secs_f64();
 
     // Per-mon table, sorted by win rate. KOd = KOs dealt, KOt = KOs taken; (W)/(L) split by game result.
     let mut ids: Vec<u32> = a.per_mon.keys().copied().collect();
-    ids.sort_by(|&x, &y| a.per_mon[&y].win_rate().partial_cmp(&a.per_mon[&x].win_rate()).unwrap());
+    ids.sort_by(|&x, &y| a.per_mon[&y].win_rate().partial_cmp(&a.per_mon[&x].win_rate()).unwrap().then(x.cmp(&y)));
 
     let attributed = !a.ko_matrix.is_empty();
     if attributed {
