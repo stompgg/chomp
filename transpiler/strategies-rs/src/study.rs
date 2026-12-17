@@ -7,13 +7,14 @@ use chomp_rt::Address;
 
 use crate::bot::{BattleMode, InfoMode};
 use crate::cli::{arg, arg_u, chomp_root, has, threads};
-use crate::draft::{apply_info_mode, field, rotation};
+use crate::draft::{apply_info_mode, field, persona_team_set, rotation, seat_fixed_team, FixedTeam};
+use crate::persona::Style;
 use crate::roster::{address_book, load_roster, Roster};
 use crate::sim::Field;
 use crate::game::{play, run_batch, Match, Outcome, Pilot};
 
-/// A declarative experiment over the random field (or one-mon drafts): pilots come per call,
-/// reducers fold what [`Study::run`] returns.
+/// A declarative experiment over the random field: pilots come per call, reducers fold what
+/// [`Study::outcomes`] returns.
 pub struct Study {
     pub roster: Roster,
     pub book: HashMap<String, Address>,
@@ -26,6 +27,9 @@ pub struct Study {
     pub rotate: bool,
     pub field: Field,
     pub info: InfoMode,
+    /// `--team set:PERSONA`: the candidate plays game `i` with `cand_teams[i]` (a persona team set,
+    /// `draft::persona_team_set`); the opponent keeps the draft's p0 team.
+    pub cand_teams: Option<Vec<FixedTeam>>,
 }
 
 impl Study {
@@ -48,7 +52,19 @@ impl Study {
             rotate: has(args, "--rotate"),
             field: arg(args, "--field").map(|v| Field::parse(&v).expect("--field: none | flux | elemental | unstable")).unwrap_or(Field::None),
             info: arg(args, "--info").map(|v| InfoMode::parse(&v).expect("--info: blind | rotate | cand")).unwrap_or(InfoMode::Blind),
+            cand_teams: None,
         }
+        .with_team_set(arg(args, "--team").as_deref())
+    }
+
+    /// Apply `--team set:PERSONA` (absent or `drafted` keeps the drafted teams).
+    fn with_team_set(mut self, team: Option<&str>) -> Study {
+        if let Some(t) = team.filter(|&t| t != "drafted") {
+            let name = t.strip_prefix("set:").unwrap_or_else(|| panic!("--team takes set:PERSONA or drafted, got {t}"));
+            let Some(Style::Plan(persona)) = Style::parse(name) else { panic!("--team set:{name}: not a plan persona") };
+            self.cand_teams = Some(persona_team_set(&self.roster, persona, self.games, self.seed));
+        }
+        self
     }
 
     pub fn doubles(&self) -> bool {
@@ -108,7 +124,12 @@ impl BenchRow {
 /// in the row's `errors`. With `events` = (first game id, buffer), each game's event log
 /// ([`crate::events`]) is appended to the buffer.
 pub fn bench(st: &Study, cand: Pilot, opp: Pilot, events: Option<(usize, &mut String)>) -> BenchRow {
-    let matches = st.basket(&[[opp, cand], [cand, opp]]);
+    let mut matches = st.basket(&[[opp, cand], [cand, opp]]);
+    if let Some(teams) = &st.cand_teams {
+        for (i, (m, t)) in matches.iter_mut().zip(teams).enumerate() {
+            seat_fixed_team(m, if i % 2 == 0 { 1 } else { 0 }, t);
+        }
+    }
     let outcomes = match events {
         None => st.outcomes(&matches),
         Some((first, buf)) => {

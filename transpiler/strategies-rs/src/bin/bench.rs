@@ -8,6 +8,9 @@
 //! its own draft count and 95% interval, because a deep bot's row is
 //! necessarily thinner than a shallow one's.
 //!
+//! `--team set:PERSONA` seats the candidate on that plan persona's team set (one role-filling team
+//! per game, `draft::persona_team_set`) against the draft's p0 team.
+//!
 //! `--events FILE` also writes every game's turn-by-turn event log (one JSON line per turn, schema
 //! in `events.rs`), for analyses done afterwards with a short script.
 //!
@@ -33,7 +36,7 @@ fn main() {
         })
     };
     let Some(cand) = arg(&args, "--bot").map(|b| resolve(&b)) else {
-        eprintln!("usage: bench --bot <config> [--mode singles|doubles] [--games N] [--info blind|rotate|cand] [--vs a,b] [--events FILE]");
+        eprintln!("usage: bench --bot <config> [--mode singles|doubles] [--games N] [--info blind|rotate|cand] [--vs a,b] [--team set:PERSONA] [--events FILE]");
         eprintln!("singles configs: {}", names(chomp_strategies::bot::BattleMode::Singles).join(", "));
         eprintln!("doubles configs: {}", names(chomp_strategies::bot::BattleMode::Doubles).join(", "));
         eprintln!("(a config may carry edits, e.g. --bot \"search-shipped settle=1\"; see config.rs)");

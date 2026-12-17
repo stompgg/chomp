@@ -98,9 +98,13 @@ per-mon HP loss, KOs and fields, plus each game's teams with max HP. A run is a 
 playing the same drafts, pilots peeking (`--info cand`), with Hell again on another `--seed-base` as
 the floor:
 
-    bench --bot clockwork --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --games 300 --events cand.jsonl
-    bench --bot search-shipped --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --games 300 --events base.jsonl
-    bench --bot search-shipped --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --games 300 --seed-base 20000 --events floor.jsonl
+    bench --bot clockwork --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --team set:clockwork --games 300 --events cand.jsonl
+    bench --bot search-shipped --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --team set:clockwork --games 300 --events base.jsonl
+    bench --bot search-shipped --vs search-shipped,nopeek-wc,greedy,heuristic --info cand --team set:clockwork --games 300 --seed-base 20000 --events floor.jsonl
+
+`--team set:PERSONA` seats the candidate on the persona's team set (one role-filling team per game,
+`draft::persona_team_set`, the same teams for every pilot at a seed) against the drafted opponent;
+leave it off for the orderings, which need no set.
 
 Families, each against Hell (a persona's free decisions are its seat's turn lines with turn > 0
 and both sides acting):
@@ -119,8 +123,8 @@ Distances get a permutation null (candidate and floor games exchanged per draft)
 bootstrap. A persona is **distinct** when a family is significant AND above its practical minimum
 (boards / combos 0.03, breadths 0.25 per game, swing 0.02, hits 0.25 per game). Pairs of personas are
 tested the same way; a pair failing both boards and combos is **redundant**. The results below were
-measured with trajlab. `bench` drafts random teams; the plan personas' team-set runs (trajlab's
-`--team set:PERSONA`, built by `draft::persona_team_set`) have no bench flag yet.
+measured with trajlab, which played every draft from both seats on salted game seeds; bench plays each
+draft once, alternating the candidate's seat, so its numbers are comparable but not identical.
 
 ## Results
 
