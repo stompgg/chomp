@@ -499,18 +499,24 @@ fn hint_first(list: &mut [Joint], hint: Option<Joint>) {
     }
 }
 
-/// The depth-1 joint matrix's top `k_rows` rows by (value desc, index asc), plus every cell it forked
-/// (`INFINITY` = never forked). A row is abandoned once its running minimum ranks at or below the
-/// k-th completed row, so the selection is exactly the full matrix's.
-fn guide_matrix(
-    sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Joint], k_rows: usize,
-) -> (Vec<Vec<f64>>, Vec<(f64, usize)>) {
+/// The depth-1 joint matrix's top `k_rows` rows by (value desc, index asc), every cell it forked
+/// (`INFINITY` = never forked) and each row's value. A row is abandoned once its running minimum
+/// ranks at or below the k-th completed row minus `band`, so the selection is exactly the full
+/// matrix's, and a row's value is exact unless it fell below that (then it is an upper bound).
+struct Guide {
+    cells: Vec<Vec<f64>>,
+    top: Vec<(f64, usize)>,
+    rows: Vec<f64>,
+}
+
+fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Joint], k_rows: usize, band: f64) -> Guide {
     let k_rows = k_rows.max(1);
     let mut k = NO_KILLERS;
     let mut cells = vec![vec![f64::INFINITY; opp.len()]; my.len()];
     let mut col_order: Vec<usize> = (0..opp.len()).collect();
     let mut rows: Vec<usize> = (0..my.len()).collect();
     let mut top: Vec<(f64, usize)> = Vec::with_capacity(k_rows + 1);
+    let mut values = vec![f64::INFINITY; my.len()];
     for r in 0..rows.len() {
         let i = rows[r];
         let mut row_val = f64::INFINITY;
@@ -524,7 +530,7 @@ fn guide_matrix(
             row_val = row_val.min(cells[i][j]);
             if top.len() >= k_rows {
                 let (bv, bi) = top[k_rows - 1];
-                if row_val < bv || (row_val == bv && i > bi) {
+                if row_val < bv - band || (row_val == bv - band && i > bi) {
                     abandoned = true;
                     break;
                 }
@@ -542,13 +548,14 @@ fn guide_matrix(
             }
             rows[1..].sort_by(|&a, &b| cells[b][c0].total_cmp(&cells[a][c0]));
         }
+        values[i] = row_val;
         if !abandoned {
             top.push((row_val, i));
             top.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
             top.truncate(k_rows);
         }
     }
-    (cells, top)
+    Guide { cells, top, rows: values }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -724,7 +731,7 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
     // Normal turn: the depth-1 joint matrix's argmax.
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
     let opp = side_joint(sim, bk, 1 - cpu_side, 0);
-    let (_, top) = guide_matrix(sim, bk, cpu_side, &my, &opp, 1);
+    let top = guide_matrix(sim, bk, cpu_side, &my, &opp, 1, 0.0).top;
     my[top[0].1]
 }
 
@@ -789,39 +796,108 @@ fn sparse_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) ->
         return search_side_moves_inner(sim, bk, cpu_side, move_used_bitmap);
     }
 
-    // Phase 1: the d1 guidance matrix selects the beam exactly.
-    let opp_side = 1 - cpu_side;
-    let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
-    let opp = side_joint(sim, bk, opp_side, 0);
-    let (cells, top) = guide_matrix(sim, bk, cpu_side, &my, &opp, SPARSE_ROWS);
+    let v = sparse_values(sim, bk, cpu_side, move_used_bitmap, 0.0);
+    v.rows[v.hell]
+}
 
-    // Phase 2: deepen the top rows, each against its own worst d1 replies first.
-    let order: Vec<usize> = top.iter().map(|&(_, i)| i).collect();
-    let mut k = NO_KILLERS;
-    let mut best = my[order[0]]; // the d1 argmax survives as the floor
+/// The sparse search's root, valued for a policy that picks among near-best joints (the doubles
+/// personas, `persona.rs`): the d1 guidance matrix selects the beam exactly, then the top rows are
+/// deepened, each against its own worst d1 replies first. Rows within `band` of the k-th best stay
+/// exact in the guidance pass, and deepened rows within `band` of the running best stay exact;
+/// band 0 is exactly the shipped sparse search, whose pick is `hell`.
+pub struct JointValues {
+    cpu_side: u8,
+    key: B256,
+    opp: Vec<Joint>,
+    cells: Vec<Vec<f64>>,
+    k: Killers,
+    /// The side's joint candidates.
+    pub rows: Vec<Joint>,
+    /// Guidance (d1) value per row: exact within the band, else an upper bound.
+    pub guide: Vec<f64>,
+    /// Deepened value per row and the floor it was searched under (at or below it: an upper bound).
+    deep: Vec<Option<(f64, f64)>>,
+    /// The row the shipped sparse search picks.
+    pub hell: usize,
+    /// Rows deepened beyond the shipped beam.
+    pub extra: u32,
+}
+
+/// [`JointValues`] on a normal turn. The caller has ruled out leads and forced switches.
+pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32, band: f64) -> JointValues {
+    let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
+    let opp = side_joint(sim, bk, 1 - cpu_side, 0);
+    let Guide { cells, top, rows: guide } = guide_matrix(sim, bk, cpu_side, &my, &opp, SPARSE_ROWS, band);
+    let n = my.len();
+    let mut v = JointValues {
+        cpu_side, key: bk, opp, cells, k: NO_KILLERS, rows: my, guide, deep: vec![None; n], hell: top[0].1, extra: 0,
+    };
+    // The d1 argmax survives as the floor.
     let mut best_val = f64::NEG_INFINITY;
-    for &i in &order {
-        let mut cols: Vec<usize> = (0..opp.len()).collect();
-        cols.sort_by(|&a, &b| cells[i][a].total_cmp(&cells[i][b]));
+    for &(_, i) in &top {
+        let floor = best_val - band;
+        let worst = v.deep_row(sim, i, floor);
+        v.deep[i] = Some((worst, floor));
+        if worst > best_val {
+            best_val = worst;
+            v.hell = i;
+        }
+    }
+    v
+}
+
+impl JointValues {
+    /// Row `i` deepened against its `SPARSE_REPLIES` worst d1 replies: exact above `floor`.
+    fn deep_row(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64 {
+        let (bk, side) = (self.key, self.cpu_side);
+        // A row the guidance pass abandoned has unforked replies; fork them first.
+        for j in 0..self.opp.len() {
+            if self.cells[i][j] == f64::INFINITY {
+                let child = fork_joint(sim, bk, side, self.rows[i], self.opp[j]);
+                self.cells[i][j] = search_value(sim, child, side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut NO_KILLERS.clone());
+                sim.dispose_fork(child);
+            }
+        }
+        let mut cols: Vec<usize> = (0..self.opp.len()).collect();
+        cols.sort_by(|&a, &b| self.cells[i][a].total_cmp(&self.cells[i][b]));
         cols.truncate(SPARSE_REPLIES);
         let mut worst = f64::INFINITY;
         for &j in &cols {
-            let child = fork_joint(sim, bk, cpu_side, my[i], opp[j]);
-            let v = search_value_capped(sim, child, cpu_side, 1, 1, 0, best_val, worst, &mut k);
+            let child = fork_joint(sim, bk, side, self.rows[i], self.opp[j]);
+            let v = search_value_capped(sim, child, side, 1, 1, 0, floor, worst, &mut self.k);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
             }
-            if worst <= best_val {
+            if worst <= floor {
                 break; // argmax-invariant row prune
             }
         }
-        if worst > best_val {
-            best_val = worst;
-            best = my[i];
-        }
+        worst
     }
-    best
+
+    pub fn guide_best(&self) -> f64 {
+        self.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// Deepened value of the shipped pick (always exact).
+    pub fn hell_value(&self) -> f64 {
+        self.deep[self.hell].map_or(f64::NEG_INFINITY, |(v, _)| v)
+    }
+
+    /// Deepened value of row `i`, exact above `floor`.
+    pub fn deepen(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64 {
+        if let Some((v, f)) = self.deep[i] {
+            if v > f || f <= floor {
+                return v; // exact, or already a bound at or below `floor`
+            }
+        } else {
+            self.extra += 1;
+        }
+        let v = self.deep_row(sim, i, floor);
+        self.deep[i] = Some((v, floor));
+        v
+    }
 }
 
 #[cfg(test)]
