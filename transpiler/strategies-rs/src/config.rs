@@ -58,10 +58,9 @@ pub const CONFIGS: &[(&str, Policy)] = {
         // Singles-native personas: rules over the shipped search's root (`solo.rs`).
         ("pivot", Solo(crate::solo::Solo::Pivot)),
         ("pacer", Solo(crate::solo::Solo::Pacer)),
-        ("gambit", Solo(crate::solo::Solo::Gambit)),
-        ("opportunist", Solo(crate::solo::Solo::Opportunist)),
         ("anchor", Solo(crate::solo::Solo::Anchor)),
         ("converter", Solo(crate::solo::Solo::Converter)),
+        ("wildcard", Solo(crate::solo::Solo::Wildcard)),
         ("doubles-easy", DoublesGreedy(Difficulty::Easy)),
         ("doubles-medium", DoublesGreedy(Difficulty::Medium)),
         ("doubles-hard", DoublesGreedy(Difficulty::Hard)),
