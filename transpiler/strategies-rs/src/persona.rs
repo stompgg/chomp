@@ -263,6 +263,37 @@ pub(crate) fn band_pick<B: Band, P: Ord>(sim: &mut Sim, rv: &mut B, forbid: &[bo
     ref_i
 }
 
+/// Rows the doubles search adds at most per decision for the personas' own moves.
+const EXTRA_ROWS: usize = 4;
+
+/// The doubles persona's own rows: per slot, each of its most preferred allowed moves (by the slot's
+/// rule over every legal move) that no candidate joint plays, paired with the shipped pick's move in
+/// the other slot, at most [`EXTRA_ROWS`] in all. They come in valued like the guidance pass's rows
+/// (abandoned once below the band's reach, `gate` under the best guidance value), so the band
+/// deepens one only when it would play it.
+pub(crate) fn extend_rows(sim: &mut Sim, jv: &mut crate::doubles::JointValues, slot_rule: &[Vec<(Mv, (bool, Pref))>; 2], gate: f64) {
+    let hell = jv.rows[jv.hell];
+    let floor = jv.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max) - gate;
+    let mut added = 0;
+    for s in 0..2 {
+        let Some(best) = slot_rule[s].iter().filter(|(_, (f, _))| !f).map(|(_, (_, p))| *p).min() else { continue };
+        for &(m, (forbid, p)) in &slot_rule[s] {
+            if forbid || p != best || jv.rows.iter().any(|r| (if s == 0 { r.0 } else { r.1 }) == m) {
+                continue;
+            }
+            let other = if s == 0 { hell.1 } else { hell.0 };
+            if m.move_index == SWITCH_MOVE_INDEX && other.move_index == SWITCH_MOVE_INDEX && m.extra_data == other.extra_data {
+                continue; // both slots would send in the same mon
+            }
+            if added == EXTRA_ROWS {
+                return;
+            }
+            added += 1;
+            jv.add_row(sim, if s == 0 { (m, other) } else { (other, m) }, floor);
+        }
+    }
+}
+
 /// One free decision through the band: the shipped search on `inner` values the root, `rule` turns
 /// the root rows into (forbid, preference) per row (None = play the shipped pick), and
 /// [`band_pick`] chooses. Guidance is exact only within `delta`: rows outside it come back as upper

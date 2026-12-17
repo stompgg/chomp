@@ -424,6 +424,54 @@ fn slot_candidates_capped(
     out
 }
 
+/// Every submission `side`'s slot `abs_slot` may make on a normal turn, beyond the search's capped
+/// candidates: each move lane the mon can afford, aimed at every slot its target spec allows (each
+/// live opposing slot, plus a live ally for any-other-slot moves; no nibble for self-only and
+/// untargeted moves), every legal bench switch, and rest. Moves that take a team-index payload
+/// (`InputType` self-mon / opponent-mon) are left out, as is a configured setup the bitmap has
+/// locked. An empty lane rests.
+pub fn slot_options(sim: &mut Sim, bk: B256, side: u8, abs_slot: usize, move_used_bitmap: u32) -> Vec<SlotMove> {
+    let slots = active_slots(sim, bk);
+    let my_mon = slots[abs_slot];
+    if my_mon == EMPTY_LANE {
+        return vec![NO_OP_MOVE];
+    }
+    let ko = [side_ko_bitmap(sim, bk, 0), side_ko_bitmap(sim, bk, 1)];
+    let live = |abs: usize| slots[abs] != EMPTY_LANE && ko[abs >> 1] & (1 << slots[abs]) == 0;
+    let opp_targets: Vec<usize> = side_slots(1 - side).into_iter().filter(|&a| live(a)).collect();
+    let ally = side_slots(side).into_iter().find(|&a| a != abs_slot).filter(|&a| live(a));
+    let setup_locked = move_used_bitmap & (1u32 << (my_mon as usize + SETUP_LANE_BIT_OFFSET)) != 0;
+    let mon_id = sim.mon_id_phys(U256::from(side), my_mon as usize) as usize;
+    let stamina = mon_current_stamina(sim, OBS, bk, side, my_mon as usize);
+    let mut out = Vec::new();
+    for mi in 0..4usize {
+        let Some(slot_w) = move_slot(sim, OBS, bk, side, my_mon as usize, mi) else { break };
+        let meta = decode_meta(sim, OBS, bk, side, my_mon as usize, slot_w);
+        if meta.stamina as i64 > stamina || (setup_locked && better_cpu_config(mon_id, CONFIG_SETUP_MOVE) as usize == mi + 1) {
+            continue;
+        }
+        let (spec, input) = if MoveSlotLib::isInline(slot_w) {
+            (TargetSpec::OpponentSlot, InputType::None)
+        } else {
+            let addr = MoveSlotLib::toIMoveSet(slot_w);
+            (target_spec_of(addr), input_type_of(addr))
+        };
+        if input != InputType::None {
+            continue;
+        }
+        let at = |abs: usize| SlotMove { move_index: mi as u8, extra_data: target_bits(abs) };
+        match spec {
+            TargetSpec::SelfOnly | TargetSpec::NoTarget => out.push(SlotMove { move_index: mi as u8, extra_data: 0 }),
+            TargetSpec::OpponentSlot => out.extend(opp_targets.iter().map(|&a| at(a))),
+            TargetSpec::AnyOtherSlot => out.extend(opp_targets.iter().chain(ally.iter()).map(|&a| at(a))),
+        }
+    }
+    let ts = team_size_of(sim, side);
+    out.extend(legal_benches(ts, ko[side as usize], &slots, abs_slot).into_iter().map(|b| SlotMove { move_index: SWITCH, extra_data: b }));
+    out.push(NO_OP_MOVE);
+    out
+}
+
 /// Joint (slot0, slot1) actions for a side on a normal turn, capped at MAX_JOINTS.
 /// `move_used_bitmap` gates the side's OWN configured setups (0 for opponent/interior models).
 fn side_joint(sim: &mut Sim, bk: B256, side: u8, move_used_bitmap: u32) -> Vec<(SlotMove, SlotMove)> {
@@ -483,7 +531,7 @@ fn search_value(
     search_value_capped(sim, bk, cpu_side, depth, MAX_DAMAGING, MAX_STATUS, alpha, beta, k)
 }
 
-type Joint = (SlotMove, SlotMove);
+pub type Joint = (SlotMove, SlotMove);
 
 /// Per-remaining-depth move-ordering hints shared by sibling nodes: the joint that last won a node
 /// and the opponent joint that last refuted a row. Ordering never changes a node's value.
@@ -900,7 +948,8 @@ impl JointValues {
         self.deep[self.hell].map_or(f64::NEG_INFINITY, |(v, _)| v)
     }
 
-    /// Deepened value of row `i`, exact above `floor`.
+    /// Deepened value of row `i`, exact above `floor`. A row whose search makes the Engine revert
+    /// (only an added row can) is worth nothing.
     pub fn deepen(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64 {
         if let Some((v, f)) = self.deep[i] {
             if v > f || f <= floor {
@@ -909,9 +958,54 @@ impl JointValues {
         } else {
             self.extra += 1;
         }
-        let v = self.deep_row(sim, i, floor);
+        let saved_fc = sim.fork_counter();
+        let v = match catch_unwind(AssertUnwindSafe(|| self.deep_row(sim, i, floor))) {
+            Ok(v) => v,
+            Err(_) => {
+                sim.set_fork_counter(saved_fc);
+                f64::NEG_INFINITY
+            }
+        };
         self.deep[i] = Some((v, floor));
         v
+    }
+
+    /// Add `joint` (a submission the candidate generator does not offer) as a row valued like the
+    /// guidance pass's: its d1 cell against each reply, most threatening first (by the shipped
+    /// pick's row), until the running minimum falls to `floor` or below (its guidance is then an
+    /// upper bound). Returns the row's index, or None when the joint makes the Engine revert.
+    pub fn add_row(&mut self, sim: &mut Sim, joint: Joint, floor: f64) -> Option<usize> {
+        if let Some(i) = self.rows.iter().position(|r| *r == joint) {
+            return Some(i);
+        }
+        let (bk, side) = (self.key, self.cpu_side);
+        let hell = self.hell;
+        let mut cols: Vec<usize> = (0..self.opp.len()).collect();
+        cols.sort_by(|&a, &b| self.cells[hell][a].total_cmp(&self.cells[hell][b]));
+        let saved_fc = sim.fork_counter();
+        let row = catch_unwind(AssertUnwindSafe(|| {
+            let mut cells = vec![f64::INFINITY; self.opp.len()];
+            let mut val = f64::INFINITY;
+            for &j in &cols {
+                let child = fork_joint(sim, bk, side, joint, self.opp[j]);
+                cells[j] = search_value(sim, child, side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut NO_KILLERS.clone());
+                sim.dispose_fork(child);
+                val = val.min(cells[j]);
+                if val <= floor {
+                    break;
+                }
+            }
+            (cells, val)
+        }));
+        let Ok((cells, val)) = row else {
+            sim.set_fork_counter(saved_fc);
+            return None;
+        };
+        self.rows.push(joint);
+        self.cells.push(cells);
+        self.guide.push(val);
+        self.deep.push(None);
+        Some(self.rows.len() - 1)
     }
 }
 

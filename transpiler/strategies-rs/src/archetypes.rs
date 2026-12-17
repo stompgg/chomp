@@ -337,13 +337,15 @@ impl Bot for DoublesArchBot {
             }));
         }
         let used = [self.stint[0].1, self.stint[1].1];
+        let bitmap = self.bitmap;
         let mut rule = |sim: &mut Sim, jv: &mut crate::doubles::JointValues| -> usize {
             let Some(arch) = arch else { return jv.hell };
-            // Per slot: (forbid, preference) of each distinct move it plays in some joint.
+            // Per slot: (forbid, preference) of every move it may play, offered by the search or not.
             let mut slot_rule: [Vec<(Mv, (bool, Pref))>; 2] = [Vec::new(), Vec::new()];
             for s in 0..2 {
                 let Some((me, _, facts)) = &per[s] else { continue };
-                let mut moves: Vec<Mv> = jv.rows.iter().map(|r| if s == 0 { r.0 } else { r.1 }).collect();
+                let mut moves = crate::doubles::slot_options(sim, bk, side, mine[s], bitmap);
+                moves.extend(jv.rows.iter().map(|r| if s == 0 { r.0 } else { r.1 }));
                 moves.sort_by_key(|m| (m.move_index, m.extra_data));
                 moves.dedup();
                 let rows: Vec<Row> = moves.iter().map(|&m| Row::of(crate::persona::slot_row_base(sim, bk, side, *me, m, &slots, &teams))).collect();
@@ -354,6 +356,7 @@ impl Bot for DoublesArchBot {
             if slot_rule.iter().all(Vec::is_empty) {
                 return jv.hell;
             }
+            crate::persona::extend_rows(sim, jv, &slot_rule, delta.max(cat));
             let neutral = (false, (1, Reverse(0)));
             let of = |s: usize, m: Mv| slot_rule[s].iter().find(|(x, _)| *x == m).map_or(neutral, |(_, r)| *r);
             let (forbid, pref): (Vec<bool>, Vec<[Pref; 2]>) = jv
