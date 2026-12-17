@@ -32,14 +32,14 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
 
     /// @dev Starts the clean-room mirror of a doubles corpus game.
     function _covStartDoubles() internal {
-        uint256 desc = _covTeams();
-        uint256 roster = TeamDescLib.open(catalog.rosterAddress(V_CSV));
+        (uint256 version, uint256 desc) = _covTeams();
+        uint256 roster = TeamDescLib.open(catalog.rosterAddress(version));
         uint256[16] memory w;
         for (uint256 l; l < 8; l++) {
             uint256 at = (l >> 2) * 8 + (l & 3);
             (w[at], w[at + 4]) = TeamDescLib.decode(roster, TeamDescLib.monAt(desc, l));
         }
-        covDh.startWords(p0, p1, V_CSV, w);
+        covDh.startWords(p0, p1, version, w);
     }
 
     function _cooled() internal view virtual override returns (address[] memory) {
@@ -99,7 +99,7 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
         uint256[] memory buf = new uint256[](DOUBLES_MAX_TURNS * 2);
         uint256 n;
         ReplaySnapshot memory st = _legacyPickState(key);
-        (, uint256 match_) = catalog.getMatchDesc(p0, 0, p1, 0);
+        uint256 match_ = _speciesMatch();
         if (covOn) {
             _covStartDoubles();
         }

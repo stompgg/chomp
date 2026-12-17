@@ -13,6 +13,7 @@ import {BatchHelper} from "../abstract/BatchHelper.sol";
 import {GasMeasure} from "../abstract/GasMeasure.sol";
 import {CleanroomReplayBase} from "./CleanroomReplayBase.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
+import {ReplayData} from "./ReplayData.sol";
 import {console} from "forge-std/console.sol";
 
 /// @notice Shared plumbing of the clean-room gas suites: the measured transaction, the random corpus
@@ -183,6 +184,22 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         catalog.setTeam(player, 0, V_CSV, team);
     }
 
+    /// @dev Both team 0s' match descriptor with each mon's row replaced by its species id (its row in the
+    ///      CSV roster), which the move picker's pool and tag lookups take. Teams on the replay roster
+    ///      (V_REPLAY: rows 0-7 are the replay's mons) map through ReplayData.
+    function _speciesMatch() internal view returns (uint256 m) {
+        (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, 0, p1, 0);
+        if (version != V_REPLAY) {
+            return desc;
+        }
+        uint256[4][2] memory ids = [ReplayData.p0Ids(), ReplayData.p1Ids()];
+        for (uint256 l; l < 8; l++) {
+            uint256 mon = TeamDescLib.monAt(desc, l);
+            uint256 row = mon & TeamDescLib.ROW_MASK;
+            m |= ((mon & ~TeamDescLib.ROW_MASK) | ids[row >> 2][row & 3]) << (l << 5);
+        }
+    }
+
     /// @dev Fills `st` with the stamina and status of the mons in `lanes` (a lane bitmask), which the
     ///      move picker reads (`_legacyPickState` leaves them out).
     function _withLanes(bytes32 key, ReplaySnapshot memory st, uint256 lanes) internal view {
@@ -219,7 +236,7 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         uint256[] memory buf = new uint256[](SINGLES_MAX_TURNS);
         uint256 n;
         ReplaySnapshot memory st = _legacyPickState(key);
-        (, uint256 match_) = catalog.getMatchDesc(p0, 0, p1, 0);
+        uint256 match_ = _speciesMatch();
         uint256 h = covOn ? _covStartSingles() : 0;
         for (uint256 t; t < SINGLES_MAX_TURNS && st.winner == 2; t++) {
             uint256 r = _rand(seed, 1000 + t);
@@ -358,9 +375,11 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
     uint256 covGlobalMax;
     uint256 covEffWordSum; // stored EFFECT words in use (bucket word counts)
 
-    /// @dev Records the current catalog match (both team 0s) as a new coverage game.
-    function _covTeams() internal returns (uint256 desc) {
-        (, desc) = catalog.getMatchDesc(p0, 0, p1, 0);
+    /// @dev Records the current catalog match (both team 0s) as a new coverage game; returns its roster
+    ///      version and descriptor. Counts go by species (_speciesMatch).
+    function _covTeams() internal returns (uint256 version, uint256 rawDesc) {
+        (version, rawDesc) = catalog.getMatchDesc(p0, 0, p1, 0);
+        uint256 desc = _speciesMatch();
         covMatch = desc;
         covPrevStatus = 0;
         covGames++;
@@ -380,9 +399,9 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
 
     /// @dev Starts the clean-room mirror of a singles corpus game; returns its handle.
     function _covStartSingles() internal returns (uint256) {
-        uint256 desc = _covTeams();
+        (uint256 version, uint256 desc) = _covTeams();
         vm.prank(p0);
-        return cr.startPvpDesc(COV_REGION, p1, V_CSV, desc);
+        return cr.startPvpDesc(COV_REGION, p1, version, desc);
     }
 
     /// @dev One acting mon's choice (`limb`: move 8 | extra 16) by lane (side * 4 + mon).
