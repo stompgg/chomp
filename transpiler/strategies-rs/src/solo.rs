@@ -132,6 +132,30 @@ fn time_flip_up(sim: &mut Sim, view: &BattleView) -> bool {
     effects.iter().any(|e| e.effect == tf)
 }
 
+/// The Pivot's matchup gain per own mon that can come in (alive, not in front) against `front`.
+fn bench_gains(sim: &mut Sim, seat: Seat, view: &BattleView, front: usize) -> Vec<Option<f64>> {
+    let me = view.cpu_active;
+    let now = matchup(sim, seat, view, me, front);
+    (0..view.p1.len()).map(|t| (t != me && !view.p1[t].ko).then(|| matchup(sim, seat, view, t, front) - now)).collect()
+}
+
+/// The Pacer's rule has something to prefer: Time Flip to play, or a damaging lane that moves
+/// first on priority (last, under the flip).
+fn pacer_applies(sim: &mut Sim, seat: Seat, view: &BattleView, front: usize) -> bool {
+    let me = view.cpu_active;
+    let flip = time_flip_up(sim, view);
+    let slower = view.p1[me].speed() < view.p0[front].speed();
+    (0..4).any(|lane| {
+        let Some(w) = move_slot(sim, seat, view.bk, VCPU, me, lane) else { return false };
+        if crate::roster::move_name_of(w) == Some("Time Flip") {
+            return slower != flip;
+        }
+        let meta = decode_meta(sim, seat, view.bk, VCPU, me, w);
+        let edge = if flip { meta.priority < DEFAULT_PRIORITY } else { meta.priority > DEFAULT_PRIORITY };
+        edge && matches!(meta.moveClass, MoveClass::Physical | MoveClass::Special)
+    })
+}
+
 fn damaging(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8, mon: usize, lane: u8) -> bool {
     move_slot(sim, seat, view.bk, vp, mon, lane as usize)
         .is_some_and(|w| matches!(decode_meta(sim, seat, view.bk, vp, mon, w).moveClass, MoveClass::Physical | MoveClass::Special))
@@ -164,7 +188,7 @@ impl SoloBot {
     }
 
     /// A free decision through the band, under this persona's rule.
-    fn styled(&mut self, ctx: &mut DecisionCtx<'_>, held: Option<usize>) -> Mv {
+    fn styled(&mut self, ctx: &mut DecisionCtx<'_>, held: Option<usize>, gains: &[Option<f64>]) -> Mv {
         let view = ctx.singles_view();
         let (bk, seat, solo) = (view.bk, ctx.seat, self.solo);
         let me = view.cpu_active;
@@ -185,8 +209,7 @@ impl SoloBot {
             let bases = row_bases(sim, seat, view, front, opp, &rv.rows);
             let (forbid, prefs): (Vec<bool>, Vec<Pref>) = match solo {
                 Solo::Pivot => {
-                    let now = matchup(sim, seat, view, me, front);
-                    let gains: Vec<Option<f64>> = bases.iter().map(|b| b.switch_to.map(|t| matchup(sim, seat, view, t, front) - now)).collect();
+                    let gains: Vec<Option<f64>> = bases.iter().map(|b| b.switch_to.and_then(|t| gains.get(t).copied().flatten())).collect();
                     let best = gains.iter().flatten().copied().fold(f64::NEG_INFINITY, f64::max);
                     bases
                         .iter()
@@ -255,18 +278,23 @@ impl Bot for SoloBot {
         }
         let me = view.cpu_active;
         let lead_rule = matches!(solo, Solo::Anchor | Solo::Wildcard);
-        // Where the rule cannot apply the shipped search decides (the band would return its pick,
-        // at the cost of a wider guidance pass): no ace held back or the ace in front (Anchor),
-        // outside the turns after an investment (Converter).
-        let idle = match solo {
-            Solo::Anchor => held.is_none() || (turn > 0 && held == Some(me)),
-            Solo::Converter => !self.invested.is_some_and(|(t, m)| m == me && turn <= t + CONVERT_TURNS),
-            _ => false,
-        };
         if view.switch_flag != 2 || (turn == 0 && !lead_rule) {
             return self.inner.decide(ctx); // forced replacement / lead pick: plain Hell
         }
-        let mv = if idle { self.inner.decide(ctx).single() } else { self.styled(ctx, held) };
+        let front = front_of(view, ctx.peek);
+        let gains = if solo == Solo::Pivot { bench_gains(ctx.sim, seat, view, front) } else { Vec::new() };
+        // Where the rule cannot apply the shipped search decides (the band would return its pick,
+        // at the cost of a wider guidance pass), decided before the search: no ace held back or the
+        // ace in front (Anchor), outside the turns after an investment (Converter), no bench mon
+        // that gains the matchup (Pivot), no Time Flip to play and no priority attack (Pacer).
+        let idle = match solo {
+            Solo::Anchor => held.is_none() || (turn > 0 && held == Some(me)),
+            Solo::Converter => !self.invested.is_some_and(|(t, m)| m == me && turn <= t + CONVERT_TURNS),
+            Solo::Pivot => gains.iter().flatten().all(|&g| g < PIVOT_GAIN),
+            Solo::Pacer => !pacer_applies(ctx.sim, seat, view, front),
+            Solo::Wildcard => false,
+        };
+        let mv = if idle { self.inner.decide(ctx).single() } else { self.styled(ctx, held, &gains) };
         if solo == Solo::Converter && turn > 0 && mv.move_index < 4 && !damaging(ctx.sim, seat, view, VCPU, me, mv.move_index) {
             self.invested = Some((turn, me));
         }

@@ -17,6 +17,8 @@
 
 use std::cmp::Reverse;
 
+use chomp_engine::Enums::MoveClass;
+
 use crate::bot::{Action, Bot, DecisionCtx};
 use crate::bots::SearchBot;
 use crate::persona::{band_decide, row_bases, Pref, RowBase};
@@ -25,7 +27,7 @@ use crate::roster::move_name_of;
 use crate::search::RootValues;
 use crate::sim::Sim;
 use crate::view::{
-    front_of, is_statused, mon_status_class, move_slot, skips_turn, turn_id, Mv,
+    decode_meta, front_of, is_statused, mon_status_class, move_slot, skips_turn, turn_id, Mv,
     NO_OP_INDEX, STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, VCPU, VOPP,
 };
 
@@ -193,6 +195,31 @@ fn tooled(arch: Arch, rows: &[Row], f: &Facts) -> bool {
     }
 }
 
+/// Whether the ordering can move the pick off the shipped search's this decision, decided before
+/// the search over every action the active could submit (each equipped lane, a rest, a switch): a
+/// superset of the root rows, read as the rows are except for damage values, which only the
+/// Brawler's ordering reads. When it cannot (the tools are absent, or every candidate ties and none
+/// is forbidden), [`crate::persona::band_pick`] would return the shipped pick, so the plain search
+/// decides without the band's wider guidance pass: the same pick for less work.
+fn can_apply(arch: Arch, lanes: &[Option<bool>; 4], names: &Lanes, f: &Facts, used: u8) -> bool {
+    let mut cands: Vec<Row> = (0..4u8)
+        .filter_map(|i| {
+            let damaging = lanes[i as usize]?;
+            Some(Row::of(RowBase { lane: Some(i), name: names[i as usize], attack: damaging.then_some(0), ..Default::default() }))
+        })
+        .collect();
+    cands.push(Row::of(RowBase { rest: true, ..Default::default() }));
+    cands.push(Row::of(RowBase { switch_to: Some(0), ..Default::default() }));
+    if !tooled(arch, &cands, f) {
+        return false;
+    }
+    if matches!(arch, Arch::Brawler | Arch::BrawlerOrder) {
+        return true; // ranks attacks by their damage
+    }
+    let o: Vec<(bool, Pref)> = cands.iter().map(|r| order(arch, r, f, used)).collect();
+    o.iter().any(|(forbid, p)| *forbid || *p != o[0].1)
+}
+
 /// (forbid, preference) for one row. Rank 0 is most preferred; ties go to guidance value.
 fn order(arch: Arch, r: &Row, f: &Facts, used: u8) -> (bool, Pref) {
     let rank = |k: u8| (false, (k, Reverse(0)));
@@ -252,6 +279,18 @@ impl Bot for ArchBot {
             field,
         };
         let (arch, used) = (self.arch, self.used);
+        // Per lane: None = empty, else whether the move deals damage.
+        let kinds: [Option<bool>; 4] = std::array::from_fn(|i| {
+            move_slot(ctx.sim, seat, bk, VCPU, me, i)
+                .map(|w| matches!(decode_meta(ctx.sim, seat, bk, VCPU, me, w).moveClass, MoveClass::Physical | MoveClass::Special))
+        });
+        if !can_apply(arch, &kinds, &lanes, &facts, used) {
+            let mv = self.inner.decide(ctx).single();
+            if mv.move_index < 4 {
+                self.used |= 1 << mv.move_index;
+            }
+            return Action::Single(mv);
+        }
         let mut rule = |sim: &mut Sim, rv: &RootValues| {
             let rows: Vec<Row> = row_bases(sim, seat, view, front, opp, &rv.rows).into_iter().map(Row::of).collect();
             tooled(arch, &rows, &facts).then(|| rows.iter().map(|r| order(arch, r, &facts, used)).unzip())
