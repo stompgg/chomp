@@ -501,15 +501,15 @@ fn hint_first(list: &mut [Joint], hint: Option<Joint>) {
 
 /// The depth-1 joint matrix's top `k_rows` rows by (value desc, index asc), every cell it forked
 /// (`INFINITY` = never forked) and each row's value. A row is abandoned once its running minimum
-/// ranks at or below the k-th completed row minus `band`, so the selection is exactly the full
-/// matrix's, and a row's value is exact unless it fell below that (then it is an upper bound).
+/// ranks at or below the k-th completed row, so the selection is exactly the full matrix's, and a
+/// row's value is exact unless it was abandoned (then it is an upper bound).
 struct Guide {
     cells: Vec<Vec<f64>>,
     top: Vec<(f64, usize)>,
     rows: Vec<f64>,
 }
 
-fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Joint], k_rows: usize, band: f64) -> Guide {
+fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Joint], k_rows: usize) -> Guide {
     let k_rows = k_rows.max(1);
     let mut k = NO_KILLERS;
     let mut cells = vec![vec![f64::INFINITY; opp.len()]; my.len()];
@@ -530,7 +530,7 @@ fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Join
             row_val = row_val.min(cells[i][j]);
             if top.len() >= k_rows {
                 let (bv, bi) = top[k_rows - 1];
-                if row_val < bv - band || (row_val == bv - band && i > bi) {
+                if row_val < bv || (row_val == bv && i > bi) {
                     abandoned = true;
                     break;
                 }
@@ -731,7 +731,7 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
     // Normal turn: the depth-1 joint matrix's argmax.
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
     let opp = side_joint(sim, bk, 1 - cpu_side, 0);
-    let top = guide_matrix(sim, bk, cpu_side, &my, &opp, 1, 0.0).top;
+    let top = guide_matrix(sim, bk, cpu_side, &my, &opp, 1).top;
     my[top[0].1]
 }
 
@@ -796,15 +796,14 @@ fn sparse_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) ->
         return search_side_moves_inner(sim, bk, cpu_side, move_used_bitmap);
     }
 
-    let v = sparse_values(sim, bk, cpu_side, move_used_bitmap, 0.0);
+    let v = sparse_values(sim, bk, cpu_side, move_used_bitmap);
     v.rows[v.hell]
 }
 
 /// [`search_side_moves_sparse`], except that on a normal turn `policy` picks the joint from the
-/// root values (its index into `rows`); `band` keeps rows within it exact. Leads and forced switches
-/// play the shipped search.
+/// root values (its index into `rows`). Leads and forced switches play the shipped search.
 pub fn sparse_styled(
-    sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32, band: f64,
+    sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32,
     policy: &mut dyn FnMut(&mut Sim, &mut JointValues) -> usize,
 ) -> (SlotMove, SlotMove) {
     guarded(sim, bk, cpu_side, bitmap, |sim, bm| {
@@ -812,17 +811,17 @@ pub fn sparse_styled(
         if turn_id(sim, bk) == 0 || flag != 2 {
             return search_side_moves_inner(sim, bk, cpu_side, bm);
         }
-        let mut v = sparse_values(sim, bk, cpu_side, bm, band);
+        let mut v = sparse_values(sim, bk, cpu_side, bm);
         let i = policy(sim, &mut v);
         v.rows[i]
     })
 }
 
 /// The sparse search's root, valued for a policy that picks among near-best joints (the doubles
-/// personas, `persona.rs`): the d1 guidance matrix selects the beam exactly, then the top rows are
-/// deepened, each against its own worst d1 replies first. Rows within `band` of the k-th best stay
-/// exact in the guidance pass, and deepened rows within `band` of the running best stay exact;
-/// band 0 is exactly the shipped sparse search, whose pick is `hell`.
+/// personas, `persona.rs`): exactly the shipped sparse search's work (the d1 guidance matrix selects
+/// the beam, then the top rows are deepened, each against its own worst d1 replies first; its pick
+/// is `hell`), kept so a policy pays only for the rows it asks about: [`JointValues::deepen`] forks
+/// a row's missing guidance cells and deepens it on demand.
 pub struct JointValues {
     cpu_side: u8,
     key: B256,
@@ -831,7 +830,8 @@ pub struct JointValues {
     k: Killers,
     /// The side's joint candidates.
     pub rows: Vec<Joint>,
-    /// Guidance (d1) value per row: exact within the band, else an upper bound.
+    /// Guidance (d1) value per row: exact for rows the guidance pass completed or a deepen touched,
+    /// else an upper bound.
     pub guide: Vec<f64>,
     /// Deepened value per row and the floor it was searched under (at or below it: an upper bound).
     deep: Vec<Option<(f64, f64)>>,
@@ -842,10 +842,10 @@ pub struct JointValues {
 }
 
 /// [`JointValues`] on a normal turn. The caller has ruled out leads and forced switches.
-pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32, band: f64) -> JointValues {
+pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) -> JointValues {
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
     let opp = side_joint(sim, bk, 1 - cpu_side, 0);
-    let Guide { cells, top, rows: guide } = guide_matrix(sim, bk, cpu_side, &my, &opp, SPARSE_ROWS, band);
+    let Guide { cells, top, rows: guide } = guide_matrix(sim, bk, cpu_side, &my, &opp, SPARSE_ROWS);
     let n = my.len();
     let mut v = JointValues {
         cpu_side, key: bk, opp, cells, k: NO_KILLERS, rows: my, guide, deep: vec![None; n], hell: top[0].1, extra: 0,
@@ -853,7 +853,7 @@ pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u3
     // The d1 argmax survives as the floor.
     let mut best_val = f64::NEG_INFINITY;
     for &(_, i) in &top {
-        let floor = best_val - band;
+        let floor = best_val;
         let worst = v.deep_row(sim, i, floor);
         v.deep[i] = Some((worst, floor));
         if worst > best_val {
@@ -876,6 +876,7 @@ impl JointValues {
                 sim.dispose_fork(child);
             }
         }
+        self.guide[i] = self.cells[i].iter().copied().fold(f64::INFINITY, f64::min);
         let mut cols: Vec<usize> = (0..self.opp.len()).collect();
         cols.sort_by(|&a, &b| self.cells[i][a].total_cmp(&self.cells[i][b]));
         cols.truncate(SPARSE_REPLIES);

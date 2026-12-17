@@ -270,6 +270,10 @@ impl Bot for ArchBot {
 /// opposing active in its lane, else the other one) and its own stint; a joint is forbidden when a
 /// slot's move is, and joints are ordered by their slots' preferences, best slot first. A slot whose
 /// tools are absent (or that is empty) prefers nothing, so the band keeps the search's pick there.
+///
+/// Cost: the root is exactly the shipped search's work (no guidance band), so a turn the rule
+/// leaves alone costs what the shipped search does; rows the guidance pass abandoned come back as
+/// upper bounds, which the band gates safely and completes on demand (at most 2 + 3 deepens).
 pub struct DoublesArchBot {
     arch: Arch,
     /// The search's one-shot setup bitmap.
@@ -362,7 +366,7 @@ impl Bot for DoublesArchBot {
                 .unzip();
             crate::persona::band_pick(sim, jv, &forbid, &pref, delta, cat)
         };
-        let (a, b) = sparse_styled(sim, bk, side, &mut self.bitmap, delta, &mut rule);
+        let (a, b) = sparse_styled(sim, bk, side, &mut self.bitmap, &mut rule);
         for (s, m) in [(0, a), (1, b)] {
             if m.move_index < 4 {
                 self.stint[s].1 |= 1 << m.move_index;
