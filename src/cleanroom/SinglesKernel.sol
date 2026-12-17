@@ -41,6 +41,8 @@ library SinglesKernel {
     ///      effect-pass scan (legacy _effectScanDirty).
     uint256 internal constant SPEED_DIRTY_SHIFT = 4;
     uint256 internal constant SCAN_DIRTY_BIT = 1 << 8;
+    /// @dev TMP bit 9: a removal left a tombstone since the last end-of-turn compaction.
+    uint256 internal constant TOMB_BIT = 1 << 9;
     /// @dev Step index past the frame: one word per bucket, bit 16 * step + j set while slot j of the
     ///      bucket holds a live instance listening at `step`. Memory only; rebuilt with the bucket.
     uint256 internal constant IDX_OFFSET = 2528;
@@ -119,10 +121,7 @@ library SinglesKernel {
             if (w != 0) {
                 return w;
             }
-            // Compact only when some bucket holds 8+ slots (a length nibble with its top bit set).
-            if ((f.word(FrameLib.W_TMP) >> LEN_SHIFT) & 0x888888888 != 0) {
-                _compactBuckets(f);
-            }
+            _maybeCompact(f);
             uint256 c = f.core();
             c = (c & ~((uint256(0xFFFF) << FrameLib.TURN_SHIFT) | (uint256(0xFF) << FrameLib.FLAG_SHIFT)))
                 | ((tid + 1) << FrameLib.TURN_SHIFT) | (flag << FrameLib.FLAG_SHIFT);
@@ -1100,6 +1099,10 @@ library SinglesKernel {
                 mstore(ip, and(mload(ip), not(col)))
             }
             uint256 len = _len(f, b);
+            if (len > COMPACT_AT) {
+                // Only a long bucket can be compacted: flag it for the end of the turn.
+                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | TOMB_BIT);
+            }
             while (len > 0 && FrameLib.instId(f.effectAt(base + len - 1)) == 0) {
                 --len;
             }
@@ -1192,6 +1195,20 @@ library SinglesKernel {
     ///      tombstones, so marker churn ahead of a long-lived instance would otherwise fill a bucket that
     ///      legacy (unbounded lists, KV markers) never fills. Order-preserving, so passes and lookups see
     ///      exactly the legacy sequence. Vacated slots become tombstones (stored words stay nonzero).
+    /// @dev End-of-turn compaction, only when some bucket holds 8+ slots (a length nibble with its top
+    ///      bit set) and a removal from a long bucket left a tombstone since the last one. Invisible to
+    ///      the game: order-preserving.
+    /// @custom:solar-inline always
+    function _maybeCompact(uint256 f) internal pure {
+        unchecked {
+            uint256 tmp = f.word(FrameLib.W_TMP);
+            if ((tmp >> LEN_SHIFT) & 0x888888888 != 0 && tmp & TOMB_BIT != 0) {
+                f.setWordRaw(FrameLib.W_TMP, tmp & ~TOMB_BIT);
+                _compactBuckets(f);
+            }
+        }
+    }
+
     function _compactBuckets(uint256 f) internal pure {
         unchecked {
             for (uint256 b; b < FrameLib.BUCKETS; ++b) {
