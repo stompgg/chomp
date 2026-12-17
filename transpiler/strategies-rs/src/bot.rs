@@ -98,7 +98,6 @@ pub struct BotConfig {
     pub doubles_eval: crate::doubles::DoublesEvalW,
     pub search_depth: u32,
     pub search_peek: bool,
-    pub search_mixed: bool,
     /// Search shape (beam, caps, settlement, root vetoes) for the singles search tier; ignored elsewhere.
     pub search_opts: crate::search::SearchOpts,
 }
@@ -110,7 +109,6 @@ impl Default for BotConfig {
             doubles_eval: crate::doubles::DoublesEvalW::default(),
             search_depth: 0,
             search_peek: false,
-            search_mixed: false,
             search_opts: crate::search::SearchOpts::default(),
         }
     }

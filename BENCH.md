@@ -218,11 +218,6 @@ and medium are just `hard` taking a random legal action some of the time, so the
 *erratic* rather than *beatable*. A weak bot that plays a coherent but narrow plan is far
 more satisfying to beat than one that flails.
 
-- **Unexploitable rather than strong.** Nash mixing over the per-turn matrix game already
-  exists (`BotConfig::search_mixed`, regret matching; no tool flag sets it since `tracesearch`
-  folded into `trace`). Measured against fixed bots it *loses* to plain
-  maximin — but that is the point: it cannot be pattern-read, which matters against a human
-  who plays fifty games and not one.
 - **Personality bots.** A pilot that always leads the same mon, always sets up first, or
   always preserves its last mon. Predictable in a way a human can discover and counter,
   which is a better difficulty knob than injecting randomness.

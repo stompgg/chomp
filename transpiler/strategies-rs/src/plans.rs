@@ -1223,7 +1223,7 @@ impl PlanBot {
         PlanBot {
             name,
             persona,
-            inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, false, MUNCH_SINGLES),
+            inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, MUNCH_SINGLES),
             habits: Habits::default(),
             run: None,
             cooldown: [0; N_PLANS],

@@ -79,7 +79,7 @@ fn singles(args: &[String], games: usize, variants: &[&str], dump: &mut String) 
                 let mut rng = JsRng::new(1);
                 let f0 = sim.forks_made();
                 let t0 = Instant::now();
-                let mv = search::decide_with(sim, seat, &view, pm, &w, depth, true, false, &mut rng, &opts);
+                let mv = search::decide_with(sim, seat, &view, pm, &w, depth, true, &mut rng, &opts);
                 let ms = t0.elapsed().as_secs_f64() * 1e3;
                 let forks = sim.forks_made() - f0;
                 tallies[vi].push(ms, forks);

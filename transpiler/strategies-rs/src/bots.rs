@@ -255,15 +255,14 @@ pub struct SearchBot {
     pub(crate) weights: Weights,
     pub(crate) depth: u32,
     peek: bool,
-    mixed: bool,
     pub(crate) opts: crate::search::SearchOpts,
     /// Position signatures of recent decisions and the action taken at each.
     history: Vec<(u64, Mv)>,
 }
 
 impl SearchBot {
-    pub fn new(weights: Weights, depth: u32, peek: bool, mixed: bool, opts: crate::search::SearchOpts) -> Self {
-        SearchBot { weights, depth, peek, mixed, opts, history: Vec::new() }
+    pub fn new(weights: Weights, depth: u32, peek: bool, opts: crate::search::SearchOpts) -> Self {
+        SearchBot { weights, depth, peek, opts, history: Vec::new() }
     }
 }
 
@@ -336,7 +335,7 @@ impl Bot for SearchBot {
     }
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let (pm, peek, opts) = self.prepare(ctx);
-        let mv = search::decide_with(ctx.sim, ctx.seat, ctx.singles_view(), pm, &self.weights, self.depth, peek, self.mixed, ctx.rng, &opts);
+        let mv = search::decide_with(ctx.sim, ctx.seat, ctx.singles_view(), pm, &self.weights, self.depth, peek, ctx.rng, &opts);
         self.record(mv);
         Action::Single(mv)
     }
@@ -359,7 +358,6 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             weights: cfg.weights,
             depth: cfg.search_depth,
             peek: cfg.search_peek,
-            mixed: cfg.search_mixed,
             opts: cfg.search_opts,
             history: Vec::new(),
         }));
@@ -377,7 +375,6 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             weights: crate::evaluator::HELL_WEIGHTS,
             depth: crate::search::MUNCH_SINGLES_DEPTH,
             peek: true,
-            mixed: cfg.search_mixed,
             opts: crate::search::MUNCH_SINGLES,
             history: Vec::new(),
         })),
@@ -394,7 +391,6 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             weights: w,
             depth: if name == SEARCH_D1 { 1 } else { 2 },
             peek: cfg.search_peek,
-            mixed: cfg.search_mixed,
             opts: cfg.search_opts,
             history: Vec::new(),
         })),
@@ -407,7 +403,6 @@ pub fn build(name: &str, cfg: BotConfig) -> Option<Box<dyn Bot>> {
             weights: w,
             depth: cfg.search_depth.max(1),
             peek: cfg.search_peek,
-            mixed: cfg.search_mixed,
             opts: cfg.search_opts,
             history: Vec::new(),
         })),

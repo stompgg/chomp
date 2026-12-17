@@ -351,42 +351,6 @@ fn fallback(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng) -> Mv
         .unwrap_or(REST_MV)
 }
 
-/// Nash mixed strategy of the row player in the zero-sum matrix game `g[i][j]` (row payoff), via
-/// simultaneous regret matching for both players; the AVERAGE strategy converges to equilibrium.
-/// Pure arithmetic on the already-computed grid — no forks. Dominant actions converge to pure.
-fn nash_mix(g: &[Vec<f64>], iters: u32) -> Vec<f64> {
-    let (n, m) = (g.len(), g[0].len());
-    let positive = |r: &[f64]| -> Vec<f64> {
-        let sum: f64 = r.iter().map(|&x| x.max(0.0)).sum();
-        if sum > 0.0 {
-            r.iter().map(|&x| x.max(0.0) / sum).collect()
-        } else {
-            vec![1.0 / r.len() as f64; r.len()]
-        }
-    };
-    let (mut row_reg, mut col_reg) = (vec![0.0f64; n], vec![0.0f64; m]);
-    let mut row_avg = vec![0.0f64; n];
-    for _ in 0..iters {
-        let (rs, cs) = (positive(&row_reg), positive(&col_reg));
-        // Row action values vs the column mix; column action values vs the row mix (zero-sum).
-        let row_u: Vec<f64> = (0..n).map(|i| (0..m).map(|j| cs[j] * g[i][j]).sum()).collect();
-        let col_u: Vec<f64> = (0..m).map(|j| (0..n).map(|i| rs[i] * -g[i][j]).sum()).collect();
-        let ru: f64 = (0..n).map(|i| rs[i] * row_u[i]).sum();
-        let cu: f64 = (0..m).map(|j| cs[j] * col_u[j]).sum();
-        for i in 0..n {
-            row_reg[i] += row_u[i] - ru;
-        }
-        for j in 0..m {
-            col_reg[j] += col_u[j] - cu;
-        }
-        for i in 0..n {
-            row_avg[i] += rs[i];
-        }
-    }
-    let sum: f64 = row_avg.iter().sum();
-    row_avg.iter().map(|&x| x / sum.max(1e-12)).collect()
-}
-
 /// One root candidate per valid team-slot target for moves whose InputType takes one (the
 /// enumeration otherwise offers a single arbitrary pick, so the useful target may never be seen).
 fn expand_root_targets(sim: &mut Sim, seat: Seat, view: &BattleView, my: Vec<Option<Mv>>) -> Vec<Option<Mv>> {
@@ -502,19 +466,17 @@ fn tie_rank(m: Option<Mv>, damaging: bool) -> u8 {
     }
 }
 
-/// Choose the CPU's action by depth-`depth` search over the root my×opp payoff grid, shaped by `opts`.
-/// `mixed=false`: maximin argmax (pure, deterministic). `mixed=true`: solve the root matrix game
-/// with regret matching and SAMPLE from the Nash mix (seeded rng — mind-games at yomi points,
-/// pure automatically where an action dominates). A reverting hypothetical (checked-arithmetic
+/// Choose the CPU's action by depth-`depth` maximin search over the root my×opp payoff grid,
+/// shaped by `opts`. A reverting hypothetical (checked-arithmetic
 /// overflow deep in a fork — an unreachable state) would panic mid-search; we contain it to this
 /// one decision and fall back to a legal move. Leaked forks are reclaimed when the world drops.
 #[allow(clippy::too_many_arguments)]
 pub fn decide_with(
-    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, mixed: bool,
+    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool,
     rng: &mut JsRng, opts: &SearchOpts,
 ) -> Mv {
     let saved_fc = sim.fork_counter();
-    match catch_unwind(AssertUnwindSafe(|| decide_inner(sim, seat, view, pm, w, depth, peek, mixed, rng, opts))) {
+    match catch_unwind(AssertUnwindSafe(|| decide_inner(sim, seat, view, pm, w, depth, peek, opts))) {
         Ok(mv) => mv,
         Err(_) => {
             // The panic escaped mid-`_executeInternal`, so its trailing reset never ran; clear the
@@ -653,8 +615,7 @@ fn root_rows(
 
 #[allow(clippy::too_many_arguments)]
 fn decide_inner(
-    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, mixed: bool,
-    rng: &mut JsRng, opts: &SearchOpts,
+    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, opts: &SearchOpts,
 ) -> Mv {
     let depth = depth.clamp(1, MAX_DEPTH);
     let saved_fc = sim.fork_counter();
@@ -679,7 +640,7 @@ fn decide_inner(
         return my[0].unwrap_or(REST_MV);
     }
 
-    if opts.beam_k > 0 && depth >= 2 && !mixed {
+    if opts.beam_k > 0 && depth >= 2 {
         // A row at or below the K-th best completed row can never enter the beam (the stable
         // sort keeps the earlier of equal rows), so its guidance value only needs to be a bound.
         let beam_k = opts.beam_k.max(1);
@@ -713,29 +674,6 @@ fn decide_inner(
         }
         sim.set_fork_counter(saved_fc);
         return best;
-    }
-
-    // Mixed play needs the FULL root grid (Nash weighs every cell) — no pruning here.
-    if mixed && my.len() > 1 && opp.len() > 1 {
-        let mut grid = vec![vec![0.0f64; opp.len()]; my.len()];
-        for (i, a) in my.iter().enumerate() {
-            for (j, o) in opp.iter().enumerate() {
-                let child = step(sim, seat, key, *a, *o);
-                grid[i][j] = value(sim, seat, child, &Node::new(w, opts.settle_rounds, 0, 0, opts), depth - 1, f64::NEG_INFINITY, f64::INFINITY, &mut k);
-                sim.dispose_fork(child);
-            }
-        }
-        sim.set_fork_counter(saved_fc);
-        let mix = nash_mix(&grid, 1000);
-        let r = rng.next(); // the LIVE stream — a real, seeded decision
-        let mut acc = 0.0;
-        for (i, &p) in mix.iter().enumerate() {
-            acc += p;
-            if r < acc {
-                return my[i].unwrap_or(REST_MV);
-            }
-        }
-        return my[my.len() - 1].unwrap_or(REST_MV);
     }
 
     // Pure maximin argmax (strict >: ties keep the earliest candidate — deterministic), with the
@@ -881,7 +819,7 @@ pub fn decide_styled(
     }));
     match run {
         Ok(Some(mv)) => mv,
-        Ok(None) => decide_with(sim, seat, view, pm, w, depth, peek, false, rng, opts),
+        Ok(None) => decide_with(sim, seat, view, pm, w, depth, peek, rng, opts),
         Err(_) => {
             sim.world.reset_transient();
             sim.set_fork_counter(saved_fc);
@@ -941,8 +879,7 @@ mod tests {
                 }
                 let seat = Seat { cpu: side };
                 let view = capture_view(sim, seat, bk);
-                let mut rng = JsRng::new(1);
-                decide_inner(sim, seat, &view, Mv { move_index: 0, extra_data: 0 }, &cfg.weights, cfg.depth, false, false, &mut rng, &cfg.opts);
+                decide_inner(sim, seat, &view, Mv { move_index: 0, extra_data: 0 }, &cfg.weights, cfg.depth, false, &cfg.opts);
             }
         });
         assert!(reached, "the game ended before turn 14; the regression position moved");
@@ -968,7 +905,7 @@ mod tests {
                     let seat = Seat { cpu: side as u8 };
                     let view = capture_view(sim, seat, bk);
                     let mut rng = JsRng::new(1);
-                    let want = decide_with(sim, seat, &view, pm, &w, MUNCH_SINGLES_DEPTH, true, false, &mut rng, &MUNCH_SINGLES);
+                    let want = decide_with(sim, seat, &view, pm, &w, MUNCH_SINGLES_DEPTH, true, &mut rng, &MUNCH_SINGLES);
                     for band in [0.0, 40.0, 200.0] {
                         let got = decide_styled(sim, seat, &view, pm, &w, MUNCH_SINGLES_DEPTH, true, &mut rng, &MUNCH_SINGLES, band, &mut |_, rv| rv.hell);
                         assert_eq!(got, want, "seed {} band {band}", spec.seed);

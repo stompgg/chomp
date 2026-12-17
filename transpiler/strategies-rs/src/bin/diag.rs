@@ -470,7 +470,6 @@ fn regret(roster: &Roster, specs: Vec<(GameSpec, u8, usize)>, threads: usize, ro
                 doubles_eval: Default::default(),
                 search_depth: 0,
                 search_peek: peek,
-                search_mixed: false,
                 search_opts: Default::default(),
             };
             let pilots = if hseat == 0 { [(rb, cfg(true)), (rb, cfg(false))] } else { [(rb, cfg(false)), (rb, cfg(true))] };

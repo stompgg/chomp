@@ -416,7 +416,6 @@ fn singles_cfg(depth: u32, peek: bool) -> BotConfig {
         weights: env_weights().unwrap_or(DEFAULT_WEIGHTS),
         search_depth: depth,
         search_peek: peek,
-        search_mixed: false,
         search_opts: env_opts(),
     }
 }

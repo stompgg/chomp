@@ -60,8 +60,8 @@ pub struct GameSpec {
 /// One seat's pilot. `cfg` carries the evaluator weights (a candidate weight vector can face a
 /// baseline in the same game) and the search overrides: a nonzero `search_depth` turns any
 /// non-pinned bot into maximin search at that depth, `search_peek` best-responds to the reveal at
-/// the root, `search_mixed` samples the root Nash mix, and `search_opts` is the search shape (its
-/// default is the full-width search, not the shipped one).
+/// the root, and `search_opts` is the search shape (its default is the full-width search, not the
+/// shipped one).
 #[derive(Clone, Copy, Debug)]
 pub struct SeatSpec {
     pub strategy: BotName,

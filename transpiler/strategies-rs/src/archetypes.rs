@@ -160,7 +160,7 @@ impl ArchBot {
         ArchBot {
             name,
             arch,
-            inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, false, MUNCH_SINGLES),
+            inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, MUNCH_SINGLES),
             stint_mon: usize::MAX,
             used: 0,
             base_fields: None,
