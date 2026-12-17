@@ -3,11 +3,19 @@
 //! The shipped search leads with the maximin pair over both sides' lead pairs at depth 0
 //! (`doubles::lead_values`). A persona with a lead rule ranks every own pair by what its two mons
 //! carry (move roles, bulk, threat against the opposing team), then plays the most preferred pair
-//! whose maximin value is within `band` of the best (ties by value, then the search's order). A
+//! whose maximin value is within [`LEAD_BAND`] of the best (ties by value, then the search's order). A
 //! rule's preference is a rank (does the pair carry the rule's pieces) and a tie-break within the
 //! rank (threat, bulk); on a team where every pair has the same rank, the rule's pieces are missing
 //! and it leaves the shipped lead. The two pure orderings (Tanks, Hitters) have one rank and always
 //! apply.
+//!
+//! The lead search is nearly blind (most of a team's pairs sit within a few eval points of the best),
+//! so a narrow band still lets the rule choose: at 3, 38-72% of leads differ from the shipped one.
+//! Rules are kept only where they add identity or win over leading like the shipped search
+//! (notes/PERSONAS.md, Doubles, Leads): Sweeper, Bodyguard and Rotation lead as the search does.
+
+/// The band (eval units) below the best lead value inside which a persona's rule picks its pair.
+pub(crate) const LEAD_BAND: f64 = 3.0;
 
 use std::cmp::Reverse;
 
@@ -53,12 +61,6 @@ impl MonRead {
     fn delayed(&self) -> bool {
         self.has(|r| r == Role::Delayed)
     }
-    fn setup(&self) -> bool {
-        self.has(|r| r == Role::Setup)
-    }
-    fn pivot(&self) -> bool {
-        self.has(|r| matches!(r, Role::SelfPivot | Role::ForceSwitch))
-    }
 }
 
 /// Every own mon's read, against the opposing team.
@@ -97,8 +99,6 @@ fn read_mons(sim: &mut Sim, bk: B256, side: u8) -> Vec<MonRead> {
 pub enum LeadRule {
     /// Two attackers whose best targets differ (Splitter).
     Split,
-    /// A support / guard mon beside a hitter (Bodyguard).
-    Guarded,
     /// The stacking mon beside a shield (Stacker).
     Stack,
     /// Time Flip beside priority (Tempo).
@@ -111,16 +111,10 @@ pub enum LeadRule {
     Tanks,
     /// Attrition pieces (status, guard) up front, the ace held back (Late Bloomer).
     Bloom,
-    /// Pivots up front (Rotation).
-    Pivots,
     /// Delayed payoffs up front (Countdown).
     Timers,
-    /// The curated setup mon up front (Sweeper).
-    Setup,
     /// The two hardest hitters (Brawler).
     Hitters,
-    /// The ace (the hardest hitter) held back, the rest by threat (the singles Anchor's idea).
-    Anchor,
 }
 
 const STACK_MOVES: [&str; 5] = ["Triple Think", "Deadlift", "Get Slippery", "Loop", "Initialize"];
@@ -143,10 +137,6 @@ impl LeadRule {
             LeadRule::Split => {
                 let split = x.attacks > 0 && y.attacks > 0 && x.best_target.is_some() && x.best_target != y.best_target;
                 (if split { 0 } else { 1 }, Reverse(milli(x.threat.min(y.threat))))
-            }
-            LeadRule::Guarded => {
-                let pair = (x.support() && y.attacks > 0) || (y.support() && x.attacks > 0);
-                (if pair { 0 } else { 1 }, Reverse(threat))
             }
             LeadRule::Stack => {
                 let st = |m: &MonRead| m.named(&STACK_MOVES);
@@ -171,18 +161,16 @@ impl LeadRule {
                 let attrition = both(&|m| m.status() || m.guard());
                 (if holds_ace { 2 - attrition } else { 3 }, Reverse(threat))
             }
-            LeadRule::Pivots => (2 - both(&|m| m.pivot()), Reverse(threat)),
             LeadRule::Timers => (2 - both(&|m| m.delayed()), Reverse(threat)),
-            LeadRule::Setup => (if x.setup() || y.setup() { 0 } else { 1 }, Reverse(threat)),
             LeadRule::Hitters => (0, Reverse(threat)),
-            LeadRule::Anchor => (if holds_ace { 0 } else { 1 }, Reverse(threat)),
         }
     }
 }
 
-/// `rule`'s lead pair for `side` within `band` of the shipped lead search's best maximin value, or
-/// None to play the shipped lead (the rule ranks every pair alike on this team).
-pub(crate) fn styled_lead(sim: &mut Sim, bk: B256, side: u8, rule: LeadRule, band: f64) -> Option<Joint> {
+/// `rule`'s lead pair for `side` within [`LEAD_BAND`] of the shipped lead search's best maximin
+/// value, or None to play the shipped lead (the rule's pieces are missing on this team).
+pub(crate) fn styled_lead(sim: &mut Sim, bk: B256, side: u8, rule: LeadRule) -> Option<Joint> {
+    let band = LEAD_BAND;
     let mons = read_mons(sim, bk, side);
     let mon_of = |m: &crate::view::Mv| m.extra_data as usize;
     let pairs = crate::doubles::lead_values(sim, bk, side, band);
@@ -196,19 +184,4 @@ pub(crate) fn styled_lead(sim: &mut Sim, bk: B256, side: u8, rule: LeadRule, ban
         .filter(|&i| pairs[i].1 >= best - band)
         .min_by(|&i, &k| prefs[i].cmp(&prefs[k]).then(pairs[k].1.total_cmp(&pairs[i].1)).then(i.cmp(&k)))
         .map(|i| pairs[i].0)
-}
-
-/// The exploration's lead band (`CHOMP_LEAD_BAND`, eval units; unset or 0 = the shipped lead), read
-/// once per bot. Exploration only: the kept rules fix their band.
-pub(crate) fn exploration_band() -> f64 {
-    std::env::var("CHOMP_LEAD_BAND").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
-}
-
-/// The exploration's rule override (`CHOMP_LEAD_RULE`: anchor), for any persona.
-pub(crate) fn exploration_rule(default: Option<LeadRule>) -> Option<LeadRule> {
-    match std::env::var("CHOMP_LEAD_RULE").ok().as_deref() {
-        Some("anchor") => Some(LeadRule::Anchor),
-        Some("none") => None,
-        _ => default,
-    }
 }

@@ -462,24 +462,21 @@ pub struct DuoBot {
     bitmap: u32,
     stall: crate::persona::StallGuard,
     mem: Memory,
-    /// The persona's lead rule and band (`leads.rs`), if it leads its own way.
-    lead: Option<(crate::leads::LeadRule, f64)>,
+    /// The persona's lead rule (`leads.rs`), if it leads its own way.
+    lead: Option<crate::leads::LeadRule>,
 }
 
 impl DuoBot {
     pub fn new(duo: Duo) -> Self {
         use crate::leads::LeadRule;
-        let rule = match duo {
+        let lead = match duo {
             Duo::Splitter => Some(LeadRule::Split),
-            Duo::Bodyguard => Some(LeadRule::Guarded),
-            Duo::Rotation => Some(LeadRule::Pivots),
             Duo::Tempo => Some(LeadRule::Tempo),
             Duo::Stacker => Some(LeadRule::Stack),
             Duo::LateBloomer => Some(LeadRule::Bloom),
-            Duo::Opener => None, // it mixes its own leads
+            // Opener mixes its own leads; Bodyguard and Rotation lead as the search does.
+            Duo::Opener | Duo::Bodyguard | Duo::Rotation => None,
         };
-        let band = crate::leads::exploration_band();
-        let lead = crate::leads::exploration_rule(rule).filter(|_| band > 0.0 && duo != Duo::Opener).map(|r| (r, band));
         DuoBot { duo, bitmap: 0, stall: Default::default(), mem: Memory { stint: [(u32::MAX, 0); 2] }, lead }
     }
 
@@ -508,8 +505,8 @@ impl Bot for DuoBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let (sim, seat) = (&mut *ctx.sim, ctx.seat);
         let (bk, side, duo) = (sim.battle_key, seat.cpu, self.duo);
-        if let (Some((rule, band)), 0) = (self.lead, turn_id(sim, bk)) {
-            if let Some(j) = crate::leads::styled_lead(sim, bk, side, rule, band) {
+        if let (Some(rule), 0) = (self.lead, turn_id(sim, bk)) {
+            if let Some(j) = crate::leads::styled_lead(sim, bk, side, rule) {
                 self.bitmap = 0;
                 return Action::Slots([j.0, j.1]);
             }
