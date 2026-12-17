@@ -1338,15 +1338,22 @@ library SinglesKernel {
     /// @param source The damage source handed to AfterDamage hooks (see `_dealDamage`).
     function _attack(uint256 f, uint256 cmd, uint256 r, uint256 source) internal returns (uint256 dmg) {
         unchecked {
-            uint256 defSlot = (cmd >> 12) & 7;
-            if (defSlot > 3) {
-                return 0; // no target (a 2-slot move without a chosen slot): a miss
+            // Target field: an absolute slot (0-3), no target (4-7), or a lane (Cmd.ATTACK_TARGET_LANE).
+            uint256 defLane = (cmd >> 12) & 0xF;
+            if (defLane > 3) {
+                if (defLane < 8) {
+                    return 0; // no target (a 2-slot move without a chosen slot): a miss
+                }
+                defLane &= 7;
+                f.ensureStaticS(defLane); // a benched defender's types (PvP shell)
+            } else {
+                // The slot's active is the defender.
+                uint256 defMon = f.activeAt(defLane);
+                if (defMon == FrameLib.EMPTY_SLOT) {
+                    return 0;
+                }
+                defLane = ((defLane >> 1) << 2) | defMon;
             }
-            uint256 defMon = f.activeAt(defSlot);
-            if (defMon == FrameLib.EMPTY_SLOT) {
-                return 0;
-            }
-            uint256 defLane = ((defSlot >> 1) << 2) | defMon;
             uint256 power = (cmd >> 16) & 0xFFFF;
             uint256 attackerSide = ((cmd >> 8) & 0xF) >> 2;
             if (power > 0) {

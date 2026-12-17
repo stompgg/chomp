@@ -261,9 +261,10 @@ library Cmd {
     // Command builders
     // =========================================================================================
 
-    /// @dev ATTACK: attacker lane 4 @8 | target slot 3 @12 | power 16 @16 | accuracy 8 @32
-    ///      | volatility 8 @40 | type 4 @48 | class 2 @52 | crit 8 @56 | effect id 16 @64 | chance 8 @80
-    ///      | pre-rolled 1 @88 (ATTACK_ROLLS, with the rolls @96) | lane target 1 @89 (ATTACK_TARGET_LANE)
+    /// @dev ATTACK: attacker lane 4 @8 | target slot 3 @12 (4-7: none) | lane target 1 @15
+    ///      (ATTACK_TARGET_LANE) | power 16 @16 | accuracy 8 @32 | volatility 8 @40 | type 4 @48
+    ///      | class 2 @52 | crit 8 @56 | effect id 16 @64 | chance 8 @80 | pre-rolled 1 @88
+    ///      (ATTACK_ROLLS, with the rolls @96)
     /// @custom:solar-inline always
     function attack(
         uint256 attackerLane,
@@ -292,10 +293,11 @@ library Cmd {
     ///      effect rider rolls on the attack rng, so a pre-rolled attack carries none (effect id 0).
     uint256 internal constant ATTACK_ROLLS = 1 << 88;
 
-    /// @dev ATTACK flag @89: the target field holds a lane (side * 4 + mon) instead of an absolute slot,
-    ///      so the attack can reach a benched mon or the attacker itself (legacy damage computed over
-    ///      an arbitrary defender, then dealDamage). No vacancy check: the lane always holds a mon.
-    uint256 internal constant ATTACK_TARGET_LANE = 1 << 89;
+    /// @dev ATTACK flag @15, the target field's fourth bit: the field holds a lane (side * 4 + mon)
+    ///      instead of an absolute slot, so the attack can reach a benched mon or the attacker itself
+    ///      (legacy damage computed over an arbitrary defender, then dealDamage). No vacancy check: the
+    ///      lane always holds a mon.
+    uint256 internal constant ATTACK_TARGET_LANE = 1 << 15;
 
     /// @notice Marks an ATTACK as pre-rolled from `h`, the damage hash its accuracy (uint64 % 100),
     ///         volatility (bits 64-127) and crit ((h >> 128) % 100) rolls read.

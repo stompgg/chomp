@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {Type} from "../../Enums.sol";
-import {TypeCalcLib} from "../../types/TypeCalcLib.sol";
 import {Cmd} from "../Cmd.sol";
 import {FrameLib} from "../FrameLib.sol";
 import {KitBase} from "./KitBase.sol";
 import {KitIds} from "./KitIds.sol";
 
 /// @notice Ekineki: Bubble Bop (two hits, the second on keccak(rng, "SECOND_HIT")), Sneak Attack
-///         (self-computed damage on any opposing party member, once per switch-in; move and its
+///         (a lane-target attack on any opposing party member, once per switch-in; move and its
 ///         switch-out effect share one id as in the legacy contract), Nine Nine Nine (the per-side
 ///         crit-turn KV), Overflow, and Savior Complex (once-per-game side marker).
 contract EkinekiKit is KitBase {
     uint256 private constant CRIT_DEFAULT = 5;
     uint256 private constant CRIT_999 = 90;
     uint256 private constant SNEAK_STAMINA = 2;
-    uint256 private constant TYPE_NONE = 14;
+    uint256 private constant LIQUID = 3;
+    uint256 private constant SPECIAL = 1;
     uint256 private constant SAVIOR_BIT = 1 << 16;
 
     function _resolve(uint256 c) internal pure override returns (Out memory o) {
@@ -78,10 +77,7 @@ contract EkinekiKit is KitBase {
                     }
                     uint256 target = Cmd.callPayload(c);
                     if (target < 4) {
-                        uint256 dmg = _sneakDamage(self, ((1 - side) << 2) | target, FrameLib.recPower(rec), side);
-                        if (dmg != 0) {
-                            _push(o, Cmd.damage(((1 - side) << 2) | target, dmg));
-                        }
+                        _push(o, _sneakAttack(self, ((1 - side) << 2) | target, FrameLib.recPower(rec), side));
                     }
                     _push(o, Cmd.effectAdd(KitIds.SNEAK_ATTACK, 1 << Cmd.STEP_SWITCH_OUT, self, 0));
                     return o;
@@ -140,9 +136,10 @@ contract EkinekiKit is KitBase {
     }
 
     /// @dev Legacy SneakAttack: AttackCalculator._calculateDamageFromContext over the attacker's and
-    ///      the (possibly benched) target's stats, hashed as keccak256(abi.encode(rng)) with no
-    ///      attacker mix; accuracy 100 never misses. Liquid / Special, volatility 10.
-    function _sneakDamage(uint256 self, uint256 defLane, uint256 power, uint256 side) private pure returns (uint256) {
+    ///      the (possibly benched) target's stats, then dealDamage: a lane-target ATTACK hashed as
+    ///      keccak256(abi.encode(rng)), with no attacker mix. Liquid / Special, accuracy 100 (never
+    ///      misses), volatility 10.
+    function _sneakAttack(uint256 self, uint256 defLane, uint256 power, uint256 side) private pure returns (uint256) {
         unchecked {
             uint256 r = _rng();
             uint256 h;
@@ -150,77 +147,11 @@ contract EkinekiKit is KitBase {
                 mstore(0x00, r)
                 h := keccak256(0x00, 0x20)
             }
-            uint256 defS = _staticS(defLane);
-            uint256 scaled = TypeCalcLib.getTypeEffectiveness(Type.Liquid, Type(FrameLib.type1Of(defS)), uint32(power));
-            uint256 t2 = FrameLib.type2Of(defS);
-            if (t2 != TYPE_NONE) {
-                scaled = TypeCalcLib.getTypeEffectiveness(Type.Liquid, Type(t2), uint32(scaled));
-            }
-            uint256 atk = _activeEffStat(_slotOfMon(self >> 2, self & 3), 2);
-            uint256 defSlot = _slotOfMon(defLane >> 2, defLane & 3);
-            uint256 def = defSlot != FrameLib.NO_SLOT ? _activeEffStat(defSlot, 3) : _foldSpDef(defLane);
-            if (atk == 0) {
-                atk = 1;
-            }
-            if (def == 0) {
-                def = 1;
-            }
-            uint256 roll = uint64(h >> 64);
-            uint256 scaling = roll % 100 > 50 ? 100 + roll % 11 : 100 - roll % 11;
-            uint256 num = 1;
-            uint256 den = 1;
-            if ((h >> 128) % 100 <= _critRate(side)) {
-                num = 3;
-                den = 2;
-            }
-            uint256 raw = num * scaled * atk * scaling / (def * 100 * den);
-            return raw > uint256(uint32(type(int32).max)) ? uint256(uint32(type(int32).max)) : raw;
-        }
-    }
-
-    /// @dev Stat k of the mon active in an absolute slot (its EFFSTAT half).
-    function _activeEffStat(uint256 slot, uint256 k) private pure returns (uint256) {
-        unchecked {
-            return FrameLib.effStatOf(_w(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7), k);
-        }
-    }
-
-    /// @dev The kernel's stat fold (StatBoostLib aggregation over the boost sources) for a benched
-    ///      lane's special defense; no status implies a special-defense factor.
-    function _foldSpDef(uint256 l) private pure returns (uint256 v) {
-        unchecked {
-            v = FrameLib.baseStatOf(_staticS(l), 3);
-            uint256 n = FrameLib.boostCountOf(_core());
-            uint256 num = v;
-            uint256 total;
-            for (uint256 j; j < n; ++j) {
-                uint256 src = _w(FrameLib.W_BOOST + (j >> 1)) >> ((j & 1) << 7);
-                if ((src >> 16) & 0xF != l) {
-                    continue;
-                }
-                uint256 ln = (src >> 112) & 0xFFFF;
-                uint256 cnt = (ln >> 1) & 0x7F;
-                if (cnt == 0) {
-                    continue;
-                }
-                uint256 pct = ln >> 8;
-                uint256 factor = ln & 1 != 0 ? 100 + pct : (pct < 100 ? 100 - pct : 1);
-                num = num * factor ** cnt;
-                total += cnt;
-            }
-            if (total != 0) {
-                uint256 d = 100 ** total;
-                if (d == 0) {
-                    d = 1;
-                }
-                v = num / d;
-                if (v > 0xFFFF) {
-                    v = 0xFFFF;
-                }
-                if (v == 0) {
-                    v = 1;
-                }
-            }
+            return Cmd.withRolls(
+                Cmd.attack(self, defLane, power, 100, 10, LIQUID, SPECIAL, _critRate(side), 0, 0)
+                    | Cmd.ATTACK_TARGET_LANE,
+                h
+            );
         }
     }
 }
