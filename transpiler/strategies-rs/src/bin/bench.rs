@@ -8,6 +8,9 @@
 //! its own draft count and 95% interval, because a deep bot's row is
 //! necessarily thinner than a shallow one's.
 //!
+//! `--events FILE` also writes every game's turn-by-turn event log (one JSON line per turn, schema
+//! in `events.rs`), for analyses done afterwards with a short script.
+//!
 //! Data (drool/*.csv, src/mons/*.json) is read relative to CHOMP_ROOT.
 
 use chomp_strategies::cli::arg;
@@ -30,7 +33,7 @@ fn main() {
         })
     };
     let Some(cand) = arg(&args, "--bot").map(|b| resolve(&b)) else {
-        eprintln!("usage: bench --bot <config> [--mode singles|doubles] [--games N] [--info blind|rotate|cand] [--vs a,b]");
+        eprintln!("usage: bench --bot <config> [--mode singles|doubles] [--games N] [--info blind|rotate|cand] [--vs a,b] [--events FILE]");
         eprintln!("singles configs: {}", names(chomp_strategies::bot::BattleMode::Singles).join(", "));
         eprintln!("doubles configs: {}", names(chomp_strategies::bot::BattleMode::Doubles).join(", "));
         eprintln!("(a config may carry edits, e.g. --bot \"search-shipped settle=1\"; see config.rs)");
@@ -52,8 +55,17 @@ fn main() {
     let started = std::time::Instant::now();
     println!("\n{:>18}  {:>7}  {:>8}  {:>13}  {:>12}", "opponent", "drafts", "win%", "95% CI", "w-l-draw");
     let (mut beat, mut errors) = (Vec::new(), Vec::new());
+    let mut events = arg(&args, "--events").map(|path| {
+        let file = std::fs::File::create(&path).unwrap_or_else(|e| panic!("--events {path}: {e}"));
+        (std::io::BufWriter::new(file), 0usize)
+    });
     for opp in opponents {
-        let r = bench(&st, cand, opp);
+        let mut log = String::new();
+        let r = bench(&st, cand, opp, events.as_ref().map(|(_, first)| (*first, &mut log)));
+        if let Some((out, first)) = events.as_mut() {
+            std::io::Write::write_all(out, log.as_bytes()).expect("--events: write failed");
+            *first += st.games;
+        }
         println!(
             "{:>18}  {:>7}  {:>7.1}%  ±{:>11.1}%  {:>4}-{:>3}-{:<4}",
             r.opponent,
@@ -68,6 +80,9 @@ fn main() {
             beat.push(r.opponent);
         }
         errors.extend(r.errors.iter().map(|e| format!("  vs {}: {e}", r.opponent)));
+    }
+    if let Some((mut out, _)) = events {
+        std::io::Write::flush(&mut out).expect("--events: write failed");
     }
     // Errored games (counted with the draws), with what it takes to rerun each one.
     if !errors.is_empty() {

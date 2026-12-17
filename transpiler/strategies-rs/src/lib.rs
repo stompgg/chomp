@@ -34,6 +34,7 @@ pub mod config;
 pub mod doubles;
 pub mod draft;
 pub mod evaluator;
+pub mod events;
 pub mod game;
 pub mod greedy;
 pub mod heuristic;

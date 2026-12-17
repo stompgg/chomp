@@ -137,35 +137,47 @@ The same harness answers balance questions. These read `drool/*.csv` and `src/mo
 run time from `$CHOMP_ROOT`, so a stat or move edit takes effect on the next run with no rebuild
 — point `CHOMP_ROOT` at a scratch copy of the repo to run ablations without touching your tree.
 
+`bench --events FILE` writes every game it plays as a turn-by-turn log, one JSON line per turn,
+and the analyses are short scripts over it. The schema is at the top of
+`transpiler/strategies-rs/src/events.rs`. Each turn line holds the actives before the turn (mon
+id, HP, stamina, status, boosted), each slot's action (move lane and name, switch target, or
+rest), the HP each mon lost, the KOs, the switches and the battlefield effects. Each game ends with
+a result line carrying both teams, the winner and the turn count. The table on stdout is the same
+with or without the flag.
+
 ```bash
 cd transpiler/rs-output
-CHOMP_ROOT=../.. ./target/release/analyze --games 6000 [--mode doubles] [--p0 greedy --p1 greedy] [--rotate] [--field flux]
-CHOMP_ROOT=../.. ./target/release/trace   --p1 search-shipped --p0 greedy --games 300 [--narrate N] [--stalls]
-CHOMP_ROOT=../.. ./target/release/trajlab --cand clockwork --team set:clockwork --games 300
+CHOMP_ROOT=../.. ./target/release/bench --bot heuristic --vs greedy,override --games 3000 --events ev.jsonl
+
+# per-mon win% over the games it was drafted in
+python3 -c '
+import json, sys, collections as C
+w, g = C.Counter(), C.Counter()
+for l in sys.stdin:
+    e = json.loads(l)
+    for s, team in enumerate(e.get("teams", [])):
+        for m in team: g[m["mon"]] += 1; w[m["mon"]] += e["winner"] == s
+for m in sorted(g, key=lambda m: -w[m] / g[m]): print(m, f"{100 * w[m] / g[m]:.1f}%", g[m])' < ev.jsonl
+
+# move / switch / rest mix per pilot
+jq -r 'select(.actions) | .pilots as $p | .actions[]
+  | [$p[.side], (if .rest then "rest" elif .switch != null then "switch" else "move" end)] | @tsv' ev.jsonl | sort | uniq -c
+
+# KOs credited to the opposing active (the singles proxy; in doubles both opposing actives are named)
+jq -r 'select(.kos) | . as $t | .kos[] | . as $k | $t.before[] | select(.side != $k.side)
+  | "\(.mon) KOs \($k.mon)"' ev.jsonl | sort | uniq -c | sort -rn
+
+# stalls: games that hit the turn cap
+jq -c 'select(.winner == null and .turns != null)' ev.jsonl
 ```
 
-- **`analyze`** — per-mon win%, active turns, KOs dealt/taken, and the mon-vs-mon KO matrix.
-  `--p0`/`--p1` pin the pilots; results shift a lot with bot strength, so state which you used.
-- **`trace`** — each pilot's switch / rest mix in won vs lost games, a turn-by-turn narration of a
-  game p1 loses (with where it left the greedy baseline), and with `--stalls` the turn-capped
-  games' final matchups.
-- **`trajlab`** — how distinct a persona's play is from Hell's on paired games (board states,
-  combos, set-up payoffs); see `transpiler/strategies-rs/notes/PERSONAS.md`.
+Mon ids are the `Id` column of `drool/mons.csv`. Persona trajectories (board states, move
+combos, set-up payoffs; see `transpiler/strategies-rs/notes/PERSONAS.md`) come from the same log:
+pair a persona's run with a `search-shipped` run on the same `--seed`.
 
-The per-mon diagnosis, move-value, mock-move and team-search tools that used to live here were
-retired; they are in git history (before "Arena: retire one-off diagnostic tools").
-
-### Watching a long run
-
-`analyze` accepts `--progress`, which streams the ranked table to **stderr** every 5% while
-stdout stays a single clean result table:
-
-```
-[ 10% 300/3000] Mulong 61.9 · Volthare 56.2 · Malalien 55.4 · Ekineki 54.7 · …
-```
-
-Slicing only moves scheduling boundaries — every game is independently seeded, so output is
-byte-identical with and without the flag.
+The per-mon analysis, trace, trajectory, diagnosis, move-value, mock-move and team-search tools
+that used to live here were retired in favour of this log; they are in git history (before
+"Arena: retire one-off diagnostic tools" and "Arena: retire analyze, trace and trajlab").
 
 ## Research directions
 

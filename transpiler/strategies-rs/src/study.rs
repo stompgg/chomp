@@ -105,11 +105,20 @@ impl BenchRow {
 
 /// Score `cand` against `opp` on the study's drafts, the candidate on p1 for even games and p0 for
 /// odd ones. An engine panic counts with the draws rather than crediting either side, and is listed
-/// in the row's `errors`.
-pub fn bench(st: &Study, cand: Pilot, opp: Pilot) -> BenchRow {
+/// in the row's `errors`. With `events` = (first game id, buffer), each game's event log
+/// ([`crate::events`]) is appended to the buffer.
+pub fn bench(st: &Study, cand: Pilot, opp: Pilot, events: Option<(usize, &mut String)>) -> BenchRow {
     let matches = st.basket(&[[opp, cand], [cand, opp]]);
+    let outcomes = match events {
+        None => st.outcomes(&matches),
+        Some((first, buf)) => {
+            let (outcomes, text) = crate::events::play_logged(&matches, first, &st.book, st.threads);
+            buf.push_str(&text);
+            outcomes
+        }
+    };
     let mut row = BenchRow { opponent: opp.name, drafts: 0, wins: 0, losses: 0, draws: 0, errors: Vec::new() };
-    for (i, o) in st.outcomes(&matches).iter().enumerate() {
+    for (i, o) in outcomes.iter().enumerate() {
         let cand_seat = if i % 2 == 0 { 1u8 } else { 0u8 };
         row.drafts += 1;
         if let Err(e) = o {
