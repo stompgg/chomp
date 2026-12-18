@@ -96,6 +96,14 @@ abstract contract CleanroomShellBase is EIP712 {
     ///         battle's end is settled all the same. Cheap: one topic besides the signature.
     event PvpHookFailed(uint256 indexed handle);
 
+    /// @notice A PvP battle started in a region. Everything a replay needs besides the turn records:
+    ///         `p0AndVersion` is p0's address in bits 0-159 and the roster version in bits 160-175,
+    ///         `p1` the other player and `desc` the match descriptor (TeamDescLib: p0's four mon
+    ///         descriptors in the low 128 bits, p1's in the high; each row 12 | facet 4 | picks 16). With
+    ///         the roster version's published rows, the descriptor rebuilds both teams exactly as they
+    ///         were at the start, whatever the players change afterwards.
+    event PvpStart(uint256 indexed handle, uint256 p0AndVersion, uint256 p1, uint256 desc);
+
     /// @notice A staged batch could not run and was dropped: `count` turns from turn id `turnId`. The
     ///         battle is unchanged; the players re-sign from `turnId`.
     event PvpTurnsDropped(uint256 indexed handle, uint256 turnId, uint256 count);
@@ -141,8 +149,29 @@ abstract contract CleanroomShellBase is EIP712 {
     /// @dev A stateless frame over two catalog teams: their match descriptor decoded against its roster.
     function _catalogFrame(address p0, address p1, uint256 teamIndices) internal view returns (uint256 f) {
         (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
+        return _descFrame(p0, p1, version, desc);
+    }
+
+    /// @dev A stateless frame over a match descriptor and the roster version it names rows of. The frame
+    ///      keeps both (descriptor at FrameLib.DESC_OFFSET, version in P0's roster bits), so the game's
+    ///      settlement event can carry them: a game replays from its logs and calldata alone.
+    function _descFrame(address p0, address p1, uint256 version, uint256 desc) internal view returns (uint256 f) {
         uint256 roster = _rosterOf(version);
-        return _statelessFrame(p0, p1, roster, TeamDescLib.decodeMatch(roster, desc));
+        if (roster == 0) {
+            revert UnknownRoster();
+        }
+        f = _statelessFrame(p0, p1, roster, TeamDescLib.decodeMatch(roster, desc));
+        f.setDesc(desc);
+        f.setWordRaw(FrameLib.W_P0, f.word(FrameLib.W_P0) | (version << FrameLib.ROSTER_SHIFT));
+    }
+
+    /// @dev The match descriptor and roster version of a stateless frame built by _descFrame.
+    function _descOf(uint256 f) internal pure returns (uint256 version, uint256 desc) {
+        version = (f.word(FrameLib.W_P0) >> FrameLib.ROSTER_SHIFT) & TeamDescLib.MAX_VERSION;
+        uint256 at = f + FrameLib.DESC_OFFSET;
+        assembly ("memory-safe") {
+            desc := mload(at)
+        }
     }
 
     // =========================================================================================
@@ -319,6 +348,7 @@ abstract contract CleanroomShellBase is EIP712 {
         }
         FrameLib.rstore(region, FrameLib.R_DESC, desc);
         handle = (regionIndex << HANDLE_INDEX_SHIFT) | gen;
+        emit PvpStart(handle, uint256(uint160(p0)) | (version << 160), uint256(uint160(p1)), desc);
     }
 
     // =========================================================================================

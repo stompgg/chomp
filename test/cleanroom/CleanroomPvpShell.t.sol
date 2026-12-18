@@ -522,4 +522,45 @@ contract CleanroomPvpShellTest is CleanroomDoublesBase {
         vm.expectRevert(CleanroomShellBase.NotSelf.selector);
         cr.drainBuffered(0);
     }
+
+    // ---- 8: start and CPU records carry the roster version and match descriptor ----
+
+    function test_startAndCpuRecordsCarryVersionAndDescriptor() public {
+        (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, 0, p1, 0);
+        vm.recordLogs();
+        uint256 h = _start(R, address(0));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bool seen;
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter == address(cr) && logs[i].topics[0] == keccak256("PvpStart(uint256,uint256,uint256,uint256)")) {
+                assertEq(uint256(logs[i].topics[1]), h);
+                (uint256 a, uint256 b, uint256 d) = abi.decode(logs[i].data, (uint256, uint256, uint256));
+                assertEq(address(uint160(a)), p0);
+                assertEq(a >> 160, version);
+                assertEq(address(uint160(b)), p1);
+                assertEq(d, desc);
+                seen = true;
+            }
+        }
+        assertTrue(seen, "PvpStart");
+
+        // A CPU game (an immediate forfeit entry) settles with the same descriptor.
+        bytes memory entry = new bytes(19);
+        entry[0] = 0xFF;
+        vm.recordLogs();
+        vm.prank(p0);
+        cr.playCpuGameRaw(cpu, 0, entry);
+        logs = vm.getRecordedLogs();
+        bytes32 cpuTopic = keccak256("CpuBattle(address,uint256,uint256)");
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter == address(cr) && logs[i].topics[0] == cpuTopic) {
+                (uint256 packed, uint256 d) = abi.decode(logs[i].data, (uint256, uint256));
+                assertEq(d, desc, "CpuBattle desc");
+                assertEq((packed >> 33) & 0xFFFF, version, "CpuBattle version");
+                assertEq(packed & 1, 1, "cpu won by forfeit");
+                return;
+            }
+        }
+        revert("no CpuBattle record");
+    }
 }

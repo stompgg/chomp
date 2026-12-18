@@ -40,8 +40,10 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
     bytes32 internal constant DOUBLES_OFFER_TYPEHASH =
         keccak256("DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)");
 
-    event DoublesBattle(address indexed player, uint256 packed);
-    event DoublesPvpStart(uint256 indexed handle, address p0, address p1);
+    /// @notice A stateless doubles game settled. `packed`: winner side + 1 (2 bits) | turns run 16 @2 |
+    ///         team indices 32 @18 | KO bitmap 8 @50 | turn id 16 @58 | roster version 16 @74; `desc` the
+    ///         match descriptor (see CleanroomEngine.CpuBattle).
+    event DoublesBattle(address indexed player, uint256 packed, uint256 desc);
 
     error OddEntries();
     error SideWordOverflow();
@@ -62,12 +64,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint256 f = _catalogFrame(msg.sender, cpu, teamIndices);
         uint256 n;
         (winnerPlusOne, n) = _run(f, entries);
-        uint256 c = f.core();
-        emit DoublesBattle(
-            msg.sender,
-            winnerPlusOne | (n << 2) | ((teamIndices & 0xFFFFFFFF) << 18) | (FrameLib.koMask(c) << 50)
-                | (FrameLib.turnIdOf(c) << 58)
-        );
+        _emitDoubles(f, winnerPlusOne, n, teamIndices);
     }
 
     /// @notice Packed-entry twin of playDoublesRaw: `packed` is an 8-byte seed then fixed 7-bit slot
@@ -80,11 +77,17 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint256 f = _catalogFrame(msg.sender, cpu, teamIndices);
         uint256 n;
         (winnerPlusOne, n) = _runPacked(f, packed);
+        _emitDoubles(f, winnerPlusOne, n, teamIndices);
+    }
+
+    function _emitDoubles(uint256 f, uint256 winnerPlusOne, uint256 n, uint256 teamIndices) internal {
         uint256 c = f.core();
+        (uint256 version, uint256 desc) = _descOf(f);
         emit DoublesBattle(
             msg.sender,
             winnerPlusOne | (n << 2) | ((teamIndices & 0xFFFFFFFF) << 18) | (FrameLib.koMask(c) << 50)
-                | (FrameLib.turnIdOf(c) << 58)
+                | (FrameLib.turnIdOf(c) << 58) | (version << 74),
+            desc
         );
     }
 
@@ -186,7 +189,6 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
     {
         uint256 teamIndices = uint256(o.p0Team) | (uint256(o.p1Team) << 16);
         handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), o.deadline, r, vs);
-        emit DoublesPvpStart(handle, o.p0, o.p1);
     }
 
     /// @notice Real-time doubles turn: the committer (side 0's player on even turns, side 1's on odd)

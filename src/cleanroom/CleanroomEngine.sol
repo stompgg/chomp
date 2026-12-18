@@ -12,13 +12,18 @@ import {PackedEntries} from "./PackedEntries.sol";
 import {SinglesKernel} from "./SinglesKernel.sol";
 import {TeamDescLib} from "./TeamDescLib.sol";
 
-/// @notice The team and reward surface a production CPU game needs from the game layer
-///         (GachaTeamRegistry): packed team words in, the battle-end summary out.
+/// @notice The team and reward surface a production game needs from the game layer
+///         (GachaTeamRegistry): the roster version and match descriptor of a CPU game or a PvP battle
+///         in, the battle-end hook out.
 interface ICleanroomRegistry {
-    function getPackedMatch(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
+    function getCpuMatchDesc(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
         external
         view
-        returns (uint256[16] memory words, address roster);
+        returns (uint256 version, uint256 desc);
+    function getPvpMatchDesc(address p0, uint256 p0TeamIndex, address p1, uint256 p1TeamIndex)
+        external
+        view
+        returns (uint256 version, uint256 desc);
     function onBattleEnd(bytes32 battleKey) external;
 }
 
@@ -61,8 +66,12 @@ contract CleanroomEngine is CleanroomShellBase {
     ///      | base stats (5 x 12) @128; stat order attack, defense, spAtk, spDef, speed.
     uint256 internal constant SETTLE_SLOT = uint256(keccak256("chomp.cleanroom.settle"));
 
-    event CpuBattle(address indexed player, uint256 packed);
-    event PvpStart(uint256 indexed handle, address p0, address p1);
+    /// @notice A stateless CPU game settled. `packed`: winner side (0 p0, 1 cpu) bit 0 | entries run 16 @1
+    ///         | p0 team index 16 @17 | roster version 16 @33 | KO bitmap 8 @49 | turn id 16 @57 |
+    ///         seed low 64 @73. `desc` is the match descriptor (TeamDescLib; p0's team low, the CPU's
+    ///         high): with the roster version it rebuilds both teams as played, whatever the player
+    ///         edits later. The moves are the call's calldata.
+    event CpuBattle(address indexed player, uint256 packed, uint256 desc);
 
     error NoWinner();
     error BadSalts();
@@ -221,12 +230,7 @@ contract CleanroomEngine is CleanroomShellBase {
         }
         bytes32 key = keccak256(abi.encode(msg.sender, cpu, block.timestamp, teamIndex, cpuConfig));
         registry.onBattleEnd(key);
-        emit CpuBattle(
-            msg.sender,
-            (winnerPlusOne - 1) | (entriesRun << 1) | ((teamIndex & 0xFFFF) << 17)
-                | ((cpuConfig & ((1 << 64) - 1)) << 33) | (FrameLib.koMask(c) << 97) | (FrameLib.turnIdOf(c) << 105)
-                | (seedLow << 121)
-        );
+        _emitCpuBattle(f, winnerPlusOne, entriesRun, teamIndex, seedLow);
     }
 
     // ---- Legacy views the registry's battle-end code calls back (served from the settlement stash) ----
@@ -478,16 +482,20 @@ contract CleanroomEngine is CleanroomShellBase {
         if (winnerPlusOne == 0) {
             revert NoWinner();
         }
-        uint256 c = f.core();
-        uint256 cpuMons;
-        for (uint256 m; m < 4; ++m) {
-            cpuMons |= ((f.word(FrameLib.W_STATIC_S + 4 + m) >> FrameLib.S_MON_ID_SHIFT) & 0xFF) << (m << 3);
-        }
         // The catalog path grants no rewards; playCpuGameRegistry runs the registry's battle-end hook.
+        _emitCpuBattle(f, winnerPlusOne, entriesRun, teamIndices, seedLow);
+    }
+
+    function _emitCpuBattle(uint256 f, uint256 winnerPlusOne, uint256 entriesRun, uint256 teamIndex, uint256 seedLow)
+        internal
+    {
+        uint256 c = f.core();
+        (uint256 version, uint256 desc) = _descOf(f);
         emit CpuBattle(
             msg.sender,
-            (winnerPlusOne - 1) | (entriesRun << 1) | ((teamIndices & 0xFFFF) << 17) | (cpuMons << 33)
-                | (FrameLib.koMask(c) << 97) | (FrameLib.turnIdOf(c) << 105) | (seedLow << 121)
+            (winnerPlusOne - 1) | (entriesRun << 1) | ((teamIndex & 0xFFFF) << 17) | (version << 33)
+                | (FrameLib.koMask(c) << 49) | (FrameLib.turnIdOf(c) << 57) | (seedLow << 73),
+            desc
         );
     }
 
@@ -495,10 +503,10 @@ contract CleanroomEngine is CleanroomShellBase {
         return _catalogFrame(p0, cpu, teamIndices);
     }
 
-    /// @dev The registry's match words for msg.sender against `cpu`, on the registry's pinned roster.
+    /// @dev The registry's match descriptor for msg.sender against `cpu`, on its current roster version.
     function _registryFrame(address cpu, uint256 teamIndex, uint256 cpuConfig) internal view returns (uint256 f) {
-        (uint256[16] memory w, address roster) = registry.getPackedMatch(msg.sender, teamIndex, cpu, cpuConfig);
-        return _statelessFrame(msg.sender, cpu, TeamDescLib.open(roster), w);
+        (uint256 version, uint256 desc) = registry.getCpuMatchDesc(msg.sender, teamIndex, cpu, cpuConfig);
+        return _descFrame(msg.sender, cpu, version, desc);
     }
 
     // =========================================================================================
@@ -528,7 +536,6 @@ contract CleanroomEngine is CleanroomShellBase {
     {
         uint256 teamIndices = uint256(o.p0Team) | (uint256(o.p1Team) << 16);
         handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), o.deadline, r, vs);
-        emit PvpStart(handle, o.p0, o.p1);
     }
 
     /// @notice Real-time turn: the committer (p0 on even turns, p1 on odd) submits both moves; the

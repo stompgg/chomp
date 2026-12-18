@@ -12,7 +12,7 @@ import {LegacyReplayBase} from "./LegacyReplayBase.sol";
 /// @notice Compact team descriptors against the registry they replace: for every row of the current
 ///         roster (RosterData.roster(), row id = mon id), every facet and a spread of move selections,
 ///         the registry's legacy getTeams (monStats with the facet folded by Facets, moves by
-///         _resolveCatalogMoves) and its clean-room getPackedMatch (descriptors decoded against the
+///         _resolveCatalogMoves) and its clean-room getCpuMatchDesc (descriptors decoded against the
 ///         published roster) give the same STATIC words.
 contract TeamDescLibTest is LegacyReplayBase {
     address constant OPP = address(0x0FF0);
@@ -26,7 +26,7 @@ contract TeamDescLibTest is LegacyReplayBase {
         catalog = new CleanroomCatalog();
         address r = catalog.publishRoster(1, type(ParityKitBundle).runtimeCode, RosterData.roster());
         roster = TeamDescLib.open(r);
-        gachaReg.setCleanroomRoster(r);
+        gachaReg.setCleanroomRoster(address(catalog), 1);
         address[] memory w = new address[](1);
         w[0] = OPP;
         gachaReg.setWhitelistedOpponents(w, new address[](0));
@@ -79,8 +79,9 @@ contract TeamDescLibTest is LegacyReplayBase {
         vm.prank(USER);
         gachaReg.setOpponentTeam(OPP, ids, facets, sels);
         (, Mon[] memory legacyTeam) = gachaReg.getTeams(p0, 0, OPP, uint16(uint160(USER)));
-        (uint256[16] memory w, address r) = gachaReg.getPackedMatch(p0, 0, OPP, cfg);
-        assertEq(r, TeamDescLib.addressOf(roster), "pinned roster");
+        (uint256 version, uint256 desc) = gachaReg.getCpuMatchDesc(p0, 0, OPP, cfg);
+        assertEq(version, 1, "current roster version");
+        uint256[16] memory w = TeamDescLib.decodeMatch(roster, desc);
         for (uint256 i; i < 4; i++) {
             Mon memory mon = legacyTeam[i];
             assertEq(w[8 + i], _staticS(ids[i], mon.stats), "STATIC_S = legacy folded stats");

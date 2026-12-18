@@ -50,6 +50,19 @@ contract DoublesHarness is CleanroomDoublesEngine {
         }
     }
 
+    /// @notice previewRaw over an explicit match descriptor and roster version (a PvpStart record's), with
+    ///         no catalog read.
+    function previewRawDesc(address p0, address p1, uint256 version, uint256 desc, uint256[] calldata entries)
+        external
+        returns (uint256 winnerPlusOne, uint256 n, uint256[69] memory out)
+    {
+        uint256 f = _descFrame(p0, p1, version, desc);
+        (winnerPlusOne, n) = _run(f, entries);
+        for (uint256 i; i < FrameLib.FRAME_WORDS; ++i) {
+            out[i] = f.word(i);
+        }
+    }
+
     /// @notice previewRaw for a packed game (playDoublesPacked's format).
     function previewPacked(address p0, address cpu, uint256 teamIndices, bytes calldata packed)
         external

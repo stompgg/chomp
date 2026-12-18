@@ -17,7 +17,6 @@ contract CleanroomHarness is CleanroomEngine {
     /// @notice Test-only unsigned start (p0 = caller).
     function startPvp(uint256 regionIndex, address p1, uint256 teamIndices) external returns (uint256 handle) {
         handle = _startRegion(regionIndex, msg.sender, p1, teamIndices, address(0));
-        emit PvpStart(handle, msg.sender, p1);
     }
 
     /// @notice Test-only unsigned turn from a (p0 | p1) legacy wire word: the production flow
