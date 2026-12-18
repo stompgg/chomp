@@ -17,7 +17,6 @@ contract CleanroomHarness is CleanroomEngine {
     /// @notice Test-only unsigned start (p0 = caller).
     function startPvp(uint256 regionIndex, address p1, uint256 teamIndices) external returns (uint256 handle) {
         handle = _startRegion(regionIndex, msg.sender, p1, teamIndices, address(0));
-        emit PvpStart(handle, msg.sender, p1);
     }
 
     /// @notice Test-only unsigned turn from a (p0 | p1) legacy wire word: the production flow
@@ -63,7 +62,7 @@ contract CleanroomHarness is CleanroomEngine {
     /// @notice Test-only PvP start from an explicit match descriptor (TeamDescLib), bypassing the catalog.
     function startPvpDesc(uint256 regionIndex, address p1, uint256 version, uint256 desc) external returns (uint256) {
         uint256 oldHdr = FrameLib.rload(REGION_BASE + regionIndex * REGION_WORDS, FrameLib.R_HDR);
-        return _writeRegion(regionIndex, oldHdr, msg.sender, p1, version, desc, address(0));
+        return _writeRegion(regionIndex, oldHdr, msg.sender, p1, version, desc, 0);
     }
 
     /// @notice A PvP battle's region rebuilt as a frame (all STATIC words loaded).

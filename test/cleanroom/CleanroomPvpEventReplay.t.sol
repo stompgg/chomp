@@ -4,12 +4,16 @@ pragma solidity ^0.8.0;
 import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
 import {CleanroomShellBase} from "../../src/cleanroom/CleanroomShellBase.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
+import {TeamDescLib} from "../../src/cleanroom/TeamDescLib.sol";
 import {CleanroomDoublesBase} from "./CleanroomDoublesBase.sol";
 import {DoublesHarness} from "./DoublesHarness.sol";
 import {Vm} from "forge-std/Vm.sol";
 
-/// @notice The turn record (CleanroomShellBase._emitTurn: one anonymous log, topic = handle, data turn id 2
-///         | turn word 32) is enough to replay a battle. Corpus games are played as production PvP battles
+/// @notice The logs alone replay a battle: the start record (PvpStart: players, roster version and match
+///         descriptor) and the turn records (CleanroomShellBase._emitTurn: one anonymous log, topic =
+///         handle, data turn id 2 | turn word 32). The replay rebuilds the teams only from the start
+///         record, never from the catalog, and the players edit their teams between the live game and
+///         the replay to prove it. Corpus games are played as production PvP battles
 ///         (signed start, one signed submit-and-execute per turn) while the logs are recorded; the
 ///         records alone are then decoded and replayed (odd games submit through the compact entries), and the replay must reach the same state and
 ///         winner. Singles replays through the PvP shell in a second region (the harness's unsigned
@@ -20,6 +24,37 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
     uint256 constant LIVE_REGION = 11;
     uint256 constant REPLAY_REGION = 12;
     uint256 constant GAMES = 4;
+    bytes32 constant PVP_START = keccak256("PvpStart(uint256,uint256,uint256,uint256)");
+
+    /// @dev The decoded PvpStart record of `handle` among `logs`.
+    struct Start {
+        address p0;
+        address p1;
+        uint256 version;
+        uint256 desc;
+    }
+
+    function _startRecord(Vm.Log[] memory logs, address engine, uint256 handle) internal pure returns (Start memory st) {
+        uint256 n;
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter == engine && logs[i].topics[0] == PVP_START && uint256(logs[i].topics[1]) == handle) {
+                (uint256 p0v, uint256 p1w, uint256 d) = abi.decode(logs[i].data, (uint256, uint256, uint256));
+                st = Start(address(uint160(p0v)), address(uint160(p1w)), p0v >> 160, d);
+                n++;
+            }
+        }
+        assertEq(n, 1, "one PvpStart record");
+    }
+
+    /// @dev Both players rewrite team 0 (other species, other facets) and the current roster moves on:
+    ///      nothing a replay may depend on.
+    function _editTeams() internal {
+        uint256 d = TeamDescLib.DEFAULT_PICKS;
+        catalog.setTeam(p0, 0, V_CSV, TeamDescLib.packMon(12, 3, d) | (TeamDescLib.packMon(13, 5, d) << 32)
+            | (TeamDescLib.packMon(14, 7, d) << 64) | (TeamDescLib.packMon(15, 9, d) << 96));
+        catalog.setTeam(p1, 0, V_CSV, TeamDescLib.packMon(0, 1, d) | (TeamDescLib.packMon(1, 2, d) << 32)
+            | (TeamDescLib.packMon(2, 4, d) << 64) | (TeamDescLib.packMon(3, 6, d) << 96));
+    }
 
     DoublesHarness dh;
 
@@ -102,13 +137,13 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
 
             // ---- live: production PvP, logs recorded ----
             bytes memory startCd = _crPvpStartCd(LIVE_REGION, address(0));
+            vm.recordLogs();
             vm.prank(p1);
             _callOrBubble(address(cr), startCd);
             // The live region's generation counts p0's starts (only this test starts there).
             uint256 h = (LIVE_REGION << 16) | cr.offerNonces(p0);
-            vm.recordLogs();
             for (uint256 i; i < e.length && cr.winnerOf(h) == 0; i++) {
-                (uint256 packed, bytes32 r, bytes32 vs) = _signed(i, bytes32(h), e[i], "CleanroomEngine", address(cr));
+                (uint256 packed, bytes32 r, bytes32 vs) = _signed(i, _signKey(address(cr), h), e[i], "CleanroomEngine", address(cr));
                 vm.prank(i % 2 == 0 ? p0 : p1);
                 if (g % 2 == 0) {
                     cr.submitTurnAndExecute(h, packed, r, vs);
@@ -121,9 +156,14 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
             assertGt(words.length, 0, "records");
             _checkEnd(logs, address(cr), h, cr.winnerOf(h));
 
-            // ---- replay: the decoded records only, in a fresh battle between the same teams ----
-            vm.prank(p0);
-            uint256 h2 = cr.startPvp(REPLAY_REGION, p1, 0);
+            // ---- replay: the decoded logs only (start and turn records), in a fresh battle ----
+            Start memory st = _startRecord(logs, address(cr), h);
+            assertEq(st.p0, p0);
+            assertEq(st.p1, p1);
+            assertEq(st.version, V_CSV);
+            _editTeams(); // the replay must not read the catalog
+            vm.prank(st.p0);
+            uint256 h2 = cr.startPvpDesc(REPLAY_REGION, st.p1, st.version, st.desc);
             for (uint256 i; i < words.length; i++) {
                 assertEq(hs[i], h, "record handle");
                 assertEq(ids[i], i, "record turn id");
@@ -152,25 +192,7 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
     }
 
     function _doublesStartCd() internal view returns (bytes memory) {
-        CleanroomDoublesEngine.PvpOffer memory o = CleanroomDoublesEngine.PvpOffer({
-            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: address(0), nonce: uint64(dce.offerNonces(p0))
-        });
-        bytes32 structHash = keccak256(
-            abi.encode(
-                keccak256(
-                    "DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"
-                ),
-                o.p0,
-                o.p1,
-                o.p0Team,
-                o.p1Team,
-                o.endHook,
-                o.nonce
-            )
-        );
-        (bytes32 r, bytes32 vs) =
-            _signTypedCompact(P0_PK, _domainSeparatorFor("CleanroomDoublesEngine", address(dce)), structHash);
-        return abi.encodeCall(dce.startDoublesPvpSigned, (LIVE_REGION, o, r, vs));
+        return _doublesStartCd(LIVE_REGION, address(0));
     }
 
     function test_doublesGamesReplayFromTurnRecords() public {
@@ -180,14 +202,14 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
             (uint256[] memory e,) = _generateDoubles(seed, 1000);
 
             bytes memory startCd = _doublesStartCd();
+            vm.recordLogs();
             vm.prank(p1);
             _callOrBubble(address(dce), startCd);
             uint256 h = (LIVE_REGION << 16) | dce.offerNonces(p0);
-            vm.recordLogs();
             for (uint256 i; i * 2 < e.length && dce.winnerOf(h) == 0; i++) {
                 (uint256 c, uint256 rv, bytes32 r, bytes32 vs) = _buildSlotTurnSubmissionForDomain(
                     _domainSeparatorFor("CleanroomDoublesEngine", address(dce)),
-                    bytes32(h),
+                    _signKey(address(dce), h),
                     uint64(i),
                     e[2 * i],
                     e[2 * i + 1],
@@ -214,7 +236,11 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
                 pairs[2 * i] = words[i] & type(uint128).max;
                 pairs[2 * i + 1] = words[i] >> 128;
             }
-            (uint256 winnerPlusOne, uint256 n, uint256[69] memory fr) = dh.previewRaw(p0, cpu, 0, pairs);
+            Start memory st = _startRecord(logs, address(dce), h);
+            assertEq(st.version, V_CSV);
+            _editTeams(); // the replay must not read the catalog
+            (uint256 winnerPlusOne, uint256 n, uint256[69] memory fr) =
+                dh.previewRawDesc(st.p0, st.p1, st.version, st.desc, pairs);
             assertEq(n, words.length, "turns replayed");
             assertEq(winnerPlusOne, dce.winnerOf(h), "winner");
 

@@ -6,21 +6,11 @@ import {BattleEndContext, MonState} from "../Structs.sol";
 import {SignedCommitLib} from "../commit-manager/SignedCommitLib.sol";
 import {ECDSA} from "../lib/ECDSA.sol";
 import {CleanroomCatalog} from "./CleanroomCatalog.sol";
-import {CleanroomShellBase} from "./CleanroomShellBase.sol";
+import {CleanroomShellBase, ICleanroomRegistry} from "./CleanroomShellBase.sol";
 import {FrameLib} from "./FrameLib.sol";
 import {PackedEntries} from "./PackedEntries.sol";
 import {SinglesKernel} from "./SinglesKernel.sol";
 import {TeamDescLib} from "./TeamDescLib.sol";
-
-/// @notice The team and reward surface a production CPU game needs from the game layer
-///         (GachaTeamRegistry): packed team words in, the battle-end summary out.
-interface ICleanroomRegistry {
-    function getPackedMatch(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
-        external
-        view
-        returns (uint256[16] memory words, address roster);
-    function onBattleEnd(bytes32 battleKey) external;
-}
 
 /// @title CleanroomEngine
 /// @notice Clean-room singles engine: the singles kernel behind its two shells
@@ -36,7 +26,8 @@ contract CleanroomEngine is CleanroomShellBase {
     uint256 internal constant SEED_ENTRY_BYTES = 8;
     uint256 internal constant FORFEIT = 0xFF;
 
-    /// @notice A PvP start offer: p0 signs, p1 submits. `nonce` must equal offerNonces[p0].
+    /// @notice A PvP start offer: p0 signs, p1 submits. `nonce` must equal offerNonces[p0]; `deadline` is
+    ///         the last block timestamp p1 may submit it at (cancelOffers voids open ones early).
     struct PvpOffer {
         address p0;
         address p1;
@@ -44,36 +35,33 @@ contract CleanroomEngine is CleanroomShellBase {
         uint16 p1Team;
         address endHook;
         uint64 nonce;
+        uint64 deadline;
     }
 
+    /// @notice A PvP start offer over the game-layer registry's teams (startPvpRegistrySigned): the end
+    ///         hook is the registry itself, so there is no endHook field.
+    struct RegistryOffer {
+        address p0;
+        address p1;
+        uint16 p0Team;
+        uint16 p1Team;
+        uint64 nonce;
+        uint64 deadline;
+    }
+
+    bytes32 internal constant REGISTRY_OFFER_TYPEHASH = keccak256(
+        "PvpRegistryOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,uint64 nonce,uint64 deadline)"
+    );
+
     bytes32 internal constant PVP_OFFER_TYPEHASH =
-        keccak256("PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)");
+        keccak256("PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)");
 
-    /// @notice The game-layer registry (teams and rewards). Set once: it is constructed against this
-    ///         engine's address, so it cannot be an immutable here.
-    ICleanroomRegistry public registry;
-
-    /// @dev Transient settlement snapshot the registry's battle-end callbacks read (one CPU game per
-    ///      call): +0 CORE | +1 p0 address, p0 team index @160 | +2 cpu address, phantom index @160
-    ///      | +3 P1 (actives) | +4..+11 per lane: folded stats (5 x 24) | base stamina 4 @120
-    ///      | base stats (5 x 12) @128; stat order attack, defense, spAtk, spDef, speed.
-    uint256 internal constant SETTLE_SLOT = uint256(keccak256("chomp.cleanroom.settle"));
-
-    event CpuBattle(address indexed player, uint256 packed);
-    event PvpStart(uint256 indexed handle, address p0, address p1);
+    event CpuBattle(address indexed player, uint256 packed, uint256 desc);
 
     error NoWinner();
     error BadSalts();
-    error RegistrySet();
 
     constructor(CleanroomCatalog _catalog) CleanroomShellBase(_catalog) {}
-
-    function setRegistry(ICleanroomRegistry r) external onlyOwner {
-        if (address(registry) != address(0)) {
-            revert RegistrySet();
-        }
-        registry = r;
-    }
 
     // =========================================================================================
     // Stateless CPU shell
@@ -195,131 +183,15 @@ contract CleanroomEngine is CleanroomShellBase {
         if (winnerPlusOne == 0) {
             revert NoWinner();
         }
-        uint256 base = SETTLE_SLOT;
-        uint256 c = f.core();
-        uint256 a = uint256(uint160(msg.sender)) | (teamIndex << 160);
-        uint256 b = uint256(uint160(cpu)) | (uint256(uint16(uint160(msg.sender))) << 160);
-        uint256 p1w = f.word(FrameLib.W_P1);
-        assembly ("memory-safe") {
-            tstore(base, c)
-            tstore(add(base, 1), a)
-            tstore(add(base, 2), b)
-            tstore(add(base, 3), p1w)
-        }
-        for (uint256 l; l < 8; ++l) {
-            uint256 s = f.word(FrameLib.W_STATIC_S + l);
-            uint256 v = FrameLib.baseStaminaOf(s) << 120;
-            for (uint256 k; k < 5; ++k) {
-                v |= (SinglesKernel.foldStat(f, l, k, 0) << (k * FrameLib.EFFSTAT_BITS))
-                    | (FrameLib.baseStatOf(s, k) << (128 + 12 * k));
-            }
-            assembly ("memory-safe") {
-                tstore(add(base, add(4, l)), v)
-            }
-        }
         bytes32 key = keccak256(abi.encode(msg.sender, cpu, block.timestamp, teamIndex, cpuConfig));
-        registry.onBattleEnd(key);
-        emit CpuBattle(
-            msg.sender,
-            (winnerPlusOne - 1) | (entriesRun << 1) | ((teamIndex & 0xFFFF) << 17)
-                | ((cpuConfig & ((1 << 64) - 1)) << 33) | (FrameLib.koMask(c) << 97) | (FrameLib.turnIdOf(c) << 105)
-                | (seedLow << 121)
+        _stash(
+            f,
+            uint256(key),
+            uint256(uint160(msg.sender)) | (teamIndex << 160),
+            uint256(uint160(cpu)) | (uint256(uint16(uint160(msg.sender))) << 160)
         );
-    }
-
-    // ---- Legacy views the registry's battle-end code calls back (served from the settlement stash) ----
-
-    function getBattleEndContext(bytes32) external view returns (BattleEndContext memory ctx) {
-        uint256 base = SETTLE_SLOT;
-        uint256 c;
-        uint256 a;
-        uint256 b;
-        uint256 p1w;
-        assembly ("memory-safe") {
-            c := tload(base)
-            a := tload(add(base, 1))
-            b := tload(add(base, 2))
-            p1w := tload(add(base, 3))
-        }
-        ctx.p0 = address(uint160(a));
-        ctx.p1 = address(uint160(b));
-        ctx.p0TeamIndex = uint16(a >> 160);
-        ctx.p1TeamIndex = uint16(b >> 160);
-        uint256 w = FrameLib.winnerOf(c);
-        ctx.winner = w == 1 ? ctx.p0 : (w == 2 ? ctx.p1 : address(0));
-        uint256 ko = FrameLib.koMask(c);
-        ctx.p0KOBitmap = uint8(ko & 0xF);
-        ctx.p1KOBitmap = uint8(ko >> 4);
-        ctx.p0ActiveMonIndex = uint8(FrameLib.activeOf(p1w, 0));
-        ctx.p1ActiveMonIndex = uint8(FrameLib.activeOf(p1w, 1));
-        ctx.turnId = uint64(FrameLib.turnIdOf(c));
-    }
-
-    function getMonStatesForSide(bytes32, uint256 playerIndex) external view returns (MonState[] memory states) {
-        states = new MonState[](4);
-        for (uint256 m; m < 4; ++m) {
-            states[m] = _stashedState((playerIndex << 2) | m);
-        }
-    }
-
-    function getMonStateForBattle(bytes32, uint256 playerIndex, uint256 monIndex, MonStateIndexName stateVarIndex)
-        external
-        view
-        returns (int32)
-    {
-        MonState memory st = _stashedState((playerIndex << 2) | monIndex);
-        if (stateVarIndex == MonStateIndexName.Hp) {
-            return st.hpDelta;
-        }
-        if (stateVarIndex == MonStateIndexName.Stamina) {
-            return st.staminaDelta;
-        }
-        if (stateVarIndex == MonStateIndexName.Speed) {
-            return st.speedDelta;
-        }
-        if (stateVarIndex == MonStateIndexName.Attack) {
-            return st.attackDelta;
-        }
-        if (stateVarIndex == MonStateIndexName.Defense) {
-            return st.defenceDelta;
-        }
-        if (stateVarIndex == MonStateIndexName.SpecialAttack) {
-            return st.specialAttackDelta;
-        }
-        if (stateVarIndex == MonStateIndexName.SpecialDefense) {
-            return st.specialDefenceDelta;
-        }
-        if (stateVarIndex == MonStateIndexName.IsKnockedOut) {
-            return st.isKnockedOut ? int32(1) : int32(0);
-        }
-        if (stateVarIndex == MonStateIndexName.ShouldSkipTurn) {
-            return st.shouldSkipTurn ? int32(1) : int32(0);
-        }
-        return 0;
-    }
-
-    function _stashedState(uint256 l) internal view returns (MonState memory st) {
-        uint256 base = SETTLE_SLOT;
-        uint256 c;
-        uint256 v;
-        assembly ("memory-safe") {
-            c := tload(base)
-            v := tload(add(base, add(4, l)))
-        }
-        uint256 ln = FrameLib.laneOf(c, l);
-        st.hpDelta = int32(FrameLib.hpDeltaOf(ln));
-        st.staminaDelta = int32(int256(FrameLib.staminaOf(ln)) - int256((v >> 120) & 0xF));
-        st.isKnockedOut = FrameLib.isKo(ln);
-        st.shouldSkipTurn = ln & FrameLib.SKIP_BIT != 0;
-        st.attackDelta = _statDelta(v, 0);
-        st.defenceDelta = _statDelta(v, 1);
-        st.specialAttackDelta = _statDelta(v, 2);
-        st.specialDefenceDelta = _statDelta(v, 3);
-        st.speedDelta = _statDelta(v, 4);
-    }
-
-    function _statDelta(uint256 v, uint256 k) internal pure returns (int32) {
-        return int32(int256(FrameLib.effStatOf(v, k)) - int256((v >> (128 + 12 * k)) & 0xFFF));
+        registry.onBattleEnd(key);
+        _emitCpuBattle(f, winnerPlusOne, entriesRun, teamIndex, seedLow);
     }
 
     /// @dev Runs seeded 8-byte entries until game over, a forfeit or the entries run out; returns the
@@ -476,27 +348,25 @@ contract CleanroomEngine is CleanroomShellBase {
         if (winnerPlusOne == 0) {
             revert NoWinner();
         }
-        uint256 c = f.core();
-        uint256 cpuMons;
-        for (uint256 m; m < 4; ++m) {
-            cpuMons |= ((f.word(FrameLib.W_STATIC_S + 4 + m) >> FrameLib.S_MON_ID_SHIFT) & 0xFF) << (m << 3);
-        }
         // The catalog path grants no rewards; playCpuGameRegistry runs the registry's battle-end hook.
+        _emitCpuBattle(f, winnerPlusOne, entriesRun, teamIndices, seedLow);
+    }
+
+    function _emitCpuBattle(uint256 f, uint256 winnerPlusOne, uint256 entriesRun, uint256 teamIndex, uint256 seedLow)
+        internal
+    {
+        uint256 c = f.core();
+        (uint256 version, uint256 desc) = _descOf(f);
         emit CpuBattle(
             msg.sender,
-            (winnerPlusOne - 1) | (entriesRun << 1) | ((teamIndices & 0xFFFF) << 17) | (cpuMons << 33)
-                | (FrameLib.koMask(c) << 97) | (FrameLib.turnIdOf(c) << 105) | (seedLow << 121)
+            (winnerPlusOne - 1) | (entriesRun << 1) | ((teamIndex & 0xFFFF) << 17) | (version << 33)
+                | (FrameLib.koMask(c) << 49) | (FrameLib.turnIdOf(c) << 57) | (seedLow << 73),
+            desc
         );
     }
 
     function _cpuFrame(address p0, address cpu, uint256 teamIndices) internal view returns (uint256 f) {
         return _catalogFrame(p0, cpu, teamIndices);
-    }
-
-    /// @dev The registry's match words for msg.sender against `cpu`, on the registry's pinned roster.
-    function _registryFrame(address cpu, uint256 teamIndex, uint256 cpuConfig) internal view returns (uint256 f) {
-        (uint256[16] memory w, address roster) = registry.getPackedMatch(msg.sender, teamIndex, cpu, cpuConfig);
-        return _statelessFrame(msg.sender, cpu, TeamDescLib.open(roster), w);
     }
 
     // =========================================================================================
@@ -514,7 +384,7 @@ contract CleanroomEngine is CleanroomShellBase {
     /// @notice The EIP-712 digest p0 signs for `o`.
     function hashOffer(PvpOffer calldata o) public view returns (bytes32) {
         bytes32 structHash =
-            keccak256(abi.encode(PVP_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.endHook, o.nonce));
+            keccak256(abi.encode(PVP_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.endHook, o.nonce, o.deadline));
         return _hashTypedData(structHash);
     }
 
@@ -525,8 +395,35 @@ contract CleanroomEngine is CleanroomShellBase {
         returns (uint256 handle)
     {
         uint256 teamIndices = uint256(o.p0Team) | (uint256(o.p1Team) << 16);
-        handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), r, vs);
-        emit PvpStart(handle, o.p0, o.p1);
+        handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), o.deadline, r, vs);
+    }
+
+    /// @notice The EIP-712 digest p0 signs for a registry offer.
+    function hashRegistryOffer(RegistryOffer calldata o) public view returns (bytes32) {
+        return _hashTypedData(
+            keccak256(abi.encode(REGISTRY_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.nonce, o.deadline))
+        );
+    }
+
+    /// @notice Starts a PvP battle over the game-layer registry's live teams (the production start):
+    ///         p0 signs, p1 submits. The registry resolves both teams (ownership as the legacy registry
+    ///         validates it) against its current roster version, is the battle's end hook, and gets
+    ///         the battle's settlement context for its rewards. See startPvpSigned for the region rules.
+    function startPvpRegistrySigned(uint256 regionIndex, RegistryOffer calldata o, bytes32 r, bytes32 vs)
+        external
+        returns (uint256 handle)
+    {
+        handle = _signedRegistryStart(
+            regionIndex,
+            o.p0,
+            o.p1,
+            uint256(o.p0Team) | (uint256(o.p1Team) << 16),
+            o.nonce,
+            hashRegistryOffer(o),
+            o.deadline,
+            r,
+            vs
+        );
     }
 
     /// @notice Real-time turn: the committer (p0 on even turns, p1 on odd) submits both moves; the
@@ -537,19 +434,21 @@ contract CleanroomEngine is CleanroomShellBase {
         external
         returns (uint256 winnerPlusOne)
     {
-        (uint256 f, uint256 region) = _loadPvp(handle);
-        (uint256 hdr, uint256 state) = _loadedHeader(f);
-        (uint256 packed, uint256 turnId) = _validateTurn(handle, hdr, state, packedMoves, r, vs);
-        _emitTurn(handle, turnId, packed);
-        winnerPlusOne = _drainThenRun(f, region, handle, packed);
+        (uint256 region, uint256 hdr, uint256 state) = _regionHeader(handle);
+        (uint256 packed, uint256 turnId, address revealer) = _validateTurn(handle, hdr, state, packedMoves, r, vs);
+        winnerPlusOne = _runSigned(handle, region, hdr, state, packed, turnId, revealer);
     }
 
-    /// @notice submitTurnAndExecute without ABI encoding: after the selector, calldata is exactly
+    /// @notice The compact turn entry, "submitTurnCompact": submitTurnAndExecute without ABI encoding.
+    ///         The function is named `turnStUVA1` because its selector, 0x0000009b, has three zero bytes
+    ///         (found by an offline search over names): a zero calldata byte costs 44 on MegaETH
+    ///         against 176 for a nonzero one, so the selector is worth 396 Mega per turn. After it,
+    ///         calldata is exactly
     ///         `region index 3 | committer half 16 | revealer half 16 | r 32 | vs 32` (99 bytes,
     ///         big-endian), a half being submitTurnAndExecute's 128-bit side (salt 104 | extra 16 |
     ///         move 8, so its bytes are salt 13 | extra 2 | move 1). The handle's generation is the
     ///         region's current one; the revealer signs the same DualSignedReveal.
-    function submitTurnCompact() external returns (uint256 winnerPlusOne) {
+    function turnStUVA1() external returns (uint256 winnerPlusOne) {
         uint256 index;
         uint256 c;
         uint256 rv;
@@ -565,30 +464,27 @@ contract CleanroomEngine is CleanroomShellBase {
             r := calldataload(39)
             vs := calldataload(71)
         }
-        (uint256 f, uint256 region, uint256 handle) = _loadPvpAt(index);
-        (uint256 hdr, uint256 state) = _loadedHeader(f);
-        (uint256 packed, uint256 turnId) =
-            _validateTurn(handle, hdr, state, c | (rv << 128), r, vs);
-        _emitTurn(handle, turnId, packed);
-        winnerPlusOne = _drainThenRun(f, region, handle, packed);
+        (uint256 region, uint256 hdr, uint256 state, uint256 handle) = _headerAt(index);
+        (uint256 packed, uint256 turnId, address revealer) = _validateTurn(handle, hdr, state, c | (rv << 128), r, vs);
+        winnerPlusOne = _runSigned(handle, region, hdr, state, packed, turnId, revealer);
     }
 
     /// @notice Stages a signed turn without executing it (one ring word); executeBuffered or the
     ///         next submitTurnAndExecute runs it.
     function submitTurn(uint256 handle, uint256 packedMoves, bytes32 r, bytes32 vs) external {
         (uint256 region, uint256 hdr, uint256 state) = _stagingHeader(handle);
-        (uint256 packed, uint256 turnId) = _validateTurn(handle, hdr, state, packedMoves, r, vs);
+        (uint256 packed,,) = _validateTurn(handle, hdr, state, packedMoves, r, vs);
         _stage(region, hdr, state, packed);
-        _emitTurn(handle, turnId, packed);
     }
 
-    /// @dev The revealer signs (handle, turn id, committer move hash, own move); the committer must be
+    /// @dev The revealer signs (battle key, turn id, committer move hash, own move) where the battle key
+    ///      is the handle with the start timestamp above it (CleanroomShellBase._battleKey); the committer must be
     ///      msg.sender and the pair (committer, revealer) must be the battle's players in turn order.
     ///      Returns the turn as a (p0 | p1) word and its turn id.
     function _validateTurn(uint256 handle, uint256 hdr, uint256 state, uint256 packedMoves, bytes32 r, bytes32 vs)
         internal
         view
-        returns (uint256 packed, uint256 turnId)
+        returns (uint256 packed, uint256 turnId, address revealer)
     {
         bool even;
         (turnId, even) = _committerTurn(hdr, state);
@@ -597,7 +493,7 @@ contract CleanroomEngine is CleanroomShellBase {
         bytes32 digest = _hashTypedData(
             SignedCommitLib.hashDualSignedReveal(
                 SignedCommitLib.DualSignedReveal({
-                    battleKey: bytes32(handle),
+                    battleKey: _battleKey(handle, hdr),
                     turnId: uint64(turnId),
                     committerMoveHash: committerMoveHash,
                     revealerMoveIndex: uint8(packedMoves >> 128),
@@ -606,11 +502,12 @@ contract CleanroomEngine is CleanroomShellBase {
                 })
             )
         );
-        _checkPlayers(hdr, even, ECDSA.recover(digest, r, vs));
+        revealer = ECDSA.recover(digest, r, vs);
+        _checkPlayers(hdr, even, revealer);
         packed = even ? packedMoves : (packedMoves >> 128) | (packedMoves << 128);
     }
 
-    function _runStaged(uint256 f, uint256 packed) internal override returns (uint256) {
+    function _runStaged(uint256 f, uint256 packed) internal virtual override returns (uint256) {
         return _runPacked(f, packed);
     }
 

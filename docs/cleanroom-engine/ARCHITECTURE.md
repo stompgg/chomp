@@ -565,9 +565,10 @@ events: signature and an indexed field; the anonymous end record `PvpEnd`: handl
 (`CleanroomShellBase._emitTurn`; `CleanroomPvpEventReplay` replays corpus games from them alone).
 Against the earlier two-topic events it saves one topic per turn (4,125 Mega); a fully topic-free
 record would save another 4.1k Mega but loses per-battle filtering.
-`submitTurnCompact` / `submitSlotTurnCompact` take `selector | region index 3 | committer side 16 |
-revealer side 16 | r 32 | vs 32` (103 bytes), the side being the ABI entry's 128-bit side word; the
-handle's generation is the region's, which the signature binds. The signed structs are unchanged.
+The compact entries (`turnStUVA1`, selector `0x0000009b`, singles; `slotTviqK1`, `0x000000dd`, doubles;
+see section 19) take `selector | region index 3 | committer side 16 | revealer side 16 | r 32 | vs 32`
+(103 bytes), the side being the ABI entry's 128-bit side word; the handle's generation is the
+region's, and the signature binds the battle key (section 19.4).
 
 Estimate, singles move vs move:
 
@@ -1315,3 +1316,111 @@ None blocking. Two points to confirm when convenient:
    numbers it was cast with, and CPU games are atomic, so this only matters for a PvP battle in
    flight during a balance write, which is covered by the start-time snapshot anyway. Flagged
    only because it is a rule content authors must follow (copy numbers into instance data).
+
+
+---
+
+## 19. PvP shell: review fixes and game-layer wiring (2026-12-18)
+
+Everything here is implemented in `CleanroomShellBase`, the two engines and the registry's clean-room
+section, and tested in `CleanroomPvpShell`, `CleanroomPvpRegistry` and `CleanroomPvpEventReplay`.
+Per-turn timeouts and dispute games stay deferred; until then a stuck battle ends by `forfeitPvp` or,
+after `MAX_BATTLE_DURATION` (1 hour), `endStalePvp` (p0 credited).
+
+### 19.1 The end hook may fail
+`_settlePvp` calls the end hook with a low-level call: a fixed 600,000 gas, no return data copied. A
+hook that reverts, burns its cap or returns a megabyte cannot block a last turn, a forfeit or a stale
+end; the engine emits `PvpHookFailed(handle)` and carries on. Settlement reverts `NotEnoughGas` unless
+the caller left the cap, the 63/64 holdback and 20,000 more, so a hook fails only by its own doing. The
+registry's PvP hook (both players human, a first game, every reward slot written fresh) measures about
+171k, so the cap is 3.5x. A game-ending (or stale-settling) transaction therefore needs about 630k gas
+beyond its own work; `eth_estimateGas` finds it.
+
+### 19.2 A stale battle is settled before its region is reused
+`_openRegion` settles an overdue live battle first, as `endStalePvp` would (p0 credited, `PvpEnd`, the
+hook, failure tolerated), then checks the region's HDR is unchanged (a re-entrant start from the hook
+would have bumped the generation) and overwrites it. Start-time players of the old battle are unknown
+(the region keeps a pair hash), which only matters to rewards, and a timeout grants none.
+
+### 19.3 A failing staged batch cannot wedge a battle
+Kernel reverts (`TooManyEffects`, `TooManyBoosts`, `Unsupported`, `KitCallFailed`) are the kernel's
+to bound. The shell's policy:
+- A turn submitted and run directly (`submitTurnAndExecute`, the compact entry) that fails **reverts the
+  transaction**: nothing is staged, logged or moved, and the players sign something else or forfeit.
+  No catch, so the happy path pays nothing for the policy (the signed singles corpus moved 86,831 to
+  86,740 std per turn over the whole series, selector included).
+- Staged turns run in a catchable **self-call** (`drainBuffered`, callable only by the engine itself),
+  used by `executeBuffered` and by a submit that finds staged turns. If it fails, the **whole staged
+  batch is dropped**: the count is cleared, `PvpTurnsDropped(handle, turnId, count)` is emitted, and the
+  battle stays exactly where the last executed turn left it. The players re-sign from `turnId`
+  (signatures are bound to turn ids, so the dropped later turns cannot run out of order). A submit that
+  found a failing batch drops it and returns without running its own turn.
+- A caller cannot make a good batch look failed by starving it: a failure counts only if the failed call
+  left at least 1/8 of the gas it started with (an out-of-gas call keeps about 1/64), else the
+  transaction reverts `NotEnoughGas` and the batch stays staged. Settlement (hook) is outside the
+  self-call so a shortfall there cannot masquerade as a failure either.
+- A deterministic reverter reachable from the state itself (not from the turn) keeps dropping; the
+  players forfeit or the stale end applies. This is the residual until timeouts exist.
+Cost: none on the direct path; a drain pays one extra call and the submit-on-staged path an extra
+header read (the 3-turn stage-then-drain test measures 177k for the three stage txs and 224k for the
+drain; staging no longer logs).
+
+### 19.4 Signatures bind the battle
+The signed `battleKey` of `DualSignedReveal` / `DualSignedSlotReveal` is no longer the handle but
+`bytes32(handle | startTimestamp << 40)`, `startTimestamp` being the block timestamp of the start
+transaction (HDR bits 178-217, which the turn already loads: zero extra SLOADs). After 65,536 starts in a
+region an old battle's signature does not verify in the new one. Clients sign the new key; they read the
+timestamp from the `PvpStart` transaction's block.
+
+### 19.5 Bounds, offers, records
+- Starts require `regionIndex < 2^24` (`BadRegion`); a handle longer than 40 bits names no region.
+- Offers carry a signed `uint64 deadline` (last timestamp p1 may submit; `OfferExpired`):
+  `PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64
+  deadline)`, and `DoublesOffer(...)` likewise. `cancelOffers(newNonce)` raises the caller's nonce (must
+  rise, at most `2^64-1`), voiding every open offer below it (`OffersCancelled`).
+- A turn record is emitted **when the turn runs**: a direct turn in its own transaction, a staged turn
+  as the drain reaches it. Staging logs nothing (the staged turn is in the stage transaction's calldata
+  and the ring); a dropped batch or a turn submitted after a game-ending drain logs nothing.
+- `PvpStart(uint256 indexed handle, uint256 p0AndVersion, uint256 p1, uint256 desc)` (both engines,
+  emitted by the region writer): p0 in bits 0-159 and the roster version in 160-175 of word 0, p1, and
+  the match descriptor (p0's four mon descriptors low, p1's high). With the version's published rows
+  the descriptor rebuilds both teams as they were, so a battle replays from its logs alone
+  (`CleanroomPvpEventReplay` edits the players' teams between game and replay).
+- `CpuBattle(player, packed, desc)`: `packed = winner side 1 | entries 16 @1 | team index 16 @17 |
+  roster version 16 @33 | KO bitmap 8 @49 | turn id 16 @57 | seed low 64 @73`.
+  `DoublesBattle(player, packed, desc)`: `winner+1 2 | turns 16 @2 | team indices 32 @18 | KO bitmap 8
+  @50 | turn id 16 @58 | roster version 16 @74`.
+
+### 19.6 Game-layer wiring and the roster-version policy
+- **Production start**: `startPvpRegistrySigned` / `startDoublesRegistrySigned` take a `RegistryOffer`
+  (`PvpRegistryOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,uint64 nonce,uint64 deadline)`,
+  `DoublesRegistryOffer(...)`; the registry is the hook, there is no `endHook`).
+  `GachaTeamRegistry.getPvpMatchDesc` returns `(rosterVersion, descriptor)` for two live human teams
+  (liveness as the legacy `getTeams`; ownership was enforced when the team was written; CPU accounts
+  refused `CpuInPvp`). `getCpuMatchDesc` is the CPU twin (`getPackedMatch` is gone: the engine decodes).
+- **One current version**: the registry's `setCleanroomRoster(publisher, version)` names the roster new
+  battles use. Teams are stored as version-free mon ids plus the player's facet and move-selection
+  state and resolved against that version at start, so a rebalance reaches every team; a battle in
+  flight keeps its version. `CleanroomCatalog` remains a test stand-in (it still pins a version per
+  team for the replay/CSV rosters) and is still the roster publisher.
+- **Rewards**: the registry's `onBattleEnd` calls back `getBattleEndContext` and the mon-state views on
+  the calling engine. A registry battle's `R_HOOK` word is `registry | REGISTRY_FLAG @160 | p0 team @176
+  | p1 team @192`; at settlement the engine publishes a transient snapshot keyed by the handle (the
+  CPU shells do the same with their game key) and the views revert `NoSettlement` for any other key.
+  Catalog battles never set the flag, so a custom hook (or the registry named as `endHook`) cannot get
+  reward context for teams that were not registry teams. `executeBuffered(handle, p0, p1)` now names the
+  players (checked against the pair hash) because a game-ending drain needs them; the registry accepts
+  the doubles engine via `setCleanroomEngine`. Doubles CPU games against the registry:
+  `playDoublesRegistry` / `playDoublesRegistryPacked`.
+
+### 19.7 MegaETH calldata
+- The compact entries' selectors have three zero bytes (a zero byte is 44 Mega, a nonzero 176): `turnStUVA1()`
+  = `0x0000009b` (was `submitTurnCompact`), `slotTviqK1()` = `0x000000dd` (was `submitSlotTurnCompact`),
+  mined offline (3 zero bytes is the most that fits two distinct entries: 4 would be one value). Worth
+  396 Mega and 39 std per turn. A selector-less entry would make every call ambiguous with the
+  fallback and the other entries and is not offered. The CPU compact entry (`playCpuGamePackedCompact`)
+  keeps its name: 396 of ~860k is 0.05%.
+- Clients should draw singles salts below 2^96: the top salt byte of each half is then zero, saving 2
+  nonzero calldata bytes per turn: 264 Mega, 24 std (arithmetic; a corpus A/B is dominated by the
+  different games the changed rng produces). Doubles' side word is already full (80-bit salt), nothing to
+  save there. The engine accepts any salt below 2^104.

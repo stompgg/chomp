@@ -21,7 +21,7 @@ contract DoublesPvpHarness is CleanroomDoublesEngine {
         returns (uint256)
     {
         uint256 oldHdr = FrameLib.rload(REGION_BASE + regionIndex * REGION_WORDS, FrameLib.R_HDR);
-        return _writeRegion(regionIndex, oldHdr, msg.sender, p1, version, desc, address(0));
+        return _writeRegion(regionIndex, oldHdr, msg.sender, p1, version, desc, 0);
     }
 
     /// @notice Test-only unsigned turn from the two side wire words (submitSlotTurnAndExecute minus the

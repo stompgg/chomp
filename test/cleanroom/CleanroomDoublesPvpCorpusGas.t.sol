@@ -91,25 +91,7 @@ contract CleanroomDoublesPvpCorpusGasTest is CleanroomDoublesBase {
     }
 
     function _crStartCd(uint256 region) internal view returns (bytes memory) {
-        CleanroomDoublesEngine.PvpOffer memory o = CleanroomDoublesEngine.PvpOffer({
-            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: address(0), nonce: uint64(dce.offerNonces(p0))
-        });
-        bytes32 structHash = keccak256(
-            abi.encode(
-                keccak256(
-                    "DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"
-                ),
-                o.p0,
-                o.p1,
-                o.p0Team,
-                o.p1Team,
-                o.endHook,
-                o.nonce
-            )
-        );
-        (bytes32 r, bytes32 vs) =
-            _signTypedCompact(P0_PK, _domainSeparatorFor("CleanroomDoublesEngine", address(dce)), structHash);
-        return abi.encodeCall(dce.startDoublesPvpSigned, (region, o, r, vs));
+        return _doublesStartCd(region, address(0));
     }
 
     /// @dev Committer side word, revealer side word and the revealer's slot-reveal signature.
@@ -158,7 +140,7 @@ contract CleanroomDoublesPvpCorpusGasTest is CleanroomDoublesBase {
         for (uint256 i; i * 2 < e.length && dce.winnerOf(handle) == 0; i++) {
             uint256 before = t.turns;
             (uint256 c, uint256 rv, bytes32 r, bytes32 vs) =
-                _sign("CleanroomDoublesEngine", address(dce), bytes32(handle), i, e[2 * i], e[2 * i + 1]);
+                _sign("CleanroomDoublesEngine", address(dce), _signKey(address(dce), handle), i, e[2 * i], e[2 * i + 1]);
             t.turns += _tx(i % 2 == 0 ? p0 : p1, address(dce), _compactSlotTurnCd(region, c, rv, r, vs));
             t.turnsMega += lastMega;
             t.n++;

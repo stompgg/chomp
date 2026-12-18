@@ -146,21 +146,43 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         legacy.resetCallContext();
     }
 
+    /// @dev The battle key a turn signature binds for `handle` on `engine`: the handle with the battle's
+    ///      start timestamp (read from its region's HDR word) at bit 40 (CleanroomShellBase._battleKey).
+    function _signKey(address engine, uint256 handle) internal view returns (bytes32) {
+        uint256 slot = uint256(keccak256("chomp.cleanroom.region")) + (handle >> 16) * 128 + FrameLib.R_HDR;
+        uint256 hdr = uint256(vm.load(engine, bytes32(slot)));
+        return bytes32(handle | (((hdr >> FrameLib.START_SHIFT) & 0xFFFFFFFFFF) << 40));
+    }
+
     /// @dev Calldata of a p0-signed CleanroomEngine.startPvpSigned for p0 vs p1 (team 0 each) in `region`,
     ///      submitted by p1.
     function _crPvpStartCd(uint256 region, address endHook) internal view returns (bytes memory) {
+        return _crPvpStartCd(region, endHook, type(uint64).max);
+    }
+
+    /// @dev _crPvpStartCd with an explicit offer deadline.
+    function _crPvpStartCd(uint256 region, address endHook, uint64 deadline) internal view returns (bytes memory) {
         CleanroomEngine.PvpOffer memory o = CleanroomEngine.PvpOffer({
-            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: endHook, nonce: uint64(cr.offerNonces(p0))
+            p0: p0,
+            p1: p1,
+            p0Team: 0,
+            p1Team: 0,
+            endHook: endHook,
+            nonce: uint64(cr.offerNonces(p0)),
+            deadline: deadline
         });
         bytes32 structHash = keccak256(
             abi.encode(
-                keccak256("PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"),
+                keccak256(
+                    "PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)"
+                ),
                 o.p0,
                 o.p1,
                 o.p0Team,
                 o.p1Team,
                 o.endHook,
-                o.nonce
+                o.nonce,
+                o.deadline
             )
         );
         (bytes32 r, bytes32 vs) =
@@ -168,22 +190,22 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         return abi.encodeCall(cr.startPvpSigned, (region, o, r, vs));
     }
 
-    /// @dev Calldata of CleanroomEngine.submitTurnCompact for a committer-first packed turn (as
+    /// @dev Calldata of the compact singles turn entry (CleanroomEngine.turnStUVA1) for a committer-first packed turn (as
     ///      submitTurnAndExecute takes it) in region `index`.
     function _compactTurnCd(uint256 index, uint256 packed, bytes32 r, bytes32 vs) internal pure returns (bytes memory) {
         return abi.encodePacked(
-            CleanroomEngine.submitTurnCompact.selector, uint24(index), uint128(packed), uint128(packed >> 128), r, vs
+            CleanroomEngine.turnStUVA1.selector, uint24(index), uint128(packed), uint128(packed >> 128), r, vs
         );
     }
 
-    /// @dev Calldata of CleanroomDoublesEngine.submitSlotTurnCompact in region `index`.
+    /// @dev Calldata of the compact doubles turn entry (CleanroomDoublesEngine.slotTviqK1) in region `index`.
     function _compactSlotTurnCd(uint256 index, uint256 committer, uint256 revealer, bytes32 r, bytes32 vs)
         internal
         pure
         returns (bytes memory)
     {
         return abi.encodePacked(
-            CleanroomDoublesEngine.submitSlotTurnCompact.selector, uint24(index), uint128(committer), uint128(revealer), r, vs
+            CleanroomDoublesEngine.slotTviqK1.selector, uint24(index), uint128(committer), uint128(revealer), r, vs
         );
     }
 

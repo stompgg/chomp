@@ -98,6 +98,8 @@ contract GachaTeamRegistry is
 
     // ----- Errors -----
     error NotWhitelistedOpponent();
+    error CleanroomRosterNotSet();
+    error CpuInPvp();
     error AlreadyFirstRolled();
     error NotFirstRolled();
     error InvalidStarterId();
@@ -147,9 +149,20 @@ contract GachaTeamRegistry is
     uint256 internal constant OPP_MOVE_SLOT_MASK = (1 << OPP_MOVE_BITS_PER_SLOT) - 1;
     mapping(address opponent => mapping(uint256 phantomKey => uint256 packedMoves)) public opponentTeamMovesPacked;
 
-    // Clean-room roster table (TeamDescLib) for getPackedMatch. Declared last in the leaf, so every
-    // base's storage layout is unchanged.
-    address public cleanroomRoster;
+    // Clean-room roster policy (TeamDescLib): ONE current roster version serves every new battle, so a
+    // team is stored as version-independent mon ids (plus the player's facet and move-selection
+    // state) and resolved against the current version when a battle starts; a rebalance publishes a
+    // new version and the owner points this at it, and every team (old or new) then plays on it, while
+    // a battle in flight keeps the version it started under. Rosters are published by `publisher`
+    // (the clean-room CleanroomCatalog) at CREATE3 addresses derived from (publisher, version).
+    // Declared last in the leaf, so every base's storage layout is unchanged.
+    address public cleanroomPublisher;
+    uint16 public cleanroomVersion;
+    /// @notice Clean-room engines besides ENGINE whose end hook this registry serves (the doubles
+    ///         engine; ENGINE itself is the singles one). Each serves its own settlement views.
+    mapping(address engine => bool) public cleanroomEngines;
+    /// @dev Transient: the engine whose battle-end hook is running (it serves the callbacks).
+    uint256 private constant SETTLING_ENGINE_SLOT = uint256(keccak256("chomp.gacha.settlingEngine"));
 
     constructor(
         uint256 _MONS_PER_TEAM,
@@ -514,46 +527,32 @@ contract GachaTeamRegistry is
     // Clean-room engine support
     // =============================================================================================
 
-    /// @notice Both sides' clean-room STATIC words [p0 S x4 | p0 M x4 | cpu S x4 | cpu M x4] for a
-    ///         stateless CPU game: p0's live team with facets and move selections folded exactly as
-    ///         getTeams folds them, and the CPU side from `cpuConfig` (mon id 8 bits x4 | facet id
-    ///         4 bits x4 @32 | move selection 8 bits x4 @48) instead of a phantom-slot write. Each mon
-    ///         becomes a compact descriptor (row = mon id, facet, picks) decoded against the clean-room
-    ///         roster the owner pinned (cleanroomRoster; TeamDescLib): no mon stats, pool or
-    ///         ability storage is read. Also returns that roster, whose kit code the game runs on.
-    function getPackedMatch(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
+    /// @notice The roster version and match descriptor (TeamDescLib: p0's team in the low 128 bits, the
+    ///         opponent's in the high) of a stateless CPU game: p0's live team with facets and move
+    ///         selections resolved as getTeams folds them, and the CPU side from `cpuConfig` (mon id 8
+    ///         bits x4 | facet id 4 bits x4 @32 | move selection 8 bits x4 @48) instead of a
+    ///         phantom-slot write. Each mon becomes a compact descriptor (row = mon id, facet, picks)
+    ///         against the current clean-room roster version: no mon stats, pool or ability storage is
+    ///         read. The engine decodes the descriptor against that roster and runs the game on its kit
+    ///         code.
+    function getCpuMatchDesc(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
         external
         view
-        returns (uint256[16] memory words, address roster)
+        returns (uint256 version, uint256 desc)
     {
         if (!isWhitelistedOpponent(cpu)) {
             revert NotWhitelistedOpponent();
         }
         _assertTeamLive(p0, p0TeamIndex, false);
-        uint256 lane = _readTeamLane(p0, p0TeamIndex);
-        FacetBucketCache memory facets;
-        facets.idx = type(uint256).max;
-        MoveBucketCache memory moves;
-        moves.idx = type(uint256).max;
-        roster = cleanroomRoster;
-        uint256 h = TeamDescLib.open(roster);
-        uint256 rows = TeamDescLib.rowCount(h);
+        uint256 h;
+        (version, h) = _cleanroomRoster();
         uint256 numMons = monIds.length();
+        uint256 rows = TeamDescLib.rowCount(h);
         if (numMons > rows) {
             numMons = rows;
         }
-        uint256 desc;
+        desc = _humanTeamDesc(p0, p0TeamIndex, h, rows);
         for (uint256 i; i < MONS_PER_TEAM; ++i) {
-            uint256 id = (lane >> (i * BITS_PER_MON_INDEX)) & ONES_MASK;
-            if (id >= rows) {
-                revert InvalidMonId();
-            }
-            desc |= TeamDescLib.packMon(
-                id,
-                _facetIdForMonCached(p0, id, facets),
-                TeamDescLib.picksFromBitmap(h, id, _moveSelectionForMonCached(p0, id, moves))
-            ) << (i << 5);
-
             uint256 cid = (cpuConfig >> (i << 3)) & 0xFF;
             uint256 facetId = (cpuConfig >> (32 + (i << 2))) & 0xF;
             if (cid >= numMons) {
@@ -566,14 +565,81 @@ contract GachaTeamRegistry is
                 cid, facetId, TeamDescLib.picksFromBitmap(h, cid, (cpuConfig >> (48 + (i << 3))) & 0xFF)
             ) << ((4 + i) << 5);
         }
-        words = TeamDescLib.decodeMatch(h, desc);
     }
 
-    /// @notice Pins the clean-room roster getPackedMatch decodes against (row id = mon id), and whose kit
-    ///         code CPU games run. A rebalance or kit upgrade publishes a new roster version and points
-    ///         this at it.
-    function setCleanroomRoster(address roster) external onlyOwner {
-        cleanroomRoster = roster;
+    /// @notice The roster version and match descriptor of a PvP battle between two human players' live
+    ///         teams (p0's in the low 128 bits): each team's mon ids, the owner's equipped facets and
+    ///         selected moves, resolved against the current roster version. Ownership is what the legacy
+    ///         registry guarantees: a team can only be written holding mons its owner owns
+    ///         (createTeam / updateTeam validate it) and mons are never lost, so a live team index is
+    ///         enough here. Whitelisted CPU accounts are refused (they play through getCpuMatchDesc).
+    function getPvpMatchDesc(address p0, uint256 p0TeamIndex, address p1, uint256 p1TeamIndex)
+        external
+        view
+        returns (uint256 version, uint256 desc)
+    {
+        _assertPvpTeam(p0, p0TeamIndex);
+        _assertPvpTeam(p1, p1TeamIndex);
+        uint256 h;
+        (version, h) = _cleanroomRoster();
+        uint256 rows = TeamDescLib.rowCount(h);
+        desc = _humanTeamDesc(p0, p0TeamIndex, h, rows) | (_humanTeamDesc(p1, p1TeamIndex, h, rows) << 128);
+    }
+
+    function _assertPvpTeam(address player, uint256 teamIndex) private view {
+        if (isWhitelistedOpponent(player)) {
+            revert CpuInPvp();
+        }
+        _assertTeamLive(player, teamIndex, false);
+    }
+
+    /// @dev The current clean-room roster version and its handle (TeamDescLib.open).
+    function _cleanroomRoster() private view returns (uint256 version, uint256 h) {
+        version = cleanroomVersion;
+        h = TeamDescLib.open(TeamDescLib.rosterAddress(cleanroomPublisher, version));
+        if (h == 0) {
+            revert CleanroomRosterNotSet();
+        }
+    }
+
+    /// @dev A human team's four mon descriptors (mon i at 32i): row = mon id, the player's equipped facet
+    ///      and their move selection resolved to pool picks (_resolveCatalogMoves' rule).
+    function _humanTeamDesc(address player, uint256 teamIndex, uint256 h, uint256 rows)
+        private
+        view
+        returns (uint256 desc)
+    {
+        uint256 lane = _readTeamLane(player, teamIndex);
+        FacetBucketCache memory facets;
+        facets.idx = type(uint256).max;
+        MoveBucketCache memory moves;
+        moves.idx = type(uint256).max;
+        for (uint256 i; i < MONS_PER_TEAM; ++i) {
+            uint256 id = (lane >> (i * BITS_PER_MON_INDEX)) & ONES_MASK;
+            if (id >= rows) {
+                revert InvalidMonId();
+            }
+            desc |= TeamDescLib.packMon(
+                id,
+                _facetIdForMonCached(player, id, facets),
+                TeamDescLib.picksFromBitmap(h, id, _moveSelectionForMonCached(player, id, moves))
+            ) << (i << 5);
+        }
+    }
+
+    /// @notice Points new clean-room battles at roster `version` published by `publisher` (the
+    ///         CleanroomCatalog the engines were built with). A rebalance or kit upgrade publishes a
+    ///         new version and the owner calls this; battles in flight keep theirs.
+    function setCleanroomEngine(address engine, bool enabled) external onlyOwner {
+        cleanroomEngines[engine] = enabled;
+    }
+
+    function setCleanroomRoster(address publisher, uint256 version) external onlyOwner {
+        if (TeamDescLib.open(TeamDescLib.rosterAddress(publisher, version)) == 0) {
+            revert CleanroomRosterNotSet();
+        }
+        cleanroomPublisher = publisher;
+        cleanroomVersion = uint16(version);
     }
 
     struct MoveBucketCache {
@@ -797,6 +863,16 @@ contract GachaTeamRegistry is
         return prev.balanceOf(player) > 0;
     }
 
+    /// @dev The engine whose onBattleEnd is running (ENGINE outside one).
+    function _settlingEngine() private view returns (IEngine e) {
+        uint256 settling = SETTLING_ENGINE_SLOT;
+        address a;
+        assembly ("memory-safe") {
+            a := tload(settling)
+        }
+        e = a == address(0) ? ENGINE : IEngine(a);
+    }
+
     // ----- IEngineHook -----
     function getStepsBitmap() external pure override returns (uint16) {
         return STEPS_BITMAP;
@@ -809,11 +885,17 @@ contract GachaTeamRegistry is
     function onRoundEnd(bytes32) external override {}
 
     function onBattleEnd(bytes32 battleKey) external override {
-        if (msg.sender != address(ENGINE)) {
+        if (msg.sender != address(ENGINE) && !cleanroomEngines[msg.sender]) {
             revert NotEngine();
         }
+        // The calling engine serves this settlement's callbacks (the doubles clean-room engine is not
+        // ENGINE); for ENGINE itself this is the same address as before.
+        uint256 settling = SETTLING_ENGINE_SLOT;
+        assembly ("memory-safe") {
+            tstore(settling, caller())
+        }
 
-        BattleEndContext memory ctx = ENGINE.getBattleEndContext(battleKey);
+        BattleEndContext memory ctx = IEngine(msg.sender).getBattleEndContext(battleKey);
 
         if (ctx.isMultiMode) {
             _onMultiBattleEnd(battleKey, ctx);
@@ -1170,7 +1252,8 @@ contract GachaTeamRegistry is
             uint256 slot = (uint256(arg) >> MON_STATE_SLOT_SHIFT) & MON_STATE_FIELD_MASK;
             uint256 stateField = uint256(arg) & MON_STATE_FIELD_MASK;
             return int256(
-                ENGINE.getMonStateForBattle(battleKey, sideIndex, quarterShift + slot, MonStateIndexName(stateField))
+                _settlingEngine()
+                .getMonStateForBattle(battleKey, sideIndex, quarterShift + slot, MonStateIndexName(stateField))
             );
         }
         if (opcode == Op.MIN_LEVEL || opcode == Op.MAX_LEVEL) {
@@ -1207,7 +1290,7 @@ contract GachaTeamRegistry is
             return int256(count);
         }
         if (opcode == Op.MIN_HP_DELTA || opcode == Op.MAX_HP_DELTA) {
-            MonState[] memory states = ENGINE.getMonStatesForSide(battleKey, sideIndex);
+            MonState[] memory states = _settlingEngine().getMonStatesForSide(battleKey, sideIndex);
             bool isMin = opcode == Op.MIN_HP_DELTA;
             int256 acc = isMin ? type(int256).max : type(int256).min;
             uint256 hi = ctx.isMultiMode ? quarterShift + 4 : states.length;

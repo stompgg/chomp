@@ -25,7 +25,8 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
     uint256 internal constant SALT_MASK = (uint256(1) << 80) - 1;
     uint256 internal constant SIDE_MASK = (uint256(1) << 128) - 1;
 
-    /// @notice A PvP start offer: p0 signs, p1 submits. `nonce` must equal offerNonces[p0].
+    /// @notice A PvP start offer: p0 signs, p1 submits. `nonce` must equal offerNonces[p0]; `deadline` is
+    ///         the last block timestamp p1 may submit it at (cancelOffers voids open ones early).
     struct PvpOffer {
         address p0;
         address p1;
@@ -33,15 +34,33 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint16 p1Team;
         address endHook;
         uint64 nonce;
+        uint64 deadline;
     }
 
-    bytes32 internal constant DOUBLES_OFFER_TYPEHASH =
-        keccak256("DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)");
+    /// @notice A doubles PvP start offer over the game-layer registry's teams (see CleanroomEngine).
+    struct RegistryOffer {
+        address p0;
+        address p1;
+        uint16 p0Team;
+        uint16 p1Team;
+        uint64 nonce;
+        uint64 deadline;
+    }
 
-    event DoublesBattle(address indexed player, uint256 packed);
-    event DoublesPvpStart(uint256 indexed handle, address p0, address p1);
+    bytes32 internal constant DOUBLES_REGISTRY_OFFER_TYPEHASH = keccak256(
+        "DoublesRegistryOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,uint64 nonce,uint64 deadline)"
+    );
+
+    bytes32 internal constant DOUBLES_OFFER_TYPEHASH =
+        keccak256("DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)");
+
+    /// @notice A stateless doubles game settled. `packed`: winner side + 1 (2 bits) | turns run 16 @2 |
+    ///         team indices 32 @18 | KO bitmap 8 @50 | turn id 16 @58 | roster version 16 @74; `desc` the
+    ///         match descriptor (see CleanroomEngine.CpuBattle).
+    event DoublesBattle(address indexed player, uint256 packed, uint256 desc);
 
     error OddEntries();
+    error NoWinner();
     error SideWordOverflow();
 
     constructor(CleanroomCatalog _catalog) CleanroomShellBase(_catalog) {}
@@ -60,12 +79,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint256 f = _catalogFrame(msg.sender, cpu, teamIndices);
         uint256 n;
         (winnerPlusOne, n) = _run(f, entries);
-        uint256 c = f.core();
-        emit DoublesBattle(
-            msg.sender,
-            winnerPlusOne | (n << 2) | ((teamIndices & 0xFFFFFFFF) << 18) | (FrameLib.koMask(c) << 50)
-                | (FrameLib.turnIdOf(c) << 58)
-        );
+        _emitDoubles(f, winnerPlusOne, n, teamIndices);
     }
 
     /// @notice Packed-entry twin of playDoublesRaw: `packed` is an 8-byte seed then fixed 7-bit slot
@@ -78,12 +92,65 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint256 f = _catalogFrame(msg.sender, cpu, teamIndices);
         uint256 n;
         (winnerPlusOne, n) = _runPacked(f, packed);
+        _emitDoubles(f, winnerPlusOne, n, teamIndices);
+    }
+
+    function _emitDoubles(uint256 f, uint256 winnerPlusOne, uint256 n, uint256 teamIndices) internal {
         uint256 c = f.core();
+        (uint256 version, uint256 desc) = _descOf(f);
         emit DoublesBattle(
             msg.sender,
             winnerPlusOne | (n << 2) | ((teamIndices & 0xFFFFFFFF) << 18) | (FrameLib.koMask(c) << 50)
-                | (FrameLib.turnIdOf(c) << 58)
+                | (FrameLib.turnIdOf(c) << 58) | (version << 74),
+            desc
         );
+    }
+
+    /// @notice playDoublesRaw against the game-layer registry: msg.sender's live team (facets and move
+    ///         selections resolved by the registry) against the CPU side configured in `cpuConfig`
+    ///         (GachaTeamRegistry.getCpuMatchDesc), then the registry's battle-end rewards, in one tx.
+    ///         Requires a finished game.
+    function playDoublesRegistry(address cpu, uint256 teamIndex, uint256 cpuConfig, uint256[] calldata entries)
+        external
+        returns (uint256 winnerPlusOne)
+    {
+        uint256 f = _registryFrame(cpu, teamIndex, cpuConfig);
+        uint256 n;
+        (winnerPlusOne, n) = _run(f, entries);
+        _settleRegistry(f, cpu, teamIndex, cpuConfig, winnerPlusOne, n);
+    }
+
+    /// @notice Packed-entry twin of playDoublesRegistry (playDoublesPacked's format).
+    function playDoublesRegistryPacked(address cpu, uint256 teamIndex, uint256 cpuConfig, bytes calldata packed)
+        external
+        returns (uint256 winnerPlusOne)
+    {
+        uint256 f = _registryFrame(cpu, teamIndex, cpuConfig);
+        uint256 n;
+        (winnerPlusOne, n) = _runPacked(f, packed);
+        _settleRegistry(f, cpu, teamIndex, cpuConfig, winnerPlusOne, n);
+    }
+
+    function _settleRegistry(
+        uint256 f,
+        address cpu,
+        uint256 teamIndex,
+        uint256 cpuConfig,
+        uint256 winnerPlusOne,
+        uint256 n
+    ) internal {
+        if (winnerPlusOne == 0) {
+            revert NoWinner();
+        }
+        bytes32 key = keccak256(abi.encode(msg.sender, cpu, block.timestamp, teamIndex, cpuConfig));
+        _stash(
+            f,
+            uint256(key),
+            uint256(uint160(msg.sender)) | (teamIndex << 160),
+            uint256(uint160(cpu)) | (uint256(uint16(uint160(msg.sender))) << 160)
+        );
+        registry.onBattleEnd(key);
+        _emitDoubles(f, winnerPlusOne, n, teamIndex);
     }
 
     /// @dev Runs packed doubles turns (28 bits of slot codes, then escapes in slot order) until game
@@ -173,7 +240,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
     /// @notice The EIP-712 digest p0 signs for `o`.
     function hashOffer(PvpOffer calldata o) public view returns (bytes32) {
         bytes32 structHash =
-            keccak256(abi.encode(DOUBLES_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.endHook, o.nonce));
+            keccak256(abi.encode(DOUBLES_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.endHook, o.nonce, o.deadline));
         return _hashTypedData(structHash);
     }
 
@@ -183,8 +250,33 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         returns (uint256 handle)
     {
         uint256 teamIndices = uint256(o.p0Team) | (uint256(o.p1Team) << 16);
-        handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), r, vs);
-        emit DoublesPvpStart(handle, o.p0, o.p1);
+        handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), o.deadline, r, vs);
+    }
+
+    /// @notice The EIP-712 digest p0 signs for a registry offer.
+    function hashRegistryOffer(RegistryOffer calldata o) public view returns (bytes32) {
+        return _hashTypedData(
+            keccak256(abi.encode(DOUBLES_REGISTRY_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.nonce, o.deadline))
+        );
+    }
+
+    /// @notice Starts a doubles PvP battle over the game-layer registry's live teams (the production
+    ///         start; see CleanroomEngine.startPvpRegistrySigned): p0 signs, p1 submits.
+    function startDoublesRegistrySigned(uint256 regionIndex, RegistryOffer calldata o, bytes32 r, bytes32 vs)
+        external
+        returns (uint256 handle)
+    {
+        handle = _signedRegistryStart(
+            regionIndex,
+            o.p0,
+            o.p1,
+            uint256(o.p0Team) | (uint256(o.p1Team) << 16),
+            o.nonce,
+            hashRegistryOffer(o),
+            o.deadline,
+            r,
+            vs
+        );
     }
 
     /// @notice Real-time doubles turn: the committer (side 0's player on even turns, side 1's on odd)
@@ -197,19 +289,19 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         bytes32 r,
         bytes32 vs
     ) external returns (uint256 winnerPlusOne) {
-        (uint256 f, uint256 region) = _loadPvp(handle);
-        (uint256 hdr, uint256 state) = _loadedHeader(f);
-        (uint256 pair, uint256 turnId) =
+        (uint256 region, uint256 hdr, uint256 state) = _regionHeader(handle);
+        (uint256 pair, uint256 turnId, address revealer) =
             _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
-        _emitTurn(handle, turnId, pair);
-        winnerPlusOne = _drainThenRun(f, region, handle, pair);
+        winnerPlusOne = _runSigned(handle, region, hdr, state, pair, turnId, revealer);
     }
 
-    /// @notice submitSlotTurnAndExecute without ABI encoding: after the selector, calldata is exactly
+    /// @notice The compact doubles turn entry, "submitSlotTurnCompact": submitSlotTurnAndExecute without
+    ///         ABI encoding. Named `slotTviqK1` for its selector, 0x000000dd (three zero bytes, 396 Mega
+    ///         per turn; see CleanroomEngine.turnStUVA1). After the selector, calldata is exactly
     ///         `region index 3 | committer side word 16 | revealer side word 16 | r 32 | vs 32` (99 bytes,
     ///         big-endian; side words as submitSlotTurnAndExecute's). The handle's generation is the
     ///         region's current one; the revealer signs the same DualSignedSlotReveal.
-    function submitSlotTurnCompact() external returns (uint256 winnerPlusOne) {
+    function slotTviqK1() external returns (uint256 winnerPlusOne) {
         uint256 index;
         uint256 c;
         uint256 rv;
@@ -225,11 +317,9 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
             r := calldataload(39)
             vs := calldataload(71)
         }
-        (uint256 f, uint256 region, uint256 handle) = _loadPvpAt(index);
-        (uint256 hdr, uint256 state) = _loadedHeader(f);
-        (uint256 pair, uint256 turnId) = _validateSlotTurn(handle, hdr, state, c, rv, r, vs);
-        _emitTurn(handle, turnId, pair);
-        winnerPlusOne = _drainThenRun(f, region, handle, pair);
+        (uint256 region, uint256 hdr, uint256 state, uint256 handle) = _headerAt(index);
+        (uint256 pair, uint256 turnId, address revealer) = _validateSlotTurn(handle, hdr, state, c, rv, r, vs);
+        winnerPlusOne = _runSigned(handle, region, hdr, state, pair, turnId, revealer);
     }
 
     /// @notice Stages a signed doubles turn (one ring word); executeBuffered or the next submit runs it.
@@ -241,14 +331,12 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         bytes32 vs
     ) external {
         (uint256 region, uint256 hdr, uint256 state) = _stagingHeader(handle);
-        (uint256 pair, uint256 turnId) =
-            _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
+        (uint256 pair,,) = _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
         _stage(region, hdr, state, pair);
-        _emitTurn(handle, turnId, pair);
     }
 
     /// @dev Legacy _validateAndPackSlotTurn (doubles): committer by turn parity, revealer signs
-    ///      DualSignedSlotReveal(handle, turn id, keccak(committer side word), revealer side word); the
+    ///      DualSignedSlotReveal(battle key, turn id, keccak(committer side word), revealer side word); the
     ///      pair (committer, revealer) must be the battle's players in turn order.
     ///      Returns side0 | side1 << 128 and the turn id.
     function _validateSlotTurn(
@@ -259,7 +347,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint256 revealerSidePacked,
         bytes32 r,
         bytes32 vs
-    ) internal view returns (uint256, uint256 turnId) {
+    ) internal view returns (uint256, uint256 turnId, address revealer) {
         if (committerSidePacked >> 128 != 0 || revealerSidePacked >> 128 != 0) {
             revert SideWordOverflow();
         }
@@ -268,17 +356,19 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         bytes32 digest = _hashTypedData(
             SignedCommitLib.hashDualSignedSlotReveal(
                 SignedCommitLib.DualSignedSlotReveal({
-                    battleKey: bytes32(handle),
+                    battleKey: _battleKey(handle, hdr),
                     turnId: uint64(turnId),
                     committerMovesHash: keccak256(abi.encodePacked(committerSidePacked)),
                     revealerSidePacked: revealerSidePacked
                 })
             )
         );
-        _checkPlayers(hdr, even, ECDSA.recover(digest, r, vs));
+        revealer = ECDSA.recover(digest, r, vs);
+        _checkPlayers(hdr, even, revealer);
         return (
             even ? committerSidePacked | (revealerSidePacked << 128) : revealerSidePacked | (committerSidePacked << 128),
-            turnId
+            turnId,
+            revealer
         );
     }
 

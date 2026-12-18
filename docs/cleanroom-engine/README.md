@@ -201,3 +201,8 @@ See `CLAUDE.md`:
 - measure gas with `processing/gas_profile/kpi.sh` (it never writes snapshots);
 - the transpilers follow the Solidity, never the other way round;
 - claim savings only from measured full-game A/Bs.
+
+## PvP shell notes (2026-12-18)
+The PvP shell's end-hook tolerance, staged-batch drop policy, signing key, offers, events and the
+registry wiring are specified in ARCHITECTURE.md section 19 (client-facing changes included). Shell tests:
+`CleanroomPvpShell`, `CleanroomPvpRegistry`, `CleanroomPvpEventReplay`.

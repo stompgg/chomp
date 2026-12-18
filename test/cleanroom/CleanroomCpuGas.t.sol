@@ -6,7 +6,7 @@ import {IEngine} from "../../src/IEngine.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
 import "../../src/Structs.sol";
-import {ICleanroomRegistry} from "../../src/cleanroom/CleanroomEngine.sol";
+import {ICleanroomRegistry} from "../../src/cleanroom/CleanroomShellBase.sol";
 import {CPU} from "../../src/cpu/CPU.sol";
 import {GachaTeamRegistry} from "../../src/game-layer/GachaTeamRegistry.sol";
 import {IGachaRNG} from "../../src/rng/IGachaRNG.sol";
@@ -60,7 +60,7 @@ contract CleanroomCpuGasTest is CleanroomGasBase {
         }
         w[0] = CPU_C;
         reg2.setWhitelistedOpponents(w, new address[](0));
-        reg2.setCleanroomRoster(catalog.rosterAddress(V_CSV));
+        reg2.setCleanroomRoster(address(catalog), V_CSV);
         reg2.setTeamForUser(p0, 0, ids, new uint8[](4));
         cr.setRegistry(ICleanroomRegistry(address(reg2)));
         vm.warp(vm.getBlockTimestamp() + 1 days);

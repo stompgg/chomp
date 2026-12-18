@@ -1,13 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {MonStateIndexName} from "../Enums.sol";
 import {IEngineHook} from "../IEngineHook.sol";
+import {BattleEndContext, MonState} from "../Structs.sol";
 import {ECDSA} from "../lib/ECDSA.sol";
 import {EIP712} from "../lib/EIP712.sol";
 import {CleanroomCatalog} from "./CleanroomCatalog.sol";
 import {FrameLib} from "./FrameLib.sol";
 import {SinglesKernel} from "./SinglesKernel.sol";
 import {TeamDescLib} from "./TeamDescLib.sol";
+
+/// @notice The team and reward surface a production game needs from the game layer
+///         (GachaTeamRegistry): the roster version and match descriptor of a CPU game or a PvP battle
+///         in, the battle-end hook out.
+interface ICleanroomRegistry {
+    function getCpuMatchDesc(address p0, uint256 p0TeamIndex, address cpu, uint256 cpuConfig)
+        external
+        view
+        returns (uint256 version, uint256 desc);
+    function getPvpMatchDesc(address p0, uint256 p0TeamIndex, address p1, uint256 p1TeamIndex)
+        external
+        view
+        returns (uint256 version, uint256 desc);
+    function onBattleEnd(bytes32 battleKey) external;
+}
 
 /// @title CleanroomShellBase
 /// @notice What the singles and doubles engines share (ARCHITECTURE.md sections 4, 5 and 9): roster
@@ -35,8 +52,24 @@ abstract contract CleanroomShellBase is EIP712 {
     /// @dev A handle is region index << HANDLE_INDEX_SHIFT | region generation.
     uint256 internal constant HANDLE_INDEX_SHIFT = 16;
     uint256 internal constant GEN_MASK = 0xFFFF;
+    /// @dev Region indices are below 2^24 (a handle is 40 bits, the compact entries name 3 bytes), so
+    ///      REGION_BASE + index * REGION_WORDS stays in the region space and cannot be aimed at another
+    ///      mapping's slots (offerNonces) by a crafted index.
+    uint256 internal constant MAX_REGIONS = uint256(1) << 24;
     uint256 internal constant START_MASK = 0xFFFFFFFFFF; // P0 start timestamp, 40 bits
     uint256 internal constant MAX_BATTLE_DURATION = 1 hours;
+    /// @dev The gas an end hook is given, fixed (not "all but 1/64"): p0 picks the hook, so it must not
+    ///      be able to freeze an ending. Settlement reverts NotEnoughGas unless the caller left the cap
+    ///      plus the 63/64 holdback plus HOOK_RESERVE, so a hook can fail only by its own doing (revert
+    ///      or exceeding the cap), never because a caller starved it. The registry's PvP hook
+    ///      (GachaTeamRegistry.onBattleEnd with both players human) measures about 171k on the
+    ///      optimized profile for a first game, which writes every reward slot fresh (CleanroomPvpRegistry
+    ///      .t.sol), so the cap leaves 3.5x headroom. Callers of a game-ending (or stale-settling)
+    ///      transaction must leave about 630k gas beyond the call's own work.
+    uint256 internal constant HOOK_GAS = 600_000;
+    uint256 internal constant HOOK_RESERVE = 20_000;
+    /// @dev IEngineHook.onBattleEnd(bytes32).
+    uint256 internal constant ON_BATTLE_END_SELECTOR = 0x1758847e;
     /// @dev HDR rule bit: the region has an end hook (address at FrameLib.R_HOOK).
     uint256 internal constant HOOK_BIT = uint256(1) << FrameLib.HDR_HOOK_SHIFT;
     /// @dev HDR bits 243-248: turns staged in the ring and not yet run (frame P1 bits 250-255).
@@ -48,8 +81,29 @@ abstract contract CleanroomShellBase is EIP712 {
     uint256 internal constant ALL_LOADED =
         (uint256(0xFF) << FrameLib.LOADED_S_SHIFT) | (uint256(0x1FF) << FrameLib.LOADED_E_SHIFT);
 
+    /// @dev R_HOOK word of a battle with an end hook: hook address 160 | REGISTRY_FLAG @160 | p0 team
+    ///      index 16 @176 | p1 team index 16 @192. A registry battle (started from the game-layer
+    ///      registry's teams) always has the registry as its hook; the flag makes the engine publish the
+    ///      battle's settlement context for the registry's callbacks (getBattleEndContext), and the
+    ///      team indices are what that context reports. Catalog battles never set it, so no custom hook
+    ///      can use the registry's reward logic on teams that were not registry teams.
+    uint256 internal constant REGISTRY_FLAG = uint256(1) << 160;
+    uint256 internal constant HOOK_P0_TEAM_SHIFT = 176;
+    uint256 internal constant HOOK_P1_TEAM_SHIFT = 192;
+    uint256 internal constant ADDRESS_MASK = (uint256(1) << 160) - 1;
+
+    /// @dev Transient settlement snapshot the registry's battle-end callbacks read (one settlement per
+    ///      call): +0 CORE | +1 p0 address, p0 team index @160 | +2 p1 address, p1 team index @160 |
+    ///      +3 P1 (actives) | +4..+11 per lane: folded stats (5 x 24) | base stamina 4 @120 | base stats
+    ///      (5 x 12) @128, stat order attack, defense, spAtk, spDef, speed | +12 the battle key.
+    uint256 internal constant SETTLE_SLOT = uint256(keccak256("chomp.cleanroom.settle"));
+
     address public immutable owner;
     CleanroomCatalog public immutable catalog;
+
+    /// @notice The game-layer registry (teams and rewards). Set once: it is constructed against the
+    ///         engines' addresses, so it cannot be an immutable here.
+    ICleanroomRegistry public registry;
 
     mapping(address => uint256) public offerNonces;
 
@@ -74,10 +128,43 @@ abstract contract CleanroomShellBase is EIP712 {
     error GameAlreadyOver();
     error NotStale();
     error UnknownRoster();
+    error NotEnoughGas();
+    error BadRegion();
+    error NotSelf();
+    error RegistrySet();
+    error NoRegistry();
+    error NoSettlement();
+    error OfferExpired();
+
+    /// @notice The end hook failed (reverted, ran out of its gas cap or had no ABI to answer): the
+    ///         battle's end is settled all the same. Cheap: one topic besides the signature.
+    event PvpHookFailed(uint256 indexed handle);
+
+    /// @notice A PvP battle started in a region. Everything a replay needs besides the turn records:
+    ///         `p0AndVersion` is p0's address in bits 0-159 and the roster version in bits 160-175,
+    ///         `p1` the other player and `desc` the match descriptor (TeamDescLib: p0's four mon
+    ///         descriptors in the low 128 bits, p1's in the high; each row 12 | facet 4 | picks 16). With
+    ///         the roster version's published rows, the descriptor rebuilds both teams exactly as they
+    ///         were at the start, whatever the players change afterwards.
+    event PvpStart(uint256 indexed handle, uint256 p0AndVersion, uint256 p1, uint256 desc);
+
+    /// @notice A staged batch could not run and was dropped: `count` turns from turn id `turnId`. The
+    ///         battle is unchanged; the players re-sign from `turnId`.
+    event PvpTurnsDropped(uint256 indexed handle, uint256 turnId, uint256 count);
+
+    /// @notice A player voided their open offers: every offer signed with a nonce below `nonce` is dead.
+    event OffersCancelled(address indexed player, uint256 nonce);
 
     constructor(CleanroomCatalog _catalog) {
         owner = msg.sender;
         catalog = _catalog;
+    }
+
+    function setRegistry(ICleanroomRegistry r) external onlyOwner {
+        if (address(registry) != address(0)) {
+            revert RegistrySet();
+        }
+        registry = r;
     }
 
     modifier onlyOwner() {
@@ -113,8 +200,35 @@ abstract contract CleanroomShellBase is EIP712 {
     /// @dev A stateless frame over two catalog teams: their match descriptor decoded against its roster.
     function _catalogFrame(address p0, address p1, uint256 teamIndices) internal view returns (uint256 f) {
         (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
+        return _descFrame(p0, p1, version, desc);
+    }
+
+    /// @dev A stateless frame over a match descriptor and the roster version it names rows of. The frame
+    ///      keeps both (descriptor at FrameLib.DESC_OFFSET, version in P0's roster bits), so the game's
+    ///      settlement event can carry them: a game replays from its logs and calldata alone.
+    function _descFrame(address p0, address p1, uint256 version, uint256 desc) internal view returns (uint256 f) {
         uint256 roster = _rosterOf(version);
-        return _statelessFrame(p0, p1, roster, TeamDescLib.decodeMatch(roster, desc));
+        if (roster == 0) {
+            revert UnknownRoster();
+        }
+        f = _statelessFrame(p0, p1, roster, TeamDescLib.decodeMatch(roster, desc));
+        f.setDesc(desc);
+        f.setWordRaw(FrameLib.W_P0, f.word(FrameLib.W_P0) | (version << FrameLib.ROSTER_SHIFT));
+    }
+
+    /// @dev The registry's match descriptor for msg.sender against `cpu`, on its current roster version.
+    function _registryFrame(address cpu, uint256 teamIndex, uint256 cpuConfig) internal view returns (uint256 f) {
+        (uint256 version, uint256 desc) = registry.getCpuMatchDesc(msg.sender, teamIndex, cpu, cpuConfig);
+        return _descFrame(msg.sender, cpu, version, desc);
+    }
+
+    /// @dev The match descriptor and roster version of a stateless frame built by _descFrame.
+    function _descOf(uint256 f) internal pure returns (uint256 version, uint256 desc) {
+        version = (f.word(FrameLib.W_P0) >> FrameLib.ROSTER_SHIFT) & TeamDescLib.MAX_VERSION;
+        uint256 at = f + FrameLib.DESC_OFFSET;
+        assembly ("memory-safe") {
+            desc := mload(at)
+        }
     }
 
     // =========================================================================================
@@ -172,22 +286,33 @@ abstract contract CleanroomShellBase is EIP712 {
     // PvP start
     // =========================================================================================
 
-    /// @dev Checks and consumes p0's signed offer (`digest`: the leaf's EIP-712 offer hash), then
-    ///      starts its battle in region `regionIndex`. Leaves declare the offer struct (its typehash is
-    ///      per mode) and pass its fields.
-    function _signedStart(
-        uint256 regionIndex,
+    /// @notice Cancels every open offer the caller signed with a nonce below `newNonce` (offers are
+    ///         consumed in nonce order, so raising the nonce kills all the outstanding ones at once).
+    function cancelOffers(uint256 newNonce) external {
+        if (newNonce <= offerNonces[msg.sender] || newNonce > type(uint64).max) {
+            revert BadNonce();
+        }
+        offerNonces[msg.sender] = newNonce;
+        emit OffersCancelled(msg.sender, newNonce);
+    }
+
+    /// @dev Checks and consumes p0's signed offer (`digest`: the leaf's EIP-712 offer hash, which
+    ///      covers `deadline`, the last second p1 may submit it, and the nonce). Leaves declare the
+    ///      offer struct (its typehash is per mode and per team source) and pass its fields.
+    function _consumeOffer(
         address p0,
         address p1,
-        uint256 teamIndices,
-        address endHook,
         uint256 nonce,
         bytes32 digest,
+        uint256 deadline,
         bytes32 r,
         bytes32 vs
-    ) internal returns (uint256 handle) {
+    ) internal {
         if (msg.sender != p1) {
             revert NotAPlayer();
+        }
+        if (block.timestamp > deadline) {
+            revert OfferExpired();
         }
         if (nonce != offerNonces[p0]) {
             revert BadNonce();
@@ -196,7 +321,56 @@ abstract contract CleanroomShellBase is EIP712 {
             revert InvalidSignature();
         }
         offerNonces[p0] = nonce + 1;
+    }
+
+    /// @dev The signed start over catalog teams (test stand-in): consumes the offer, then starts the
+    ///      battle in region `regionIndex` with `endHook` as its (optional) end hook.
+    function _signedStart(
+        uint256 regionIndex,
+        address p0,
+        address p1,
+        uint256 teamIndices,
+        address endHook,
+        uint256 nonce,
+        bytes32 digest,
+        uint256 deadline,
+        bytes32 r,
+        bytes32 vs
+    ) internal returns (uint256 handle) {
+        _consumeOffer(p0, p1, nonce, digest, deadline, r, vs);
         handle = _startRegion(regionIndex, p0, p1, teamIndices, endHook);
+    }
+
+    /// @dev The signed start over the game-layer registry's teams: the registry resolves both players'
+    ///      live teams (ownership as the legacy registry validates it) against its current roster
+    ///      version, and the registry is the battle's end hook with the team indices recorded for its
+    ///      reward settlement (see REGISTRY_FLAG).
+    function _signedRegistryStart(
+        uint256 regionIndex,
+        address p0,
+        address p1,
+        uint256 teams,
+        uint256 nonce,
+        bytes32 digest,
+        uint256 deadline,
+        bytes32 r,
+        bytes32 vs
+    ) internal returns (uint256 handle) {
+        ICleanroomRegistry reg = registry;
+        if (address(reg) == address(0)) {
+            revert NoRegistry();
+        }
+        _consumeOffer(p0, p1, nonce, digest, deadline, r, vs);
+        (uint256 version, uint256 desc) = reg.getPvpMatchDesc(p0, teams & 0xFFFF, p1, teams >> 16);
+        handle = _openRegion(
+            regionIndex,
+            p0,
+            p1,
+            version,
+            desc,
+            uint256(uint160(address(reg))) | REGISTRY_FLAG | ((teams & 0xFFFF) << HOOK_P0_TEAM_SHIFT)
+                | ((teams >> 16) << HOOK_P1_TEAM_SHIFT)
+        );
     }
 
     /// @dev Starts a battle over catalog teams in a free, finished, or stale (past
@@ -205,15 +379,53 @@ abstract contract CleanroomShellBase is EIP712 {
         internal
         returns (uint256 handle)
     {
+        (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
+        handle = _openRegion(regionIndex, p0, p1, version, desc, uint256(uint160(endHook)));
+    }
+
+    /// @dev Opens region `regionIndex` for a battle (descriptor `desc` over roster `version`; `hookWord`
+    ///      the R_HOOK word, 0 for no end hook): the region must be free, finished, or stale, and a
+    ///      stale battle is settled first.
+    function _openRegion(
+        uint256 regionIndex,
+        address p0,
+        address p1,
+        uint256 version,
+        uint256 desc,
+        uint256 hookWord
+    ) internal returns (uint256 handle) {
+        if (regionIndex >= MAX_REGIONS) {
+            revert BadRegion();
+        }
         uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
         uint256 oldHdr = FrameLib.rload(region, FrameLib.R_HDR);
-        if (oldHdr != 0 && FrameLib.stWinner(FrameLib.rload(region, FrameLib.R_STATE)) == 0) {
-            if (block.timestamp < _startOf(oldHdr) + MAX_BATTLE_DURATION) {
-                revert RegionBusy();
+        if (oldHdr != 0) {
+            uint256 oldState = FrameLib.rload(region, FrameLib.R_STATE);
+            if (FrameLib.stWinner(oldState) == 0) {
+                if (block.timestamp < _startOf(oldHdr) + MAX_BATTLE_DURATION) {
+                    revert RegionBusy();
+                }
+                // A stale battle is settled before its region is reused, as endStalePvp would: p0
+                // credited, PvpEnd emitted, the hook called (failure tolerated). The players are not
+                // known here (the region stores their pair hash), which only matters to rewards, and
+                // a timeout grants none.
+                _endRegion(
+                    region,
+                    (regionIndex << HANDLE_INDEX_SHIFT) | ((oldHdr >> FrameLib.GEN_SHIFT) & GEN_MASK),
+                    oldHdr,
+                    oldState,
+                    1,
+                    address(0),
+                    address(0)
+                );
+                // The hook ran arbitrary code: the region must be as settled (a re-entrant start would
+                // have bumped the generation).
+                if (FrameLib.rload(region, FrameLib.R_HDR) != oldHdr) {
+                    revert RegionBusy();
+                }
             }
         }
-        (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);
-        handle = _writeRegion(regionIndex, oldHdr, p0, p1, version, desc, endHook);
+        handle = _writeRegion(regionIndex, oldHdr, p0, p1, version, desc, hookWord);
     }
 
     /// @dev Writes a battle's start words (HDR with the pair hash and roster version, STATE, hook, the
@@ -228,8 +440,11 @@ abstract contract CleanroomShellBase is EIP712 {
         address p1,
         uint256 version,
         uint256 desc,
-        address endHook
+        uint256 hookWord
     ) internal returns (uint256 handle) {
+        if (regionIndex >= MAX_REGIONS) {
+            revert BadRegion();
+        }
         if (version > TeamDescLib.MAX_VERSION) {
             revert UnknownRoster();
         }
@@ -244,16 +459,17 @@ abstract contract CleanroomShellBase is EIP712 {
             FrameLib.R_HDR,
             FrameLib.pairHash(p0, p1) | (gen << FrameLib.GEN_SHIFT) | (_mode() << FrameLib.MODE_SHIFT)
                 | (uint256(uint40(block.timestamp)) << FrameLib.START_SHIFT) | (version << FrameLib.ROSTER_SHIFT)
-                | (endHook != address(0) ? HOOK_BIT : 0)
+                | (hookWord != 0 ? HOOK_BIT : 0)
         );
         FrameLib.rstore(
             region, FrameLib.R_STATE, FrameLib.packState(TeamDescLib.initialCore(roster, desc), FrameLib.START_ACTIVES)
         );
-        if (endHook != address(0)) {
-            FrameLib.rstore(region, FrameLib.R_HOOK, uint256(uint160(endHook)));
+        if (hookWord != 0) {
+            FrameLib.rstore(region, FrameLib.R_HOOK, hookWord);
         }
         FrameLib.rstore(region, FrameLib.R_DESC, desc);
         handle = (regionIndex << HANDLE_INDEX_SHIFT) | gen;
+        emit PvpStart(handle, uint256(uint160(p0)) | (version << 160), uint256(uint160(p1)), desc);
     }
 
     // =========================================================================================
@@ -261,10 +477,107 @@ abstract contract CleanroomShellBase is EIP712 {
     // =========================================================================================
 
     /// @notice Runs every staged turn (permissionless: each was signature-checked when staged).
-    function executeBuffered(uint256 handle) external returns (uint256 winnerPlusOne) {
+    ///         `p0` and `p1` are the battle's players (checked against the region's pair hash), which
+    ///         a game-ending drain needs to settle rewards. If a staged turn cannot run (the kernel
+    ///         reverts: a full effect list, an unsupported command), the whole staged batch is dropped
+    ///         (PvpTurnsDropped) and nothing else changes; see _drainStaged. Returns the winner side + 1
+    ///         if the batch ended the game, else 0.
+    function executeBuffered(uint256 handle, address p0, address p1) external returns (uint256 winnerPlusOne) {
+        (uint256 region, uint256 hdr,) = _regionHeader(handle);
+        if (FrameLib.pairHash(p0, p1) != hdr & FrameLib.HDR_PAIR_MASK) {
+            revert NotPlayers();
+        }
+        if (_buffered(hdr) == 0) {
+            return 0;
+        }
+        (, winnerPlusOne) = _drainStaged(handle, region, p0, p1);
+    }
+
+    /// @dev drainBuffered(uint256) selector (checked by CleanroomPvpShell.t.sol).
+    uint256 internal constant DRAIN_SELECTOR = 0xb99f5c55;
+
+    /// @notice Self-call target of _drainStaged: loads the region, runs the staged turns and commits.
+    ///         Settlement is left to the caller, so a gas shortfall there cannot look like a failed turn.
+    function drainBuffered(uint256 handle) external returns (uint256 winnerPlusOne) {
+        if (msg.sender != address(this)) {
+            revert NotSelf();
+        }
         (uint256 f, uint256 region) = _loadPvp(handle);
-        winnerPlusOne = _drain(f, region);
-        _finishPvp(f, region, handle, winnerPlusOne);
+        winnerPlusOne = _drain(f, region, handle);
+        _commitPvp(f, region);
+    }
+
+    /// @dev Runs the region's staged turns in a catchable self-call (the only place the shell catches a
+    ///      kernel failure; a turn that is submitted and run directly just reverts, leaving nothing
+    ///      behind). Returns (false, 0) if the batch could not run: then every staged turn is dropped,
+    ///      the staged count cleared and the battle left exactly where the last executed turn left it,
+    ///      so the players can re-sign from that turn id (or forfeit). Returns (true, 0) after a clean
+    ///      drain and (true, winner) if the drain ended the game (settled here).
+    ///      A caller cannot make a good batch fail by starving it: a failure counts only if the call
+    ///      left at least 1/8 of the gas it started with, and an out-of-gas call keeps about 1/64.
+    function _drainStaged(uint256 handle, uint256 region, address p0, address p1)
+        internal
+        returns (bool proceed, uint256 winnerPlusOne)
+    {
+        uint256 g0 = gasleft();
+        bool ok;
+        assembly ("memory-safe") {
+            mstore(0x00, shl(224, DRAIN_SELECTOR))
+            mstore(0x04, handle)
+            ok := call(gas(), address(), 0, 0x00, 0x24, 0x00, 0x20)
+            if ok {
+                winnerPlusOne := mload(0x00)
+            }
+        }
+        uint256 hdr = FrameLib.rload(region, FrameLib.R_HDR);
+        if (ok) {
+            if (winnerPlusOne != 0) {
+                _settlePvp(region, handle, hdr, winnerPlusOne, 0, p0, p1);
+                return (false, winnerPlusOne);
+            }
+            return (true, 0);
+        }
+        if (gasleft() < (g0 >> 3)) {
+            revert NotEnoughGas();
+        }
+        emit PvpTurnsDropped(handle, FrameLib.stTurnId(FrameLib.rload(region, FrameLib.R_STATE)), _buffered(hdr));
+        FrameLib.rstore(region, FrameLib.R_HDR, hdr & ~(BUFFERED_MASK << BUFFERED_SHIFT));
+        return (false, 0);
+    }
+
+    /// @dev Runs a signature-checked turn `word` (turn id `turnId`) on the region whose header words are
+    ///      `hdr` and `state`: staged turns first (if any), then the turn itself, in one load and one
+    ///      commit on the clean path. The turn is logged only if it runs: when the staged batch was
+    ///      dropped or ended the game, the turn does not run and nothing is logged for it (the call
+    ///      returns the batch's winner, 0 when dropped).
+    function _runSigned(
+        uint256 handle,
+        uint256 region,
+        uint256 hdr,
+        uint256 state,
+        uint256 word,
+        uint256 turnId,
+        address revealer
+    ) internal returns (uint256 winnerPlusOne) {
+        if (_buffered(hdr) != 0) {
+            bool proceed;
+            (address a, address b) = turnId & 1 == 0 ? (msg.sender, revealer) : (revealer, msg.sender);
+            (proceed, winnerPlusOne) = _drainStaged(handle, region, a, b);
+            if (!proceed) {
+                return winnerPlusOne;
+            }
+            hdr = FrameLib.rload(region, FrameLib.R_HDR);
+            state = FrameLib.rload(region, FrameLib.R_STATE);
+        }
+        uint256 f = _loadFrame(region, hdr, state);
+        _emitTurn(handle, turnId, word);
+        winnerPlusOne = _runStaged(f, word);
+        _commitPvp(f, region);
+        if (winnerPlusOne != 0) {
+            (address a, address b) = turnId & 1 == 0 ? (msg.sender, revealer) : (revealer, msg.sender);
+            (uint256 loadedHdr,) = _loadedHeader(f);
+            _settlePvp(region, handle, loadedHdr, winnerPlusOne, f, a, b);
+        }
     }
 
     /// @dev A region's stored header words (HDR, STATE) for `handle`; reverts if the region has been
@@ -273,7 +586,8 @@ abstract contract CleanroomShellBase is EIP712 {
         region = REGION_BASE + (handle >> HANDLE_INDEX_SHIFT) * REGION_WORDS;
         hdr = FrameLib.rload(region, FrameLib.R_HDR);
         state = FrameLib.rload(region, FrameLib.R_STATE);
-        if ((hdr >> FrameLib.GEN_SHIFT) & GEN_MASK != handle & GEN_MASK) {
+        // A handle is 40 bits: a longer one names no region (and must not alias other storage).
+        if ((hdr >> FrameLib.GEN_SHIFT) & GEN_MASK != handle & GEN_MASK || handle >> 40 != 0) {
             revert StaleHandle();
         }
     }
@@ -311,7 +625,8 @@ abstract contract CleanroomShellBase is EIP712 {
         }
     }
 
-    /// @dev The turn record: one anonymous log whose only topic is the battle handle (so a client can
+    /// @dev The turn record, emitted only for a turn that runs (a direct turn in its own tx, a staged turn
+    ///      as the drain reaches it; a dropped batch logs nothing): one anonymous log whose only topic is the battle handle (so a client can
     ///      filter one battle's turns with eth_getLogs), and 34 bytes of data, `turn id 2 | word 32`
     ///      (big-endian), where `word` is the turn as the ring stores it (singles: p0 move 8 | p0 extra
     ///      16 | p0 salt 104 | p1 move 8 | p1 extra 16 | p1 salt 104 from the low bits; doubles: side
@@ -328,20 +643,8 @@ abstract contract CleanroomShellBase is EIP712 {
         }
     }
 
-    /// @dev Runs the staged turns, then `word` unless the game ended, then commits and settles.
-    function _drainThenRun(uint256 f, uint256 region, uint256 handle, uint256 word)
-        internal
-        returns (uint256 winnerPlusOne)
-    {
-        winnerPlusOne = _drain(f, region);
-        if (winnerPlusOne == 0) {
-            winnerPlusOne = _runStaged(f, word);
-        }
-        _finishPvp(f, region, handle, winnerPlusOne);
-    }
-
-    /// @dev Runs the staged turns in order and clears the count.
-    function _drain(uint256 f, uint256 region) internal returns (uint256 winnerPlusOne) {
+    /// @dev Runs the staged turns in order and clears the count, logging each turn's record as it runs.
+    function _drain(uint256 f, uint256 region, uint256 handle) internal returns (uint256 winnerPlusOne) {
         uint256 p1 = f.word(FrameLib.W_P1);
         uint256 buffered = (p1 >> FrameLib.P1_BUFFERED_SHIFT) & BUFFERED_MASK;
         if (buffered == 0) {
@@ -350,7 +653,9 @@ abstract contract CleanroomShellBase is EIP712 {
         f.setWord(FrameLib.W_P1, p1 & ~(BUFFERED_MASK << FrameLib.P1_BUFFERED_SHIFT));
         uint256 first = f.turnId();
         for (uint256 k; k < buffered; ++k) {
-            winnerPlusOne = _runStaged(f, FrameLib.rload(region, FrameLib.R_RING + ((first + k) & (RING_SIZE - 1))));
+            uint256 word = FrameLib.rload(region, FrameLib.R_RING + ((first + k) & (RING_SIZE - 1)));
+            _emitTurn(handle, first + k, word);
+            winnerPlusOne = _runStaged(f, word);
             if (winnerPlusOne != 0) {
                 break;
             }
@@ -365,14 +670,19 @@ abstract contract CleanroomShellBase is EIP712 {
         f = _loadFrame(region, hdr, state);
     }
 
-    /// @dev _loadPvp for a compact entry, which names only the region: the handle carries the region's
-    ///      current generation. Needs no stale check: the turn signature binds the full handle, so a
-    ///      signature for an earlier battle in the region does not verify.
-    function _loadPvpAt(uint256 regionIndex) internal view returns (uint256 f, uint256 region, uint256 handle) {
+    /// @dev A compact entry's region header: it names only the region, so the handle carries the
+    ///      region's current generation. Needs no stale check: the turn signature binds the battle key
+    ///      (handle and start timestamp), so a signature for an earlier battle in the region does not
+    ///      verify.
+    function _headerAt(uint256 regionIndex)
+        internal
+        view
+        returns (uint256 region, uint256 hdr, uint256 state, uint256 handle)
+    {
         region = REGION_BASE + regionIndex * REGION_WORDS;
-        uint256 hdr = FrameLib.rload(region, FrameLib.R_HDR);
+        hdr = FrameLib.rload(region, FrameLib.R_HDR);
+        state = FrameLib.rload(region, FrameLib.R_STATE);
         handle = (regionIndex << HANDLE_INDEX_SHIFT) | ((hdr >> FrameLib.GEN_SHIFT) & GEN_MASK);
-        f = _loadFrame(region, hdr, FrameLib.rload(region, FrameLib.R_STATE));
     }
 
     function _loadFrame(uint256 region, uint256 hdr, uint256 state) internal view returns (uint256 f) {
@@ -403,12 +713,12 @@ abstract contract CleanroomShellBase is EIP712 {
         }
     }
 
-    /// @dev Commits and, at game over, settles.
+    /// @dev Commits and, at game over, settles (players unknown: the unsigned test entry).
     function _finishPvp(uint256 f, uint256 region, uint256 handle, uint256 winnerPlusOne) internal {
         _commitPvp(f, region);
         if (winnerPlusOne != 0) {
             (uint256 hdr,) = _loadedHeader(f);
-            _settlePvp(region, handle, hdr, winnerPlusOne);
+            _settlePvp(region, handle, hdr, winnerPlusOne, f, address(0), address(0));
         }
     }
 
@@ -463,14 +773,18 @@ abstract contract CleanroomShellBase is EIP712 {
         (uint256 region, uint256 hdr, uint256 state) = _liveRegion(handle);
         uint256 pair = hdr & FrameLib.HDR_PAIR_MASK;
         uint256 winnerPlusOne;
+        address a;
+        address b;
         if (FrameLib.pairHash(msg.sender, opponent) == pair) {
             winnerPlusOne = 2;
+            (a, b) = (msg.sender, opponent);
         } else if (FrameLib.pairHash(opponent, msg.sender) == pair) {
             winnerPlusOne = 1;
+            (a, b) = (opponent, msg.sender);
         } else {
             revert NotAPlayer();
         }
-        _endRegion(region, handle, hdr, state, winnerPlusOne);
+        _endRegion(region, handle, hdr, state, winnerPlusOne, a, b);
     }
 
     /// @notice Anyone may end a battle older than MAX_BATTLE_DURATION; p0 is credited (legacy end()).
@@ -479,7 +793,7 @@ abstract contract CleanroomShellBase is EIP712 {
         if (block.timestamp < _startOf(hdr) + MAX_BATTLE_DURATION) {
             revert NotStale();
         }
-        _endRegion(region, handle, hdr, state, 1);
+        _endRegion(region, handle, hdr, state, 1, address(0), address(0));
     }
 
     function _liveRegion(uint256 handle)
@@ -493,11 +807,17 @@ abstract contract CleanroomShellBase is EIP712 {
         }
     }
 
-    function _endRegion(uint256 region, uint256 handle, uint256 hdr, uint256 state, uint256 winnerPlusOne)
-        internal
-    {
+    function _endRegion(
+        uint256 region,
+        uint256 handle,
+        uint256 hdr,
+        uint256 state,
+        uint256 winnerPlusOne,
+        address p0,
+        address p1
+    ) internal {
         FrameLib.rstore(region, FrameLib.R_STATE, FrameLib.stWithWinner(state, winnerPlusOne));
-        _settlePvp(region, handle, hdr, winnerPlusOne);
+        _settlePvp(region, handle, hdr, winnerPlusOne, 0, p0, p1);
     }
 
     /// @notice A PvP battle's winner side + 1 (1 = p0, 2 = p1), or 0 while it is in progress. Read from
@@ -510,12 +830,190 @@ abstract contract CleanroomShellBase is EIP712 {
     }
 
     /// @dev Game over: the PvpEnd record and the end hook (same interface as the legacy engine hooks).
-    ///      The winner is already in the region's STATE word (committed by the caller).
-    function _settlePvp(uint256 region, uint256 handle, uint256 hdr, uint256 winnerPlusOne) internal {
+    ///      The winner is already in the region's STATE word (committed by the caller). The hook is a
+    ///      low-level call with a fixed gas cap and no return data copied: a hook that reverts, burns
+    ///      its cap or returns a huge blob cannot block the ending (PvpHookFailed is emitted instead).
+    ///      A registry battle first publishes its settlement context for the registry's callbacks
+    ///      (`f`: the committed battle's frame, or 0 to reload it from the region; `p0` and `p1`: the
+    ///      players if the caller knows them, which only a rewarded ending needs).
+    function _settlePvp(
+        uint256 region,
+        uint256 handle,
+        uint256 hdr,
+        uint256 winnerPlusOne,
+        uint256 f,
+        address p0,
+        address p1
+    ) internal {
         emit PvpEnd(handle, winnerPlusOne);
         if (hdr & HOOK_BIT != 0) {
-            IEngineHook(address(uint160(FrameLib.rload(region, FrameLib.R_HOOK)))).onBattleEnd(bytes32(handle));
+            uint256 hookWord = FrameLib.rload(region, FrameLib.R_HOOK);
+            if (hookWord & REGISTRY_FLAG != 0) {
+                if (f == 0) {
+                    f = _loadFrame(region, hdr, FrameLib.rload(region, FrameLib.R_STATE));
+                }
+                _stash(
+                    f,
+                    handle,
+                    uint256(uint160(p0)) | (((hookWord >> HOOK_P0_TEAM_SHIFT) & 0xFFFF) << 160),
+                    uint256(uint160(p1)) | (((hookWord >> HOOK_P1_TEAM_SHIFT) & 0xFFFF) << 160)
+                );
+            }
+            address hook = address(uint160(hookWord & ADDRESS_MASK));
+            bool ok;
+            bool starved;
+            assembly ("memory-safe") {
+                starved := lt(gas(), add(add(HOOK_GAS, div(HOOK_GAS, 63)), HOOK_RESERVE))
+                if iszero(starved) {
+                    mstore(0x00, shl(224, ON_BATTLE_END_SELECTOR))
+                    mstore(0x04, handle)
+                    ok := call(HOOK_GAS, hook, 0, 0x00, 0x24, 0, 0)
+                }
+            }
+            if (starved) {
+                revert NotEnoughGas();
+            }
+            if (!ok) {
+                emit PvpHookFailed(handle);
+            }
         }
+    }
+
+    // =========================================================================================
+    // Settlement context (the legacy views the registry's battle-end code calls back)
+    // =========================================================================================
+
+    /// @dev Publishes a finished battle's context in transient storage: `a` and `b` are p0's and p1's
+    ///      address with their team index at bit 160. A lane the battle never loaded is decoded from
+    ///      its descriptor (STATIC_S only) first.
+    function _stash(uint256 f, uint256 key, uint256 a, uint256 b) internal {
+        uint256 base = SETTLE_SLOT;
+        uint256 c = f.core();
+        uint256 p1w = f.word(FrameLib.W_P1);
+        assembly ("memory-safe") {
+            tstore(base, c)
+            tstore(add(base, 1), a)
+            tstore(add(base, 2), b)
+            tstore(add(base, 3), p1w)
+            tstore(add(base, 12), key)
+        }
+        for (uint256 l; l < 8; ++l) {
+            f.ensureStaticS(l);
+            uint256 s = f.word(FrameLib.W_STATIC_S + l);
+            uint256 v = FrameLib.baseStaminaOf(s) << 120;
+            for (uint256 k; k < 5; ++k) {
+                v |= (SinglesKernel.foldStat(f, l, k, 0) << (k * FrameLib.EFFSTAT_BITS))
+                    | (FrameLib.baseStatOf(s, k) << (128 + 12 * k));
+            }
+            assembly ("memory-safe") {
+                tstore(add(base, add(4, l)), v)
+            }
+        }
+    }
+
+    /// @notice The finished battle's summary, served while its end hook runs (a registry battle's PvP
+    ///         settlement, or a registry CPU game's). Reverts for any other key.
+    function getBattleEndContext(bytes32 key) external view returns (BattleEndContext memory ctx) {
+        uint256 base = SETTLE_SLOT;
+        uint256 c;
+        uint256 a;
+        uint256 b;
+        uint256 p1w;
+        uint256 k;
+        assembly ("memory-safe") {
+            c := tload(base)
+            a := tload(add(base, 1))
+            b := tload(add(base, 2))
+            p1w := tload(add(base, 3))
+            k := tload(add(base, 12))
+        }
+        if (k != uint256(key) || k == 0) {
+            revert NoSettlement();
+        }
+        ctx.p0 = address(uint160(a));
+        ctx.p1 = address(uint160(b));
+        ctx.p0TeamIndex = uint16(a >> 160);
+        ctx.p1TeamIndex = uint16(b >> 160);
+        uint256 w = FrameLib.winnerOf(c);
+        ctx.winner = w == 1 ? ctx.p0 : (w == 2 ? ctx.p1 : address(0));
+        uint256 ko = FrameLib.koMask(c);
+        ctx.p0KOBitmap = uint8(ko & 0xF);
+        ctx.p1KOBitmap = uint8(ko >> 4);
+        ctx.p0ActiveMonIndex = uint8(FrameLib.activeOf(p1w, 0));
+        ctx.p1ActiveMonIndex = uint8(FrameLib.activeOf(p1w, 1));
+        ctx.turnId = uint64(FrameLib.turnIdOf(c));
+    }
+
+    function getMonStatesForSide(bytes32 key, uint256 playerIndex) external view returns (MonState[] memory states) {
+        states = new MonState[](4);
+        for (uint256 m; m < 4; ++m) {
+            states[m] = _stashedState(key, (playerIndex << 2) | m);
+        }
+    }
+
+    function getMonStateForBattle(bytes32 key, uint256 playerIndex, uint256 monIndex, MonStateIndexName stateVarIndex)
+        external
+        view
+        returns (int32)
+    {
+        MonState memory st = _stashedState(key, (playerIndex << 2) | monIndex);
+        if (stateVarIndex == MonStateIndexName.Hp) {
+            return st.hpDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.Stamina) {
+            return st.staminaDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.Speed) {
+            return st.speedDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.Attack) {
+            return st.attackDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.Defense) {
+            return st.defenceDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.SpecialAttack) {
+            return st.specialAttackDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.SpecialDefense) {
+            return st.specialDefenceDelta;
+        }
+        if (stateVarIndex == MonStateIndexName.IsKnockedOut) {
+            return st.isKnockedOut ? int32(1) : int32(0);
+        }
+        if (stateVarIndex == MonStateIndexName.ShouldSkipTurn) {
+            return st.shouldSkipTurn ? int32(1) : int32(0);
+        }
+        return 0;
+    }
+
+    function _stashedState(bytes32 key, uint256 l) internal view returns (MonState memory st) {
+        uint256 base = SETTLE_SLOT;
+        uint256 c;
+        uint256 v;
+        uint256 k;
+        assembly ("memory-safe") {
+            c := tload(base)
+            v := tload(add(base, add(4, l)))
+            k := tload(add(base, 12))
+        }
+        if (k != uint256(key) || k == 0) {
+            revert NoSettlement();
+        }
+        uint256 ln = FrameLib.laneOf(c, l);
+        st.hpDelta = int32(FrameLib.hpDeltaOf(ln));
+        st.staminaDelta = int32(int256(FrameLib.staminaOf(ln)) - int256((v >> 120) & 0xF));
+        st.isKnockedOut = FrameLib.isKo(ln);
+        st.shouldSkipTurn = ln & FrameLib.SKIP_BIT != 0;
+        st.attackDelta = _statDelta(v, 0);
+        st.defenceDelta = _statDelta(v, 1);
+        st.specialAttackDelta = _statDelta(v, 2);
+        st.specialDefenceDelta = _statDelta(v, 3);
+        st.speedDelta = _statDelta(v, 4);
+    }
+
+    function _statDelta(uint256 v, uint256 k) internal pure returns (int32) {
+        return int32(int256(FrameLib.effStatOf(v, k)) - int256((v >> (128 + 12 * k)) & 0xFFF));
     }
 
     // =========================================================================================
@@ -525,6 +1023,15 @@ abstract contract CleanroomShellBase is EIP712 {
     /// @dev The start timestamp of a HDR or frame P0 word.
     function _startOf(uint256 hdr) internal pure returns (uint256) {
         return (hdr >> FrameLib.START_SHIFT) & START_MASK;
+    }
+
+    /// @dev The battle key turn signatures bind (the DualSigned*Reveal `battleKey`): the handle (region
+    ///      index and 16-bit generation) with the battle's start timestamp above it, bits 40-79. The
+    ///      generation alone repeats after 65,536 starts in a region, and then an old reveal signature
+    ///      would verify again; the start timestamp (already in HDR, so no extra read) makes the key
+    ///      unique to the battle for as long as two battles in one region start in different seconds.
+    function _battleKey(uint256 handle, uint256 hdr) internal pure returns (bytes32) {
+        return bytes32(handle | (_startOf(hdr) << 40));
     }
 
     /// @dev The staged-turn count of a HDR word.

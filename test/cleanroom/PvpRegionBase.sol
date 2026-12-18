@@ -45,17 +45,18 @@ abstract contract PvpRegionBase is DoublesDifferentialBase, BatchHelper {
     /// @dev A p0-signed singles start submitted by p1 into `region`; returns the handle.
     function _singlesStart(uint256 region) internal returns (uint256 handle) {
         CleanroomEngine.PvpOffer memory o = CleanroomEngine.PvpOffer({
-            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: address(0), nonce: uint64(cr.offerNonces(p0))
+            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: address(0), nonce: uint64(cr.offerNonces(p0)), deadline: type(uint64).max
         });
         bytes32 structHash = keccak256(
             abi.encode(
-                keccak256("PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"),
+                keccak256("PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)"),
                 o.p0,
                 o.p1,
                 o.p0Team,
                 o.p1Team,
                 o.endHook,
-                o.nonce
+                o.nonce,
+                o.deadline
             )
         );
         (bytes32 r, bytes32 vs) = _signTypedCompact(P0_PK, _domainSeparatorFor("CleanroomEngine", address(cr)), structHash);
@@ -66,25 +67,34 @@ abstract contract PvpRegionBase is DoublesDifferentialBase, BatchHelper {
     /// @dev A p0-signed doubles start submitted by p1 into `region`; returns the handle.
     function _doublesStart(uint256 region) internal returns (uint256 handle) {
         CleanroomDoublesEngine.PvpOffer memory o = CleanroomDoublesEngine.PvpOffer({
-            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: address(0), nonce: uint64(dpe.offerNonces(p0))
+            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: address(0), nonce: uint64(dpe.offerNonces(p0)), deadline: type(uint64).max
         });
         bytes32 structHash = keccak256(
             abi.encode(
                 keccak256(
-                    "DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"
+                    "DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)"
                 ),
                 o.p0,
                 o.p1,
                 o.p0Team,
                 o.p1Team,
                 o.endHook,
-                o.nonce
+                o.nonce,
+                o.deadline
             )
         );
         (bytes32 r, bytes32 vs) =
             _signTypedCompact(P0_PK, _domainSeparatorFor("CleanroomDoublesEngine", address(dpe)), structHash);
         vm.prank(p1);
         handle = dpe.startDoublesPvpSigned(region, o, r, vs);
+    }
+
+    /// @dev The battle key a turn signature binds: the handle with the start timestamp (from the region's
+    ///      HDR word) at bit 40 (CleanroomShellBase._battleKey).
+    function _signKey(address engine, uint256 handle) internal view returns (bytes32) {
+        uint256 slot = uint256(keccak256("chomp.cleanroom.region")) + (handle >> 16) * 128 + FrameLib.R_HDR;
+        uint256 hdr = uint256(vm.load(engine, bytes32(slot)));
+        return bytes32(handle | (((hdr >> FrameLib.START_SHIFT) & 0xFFFFFFFFFF) << 40));
     }
 
     function _committer(uint256 turnId) internal view returns (address) {
@@ -112,7 +122,7 @@ abstract contract PvpRegionBase is DoublesDifferentialBase, BatchHelper {
             return _call(address(cr), p0, abi.encodeCall(cr.executePvpTurn, (handle, entry)));
         }
         (uint256 packed, bytes32 r, bytes32 vs) = _buildTurnSubmissionForDomain(
-            _domainSeparatorFor("CleanroomEngine", address(cr)), bytes32(handle), uint64(turnId), entry, P0_PK, P1_PK
+            _domainSeparatorFor("CleanroomEngine", address(cr)), _signKey(address(cr), handle), uint64(turnId), entry, P0_PK, P1_PK
         );
         if (how == HOW_FULL) {
             return _call(
@@ -123,7 +133,7 @@ abstract contract PvpRegionBase is DoublesDifferentialBase, BatchHelper {
             address(cr),
             _committer(turnId),
             abi.encodePacked(
-                CleanroomEngine.submitTurnCompact.selector, uint24(region), uint128(packed), uint128(packed >> 128), r, vs
+                CleanroomEngine.turnStUVA1.selector, uint24(region), uint128(packed), uint128(packed >> 128), r, vs
             )
         );
     }
@@ -131,7 +141,7 @@ abstract contract PvpRegionBase is DoublesDifferentialBase, BatchHelper {
     /// @dev Stages singles turn `turnId` (submitTurn: signed, not run).
     function _singlesStage(uint256 handle, uint256 turnId, uint256 entry) internal {
         (uint256 packed, bytes32 r, bytes32 vs) = _buildTurnSubmissionForDomain(
-            _domainSeparatorFor("CleanroomEngine", address(cr)), bytes32(handle), uint64(turnId), entry, P0_PK, P1_PK
+            _domainSeparatorFor("CleanroomEngine", address(cr)), _signKey(address(cr), handle), uint64(turnId), entry, P0_PK, P1_PK
         );
         _call(address(cr), _committer(turnId), abi.encodeCall(cr.submitTurn, (handle, packed, r, vs)));
     }
@@ -146,7 +156,7 @@ abstract contract PvpRegionBase is DoublesDifferentialBase, BatchHelper {
         }
         (uint256 c, uint256 rv, bytes32 r, bytes32 vs) = _buildSlotTurnSubmissionForDomain(
             _domainSeparatorFor("CleanroomDoublesEngine", address(dpe)),
-            bytes32(handle),
+            _signKey(address(dpe), handle),
             uint64(turnId),
             s0,
             s1,
@@ -164,7 +174,7 @@ abstract contract PvpRegionBase is DoublesDifferentialBase, BatchHelper {
             address(dpe),
             _committer(turnId),
             abi.encodePacked(
-                CleanroomDoublesEngine.submitSlotTurnCompact.selector, uint24(region), uint128(c), uint128(rv), r, vs
+                CleanroomDoublesEngine.slotTviqK1.selector, uint24(region), uint128(c), uint128(rv), r, vs
             )
         );
     }
@@ -173,7 +183,7 @@ abstract contract PvpRegionBase is DoublesDifferentialBase, BatchHelper {
     function _doublesStage(uint256 handle, uint256 turnId, uint256 s0, uint256 s1) internal {
         (uint256 c, uint256 rv, bytes32 r, bytes32 vs) = _buildSlotTurnSubmissionForDomain(
             _domainSeparatorFor("CleanroomDoublesEngine", address(dpe)),
-            bytes32(handle),
+            _signKey(address(dpe), handle),
             uint64(turnId),
             s0,
             s1,

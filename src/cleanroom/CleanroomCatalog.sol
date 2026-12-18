@@ -12,6 +12,15 @@ import {TeamDescLib} from "./TeamDescLib.sol";
 ///         version it started under, so one cold account serves every kit call and every STATIC
 ///         decode of a turn. A team is one storage slot: four 32-bit mon descriptors (row, facet, move
 ///         picks) and the roster version they name rows of.
+/// @dev TEST STAND-IN for teams, PRODUCTION roster publisher. Production battles take their teams from
+///      GachaTeamRegistry (getPvpMatchDesc / getCpuMatchDesc), which has the version policy this catalog
+///      does not: one current roster version for every new battle, teams stored as version-free mon ids
+///      (plus the player's facet and move-selection state) and resolved against that version at start,
+///      with no ownership checks needed here because the registry validates them when a team is written.
+///      This catalog instead pins a roster version per team (and refuses mismatched pairs), which the
+///      test suites use to run replay-roster and CSV-roster teams side by side, and it has no ownership
+///      checks, so a production engine must not offer catalog starts to untrusted callers (a catalog
+///      battle never gets the registry's reward context: CleanroomShellBase.REGISTRY_FLAG).
 /// @dev Publishing never replaces a version (the CREATE2 salt is the version), so a battle in flight,
 ///      or a replay of an old one, always runs the kit code and decodes the rows it started with. A
 ///      rebalance is a new version with new rows; a kit upgrade is a new version whose bundle holds the

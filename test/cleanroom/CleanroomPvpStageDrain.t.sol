@@ -73,7 +73,7 @@ contract CleanroomPvpStageDrainTest is PvpRegionBase {
                 _singlesTurn(STG, stg, next, entries[next], 1 + (r >> 24) % 2);
                 next++;
             } else {
-                _call(address(cr), address(0xCAFE), abi.encodeCall(cr.executeBuffered, (stg)));
+                _call(address(cr), address(0xCAFE), abi.encodeCall(cr.executeBuffered, (stg, p0, p1)));
             }
             done = next > n ? n : next;
             _assertFramesEqual(cr.pvpFrame(stg), frames[done], _tag("singles drain", seed, round));
@@ -133,7 +133,7 @@ contract CleanroomPvpStageDrainTest is PvpRegionBase {
                 _doublesTurn(STG, stg, next, words[next][0], words[next][1], 1 + (r >> 24) % 2);
                 next++;
             } else {
-                _call(address(dpe), address(0xCAFE), abi.encodeCall(dpe.executeBuffered, (stg)));
+                _call(address(dpe), address(0xCAFE), abi.encodeCall(dpe.executeBuffered, (stg, p0, p1)));
             }
             done = next > n ? n : next;
             _assertFramesEqual(dpe.pvpFrame(stg), frames[done], _tag("doubles drain", seed, round));
