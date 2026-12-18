@@ -251,7 +251,16 @@ pub const X_OPP_BOOST: usize = 7;
 pub const X_SWITCH_OPTS: usize = 8;
 /// Live mons' stamina clamped to [0, 5], whole roster, opp's negated alone (stamina denial).
 pub const X_OPP_STAM: usize = 9;
-pub const N_X: usize = 10;
+/// Own live mons under a third of their HP (0 / 1 / 2+, `texture::Texture::hurt`).
+pub const X_HURT_OWN: usize = 10;
+/// Opposing live mons under a third of their HP (0 / 1 / 2+).
+pub const X_HURT_OPP: usize = 11;
+/// Any battlefield effect up.
+pub const X_FIELD: usize = 12;
+/// The board's rarity under the field (`texture::rarity`), one lane per view: tempo, health,
+/// status, effects (nats).
+pub const X_NOV: usize = 13;
+pub const N_X: usize = 13 + crate::texture::N_VIEWS;
 
 /// A value system: the base lanes' weights, the extra lanes' weights, and the risk attitude of
 /// the search's interior opponent nodes (0 = maximin, the shipped search; λ in (0, 1] values a
@@ -337,6 +346,19 @@ pub fn features_x(sim: &mut Sim, seat: Seat, view: &BattleView, x: &[f64; N_X]) 
     if x[X_OPP_STAM] != 0.0 {
         f[X_OPP_STAM] = -view.p0.iter().filter(|m| !m.ko).map(|m| m.stamina().clamp(0, 5) as f64).sum::<f64>();
     }
+    if x[X_HURT_OWN..].iter().any(|&w| w != 0.0) {
+        let t = crate::texture::singles(sim, seat, view);
+        f[X_HURT_OWN] = t.hurt[0] as f64;
+        f[X_HURT_OPP] = t.hurt[1] as f64;
+        f[X_FIELD] = t.field as i64 as f64;
+        for v in 0..crate::texture::N_VIEWS {
+            if x[X_NOV + v] != 0.0 {
+                let mut unit = [0.0; crate::texture::N_VIEWS];
+                unit[v] = 1.0;
+                f[X_NOV + v] = crate::texture::rarity(&t, crate::bot::BattleMode::Singles, &unit);
+            }
+        }
+    }
     f
 }
 
@@ -366,7 +388,10 @@ pub const DX_OPP_STAM: usize = 3;
 pub const DX_STAT_SAT: usize = 4;
 /// Pairs (my live active, their live active) where mine is faster, minus the reverse.
 pub const DX_SPEED: usize = 5;
-pub const N_DX: usize = 6;
+/// The board's rarity under the doubles field (`texture::rarity`), one lane per view (nats); read
+/// by the doubles search's leaf (`doubles::leaf_eval`), which has the Engine at hand.
+pub const DX_NOV: usize = 6;
+pub const N_DX: usize = 6 + crate::texture::N_VIEWS;
 
 /// A doubles value system: the shipped doubles evaluator's four lanes (roster HP %, KOs, live
 /// actives' stamina, live actives' delta/base boosts) under its own weights, plus the lanes above.

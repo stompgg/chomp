@@ -50,6 +50,7 @@ pub mod study;
 pub mod sim;
 pub mod solo;
 pub mod solo_lead;
+pub mod texture;
 pub mod turn_order;
 pub mod values;
 pub mod view;
