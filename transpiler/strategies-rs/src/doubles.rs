@@ -318,19 +318,15 @@ fn leaf_eval(sim: &mut Sim, bk: B256, cpu_side: u8, ev: DEv) -> f64 {
     }
 }
 
-/// Terminal value if a side is fully KO'd, else None. Mate-distance discounted:
+/// Terminal value once the battle is decided, else None. Mate-distance discounted:
 /// more remaining depth = reached sooner, so faster wins / later losses score better.
 fn terminal(sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32) -> Option<f64> {
-    let opp_side = 1 - cpu_side;
-    let cpu_ts = team_size_of(sim, cpu_side) as u32;
-    let opp_ts = team_size_of(sim, opp_side) as u32;
-    if side_ko_bitmap(sim, bk, opp_side).count_ones() >= opp_ts {
-        return Some(WIN + depth as f64);
+    // The Engine's winner, not a KO count: a revive can clear a KO after the win is locked.
+    match sim.world.Engine.battleData.get(&bk).winnerIndex {
+        2 => None,
+        w if w == cpu_side => Some(WIN + depth as f64),
+        _ => Some(LOSS - depth as f64),
     }
-    if side_ko_bitmap(sim, bk, cpu_side).count_ones() >= cpu_ts {
-        return Some(LOSS - depth as f64);
-    }
-    None
 }
 
 /// All legal bench targets for a slot: non-KO roster mons not held by either of the side's slots.
@@ -1139,6 +1135,25 @@ mod pilot_tests {
                 }
             }
         }
+    }
+
+    /// The stall guard's fallback never plays a row whose deepened value is a revert (−∞): with
+    /// only reverting rows to probe it keeps the vetoed pick, and a finite row still wins.
+    #[test]
+    fn avoid_never_plays_a_reverted_row() {
+        let (_, matches) = field(1);
+        let m = &matches[0];
+        let mut sim = Sim::new(m.mode, m.teams.clone(), m.ids.clone(), &roster::address_book(), m.field);
+        let joint = |i: u8| (SlotMove { move_index: i, extra_data: 0 }, NO_OP_MOVE);
+        let revert = Some((f64::NEG_INFINITY, f64::NEG_INFINITY));
+        let mut jv = JointValues {
+            cpu_side: 0, ev: None, key: sim.battle_key, opp: Vec::new(), cells: vec![Vec::new(); 3], k: NO_KILLERS,
+            rows: vec![joint(0), joint(1), joint(2)], guide: vec![3.0, 2.0, 1.0], deep: vec![None, revert, revert], hell: 0, extra: 0, verdicts: Default::default(),
+        };
+        let vetoed = [jv.rows[0]];
+        assert_eq!(crate::persona::avoid_stall(&mut sim, &mut jv, 0, &vetoed), 0, "every probe reverts: keep the pick");
+        jv.deep[2] = Some((1.0, f64::NEG_INFINITY));
+        assert_eq!(crate::persona::avoid_stall(&mut sim, &mut jv, 0, &vetoed), 2, "a finite row beats a reverting one");
     }
 
     /// Every mon must be able to take a real action in doubles. A move whose hand-written

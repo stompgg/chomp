@@ -358,15 +358,15 @@ fn doubles_sig(sim: &mut Sim) -> u64 {
 }
 
 /// `pick` unless the stall guard vetoed it; then the best other row by full-depth value among the
-/// two best by guidance (the pick when every row is vetoed). The result is [`settle`]d: a dead
-/// joint is replaced by the best live one the guard allows.
+/// two best by guidance (the pick when every row is vetoed or every probed row reverts). The result
+/// is [`settle`]d: a dead joint is replaced by the best live one the guard allows.
 pub(crate) fn avoid(sim: &mut Sim, jv: &mut crate::doubles::JointValues, pick: usize, vetoed: &[crate::doubles::Joint]) -> usize {
     let pick = avoid_stall(sim, jv, pick, vetoed);
     let barred: Vec<bool> = jv.rows.iter().map(|r| vetoed.contains(r)).collect();
     settle(sim, jv, pick, &barred)
 }
 
-fn avoid_stall(sim: &mut Sim, jv: &mut crate::doubles::JointValues, pick: usize, vetoed: &[crate::doubles::Joint]) -> usize {
+pub(crate) fn avoid_stall(sim: &mut Sim, jv: &mut crate::doubles::JointValues, pick: usize, vetoed: &[crate::doubles::Joint]) -> usize {
     if !vetoed.contains(&jv.rows[pick]) {
         return pick;
     }
@@ -375,7 +375,7 @@ fn avoid_stall(sim: &mut Sim, jv: &mut crate::doubles::JointValues, pick: usize,
     let mut best = (pick, f64::NEG_INFINITY);
     for i in order.into_iter().take(ALLOWED_PROBES) {
         let v = jv.deepen(sim, i, f64::NEG_INFINITY);
-        if v > best.1 || best.0 == pick {
+        if v > best.1 {
             best = (i, v);
         }
     }

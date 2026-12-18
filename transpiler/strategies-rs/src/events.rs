@@ -50,11 +50,13 @@ use crate::roster::{input_type_of, InputType};
 use crate::sim::Sim;
 use crate::view::{mon_status_class, read_team, MonSnap, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX};
 
-/// Per physical side: each mon's (HP, stamina), the KO bitmap and the active roster index per lane.
+/// Per physical side: each mon's (HP, stamina), the KO bitmap, the active roster index per lane and
+/// that active's status class.
 struct Board {
     mons: [Vec<MonSnap>; 2],
     ko: [u32; 2],
     actives: [[u32; 2]; 2],
+    status: [[u8; 2]; 2],
 }
 
 fn board(sim: &mut Sim) -> Board {
@@ -62,7 +64,12 @@ fn board(sim: &mut Sim) -> Board {
     let ko = [side_ko_bitmap(sim, bk, 0), side_ko_bitmap(sim, bk, 1)];
     let mons = [0u8, 1].map(|s| read_team(sim, bk, U256::from(s), ko[s as usize], 0).to_vec());
     let lanes = active_slots(sim, bk);
-    Board { mons, ko, actives: [[lanes[0], lanes[1]], [lanes[2], lanes[3]]] }
+    let obs = Seat { cpu: 1 }; // virtual index == physical side
+    let status = [0usize, 1].map(|s| [0usize, 1].map(|l| match lanes[s * 2 + l] {
+        EMPTY_LANE => 0,
+        i => mon_status_class(sim, obs, bk, s as u8, i as usize),
+    }));
+    Board { mons, ko, actives: [[lanes[0], lanes[1]], [lanes[2], lanes[3]]], status }
 }
 
 /// Some standing opposing mon only the two own actives together can knock out this turn: each one's
@@ -123,7 +130,6 @@ impl Observer for EventLog<'_> {
 
     fn after_execute(&mut self, sim: &mut Sim, turn: &Turn) {
         let ((pre, fields, ffko), post) = (self.pre.take().expect("before_execute ran"), board(sim));
-        let obs = Seat { cpu: 1 }; // virtual index == physical side
         let mode = if self.m.mode == BattleMode::Singles { "singles" } else { "doubles" };
         let [p0, p1] = self.m.pilots.map(|p| p.name);
         let o = &mut String::new();
@@ -136,7 +142,7 @@ impl Observer for EventLog<'_> {
                     continue;
                 }
                 let Some(m) = pre.mons[side].get(i as usize) else { continue };
-                let status = mon_status_class(sim, obs, sim.battle_key, side as u8, i as usize);
+                let status = pre.status[side][slot];
                 let boosted = m.stat_sat_score() > 0.05;
                 let _ = write!(
                     o,
@@ -342,5 +348,70 @@ mod tests {
                 assert_eq!(kos.len(), matches[g].ids[1 - w as usize].len(), "{pilot} game {g}: loser's KOs");
             }
         }
+    }
+
+    /// The log, plus each turn's active statuses read before and after it executes.
+    struct StatusTruth<'m> {
+        log: EventLog<'m>,
+        pre: Vec<[[u8; 2]; 2]>,
+        changed: usize,
+    }
+
+    fn active_statuses(sim: &mut Sim) -> [[u8; 2]; 2] {
+        let lanes = active_slots(sim, sim.battle_key);
+        let obs = Seat { cpu: 1 };
+        [0usize, 1].map(|s| [0usize, 1].map(|l| match lanes[s * 2 + l] {
+            EMPTY_LANE => 0,
+            i => mon_status_class(sim, obs, sim.battle_key, s as u8, i as usize),
+        }))
+    }
+
+    impl Observer for StatusTruth<'_> {
+        fn before_execute(&mut self, sim: &mut Sim, turn: &Turn) {
+            self.pre.push(active_statuses(sim));
+            self.log.before_execute(sim, turn);
+        }
+
+        fn after_execute(&mut self, sim: &mut Sim, turn: &Turn) {
+            let before = *self.pre.last().unwrap();
+            let lanes = active_slots(sim, sim.battle_key);
+            let obs = Seat { cpu: 1 };
+            for s in 0..2 {
+                for l in 0..2 {
+                    let i = lanes[s * 2 + l];
+                    if i != EMPTY_LANE && mon_status_class(sim, obs, sim.battle_key, s as u8, i as usize) != before[s][l] {
+                        self.changed += 1;
+                    }
+                }
+            }
+            self.log.after_execute(sim, turn);
+        }
+    }
+
+    /// `before` reports each active's status as it stood before the turn, not after it.
+    #[test]
+    fn event_log_status_is_pre_turn() {
+        let roster = crate::roster::load_roster(&crate::cli::chomp_root());
+        let book = crate::roster::address_book();
+        let names: HashMap<Address, String> = book.iter().map(|(n, a)| (*a, n.clone())).collect();
+        let mut changed = 0;
+        for (mode, pilot) in [(BattleMode::Singles, "heuristic"), (BattleMode::Doubles, "doubles-hard")] {
+            let p = Pilot::named(pilot);
+            for (g, m) in crate::draft::basket(&roster, mode, 6, 0xbeefcafe, 10_000, &[[p; 2]], false).iter().enumerate() {
+                let mut t = StatusTruth { log: EventLog::new(m, g, &names), pre: Vec::new(), changed: 0 };
+                let out = play(m, &book, &mut t);
+                changed += t.changed;
+                let text = t.log.finish(&out);
+                let turns: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|e: &serde_json::Value| e.get("turn").is_some()).collect();
+                assert_eq!(turns.len(), t.pre.len(), "{pilot} game {g}: one line per executed turn");
+                for (line, pre) in turns.iter().zip(&t.pre) {
+                    for e in line["before"].as_array().unwrap() {
+                        let (s, l) = (e["side"].as_u64().unwrap() as usize, e["slot"].as_u64().unwrap() as usize);
+                        assert_eq!(e["status"].as_u64().unwrap() as u8, pre[s][l], "{pilot} game {g} turn {}: side {s} slot {l}", line["turn"]);
+                    }
+                }
+            }
+        }
+        assert!(changed > 0, "no status changed mid-turn; the test checks nothing");
     }
 }

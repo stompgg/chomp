@@ -161,6 +161,47 @@ fn damaging(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8, mon: usize, la
         .is_some_and(|w| matches!(decode_meta(sim, seat, view.bk, vp, mon, w).moveClass, MoveClass::Physical | MoveClass::Special))
 }
 
+/// The move name in a row's lane, for a move row.
+fn lane_name(sim: &mut Sim, seat: Seat, view: &BattleView, m: Mv) -> Option<&'static str> {
+    (m.move_index < 4).then(|| move_slot(sim, seat, view.bk, VCPU, view.cpu_active, m.move_index as usize)).flatten().and_then(crate::roster::move_name_of)
+}
+
+/// The own mon a self-pivot move row brings in (its team-index payload).
+fn pivot_target(name: Option<&str>, m: Mv) -> Option<usize> {
+    name.filter(|n| roles_of(n).any(|r| r == Role::SelfPivot)).map(|_| (m.extra_data & 0xfff) as usize)
+}
+
+/// The Anchor's forbidden rows while it holds its ace back: every way in for it, a switch or a
+/// self-pivot move naming it.
+fn anchor_forbid(rows: &[Mv], names: &[Option<&str>], held: Option<usize>) -> Vec<bool> {
+    let Some(ace) = held else { return vec![false; rows.len()] };
+    rows.iter()
+        .zip(names)
+        .map(|(m, &name)| match m.move_index {
+            SWITCH_MOVE_INDEX => m.extra_data as usize == ace,
+            _ => pivot_target(name, *m) == Some(ace),
+        })
+        .collect()
+}
+
+/// The Pivot's preference per row: switches to a bench mon that gains the matchup, then self-pivot
+/// moves into one, each by the gain of the mon it brings in.
+fn pivot_prefs(rows: &[Mv], bases: &[RowBase], gains: &[Option<f64>]) -> Vec<Pref> {
+    rows.iter()
+        .zip(bases)
+        .map(|(m, b)| {
+            let (tier, to) = match b.switch_to {
+                Some(t) => (0, Some(t)),
+                None => (1, pivot_target(b.name, *m)),
+            };
+            match to.and_then(|t| gains.get(t).copied().flatten()) {
+                Some(g) if g >= PIVOT_GAIN => (tier, Reverse((1000.0 * g) as i64)),
+                _ => NEUTRAL,
+            }
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct SoloBot {
     solo: Solo,
@@ -202,29 +243,13 @@ impl SoloBot {
                 return Some((vec![false; n], (0..n).map(|i| (0, Reverse(mix(draw, i as u64) as i64))).collect()));
             }
             if solo == Solo::Anchor {
-                let ace = held.map(|a| Mv { move_index: SWITCH_MOVE_INDEX, extra_data: a as u16 });
-                let forbid: Vec<bool> = rv.rows.iter().map(|m| Some(*m) == ace).collect();
+                let names: Vec<Option<&str>> = rv.rows.iter().map(|m| lane_name(sim, seat, view, *m)).collect();
+                let forbid = anchor_forbid(&rv.rows, &names, held);
                 return forbid.contains(&true).then(|| (forbid, vec![NEUTRAL; n]));
             }
             let bases = row_bases(sim, seat, view, front, opp, &rv.rows);
             let (forbid, prefs): (Vec<bool>, Vec<Pref>) = match solo {
-                Solo::Pivot => {
-                    let gains: Vec<Option<f64>> = bases.iter().map(|b| b.switch_to.and_then(|t| gains.get(t).copied().flatten())).collect();
-                    let best = gains.iter().flatten().copied().fold(f64::NEG_INFINITY, f64::max);
-                    bases
-                        .iter()
-                        .zip(&gains)
-                        .map(|(b, g)| {
-                            let pivot = b.name.is_some_and(|n| roles_of(n).any(|r| r == Role::SelfPivot));
-                            let pref = match (g, pivot) {
-                                (Some(g), _) if *g >= PIVOT_GAIN => (0, Reverse((1000.0 * g) as i64)),
-                                (None, true) if best >= PIVOT_GAIN => (1, Reverse((1000.0 * best) as i64)),
-                                _ => NEUTRAL,
-                            };
-                            (false, pref)
-                        })
-                        .unzip()
-                }
+                Solo::Pivot => (vec![false; n], pivot_prefs(&rv.rows, &bases, gains)),
                 Solo::Pacer => {
                     let flip = time_flip_up(sim, view);
                     let slower = view.p1[me].speed() < view.p0[front].speed();
@@ -308,4 +333,46 @@ fn mix(draw: u64, i: u64) -> u32 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     (z ^ (z >> 31)) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HIT_AND_DIP: u8 = 1;
+
+    fn switch(t: u16) -> Mv {
+        Mv { move_index: SWITCH_MOVE_INDEX, extra_data: t }
+    }
+
+    fn hit_and_dip(t: u16) -> Mv {
+        Mv { move_index: HIT_AND_DIP, extra_data: t }
+    }
+
+    /// A held-back ace comes in by neither a switch nor a self-pivot move naming it.
+    #[test]
+    fn anchor_forbids_every_way_in_for_the_ace() {
+        let rows = [switch(2), hit_and_dip(2), hit_and_dip(3), switch(3), Mv { move_index: 0, extra_data: 2 }];
+        let names = [None, Some("Hit And Dip"), Some("Hit And Dip"), None, Some("Bull Rush")];
+        assert_eq!(anchor_forbid(&rows, &names, Some(2)), [true, true, false, false, false]);
+        assert_eq!(anchor_forbid(&rows, &names, None), [false; 5]);
+    }
+
+    /// A self-pivot move is preferred by the mon it brings in, not by the best switch available.
+    #[test]
+    fn pivot_ranks_a_self_pivot_by_its_target() {
+        let rows = [switch(1), hit_and_dip(1), hit_and_dip(2), switch(2)];
+        let bases = [
+            RowBase { switch_to: Some(1), ..Default::default() },
+            RowBase { lane: Some(HIT_AND_DIP), name: Some("Hit And Dip"), ..Default::default() },
+            RowBase { lane: Some(HIT_AND_DIP), name: Some("Hit And Dip"), ..Default::default() },
+            RowBase { switch_to: Some(2), ..Default::default() },
+        ];
+        let gains = [None, Some(0.5), Some(0.0)];
+        let p = pivot_prefs(&rows, &bases, &gains);
+        assert_eq!(p[0], (0, Reverse(500)), "a gaining switch");
+        assert_eq!(p[1], (1, Reverse(500)), "a self-pivot into the gaining mon");
+        assert_eq!(p[2], NEUTRAL, "a self-pivot into a mon that gains nothing");
+        assert_eq!(p[3], NEUTRAL, "a switch that gains nothing");
+    }
 }
