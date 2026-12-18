@@ -47,7 +47,7 @@ The kernel is `src/cleanroom/SinglesKernel.sol`; read `FrameLib.sol`, `Cmd.sol` 
   - absolute slot = side * 2 (singles);
   - the implied target is `_oppSlot(self)` and the opposing active is `_oppLane(self)`.
 - **Effect instances.** id 16 | steps 12 | target 5 | data 30. Each target holds up to 12 instances
-  (one legacy per-mon list each; side markers share the global bucket).
+  (one legacy per-mon list each; side markers share the global bucket; a lane's boost sources share its bucket, tagged so id lookups never match them).
   - Data is 30 bits. Legacy code that stores wide words must pack them: drop what the frame already
   has (max HP, addresses).
   - **Markers** are instances with steps 0, never invoked. Use them for every legacy
@@ -212,6 +212,26 @@ Each one is out of reach of normal play, and none is worth widening a CORE lane 
   at base), Gilded Recovery and Post Workout (+1 with a status clear). And every move spends stamina.
   CORE has no spare bits (eight 24-bit lanes plus turn, elapsed, flag, winner and boost count fill
   all four limbs), so a wider lane means a new frame word and a second read on every stamina access.
+
+- **Bucket capacity: 12 instance slots per target** (`TooManyEffects` / `TooManyBoosts`). A lane's bucket
+  holds its effect instances and its boost instances together (a boost source is one to three instances,
+  `FrameLib` "boost instance"); the global bucket holds global effects and the side markers. Legacy has no
+  such cap (64 effect slots per mon, boost sources unbounded in practice), so a state that fills a bucket
+  with *live* instances reverts here and is accepted by legacy. This is not proved unreachable: the bound is
+  the number of distinct mechanics that can hold an instance on one target at once, and no argument caps it
+  at 12 for every roster. What is guaranteed:
+  - dead slots never cause it: tombstones are compacted when an append finds the bucket full (outside a
+    pass), at the end of any turn that left one in a bucket past 8 slots, and a PvP load raises the same
+    flag for a stored bucket that has dead slots (the flag is memory-only, so a call used to start without
+    it; the global bucket then overflowed in doubles with 5 live instances);
+  - a boost may take a dead slot even mid-pass (it is not order-bound);
+  - a battle that does overflow reverts the one call that did, and the shell makes a staged turn's revert
+    recoverable.
+  The differentials (3,000 runs, singles and doubles, loaded-frame and region paths) never fill a bucket
+  with live instances. Doubles never expires Temp boosts (as legacy), so it is the mode to watch; kits that
+  add an instance per cast should remove it when its job is done.
+- **Stat boosts per source:** the 31-source cap of the first design is gone with the BOOST words. A stat
+  lane still stacks to 127 (legacy's 7-bit count).
 
 ## Procedure
 

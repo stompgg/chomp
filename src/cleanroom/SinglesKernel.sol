@@ -1177,6 +1177,7 @@ library SinglesKernel {
             uint256 steps;
             uint256 idx;
             uint256 boosted;
+            uint256 live;
             assembly ("memory-safe") {
                 // A word at a time, stopping at its last nonzero lane (a tombstone is nonzero, an
                 // unused lane zero). Step bit s of slot j goes to index bit 16s + j: st * IDX_COPIES
@@ -1186,6 +1187,7 @@ library SinglesKernel {
                     for { let j := shl(2, k) } w { j := add(j, 1) } {
                         if and(w, 0xFFFF) {
                             len := add(j, 1)
+                            live := add(live, 1)
                             boosted := or(boosted, and(w, 0x8000))
                             let st := and(shr(16, w), 0x7FF)
                             steps := or(steps, st)
@@ -1202,6 +1204,12 @@ library SinglesKernel {
             uint256 lsh = FrameLib.TMP_LEN_SHIFT + (b << 2);
             uint256 tmp = f.word(FrameLib.W_TMP) & ~((uint256(0xFFF) << ush) | (uint256(0xF) << lsh));
             tmp |= (steps << ush) | (len << lsh);
+            if (live != len && len > COMPACT_AT) {
+                // Tombstones left by earlier calls: the memory-only flag is gone, so raise it again and
+                // the end-of-turn compaction reclaims the slots (a call that starts with a full bucket
+                // of dead slots would otherwise overflow it).
+                tmp |= FrameLib.TMP_TOMB_BIT;
+            }
             if (b < 8) {
                 // Lane b's boost bit (FrameLib.TMP_SRC_LANES_SHIFT): set iff the bucket holds a boost.
                 uint256 bit = uint256(1) << (FrameLib.TMP_SRC_LANES_SHIFT + b);

@@ -85,6 +85,16 @@ contract CleanroomPvpStageDrainTest is PvpRegionBase {
         }
     }
 
+    /// @dev Regression: the global bucket held 7 tombstones (removed side markers and effects) and 5 live
+    ///      instances when an append found it full. A PvP call starts without the kernel's memory-only
+    ///      "tombstone since the last compaction" flag, so the dead slots from earlier calls were never
+    ///      compacted; loading a long bucket with dead slots (SinglesKernel.rebuildBucket) now raises the flag.
+    function test_regression_fullBucketOfTombstonesMidPass() public {
+        testFuzz_doublesStageDrain(
+            650508383034717778973154461570277436056101455940790960802769748200601485677
+        );
+    }
+
     function testFuzz_doublesStageDrain(uint256 seed) public {
         seed = vm.envOr("CLEANROOM_DIFF_SEED", seed);
         Side memory a = _side(seed, 0);
