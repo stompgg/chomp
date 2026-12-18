@@ -34,6 +34,11 @@ library SinglesKernel {
     ///      bit 16 * step + j is set while slot j of the bucket holds a live instance listening at
     ///      `step`. Memory only; rebuilt with the bucket.
     uint256 internal constant IDX_COLUMN = 0x000100010001000100010001000100010001000100010001;
+    /// @dev Step-index spread (rebuildBucket): eleven copies of a step bitmap 15 bits apart, and the
+    ///      bits 16s (s = 0..10) that select step s from copy s.
+    uint256 private constant IDX_COPIES = 0x40008001000200040008001000200040008001;
+    uint256 private constant IDX_STEP_BITS = 0x10001000100010001000100010001000100010001;
+    uint256 private constant IDX_TOMB_BIT = FrameLib.TOMB_BIT;
     /// @dev A bucket longer than this (its third word in use) is compacted at the end of the turn.
     uint256 internal constant COMPACT_AT = 8;
     /// @dev Frame byte offsets for assembly blocks (Yul cannot name another library's constants).
@@ -1195,19 +1200,29 @@ library SinglesKernel {
     ///         (_rebuildUnions and _rebuildIdx together). Run when a bucket is loaded or compacted.
     function rebuildBucket(uint256 f, uint256 b) internal pure {
         unchecked {
-            uint256 base = b * FrameLib.BUCKET_SLOTS;
-            uint256 len = FrameLib.bucketWordsOf(f.word(FrameLib.W_P1), b) << 2;
-            while (len > 0 && FrameLib.instId(f.effectAt(base + len - 1)) == 0) {
-                --len;
-            }
+            uint256 words = FrameLib.bucketWordsOf(f.word(FrameLib.W_P1), b);
+            uint256 wp = f + ((FrameLib.W_EFFECT + 3 * b) << 5);
+            uint256 len;
             uint256 steps;
             uint256 idx;
-            for (uint256 j; j < len; ++j) {
-                uint256 inst = f.effectAt(base + j);
-                if (inst & 0xFFFF != 0) {
-                    steps |= (inst >> 16) & 0x7FF;
+            assembly ("memory-safe") {
+                // A word at a time, stopping at its last nonzero lane (a tombstone is nonzero, an
+                // unused lane zero). Step bit s of slot j goes to index bit 16s + j: st * IDX_COPIES
+                // puts copies of the 11 step bits 15 apart, so bit s of copy s lands on 16s.
+                for { let k := 0 } lt(k, words) { k := add(k, 1) } {
+                    let w := mload(add(wp, shl(5, k)))
+                    for { let j := shl(2, k) } w { j := add(j, 1) } {
+                        if and(w, 0xFFFF) {
+                            len := add(j, 1)
+                            let st := and(shr(16, w), 0x7FF)
+                            steps := or(steps, st)
+                            if iszero(and(w, IDX_TOMB_BIT)) {
+                                idx := or(idx, shl(j, and(mul(st, IDX_COPIES), IDX_STEP_BITS)))
+                            }
+                        }
+                        w := shr(64, w)
+                    }
                 }
-                idx |= _idxSpread(inst) << j;
             }
             // Lane unions sit at TMP_UNION_SHIFT + 12b; the global bucket's (b = 8) follows them.
             uint256 ush = FrameLib.TMP_UNION_SHIFT + 12 * b;
