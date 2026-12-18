@@ -539,11 +539,9 @@ contract CleanroomEngine is CleanroomShellBase {
         external
         returns (uint256 winnerPlusOne)
     {
-        (uint256 f, uint256 region) = _loadPvp(handle);
-        (uint256 hdr, uint256 state) = _loadedHeader(f);
+        (uint256 region, uint256 hdr, uint256 state) = _regionHeader(handle);
         (uint256 packed, uint256 turnId) = _validateTurn(handle, hdr, state, packedMoves, r, vs);
-        _emitTurn(handle, turnId, packed);
-        winnerPlusOne = _drainThenRun(f, region, handle, packed);
+        winnerPlusOne = _runSigned(handle, region, hdr, state, packed, turnId);
     }
 
     /// @notice submitTurnAndExecute without ABI encoding: after the selector, calldata is exactly
@@ -567,21 +565,17 @@ contract CleanroomEngine is CleanroomShellBase {
             r := calldataload(39)
             vs := calldataload(71)
         }
-        (uint256 f, uint256 region, uint256 handle) = _loadPvpAt(index);
-        (uint256 hdr, uint256 state) = _loadedHeader(f);
-        (uint256 packed, uint256 turnId) =
-            _validateTurn(handle, hdr, state, c | (rv << 128), r, vs);
-        _emitTurn(handle, turnId, packed);
-        winnerPlusOne = _drainThenRun(f, region, handle, packed);
+        (uint256 region, uint256 hdr, uint256 state, uint256 handle) = _headerAt(index);
+        (uint256 packed, uint256 turnId) = _validateTurn(handle, hdr, state, c | (rv << 128), r, vs);
+        winnerPlusOne = _runSigned(handle, region, hdr, state, packed, turnId);
     }
 
     /// @notice Stages a signed turn without executing it (one ring word); executeBuffered or the
     ///         next submitTurnAndExecute runs it.
     function submitTurn(uint256 handle, uint256 packedMoves, bytes32 r, bytes32 vs) external {
         (uint256 region, uint256 hdr, uint256 state) = _stagingHeader(handle);
-        (uint256 packed, uint256 turnId) = _validateTurn(handle, hdr, state, packedMoves, r, vs);
+        (uint256 packed,) = _validateTurn(handle, hdr, state, packedMoves, r, vs);
         _stage(region, hdr, state, packed);
-        _emitTurn(handle, turnId, packed);
     }
 
     /// @dev The revealer signs (battle key, turn id, committer move hash, own move) where the battle key
@@ -613,7 +607,7 @@ contract CleanroomEngine is CleanroomShellBase {
         packed = even ? packedMoves : (packedMoves >> 128) | (packedMoves << 128);
     }
 
-    function _runStaged(uint256 f, uint256 packed) internal override returns (uint256) {
+    function _runStaged(uint256 f, uint256 packed) internal virtual override returns (uint256) {
         return _runPacked(f, packed);
     }
 

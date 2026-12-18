@@ -2,10 +2,12 @@
 pragma solidity ^0.8.0;
 
 import {IEngineHook} from "../../src/IEngineHook.sol";
+import {CleanroomCatalog} from "../../src/cleanroom/CleanroomCatalog.sol";
 import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
 import {CleanroomShellBase} from "../../src/cleanroom/CleanroomShellBase.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
 import {CleanroomDoublesBase} from "./CleanroomDoublesBase.sol";
+import {CleanroomHarness} from "./CleanroomHarness.sol";
 import {ReplayData} from "./ReplayData.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -77,12 +79,40 @@ contract ReturnBombHook {
     }
 }
 
+/// @notice The clean-room engine with a switch that makes every turn run fail, standing in for a kernel
+///         revert (TooManyEffects, TooManyBoosts, Unsupported, KitCallFailed).
+contract PoisonHarness is CleanroomHarness {
+    bool public poisoned;
+
+    constructor(CleanroomCatalog c) CleanroomHarness(c) {}
+
+    function setPoisoned(bool p) external {
+        poisoned = p;
+    }
+
+    function _runStaged(uint256 f, uint256 packed) internal override returns (uint256) {
+        if (poisoned) {
+            revert("poisoned");
+        }
+        return super._runStaged(f, packed);
+    }
+}
+
 /// @notice Shell fixes of the clean-room PvP engines (CleanroomShellBase and the two engines): end-hook
 ///         tolerance, stale-region settlement, staged-turn failure, signature binding, region bounds,
 ///         offer expiry and cancel, turn records for executed turns only, log-only replay.
 ///         Singles battles here play the 27-entry mainnet replay (catalog team 0, replay roster).
 contract CleanroomPvpShellTest is CleanroomDoublesBase {
     uint256 constant R = 7;
+
+    function setUp() public override {
+        super.setUp();
+        cr = new PoisonHarness(catalog);
+    }
+
+    function _poison(bool on) internal {
+        PoisonHarness(address(cr)).setPoisoned(on);
+    }
 
     function _key(uint256 handle) internal view returns (bytes32) {
         return _signKey(address(cr), handle);
@@ -359,5 +389,137 @@ contract CleanroomPvpShellTest is CleanroomDoublesBase {
         // A fresh offer at the new nonce works.
         _start(R, address(0));
         assertEq(cr.offerNonces(p0), 6);
+    }
+
+    // ---- 3 and 7: staged turns that fail do not wedge the battle; only executed turns are logged ----
+
+    function _stage(uint256 handle, uint256 i) internal {
+        (uint256 packed, bytes32 r, bytes32 vs) = _signTurn(handle, i, ReplayData.entries()[i]);
+        vm.prank(i % 2 == 0 ? p0 : p1);
+        cr.submitTurn(handle, packed, r, vs);
+    }
+
+    function _buffered(uint256 region) internal view returns (uint256) {
+        return (uint256(vm.load(address(cr), bytes32(uint256(_hdrSlot(region)) + 0))) >> FrameLib.HDR_BUFFERED_SHIFT)
+            & 0x3F;
+    }
+
+    function _turnId(uint256 region) internal view returns (uint256) {
+        uint256 st = uint256(
+            vm.load(address(cr), bytes32(uint256(keccak256("chomp.cleanroom.region")) + region * 128 + FrameLib.R_STATE))
+        );
+        return FrameLib.stTurnId(st);
+    }
+
+    bytes32 constant DROPPED = keccak256("PvpTurnsDropped(uint256,uint256,uint256)");
+
+    function _turnRecords(Vm.Log[] memory logs) internal view returns (uint256 n) {
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter == address(cr) && logs[i].topics.length == 1) {
+                n++;
+            }
+        }
+    }
+
+    function test_failingStagedBatchIsDroppedAndTheBattleContinues() public {
+        uint256 h = _start(R, address(0));
+        _stage(h, 0);
+        _stage(h, 1);
+        _stage(h, 2);
+        assertEq(_buffered(R), 3);
+        // Staging logs nothing: a record is emitted when its turn runs.
+        _poison(true);
+        vm.recordLogs();
+        assertEq(cr.executeBuffered(h), 0);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_count(logs, address(cr), DROPPED), 1, "PvpTurnsDropped");
+        assertEq(_turnRecords(logs), 0, "no turn ran, none logged");
+        assertEq(_buffered(R), 0, "the ring is free again");
+        assertEq(_turnId(R), 0, "the battle did not move");
+        // The battle is not wedged: the players re-sign from turn 0 and play the game out.
+        _poison(false);
+        uint256 w = _playReplay(h);
+        assertEq(w, 2);
+        assertEq(cr.winnerOf(h), 2);
+    }
+
+    function test_submitOnTopOfAFailingStagedBatchDropsItInsteadOfWedging() public {
+        uint256 h = _start(R, address(0));
+        _stage(h, 0);
+        _stage(h, 1);
+        _poison(true);
+        (uint256 packed, bytes32 r, bytes32 vs) = _signTurn(h, 2, ReplayData.entries()[2]);
+        vm.recordLogs();
+        vm.prank(p0);
+        assertEq(cr.submitTurnAndExecute(h, packed, r, vs), 0);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_count(logs, address(cr), DROPPED), 1);
+        assertEq(_turnRecords(logs), 0, "the new turn did not run, so it is not logged");
+        assertEq(_buffered(R), 0);
+        assertEq(_turnId(R), 0);
+        _poison(false);
+        _playReplay(h);
+        assertEq(cr.winnerOf(h), 2);
+    }
+
+    /// @dev Without staged turns a failing turn just reverts: nothing is staged, logged or moved.
+    function test_failingDirectTurnJustReverts() public {
+        uint256 h = _start(R, address(0));
+        _poison(true);
+        (uint256 packed, bytes32 r, bytes32 vs) = _signTurn(h, 0, ReplayData.entries()[0]);
+        vm.prank(p0);
+        vm.expectRevert("poisoned");
+        cr.submitTurnAndExecute(h, packed, r, vs);
+        assertEq(_turnId(R), 0);
+        _poison(false);
+        vm.prank(p0);
+        cr.submitTurnAndExecute(h, packed, r, vs);
+        assertEq(_turnId(R), 1);
+    }
+
+    /// @dev A caller cannot make a good batch look failed by starving it of gas: the call reverts (and
+    ///      the batch stays staged) unless the failed self-call left at least an eighth of its gas.
+    function test_starvedDrainRevertsInsteadOfDropping() public {
+        uint256 h = _start(R, address(0));
+        for (uint256 i; i < 4; i++) {
+            _stage(h, i);
+        }
+        bool reverted;
+        for (uint256 g = 120_000; g < 2_000_000; g += 20_000) {
+            (bool ok, bytes memory ret) = address(cr).call{gas: g}(abi.encodeCall(cr.executeBuffered, (h)));
+            if (ok) {
+                break;
+            }
+            reverted = true;
+            assertEq(bytes4(ret), CleanroomShellBase.NotEnoughGas.selector, "a refusal, not a drop");
+            assertEq(_buffered(R), 4, "still staged");
+        }
+        assertTrue(reverted, "some gas level starved the drain");
+        assertEq(_buffered(R), 0, "a well-funded call drained it");
+        assertEq(_turnId(R), 4);
+    }
+
+    /// @dev A turn submitted after a drain ended the game is not run and not logged.
+    function test_turnAfterAGameEndingDrainIsNotLogged() public {
+        uint256 n = ReplayData.entries().length;
+        uint256 h = _start(R, address(0));
+        for (uint256 i; i + 1 < n; i++) {
+            _submit(h, i);
+        }
+        // The last turn is staged (it ends the game when drained), a further one is signed on top.
+        _stage(h, n - 1);
+        (uint256 packed, bytes32 r, bytes32 vs) = _signTurn(h, n, ReplayData.entries()[0]);
+        vm.recordLogs();
+        vm.prank(n % 2 == 0 ? p0 : p1);
+        assertEq(cr.submitTurnAndExecute(h, packed, r, vs), 2, "the drain ended the game");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_turnRecords(logs), 1, "only the staged turn that ran is logged");
+        assertEq(cr.winnerOf(h), 2);
+    }
+
+    function test_drainSelectorAndGuard() public {
+        assertEq(uint32(cr.drainBuffered.selector), 0xb99f5c55);
+        vm.expectRevert(CleanroomShellBase.NotSelf.selector);
+        cr.drainBuffered(0);
     }
 }

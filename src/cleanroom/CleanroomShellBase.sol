@@ -89,11 +89,16 @@ abstract contract CleanroomShellBase is EIP712 {
     error UnknownRoster();
     error NotEnoughGas();
     error BadRegion();
+    error NotSelf();
     error OfferExpired();
 
     /// @notice The end hook failed (reverted, ran out of its gas cap or had no ABI to answer): the
     ///         battle's end is settled all the same. Cheap: one topic besides the signature.
     event PvpHookFailed(uint256 indexed handle);
+
+    /// @notice A staged batch could not run and was dropped: `count` turns from turn id `turnId`. The
+    ///         battle is unchanged; the players re-sign from `turnId`.
+    event PvpTurnsDropped(uint256 indexed handle, uint256 turnId, uint256 count);
 
     /// @notice A player voided their open offers: every offer signed with a nonce below `nonce` is dead.
     event OffersCancelled(address indexed player, uint256 nonce);
@@ -320,10 +325,88 @@ abstract contract CleanroomShellBase is EIP712 {
     // PvP turns
     // =========================================================================================
 
-    /// @notice Runs every staged turn (permissionless: each was signature-checked when staged).
+    /// @notice Runs every staged turn (permissionless: each was signature-checked when staged). If a
+    ///         staged turn cannot run (the kernel reverts: a full effect list, an unsupported command),
+    ///         the whole staged batch is dropped (PvpTurnsDropped) and nothing else changes; see
+    ///         _drainStaged. Returns the winner side + 1 if the batch ended the game, else 0.
     function executeBuffered(uint256 handle) external returns (uint256 winnerPlusOne) {
+        (uint256 region, uint256 hdr,) = _regionHeader(handle);
+        if (_buffered(hdr) == 0) {
+            return 0;
+        }
+        (, winnerPlusOne) = _drainStaged(handle, region);
+    }
+
+    /// @dev drainBuffered(uint256) selector (checked by CleanroomPvpShell.t.sol).
+    uint256 internal constant DRAIN_SELECTOR = 0xb99f5c55;
+
+    /// @notice Self-call target of _drainStaged: loads the region, runs the staged turns and commits.
+    ///         Settlement is left to the caller, so a gas shortfall there cannot look like a failed turn.
+    function drainBuffered(uint256 handle) external returns (uint256 winnerPlusOne) {
+        if (msg.sender != address(this)) {
+            revert NotSelf();
+        }
         (uint256 f, uint256 region) = _loadPvp(handle);
-        winnerPlusOne = _drain(f, region);
+        winnerPlusOne = _drain(f, region, handle);
+        _commitPvp(f, region);
+    }
+
+    /// @dev Runs the region's staged turns in a catchable self-call (the only place the shell catches a
+    ///      kernel failure; a turn that is submitted and run directly just reverts, leaving nothing
+    ///      behind). Returns (false, 0) if the batch could not run: then every staged turn is dropped,
+    ///      the staged count cleared and the battle left exactly where the last executed turn left it,
+    ///      so the players can re-sign from that turn id (or forfeit). Returns (true, 0) after a clean
+    ///      drain and (true, winner) if the drain ended the game (settled here).
+    ///      A caller cannot make a good batch fail by starving it: a failure counts only if the call
+    ///      left at least 1/8 of the gas it started with, and an out-of-gas call keeps about 1/64.
+    function _drainStaged(uint256 handle, uint256 region) internal returns (bool proceed, uint256 winnerPlusOne) {
+        uint256 g0 = gasleft();
+        bool ok;
+        assembly ("memory-safe") {
+            mstore(0x00, shl(224, DRAIN_SELECTOR))
+            mstore(0x04, handle)
+            ok := call(gas(), address(), 0, 0x00, 0x24, 0x00, 0x20)
+            if ok {
+                winnerPlusOne := mload(0x00)
+            }
+        }
+        uint256 hdr = FrameLib.rload(region, FrameLib.R_HDR);
+        if (ok) {
+            if (winnerPlusOne != 0) {
+                _settlePvp(region, handle, hdr, winnerPlusOne);
+                return (false, winnerPlusOne);
+            }
+            return (true, 0);
+        }
+        if (gasleft() < (g0 >> 3)) {
+            revert NotEnoughGas();
+        }
+        emit PvpTurnsDropped(handle, FrameLib.stTurnId(FrameLib.rload(region, FrameLib.R_STATE)), _buffered(hdr));
+        FrameLib.rstore(region, FrameLib.R_HDR, hdr & ~(BUFFERED_MASK << BUFFERED_SHIFT));
+        return (false, 0);
+    }
+
+    /// @dev Runs a signature-checked turn `word` (turn id `turnId`) on the region whose header words are
+    ///      `hdr` and `state`: staged turns first (if any), then the turn itself, in one load and one
+    ///      commit on the clean path. The turn is logged only if it runs: when the staged batch was
+    ///      dropped or ended the game, the turn does not run and nothing is logged for it (the call
+    ///      returns the batch's winner, 0 when dropped).
+    function _runSigned(uint256 handle, uint256 region, uint256 hdr, uint256 state, uint256 word, uint256 turnId)
+        internal
+        returns (uint256 winnerPlusOne)
+    {
+        if (_buffered(hdr) != 0) {
+            bool proceed;
+            (proceed, winnerPlusOne) = _drainStaged(handle, region);
+            if (!proceed) {
+                return winnerPlusOne;
+            }
+            hdr = FrameLib.rload(region, FrameLib.R_HDR);
+            state = FrameLib.rload(region, FrameLib.R_STATE);
+        }
+        uint256 f = _loadFrame(region, hdr, state);
+        _emitTurn(handle, turnId, word);
+        winnerPlusOne = _runStaged(f, word);
         _finishPvp(f, region, handle, winnerPlusOne);
     }
 
@@ -372,7 +455,8 @@ abstract contract CleanroomShellBase is EIP712 {
         }
     }
 
-    /// @dev The turn record: one anonymous log whose only topic is the battle handle (so a client can
+    /// @dev The turn record, emitted only for a turn that runs (a direct turn in its own tx, a staged turn
+    ///      as the drain reaches it; a dropped batch logs nothing): one anonymous log whose only topic is the battle handle (so a client can
     ///      filter one battle's turns with eth_getLogs), and 34 bytes of data, `turn id 2 | word 32`
     ///      (big-endian), where `word` is the turn as the ring stores it (singles: p0 move 8 | p0 extra
     ///      16 | p0 salt 104 | p1 move 8 | p1 extra 16 | p1 salt 104 from the low bits; doubles: side
@@ -389,20 +473,8 @@ abstract contract CleanroomShellBase is EIP712 {
         }
     }
 
-    /// @dev Runs the staged turns, then `word` unless the game ended, then commits and settles.
-    function _drainThenRun(uint256 f, uint256 region, uint256 handle, uint256 word)
-        internal
-        returns (uint256 winnerPlusOne)
-    {
-        winnerPlusOne = _drain(f, region);
-        if (winnerPlusOne == 0) {
-            winnerPlusOne = _runStaged(f, word);
-        }
-        _finishPvp(f, region, handle, winnerPlusOne);
-    }
-
-    /// @dev Runs the staged turns in order and clears the count.
-    function _drain(uint256 f, uint256 region) internal returns (uint256 winnerPlusOne) {
+    /// @dev Runs the staged turns in order and clears the count, logging each turn's record as it runs.
+    function _drain(uint256 f, uint256 region, uint256 handle) internal returns (uint256 winnerPlusOne) {
         uint256 p1 = f.word(FrameLib.W_P1);
         uint256 buffered = (p1 >> FrameLib.P1_BUFFERED_SHIFT) & BUFFERED_MASK;
         if (buffered == 0) {
@@ -411,7 +483,9 @@ abstract contract CleanroomShellBase is EIP712 {
         f.setWord(FrameLib.W_P1, p1 & ~(BUFFERED_MASK << FrameLib.P1_BUFFERED_SHIFT));
         uint256 first = f.turnId();
         for (uint256 k; k < buffered; ++k) {
-            winnerPlusOne = _runStaged(f, FrameLib.rload(region, FrameLib.R_RING + ((first + k) & (RING_SIZE - 1))));
+            uint256 word = FrameLib.rload(region, FrameLib.R_RING + ((first + k) & (RING_SIZE - 1)));
+            _emitTurn(handle, first + k, word);
+            winnerPlusOne = _runStaged(f, word);
             if (winnerPlusOne != 0) {
                 break;
             }
@@ -426,14 +500,19 @@ abstract contract CleanroomShellBase is EIP712 {
         f = _loadFrame(region, hdr, state);
     }
 
-    /// @dev _loadPvp for a compact entry, which names only the region: the handle carries the region's
-    ///      current generation. Needs no stale check: the turn signature binds the battle key (handle and
-    ///      start timestamp), so a signature for an earlier battle in the region does not verify.
-    function _loadPvpAt(uint256 regionIndex) internal view returns (uint256 f, uint256 region, uint256 handle) {
+    /// @dev A compact entry's region header: it names only the region, so the handle carries the
+    ///      region's current generation. Needs no stale check: the turn signature binds the battle key
+    ///      (handle and start timestamp), so a signature for an earlier battle in the region does not
+    ///      verify.
+    function _headerAt(uint256 regionIndex)
+        internal
+        view
+        returns (uint256 region, uint256 hdr, uint256 state, uint256 handle)
+    {
         region = REGION_BASE + regionIndex * REGION_WORDS;
-        uint256 hdr = FrameLib.rload(region, FrameLib.R_HDR);
+        hdr = FrameLib.rload(region, FrameLib.R_HDR);
+        state = FrameLib.rload(region, FrameLib.R_STATE);
         handle = (regionIndex << HANDLE_INDEX_SHIFT) | ((hdr >> FrameLib.GEN_SHIFT) & GEN_MASK);
-        f = _loadFrame(region, hdr, FrameLib.rload(region, FrameLib.R_STATE));
     }
 
     function _loadFrame(uint256 region, uint256 hdr, uint256 state) internal view returns (uint256 f) {

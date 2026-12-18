@@ -199,12 +199,10 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         bytes32 r,
         bytes32 vs
     ) external returns (uint256 winnerPlusOne) {
-        (uint256 f, uint256 region) = _loadPvp(handle);
-        (uint256 hdr, uint256 state) = _loadedHeader(f);
+        (uint256 region, uint256 hdr, uint256 state) = _regionHeader(handle);
         (uint256 pair, uint256 turnId) =
             _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
-        _emitTurn(handle, turnId, pair);
-        winnerPlusOne = _drainThenRun(f, region, handle, pair);
+        winnerPlusOne = _runSigned(handle, region, hdr, state, pair, turnId);
     }
 
     /// @notice submitSlotTurnAndExecute without ABI encoding: after the selector, calldata is exactly
@@ -227,11 +225,9 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
             r := calldataload(39)
             vs := calldataload(71)
         }
-        (uint256 f, uint256 region, uint256 handle) = _loadPvpAt(index);
-        (uint256 hdr, uint256 state) = _loadedHeader(f);
+        (uint256 region, uint256 hdr, uint256 state, uint256 handle) = _headerAt(index);
         (uint256 pair, uint256 turnId) = _validateSlotTurn(handle, hdr, state, c, rv, r, vs);
-        _emitTurn(handle, turnId, pair);
-        winnerPlusOne = _drainThenRun(f, region, handle, pair);
+        winnerPlusOne = _runSigned(handle, region, hdr, state, pair, turnId);
     }
 
     /// @notice Stages a signed doubles turn (one ring word); executeBuffered or the next submit runs it.
@@ -243,10 +239,8 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         bytes32 vs
     ) external {
         (uint256 region, uint256 hdr, uint256 state) = _stagingHeader(handle);
-        (uint256 pair, uint256 turnId) =
-            _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
+        (uint256 pair,) = _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
         _stage(region, hdr, state, pair);
-        _emitTurn(handle, turnId, pair);
     }
 
     /// @dev Legacy _validateAndPackSlotTurn (doubles): committer by turn parity, revealer signs
