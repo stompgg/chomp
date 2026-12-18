@@ -726,15 +726,13 @@ library SinglesKernel {
         }
     }
 
+    /// @dev Index of the lowest set bit of a nonzero x below 2^12 (a bucket's step-index bits). The
+    ///      lowest bit is 2^r, and 2^r mod 13 is different for every r below 12, so it indexes a byte
+    ///      table: byte (2^r mod 13) holds r.
     /// @custom:solar-inline always
     function _lowestBit(uint256 x) internal pure returns (uint256 r) {
         assembly ("memory-safe") {
-            let b := and(x, sub(0, x))
-            // x has at most 12 significant bits here
-            r := add(add(gt(b, 0x80), gt(b, 0x8)), add(gt(b, 0x800), 0))
-            r := shl(2, r)
-            let nib := shr(r, b)
-            r := add(r, add(gt(nib, 1), add(gt(nib, 2), gt(nib, 4))))
+            r := byte(mod(and(x, sub(0, x)), 13), 0x000001040209050b03080a070600000000000000000000000000000000000000)
         }
     }
 
