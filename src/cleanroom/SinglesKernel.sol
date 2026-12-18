@@ -34,7 +34,7 @@ library SinglesKernel {
     ///      bit 16 * step + j is set while slot j of the bucket holds a live instance listening at
     ///      `step`. Memory only; rebuilt with the bucket.
     uint256 internal constant IDX_COLUMN = 0x000100010001000100010001000100010001000100010001;
-    /// @dev Step-index spread (rebuildBucket): eleven copies of a step bitmap 15 bits apart, and the
+    /// @dev Step-index spread (_idxSpread): eleven copies of a step bitmap 15 bits apart, and the
     ///      bits 16s (s = 0..10) that select step s from copy s.
     uint256 private constant IDX_COPIES = 0x40008001000200040008001000200040008001;
     uint256 private constant IDX_STEP_BITS = 0x10001000100010001000100010001000100010001;
@@ -962,13 +962,7 @@ library SinglesKernel {
             }
             uint256 ip = f + FrameLib.IDX_OFFSET + (b << 5);
             assembly ("memory-safe") {
-                let m := 0x200040008001
-                let k := 0x0001000100010001
-                let sp := or(
-                    and(mul(and(steps, 0xF), m), k),
-                    or(shl(64, and(mul(and(shr(4, steps), 0xF), m), k)), shl(128, and(mul(shr(8, steps), m), k)))
-                )
-                mstore(ip, or(mload(ip), shl(j, sp)))
+                mstore(ip, or(mload(ip), shl(j, and(mul(steps, IDX_COPIES), IDX_STEP_BITS))))
             }
         }
     }
@@ -983,14 +977,9 @@ library SinglesKernel {
                 steps = 0;
             }
             assembly ("memory-safe") {
-                // Spread step bit s to bit 16s, a nibble at a time: v * (1 + 2^15 + 2^30 + 2^45) puts
-                // copies of v 15 apart (no overlap), so bit k of copy k lands on 16k.
-                let m := 0x200040008001
-                let k := 0x0001000100010001
-                sp := or(
-                    and(mul(and(steps, 0xF), m), k),
-                    or(shl(64, and(mul(and(shr(4, steps), 0xF), m), k)), shl(128, and(mul(shr(8, steps), m), k)))
-                )
+                // Spread step bit s to bit 16s: steps * IDX_COPIES puts copies of the 11 step bits 15
+                // apart (no overlap), so bit s of copy s lands on 16s.
+                sp := and(mul(steps, IDX_COPIES), IDX_STEP_BITS)
             }
         }
     }
