@@ -16,6 +16,7 @@ policy   config.rs (CONFIGS, Policy, Pilot)  bot.rs (Bot, DecisionCtx, BotConfig
 persona  persona.rs (Style, the tolerance band, the doubles stall guard)  archetypes.rs (orderings,
          singles and per-slot doubles)  plans.rs (plans)  duo.rs (doubles-native joint rules)
          solo.rs (singles-native rules)  solo_lead.rs / duo_lead.rs (lead rules)
+         values.rs (value personas: own evaluator, loadouts and rare line over the shipped search)
 eval     evaluator.rs shared.rs view.rs (Seat, Mv, MonSnap/Side snapshots) audit.rs native.rs
          turn_order.rs (the Engine's own scheduler, for munch's CPU oracle)
 data     roster.rs (CSV/JSON -> mons, inline move packing)  jsrng.rs (JS-exact rng streams)
@@ -64,7 +65,7 @@ the same at any thread count.
 pub struct Study { roster, book, mode, games, seed, seed_base, threads, rotate, field, info, cand_teams }
 impl Study {
     pub fn from_args(args: &[String], default_games: usize) -> Study;   // the shared flags
-    pub fn basket(&self, pairs: &[[Pilot; 2]]) -> Vec<Match>;           // drafts x pairs, info mode
+    pub fn basket(&self, pairs: &[[Pilot; 2]]) -> Vec<Match>;           // drafts x pairs, info mode, pilot loadouts
     pub fn outcomes(&self, ms: &[Match]) -> Vec<Result<Outcome, String>>;
 }
 pub fn bench(st: &Study, cand: Pilot, opp: Pilot, events: Option<(usize, &mut String)>) -> BenchRow;
@@ -82,7 +83,7 @@ pub trait Bot: Send {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
     fn observe(&mut self, _own: Option<Mv>, _opp: Option<Mv>, _flag: u8) {}
 }
-pub enum Policy { Random, Greedy, Heuristic, Search(Option<Style>),
+pub enum Policy { Random, Greedy, Heuristic, Search(Option<Style>), Solo(Solo), Value(Values),
                   DoublesGreedy(Difficulty), DoublesSearch, DoublesSparse(Option<Style>), DoublesDuo(Duo) }
 pub struct Pilot { pub name: &'static str, pub policy: Policy }
 pub const CONFIGS: &[(&str, Policy)];  // ("search-shipped", Search(None)),

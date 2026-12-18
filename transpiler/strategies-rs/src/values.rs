@@ -1,75 +1,72 @@
-//! EXPLORATION HARNESS (replaced in the next commit). Value personas: the shipped Hell search with its own leaf evaluator (a value system,
-//! `evaluator::ValueSpec`), instead of a rule banded over Hell's pick. The search itself is the
-//! shipped one (root vetoes, beam, stall breaker); what changes is what it thinks winning looks
-//! like, so the persona's moves differ wherever its proxies disagree with Hell's.
+//! Value personas: the shipped search with its own value system, instead of a rule banded over the
+//! shipped pick. A value persona changes three things and keeps the shipped search's machinery
+//! (root vetoes, beam, stall breaker; in doubles the sparse beam):
+//!
+//! 1. **What winning looks like.** The search's leaves score through the persona's own evaluator
+//!    (`evaluator::ValueSpec`, `evaluator::DoublesSpec`): the shipped lanes re-weighted plus extra
+//!    proxies for winning, and in singles an opponent model that weighs the first reply's mean as
+//!    well as its worst case (`ValueSpec::risk`).
+//! 2. **Its own loadouts.** Each drafted mon with a catalog past four moves equips its unlocked
+//!    moves in place of the default moves the shipped search plays least (`Policy::loadout`,
+//!    applied by `draft::equip_pilot_loadouts`); the drafted mons never change.
+//! 3. **The rare line.** Within a small band of its own search's best row, it plays the move the
+//!    shipped search plays least with that mon (`SHIPPED_SHARE`), through the personas' band
+//!    (`persona::band_pick`); in doubles it also adds the rarest joints the candidate generator
+//!    does not offer.
+//!
+//! notes/PERSONAS.md ("Value personas") has the measurements.
 
-use crate::bot::{Action, Bot, DecisionCtx};
-use crate::bots::SearchBot;
-use crate::bot::BattleMode;
-use crate::doubles::{active_slots, side_slots, slot_options, JointValues, EMPTY_LANE};
-use crate::evaluator::{DoublesSpec, ValueSpec, DOUBLES_SHIPPED, HELL_WEIGHTS, N_DX, N_X};
-use crate::view::{Mv, Seat};
-use crate::roster::RosterMon;
 use std::cmp::Reverse;
 
+use crate::bot::{Action, BattleMode, Bot, DecisionCtx};
+use crate::bots::SearchBot;
+use crate::doubles::{active_slots, side_slots, slot_options, JointValues, EMPTY_LANE};
+use crate::evaluator::{DoublesSpec, ValueSpec};
 use crate::persona::{band_pick, Pref};
+use crate::roster::RosterMon;
 use crate::search::{decide_leaf, decide_styled_leaf, Leaf, RootValues, MUNCH_SINGLES_DEPTH};
 use crate::sim::Sim;
-use crate::view::{move_slot, VCPU};
+use crate::view::{move_slot, Mv, Seat, SWITCH_MOVE_INDEX, VCPU};
 
-/// The named value systems.
+/// The named value personas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Values {
-    /// Singles: [`MAVERICK`] (concave HP, no stamina banking, expectation-leaning opponent), its
-    /// unlocked fifth moves, and the field's rarest moves within [`MAVERICK_RARE_BAND`].
+    /// Singles: [`MAVERICK`], its unlocked moves, the rare line within [`MAVERICK_RARE_BAND`].
     Maverick,
-    /// Doubles: [`MAVERICK_DOUBLES`] (KOs worth less, a healthy bench worth more), its unlocked
-    /// fifth moves, and the field's rarest joints within [`MAVERICK_RARE_BAND`].
+    /// Doubles: [`MAVERICK_DOUBLES`], its unlocked moves, the rare joint within [`MAVERICK_RARE_BAND`].
     MaverickDoubles,
-    /// Exploration only: the value system from `CHOMP_VALUES` (`w0,..,w11;x0,..,x9;risk`).
-    Tune,
-    /// Exploration only, doubles: `CHOMP_DVALUES` (`hp,ko,stamina,boost;x0,..,x5`).
-    DoublesTune,
 }
+
+/// The Maverick's singles value system. HP is worth Σ 100·(4·√h − 1.5·h) per mon (h = its HP
+/// share), so a mon's last hit points are worth far more than its first: keep every own mon
+/// standing, finish the hurt ones. Active stamina is not banked for its own sake (the saturating
+/// stamina lane is off). The deepened rows weigh the opponent's first reply 0.4 worst + 0.6 mean
+/// instead of the worst alone.
+pub const MAVERICK: ValueSpec = ValueSpec {
+    w: [-1.5, 55.0, 1.1, 0.0, 0.0, 30.0, 10.5, 21.7, 14.8, 8.2, 34.0, 0.0],
+    x: [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    risk: 0.6,
+};
+
+/// The Maverick's doubles value system: the shipped doubles evaluator with a KO worth 60 instead of
+/// 150, and 20 per healthy benched mon (at or above half HP), mine minus theirs.
+pub const MAVERICK_DOUBLES: DoublesSpec = DoublesSpec { hp: 1.0, ko: 60.0, stamina: 2.0, boost: 40.0, x: [0.0, 0.0, 20.0, 0.0, 0.0, 0.0] };
+
+/// The band (eval units) within which the Maverick trades its search's pick for a rarer move.
+pub const MAVERICK_RARE_BAND: f64 = 10.0;
 
 impl Values {
     pub fn mode(self) -> BattleMode {
         match self {
-            Values::Maverick | Values::Tune => BattleMode::Singles,
-            Values::MaverickDoubles | Values::DoublesTune => BattleMode::Doubles,
+            Values::Maverick => BattleMode::Singles,
+            Values::MaverickDoubles => BattleMode::Doubles,
         }
     }
 
     pub fn build(self) -> Box<dyn Bot> {
-        match self.mode() {
-            BattleMode::Singles => Box::new(ValueBot::new(self)),
-            BattleMode::Doubles => Box::new(DoublesValueBot::new(self)),
-        }
-    }
-
-    pub fn spec(self) -> ValueSpec {
         match self {
-            Values::Maverick => MAVERICK,
-            Values::Tune => tune_spec(),
-            Values::MaverickDoubles | Values::DoublesTune => ValueSpec { w: HELL_WEIGHTS, x: [0.0; N_X], risk: 0.0 },
-        }
-    }
-
-    pub fn doubles_spec(self) -> &'static DoublesSpec {
-        match self {
-            Values::MaverickDoubles => &MAVERICK_DOUBLES,
-            Values::DoublesTune => doubles_tune_spec(),
-            Values::Maverick | Values::Tune => &DOUBLES_SHIPPED,
-        }
-    }
-
-    /// The band (eval units) within which the persona trades the search's move for a rarer one
-    /// (0 = never).
-    pub fn rare_band(self) -> f64 {
-        match self {
-            Values::Maverick | Values::MaverickDoubles => MAVERICK_RARE_BAND,
-            Values::Tune => std::env::var("CHOMP_RARE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
-            Values::DoublesTune => std::env::var("CHOMP_DRARE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+            Values::Maverick => Box::new(ValueBot::new(MAVERICK, MAVERICK_RARE_BAND)),
+            Values::MaverickDoubles => Box::new(DoublesValueBot::new(&MAVERICK_DOUBLES, MAVERICK_RARE_BAND)),
         }
     }
 
@@ -79,27 +76,9 @@ impl Values {
         match self {
             Values::Maverick => unlocked_loadout(m, SHIPPED_SHARE),
             Values::MaverickDoubles => unlocked_loadout(m, DOUBLES_SHIPPED_SHARE),
-            Values::Tune | Values::DoublesTune => tune_loadouts().get(&m.name).cloned(),
         }
     }
 }
-
-/// The Maverick's singles value system: HP is worth Σ 100·(4·√h − 1.5·h) per mon (h = its HP
-/// share), so a mon's last hit points are worth far more than its first (keep every own mon
-/// standing, finish the hurt ones); active stamina is not banked for its own sake; and the
-/// deepened rows weigh the opponent's replies 0.4 worst + 0.6 mean instead of the worst alone.
-pub const MAVERICK: ValueSpec = ValueSpec {
-    w: [-1.5, 55.0, 1.1, 0.0, 0.0, 30.0, 10.5, 21.7, 14.8, 8.2, 34.0, 0.0],
-    x: [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    risk: 0.6,
-};
-
-/// The Maverick's doubles value system: the shipped doubles evaluator with a KO worth 60 instead of
-/// 150 and 20 per healthy benched mon (at or above half HP), mine minus theirs.
-pub const MAVERICK_DOUBLES: DoublesSpec = DoublesSpec { hp: 1.0, ko: 60.0, stamina: 2.0, boost: 40.0, x: [0.0, 0.0, 20.0, 0.0, 0.0, 0.0] };
-
-/// The band (eval units) within which the Maverick trades the search's pick for a rarer move.
-pub const MAVERICK_RARE_BAND: f64 = 10.0;
 
 /// A mon's unlocked loadout: each catalog move past the default four replaces the default move
 /// the shipped search plays least (`share`; ties drop the later lane). None for a mon with no
@@ -108,7 +87,7 @@ fn unlocked_loadout(m: &RosterMon, share: &[(&str, u8)]) -> Option<Vec<usize>> {
     if m.catalog.len() <= 4 {
         return None;
     }
-    let of = |i: usize| share.iter().find(|(n, _)| *n == m.catalog[i].name).map_or(0, |&(_, s)| s);
+    let of = |i: usize| share_of(share, Some(&m.catalog[i].name));
     let mut keep: Vec<usize> = (0..4).collect();
     for extra in 4..m.catalog.len() {
         let pos = (0..keep.len()).filter(|&p| keep[p] < 4).min_by_key(|&p| (of(keep[p]), Reverse(p)))?;
@@ -117,57 +96,6 @@ fn unlocked_loadout(m: &RosterMon, share: &[(&str, u8)]) -> Option<Vec<usize>> {
     }
     keep.sort_unstable();
     Some(keep)
-}
-
-/// Exploration only: `CHOMP_LOADOUT` = `Mon=i,j,k,l;Mon=...` (catalog indices).
-fn tune_loadouts() -> &'static std::collections::HashMap<String, Vec<usize>> {
-    static L: std::sync::OnceLock<std::collections::HashMap<String, Vec<usize>>> = std::sync::OnceLock::new();
-    L.get_or_init(|| {
-        let raw = std::env::var("CHOMP_LOADOUT").unwrap_or_default();
-        raw.split(';')
-            .filter_map(|e| e.split_once('='))
-            .map(|(m, ix)| (m.trim().to_string(), ix.split(',').map(|i| i.trim().parse().expect("CHOMP_LOADOUT: an index")).collect()))
-            .collect()
-    })
-}
-
-fn doubles_tune_spec() -> &'static DoublesSpec {
-    static SPEC: std::sync::OnceLock<DoublesSpec> = std::sync::OnceLock::new();
-    SPEC.get_or_init(|| {
-        let raw = std::env::var("CHOMP_DVALUES").unwrap_or_default();
-        let mut parts = raw.split(';');
-        let mut base = [DOUBLES_SHIPPED.hp, DOUBLES_SHIPPED.ko, DOUBLES_SHIPPED.stamina, DOUBLES_SHIPPED.boost];
-        let mut x = [0.0f64; N_DX];
-        for (out, part) in [(&mut base[..], parts.next()), (&mut x[..], parts.next())] {
-            if let Some(p) = part.filter(|p| !p.trim().is_empty()) {
-                for (i, v) in p.split(',').enumerate() {
-                    out[i] = v.trim().parse().expect("CHOMP_DVALUES: a number");
-                }
-            }
-        }
-        DoublesSpec { hp: base[0], ko: base[1], stamina: base[2], boost: base[3], x }
-    })
-}
-
-fn tune_spec() -> ValueSpec {
-    static SPEC: std::sync::OnceLock<ValueSpec> = std::sync::OnceLock::new();
-    *SPEC.get_or_init(|| {
-        let raw = std::env::var("CHOMP_VALUES").unwrap_or_default();
-        let mut parts = raw.split(';');
-        let mut w = HELL_WEIGHTS;
-        let mut x = [0.0f64; N_X];
-        let parse_into = |s: Option<&str>, out: &mut [f64]| {
-            if let Some(s) = s.filter(|s| !s.trim().is_empty()) {
-                for (i, v) in s.split(',').enumerate() {
-                    out[i] = v.trim().parse().expect("CHOMP_VALUES: a number");
-                }
-            }
-        };
-        parse_into(parts.next(), &mut w);
-        parse_into(parts.next(), &mut x);
-        let risk = parts.next().map_or(0.0, |r| r.trim().parse().unwrap_or(0.0));
-        ValueSpec { w, x, risk }
-    })
 }
 
 /// How often the shipped search plays each move, as a share (%) of its mon's moves on free turns
@@ -239,61 +167,6 @@ const SHIPPED_SHARE: &[(&str, u8)] = &[
     ("Vital Siphon", 33),
 ];
 
-fn shipped_share(name: Option<&str>) -> u8 {
-    name.and_then(|n| SHIPPED_SHARE.iter().find(|(m, _)| *m == n)).map_or(0, |&(_, s)| s)
-}
-
-/// The shipped search under a value system, optionally preferring the moves the shipped search
-/// plays least within `rare_band` of its own best row.
-pub struct ValueBot {
-    inner: SearchBot,
-    spec: ValueSpec,
-    rare_band: f64,
-}
-
-impl ValueBot {
-    pub fn new(values: Values) -> Self {
-        ValueBot { inner: SearchBot::new(MUNCH_SINGLES_DEPTH), spec: values.spec(), rare_band: values.rare_band() }
-    }
-}
-
-impl Bot for ValueBot {
-    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
-        let (pm, peek, opts) = self.inner.prepare(ctx);
-        let depth = self.inner.depth;
-        let view = ctx.singles_view();
-        let leaf = Leaf::Value(&self.spec);
-        let mv = if self.rare_band > 0.0 {
-            let (seat, bk, me, band) = (ctx.seat, view.bk, view.cpu_active, self.rare_band);
-            let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
-                // A row's preference: its move's shipped share (switches and rests last). Only a
-                // move the search picked is traded for a rarer one.
-                let pref: Vec<Pref> = rv
-                    .rows
-                    .iter()
-                    .map(|m| {
-                        let share = if m.move_index < 4 {
-                            shipped_share(move_slot(sim, seat, bk, VCPU, me, m.move_index as usize).and_then(crate::roster::move_name_of))
-                        } else {
-                            u8::MAX
-                        };
-                        (share, Reverse(0))
-                    })
-                    .collect();
-                if pref[rv.hell].0 == u8::MAX {
-                    return rv.hell;
-                }
-                band_pick(sim, rv, &vec![false; pref.len()], &pref, band, 0.0)
-            };
-            decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, band, &mut policy)
-        } else {
-            decide_leaf(ctx.sim, ctx.seat, view, pm, leaf, depth, peek, ctx.rng, &opts)
-        };
-        self.inner.record(mv);
-        Action::Single(mv)
-    }
-}
-
 /// The doubles shipped search's share (%) of each move among its mon's moves on normal turns
 /// (doubles round-robin, 100 drafts per opponent). A move missing here is one it never plays.
 const DOUBLES_SHIPPED_SHARE: &[(&str, u8)] = &[
@@ -356,12 +229,67 @@ const DOUBLES_SHIPPED_SHARE: &[(&str, u8)] = &[
     ("Vital Siphon", 38),
 ];
 
-/// Extra joints the rarity preference adds to the root (as `duo.rs` does for its rules).
+fn share_of(table: &[(&str, u8)], name: Option<&str>) -> u8 {
+    name.and_then(|n| table.iter().find(|(m, _)| *m == n)).map_or(0, |&(_, s)| s)
+}
+
+/// The shipped singles search under a value system, trading its pick for the rarest move within
+/// `rare_band` of it (0 = never).
+pub struct ValueBot {
+    inner: SearchBot,
+    spec: ValueSpec,
+    rare_band: f64,
+}
+
+impl ValueBot {
+    pub fn new(spec: ValueSpec, rare_band: f64) -> Self {
+        ValueBot { inner: SearchBot::new(MUNCH_SINGLES_DEPTH), spec, rare_band }
+    }
+}
+
+impl Bot for ValueBot {
+    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
+        let (pm, peek, opts) = self.inner.prepare(ctx);
+        let depth = self.inner.depth;
+        let view = ctx.singles_view();
+        let leaf = Leaf::Value(&self.spec);
+        let mv = if self.rare_band > 0.0 {
+            let (seat, bk, me, band) = (ctx.seat, view.bk, view.cpu_active, self.rare_band);
+            let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
+                // A row's preference: its move's shipped share (switches and rests last). Only a
+                // move the search picked is traded for a rarer one.
+                let pref: Vec<Pref> = rv
+                    .rows
+                    .iter()
+                    .map(|m| {
+                        let share = if m.move_index < 4 {
+                            share_of(SHIPPED_SHARE, move_slot(sim, seat, bk, VCPU, me, m.move_index as usize).and_then(crate::roster::move_name_of))
+                        } else {
+                            u8::MAX
+                        };
+                        (share, Reverse(0))
+                    })
+                    .collect();
+                if pref[rv.hell].0 == u8::MAX {
+                    return rv.hell;
+                }
+                band_pick(sim, rv, &vec![false; pref.len()], &pref, band, 0.0)
+            };
+            decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, band, &mut policy)
+        } else {
+            decide_leaf(ctx.sim, ctx.seat, view, pm, leaf, depth, peek, ctx.rng, &opts)
+        };
+        self.inner.record(mv);
+        Action::Single(mv)
+    }
+}
+
+/// Extra joints the rare line adds to the doubles root (as `duo.rs` does for its rules).
 const EXTRA_JOINTS: usize = 4;
 
-/// The sparse doubles search under a value system, optionally preferring the moves the shipped
-/// doubles search plays least within `rare_band` of its own best joint, with the doubles
-/// personas' loop breaker.
+/// The sparse doubles search under a value system (leads and forced switches included), trading
+/// its pick for the rarest joint within `rare_band` of it, with the doubles personas' loop
+/// breaker.
 pub struct DoublesValueBot {
     spec: &'static DoublesSpec,
     rare_band: f64,
@@ -370,68 +298,28 @@ pub struct DoublesValueBot {
 }
 
 impl DoublesValueBot {
-    pub fn new(values: Values) -> Self {
-        DoublesValueBot { spec: values.doubles_spec(), rare_band: values.rare_band(), bitmap: 0, stall: Default::default() }
+    pub fn new(spec: &'static DoublesSpec, rare_band: f64) -> Self {
+        DoublesValueBot { spec, rare_band, bitmap: 0, stall: Default::default() }
     }
 }
 
-/// A slot submission's preference: its move's shipped doubles share (switches and rests last).
+/// A slot submission's shipped doubles share (switches, rests and empty lanes last).
 fn slot_share(sim: &mut Sim, side: u8, mon: u32, m: Mv) -> u8 {
     if m.move_index >= 4 || mon == EMPTY_LANE {
         return u8::MAX;
     }
     let name = move_slot(sim, Seat { cpu: 1 }, sim.battle_key, side, mon as usize, m.move_index as usize).and_then(crate::roster::move_name_of);
-    name.and_then(|n| DOUBLES_SHIPPED_SHARE.iter().find(|(k, _)| *k == n)).map_or(0, |&(_, s)| s)
+    share_of(DOUBLES_SHIPPED_SHARE, name)
 }
 
 impl Bot for DoublesValueBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let (sim, side) = (&mut *ctx.sim, ctx.seat.cpu);
         let bk = sim.battle_key;
-        let band = self.rare_band;
+        let (band, bitmap) = (self.rare_band, self.bitmap);
         let vetoed = self.stall.vetoes(sim);
-        let bitmap = self.bitmap;
         let mut policy = |sim: &mut Sim, jv: &mut JointValues| -> usize {
-            let pick = if band > 0.0 {
-                let slots = active_slots(sim, bk);
-                let [a0, a1] = side_slots(side);
-                let (m0, m1) = (slots[a0], slots[a1]);
-                // A joint's preference: its rarer move's share, then the other's.
-                let pref = |sim: &mut Sim, j: (Mv, Mv)| -> (u8, u8) {
-                    let (x, y) = (slot_share(sim, side, m0, j.0), slot_share(sim, side, m1, j.1));
-                    (x.min(y), x.max(y))
-                };
-                let hell_pref = pref(sim, jv.rows[jv.hell]);
-                if hell_pref.0 == u8::MAX {
-                    jv.hell
-                } else {
-                    // The most preferred legal joints the candidate generator does not offer.
-                    let (o0, o1) = (slot_options(sim, bk, side, a0, bitmap), slot_options(sim, bk, side, a1, bitmap));
-                    let mut extra: Vec<((u8, u8), (Mv, Mv))> = Vec::new();
-                    for &x in &o0 {
-                        for &y in &o1 {
-                            if x.move_index == crate::view::SWITCH_MOVE_INDEX && x == y {
-                                continue;
-                            }
-                            let j = (x, y);
-                            let p = pref(sim, j);
-                            if p < hell_pref && !jv.rows.contains(&j) {
-                                extra.push((p, j));
-                            }
-                        }
-                    }
-                    extra.sort_by_key(|e| e.0);
-                    let floor = jv.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max) - band;
-                    for (_, j) in extra.into_iter().take(EXTRA_JOINTS) {
-                        jv.add_row(sim, j, floor);
-                    }
-                    let rows = jv.rows.clone();
-                    let pref: Vec<(u8, u8)> = rows.iter().map(|&j| pref(sim, j)).collect();
-                    band_pick(sim, jv, &vec![false; pref.len()], &pref, band, 0.0)
-                }
-            } else {
-                jv.hell
-            };
+            let pick = if band > 0.0 { rare_joint(sim, jv, side, bitmap, band) } else { jv.hell };
             crate::persona::avoid(sim, jv, pick, &vetoed)
         };
         let (a, c) = crate::doubles::sparse_styled_with(sim, bk, side, &mut self.bitmap, Some(self.spec), &mut policy);
@@ -440,9 +328,53 @@ impl Bot for DoublesValueBot {
     }
 }
 
+/// The band pick over joints ordered by their rarer move's share, then the other's. The rarest
+/// legal joints the candidate generator does not offer join the root first (at most
+/// [`EXTRA_JOINTS`]). A joint of two switches or rests is never traded.
+fn rare_joint(sim: &mut Sim, jv: &mut JointValues, side: u8, bitmap: u32, band: f64) -> usize {
+    let bk = sim.battle_key;
+    let slots = active_slots(sim, bk);
+    let [a0, a1] = side_slots(side);
+    let (m0, m1) = (slots[a0], slots[a1]);
+    let pref = |sim: &mut Sim, j: (Mv, Mv)| -> (u8, u8) {
+        let (x, y) = (slot_share(sim, side, m0, j.0), slot_share(sim, side, m1, j.1));
+        (x.min(y), x.max(y))
+    };
+    let hell_pref = pref(sim, jv.rows[jv.hell]);
+    if hell_pref.0 == u8::MAX {
+        return jv.hell;
+    }
+    let (o0, o1) = (slot_options(sim, bk, side, a0, bitmap), slot_options(sim, bk, side, a1, bitmap));
+    let mut extra: Vec<((u8, u8), (Mv, Mv))> = Vec::new();
+    for &x in &o0 {
+        for &y in &o1 {
+            if x.move_index == SWITCH_MOVE_INDEX && x == y {
+                continue;
+            }
+            let p = pref(sim, (x, y));
+            if p < hell_pref && !jv.rows.contains(&(x, y)) {
+                extra.push((p, (x, y)));
+            }
+        }
+    }
+    extra.sort_by_key(|e| e.0);
+    let floor = jv.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max) - band;
+    for (_, j) in extra.into_iter().take(EXTRA_JOINTS) {
+        jv.add_row(sim, j, floor);
+    }
+    let rows = jv.rows.clone();
+    let prefs: Vec<(u8, u8)> = rows.iter().map(|&j| pref(sim, j)).collect();
+    band_pick(sim, jv, &vec![false; prefs.len()], &prefs, band, 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evaluator::{HELL_WEIGHTS, N_X};
+    use crate::game::{play, OnExecute, Turn};
+    use crate::jsrng::JsRng;
+    use crate::search::{decide_with, SearchOpts};
+    use crate::view::capture_view;
 
     /// The unlocked loadouts swap each fifth move in for the default move the shipped search plays
     /// least, in singles and in doubles.
@@ -459,5 +391,34 @@ mod tests {
         assert_eq!(names(Values::MaverickDoubles, "Ghouliath"), ["Eternal Grudge", "Infernal Flame", "Osteoporosis", "Grave Affliction"]);
         let gorillax = roster.mons.iter().find(|m| m.name == "Gorillax").unwrap();
         assert_eq!(Values::Maverick.loadout(gorillax), None);
+    }
+
+    /// A value system equal to the shipped evaluator (no extra lanes, maximin) decides exactly as
+    /// the shipped search, so a value persona differs from it only by its own values.
+    #[test]
+    fn shipped_values_play_the_shipped_search() {
+        let roster = crate::roster::load_roster(&crate::cli::chomp_root());
+        let book = crate::roster::address_book();
+        let ship = crate::config::Pilot::named("search-shipped");
+        let matches = crate::draft::basket(&roster, BattleMode::Singles, 4, 0xbeefcafe, 10_000, &[[ship; 2]], false);
+        let spec = ValueSpec { w: HELL_WEIGHTS, x: [0.0; N_X], risk: 0.0 };
+        let mut checked = 0;
+        for m in &matches {
+            play(m, &book, &mut OnExecute(|sim: &mut Sim, turn: &Turn| {
+                let (bk, moves) = (sim.battle_key, [turn.mv(0), turn.mv(1)]);
+                for side in 0..2usize {
+                    let (Some(_), Some(pm)) = (moves[side], moves[1 - side]) else { continue };
+                    let seat = Seat { cpu: side as u8 };
+                    let view = capture_view(sim, seat, bk);
+                    let mut rng = JsRng::new(1);
+                    let opts = SearchOpts::default();
+                    let want = decide_with(sim, seat, &view, pm, &HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, &mut rng, &opts);
+                    let got = decide_leaf(sim, seat, &view, pm, Leaf::Value(&spec), MUNCH_SINGLES_DEPTH, true, &mut rng, &opts);
+                    assert_eq!(got, want, "seed {}", m.seed);
+                    checked += 1;
+                }
+            }));
+        }
+        assert!(checked > 50, "too few decisions checked: {checked}");
     }
 }

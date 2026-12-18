@@ -829,6 +829,90 @@ of drafts.
   the lead itself.
 - Shipped outputs are unchanged: gate3 is identical, and no gate run uses a doubles persona.
 
+## Value personas (`values.rs`)
+
+Every persona above bands the shipped search: it plays the shipped pick unless its rule prefers a
+row within a tolerance of it, so its moves stay close to the shipped search's. In singles every such
+persona's nearest other pilot is 0.13-0.19 apart in move-name Jensen-Shannon distance; the heuristic
+CPU is 0.31 from its nearest, at about -31 points. A value persona changes the decision core
+instead:
+
+1. **Its own value system.** The search scores leaves with the persona's evaluator:
+   - singles: `evaluator::ValueSpec`, the twelve lanes re-weighted plus ten extra proxies
+     (`X_*`: concave and convex HP, active HP, healthy bench, afflicted mons, boosts split by
+     side, favourable switch-ins, opposing stamina) and a risk attitude;
+   - doubles: `evaluator::DoublesSpec`, the shipped doubles lanes re-weighted plus six (`DX_*`).
+   - `search::Leaf` and `doubles::DEv` carry the evaluator through the searches. The shipped bots
+     pass the linear evaluator / `None`, so their paths are unchanged
+     (`values::tests::shipped_values_play_the_shipped_search`; gate3 identical).
+   - **Risk** (`ValueSpec::risk` = λ): in the deepened rows, the opponent's first interior reply
+     is weighed (1-λ)·worst + λ·mean instead of the worst alone. That node is searched unpruned;
+     the plies below it stay pruned maximin.
+2. **Its own loadouts.** A drafted mon whose catalog has moves past the default four equips them in
+   place of the default moves the shipped search plays least with it (`Policy::loadout`, applied
+   to either seat by `Study::basket` through `draft::equip_pilot_loadouts`). The drafted mons never
+   change, so every pilot still plays the same drafts.
+3. **The rare line.** Within a band of its own search's best row, it plays the move the shipped
+   search plays least with that mon (`SHIPPED_SHARE`, `DOUBLES_SHIPPED_SHARE`: shares from the
+   shipped round-robins), through `persona::band_pick`. A switch or rest the search picked is
+   never traded. In doubles it first adds the rarest legal joints the candidate generator does not
+   offer (at most 4, as the duo rules do), and carries the doubles stall guard.
+
+### Maverick
+
+| | `maverick` (singles) | `maverick-doubles` |
+|---|---|---|
+| Value system | HP worth Σ 100·(4√h − 1.5h) per mon (a mon's last HP far above its first: keep every mon standing, finish the hurt ones); no saturating stamina lane; risk λ = 0.6 | the shipped doubles lanes with a KO worth 60 (not 150) and 20 per healthy benched mon (at or above half HP) |
+| Loadouts | Big Bellow, Equilibrium, All In, Invoke Taboo, Foul Language, Grave Affliction, Sanctify, Quickstorm in place of the least-played default | the same moves, against the doubles shares |
+| Rare band | 10 | 10 |
+
+Measured on the round-robin of notes above (every pilot of the mode, 100 drafts per opponent, the
+candidate peeking in singles), base the shipped search's own round-robin, floor the shipped search
+on `--seed-base 20000`; held-out: a second draft set (`--seed 4242`, 200 drafts per opponent)
+against the shipped search's round-robin there.
+
+| | Maverick (singles) | Maverick (doubles) |
+|---|---|---|
+| Win vs the shipped search's round-robin | +2.9 [-2.1, +8.1] | +4.8 [+0.3, +9.4] |
+| Held-out drafts | +2.5 [-1.2, +6.2] | +4.6 [+1.6, +8.0] |
+| Head-to-head vs the shipped search | 75% (the shipped mirror 65%) | 49% (mirror 51%) |
+| Win rate across the field | 74.7% (shipped 71.8%) | 59.0% (shipped 54.2%) |
+| Move-name JS distance: shipped / nearest pilot | 0.363 / Wildcard 0.353 | 0.424 / Late Bloomer 0.395 (25-draft field logs) |
+| Action-mix distance: shipped / nearest | 0.144 / Fortress 0.121 | 0.223 / Hexer (doubles) 0.163 |
+| Distinct families | combos +0.190, combo breadth +3.32/game, payoff hits +1.23/game | boards +0.048, combos +0.151, payoff hits +1.05/game |
+| Other | leads differ +32pp, rest -4.8pp, support moves +12pp, games 3.6 turns longer, 6 turn caps of 1,800 (base 0) | support moves +10pp, pivots -2.1pp, focus fire -3.1pp |
+| Cost (decision Ir vs the shipped search) | 1.43x | 1.10x |
+
+- Its lines: Aurox's Big Bellow (6.3 per game it is drafted, often twice running), Xmon's Invoke
+  Taboo (4.0) and Contagious Slumber, Sofabbi's All In, Iblivion's Loop and Renormalize; in doubles
+  All In (3.7 per game), Big Bellow, Eternal Grudge, Honey Bribe, Chill Out and Equilibrium, none
+  of which the shipped doubles search plays.
+- Cost was measured as decision Ir per decision against `greedy` (singles) / `doubles-hard`
+  (doubles), 24 games each, on the same drafts as the shipped search. The singles risk node is
+  most of it: without risk the Maverick costs 0.98x, and risk at every deepened node 1.57x.
+
+### What did not work
+
+- **Re-weighting alone barely moves play.** On the training drafts (`--seed 777`, 300 drafts against
+  8 pilots), every re-weighting or extra proxy kept the move-name distance to the shipped search
+  at 0.04-0.14 (two shipped runs: 0.04). Anything above about 0.09 cost 3-21 points (status
+  pressure x3: -4; own boosts: -10; speed and threat x3: -8; race and threat x5: -21; healthy bench
+  x3: -9). HP and KOs decide most moves; the search absorbs the rest. Doubles is the same (all
+  within 2 points, distance at most 0.07).
+- **Risk alone and the value system alone** did not validate: risk 0.6 on the shipped weights
+  +0.0, the Maverick's value system without the loadouts and the rare line +0.6, both near the
+  shipped search's moves (0.07, 0.11). Inside the Maverick, the risk node is worth about 2 points
+  on both held-out sets (without it +0.5 and +0.7).
+- **The rare line alone** reaches the shipped search's distance but not the field's: the Wildcard
+  already plays near-tied rows at random, so it is the nearest pilot (band 20: 0.16; band 40:
+  0.24, no gain in strength).
+- **Disruptor** (the Maverick's value system plus afflicted mons 15, opposing boosts 20 and
+  opposing stamina 8, with loadouts that drop each mon's most-played set-up move instead): -2.0 and
+  -1.2 on the two sets, 0.33 from its nearest pilot (Pivot) and 0.34 from the Maverick. In doubles,
+  dropping set-up moves cost 7-10 points on the training drafts.
+- Loadouts on the shipped search play some unlocked moves rarely (Grave Affliction 1-2% of
+  Ghouliath's moves, Sanctify 2-4% of Inutia's); Big Bellow is the exception.
+
 ## Porting to munch
 
 munch registers persona CPUs next to `maximin` (Hell) in `src/app/services/cpu/registry.ts`. A persona
