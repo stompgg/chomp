@@ -26,6 +26,23 @@ abstract contract NirvammaKit is KitBase {
             uint256 id = (KitIds.NIRVAMMA << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
             uint256 self = Cmd.callSelfLane(c);
+            if (id == KitIds.ADAPTOR) {
+                // First: Adaptor runs at every damage Nirvamma takes (PreDamage and AfterDamage).
+                uint256 data = Cmd.callData(c);
+                uint256 source = _compactSource(Cmd.callSource(c));
+                if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_PRE_DAMAGE) {
+                    if (data == source) {
+                        _setInflight(o, uint256(_prior(c) / 2) & 0xFFFFFFFF);
+                    }
+                    return;
+                }
+                if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
+                    if (_prior(c) > 0 && data == 0) {
+                        _setData(o, source);
+                    }
+                    return;
+                }
+            }
             uint256 side = self >> 2;
             if (hook == Cmd.HOOK_MOVE) {
                 uint256 rec = Cmd.callRecord(c);
@@ -123,21 +140,6 @@ abstract contract NirvammaKit is KitBase {
             } else if (id == KitIds.HARD_RESET && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_MOVE) {
                 _hardResetAfterMove(o, c, self, Cmd.callData(c));
                 return;
-            } else if (id == KitIds.ADAPTOR) {
-                uint256 data = Cmd.callData(c);
-                uint256 source = _compactSource(Cmd.callSource(c));
-                if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_PRE_DAMAGE) {
-                    if (data == source) {
-                        _setInflight(o, uint256(_prior(c) / 2) & 0xFFFFFFFF);
-                    }
-                    return;
-                }
-                if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
-                    if (_prior(c) > 0 && data == 0) {
-                        _setData(o, source);
-                    }
-                    return;
-                }
             }
             revert UnknownMechanic(id, hook);
         }

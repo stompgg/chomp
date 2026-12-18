@@ -24,6 +24,11 @@ abstract contract AuroxKit is KitBase {
             uint256 id = (KitIds.AUROX << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
             uint256 self = Cmd.callSelfLane(c);
+            if (id == KitIds.UP_ONLY && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
+                // First: the passive fires on every hit Aurox takes, more often than any move.
+                _push(o, Cmd.boostAdd(self, true, Cmd.boostLane(UP_ONLY_PERCENT, true)));
+                return;
+            }
             uint256 side = self >> 2;
             if (hook == Cmd.HOOK_MOVE) {
                 uint256 rec = Cmd.callRecord(c);
@@ -110,9 +115,6 @@ abstract contract AuroxKit is KitBase {
                     _removeSelf(o);
                     return;
                 }
-            } else if (id == KitIds.UP_ONLY && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
-                _push(o, Cmd.boostAdd(self, true, Cmd.boostLane(UP_ONLY_PERCENT, true)));
-                return;
             }
             revert UnknownMechanic(id, hook);
         }

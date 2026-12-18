@@ -26,7 +26,20 @@ abstract contract GorillaxKit is KitBase {
             uint256 id = (KitIds.GORILLAX << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
             uint256 self = Cmd.callSelfLane(c);
-            if (id == KitIds.ROCK_PULL) {
+            if (id == KitIds.ANGERY) {
+                uint256 charges = Cmd.callData(c);
+                if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
+                    _setData(o, charges + 1);
+                    return;
+                }
+                if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
+                    if (charges >= 3) {
+                        _push(o, Cmd.hpDelta(self, int256(_maxHp(self) / 6)));
+                        _setData(o, 0);
+                    }
+                    return;
+                }
+            } else if (id == KitIds.ROCK_PULL) {
                 if (hook == Cmd.HOOK_MOVE_ORDER) {
                     // Legacy priority(): any opposing slot that chose a switch.
                     uint256 oppSide = 1 - (self >> 2);
@@ -42,19 +55,6 @@ abstract contract GorillaxKit is KitBase {
                         _push(o, _earthHit(self, tSlot, OPPONENT_POWER));
                     } else {
                         _push(o, _selfHit(self));
-                    }
-                    return;
-                }
-            } else if (id == KitIds.ANGERY) {
-                uint256 charges = Cmd.callData(c);
-                if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_AFTER_DAMAGE) {
-                    _setData(o, charges + 1);
-                    return;
-                }
-                if (hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_ROUND_END) {
-                    if (charges >= 3) {
-                        _push(o, Cmd.hpDelta(self, int256(_maxHp(self) / 6)));
-                        _setData(o, 0);
                     }
                     return;
                 }
