@@ -563,4 +563,12 @@ contract CleanroomPvpShellTest is CleanroomDoublesBase {
         }
         revert("no CpuBattle record");
     }
+
+    // ---- 10: compact entry selectors carry three zero bytes ----
+
+    function test_compactEntrySelectors() public {
+        assertEq(uint32(CleanroomEngine.turnStUVA1.selector), 0x0000009b);
+        assertEq(uint32(bytes4(keccak256("turnStUVA1()"))), 0x0000009b);
+        assertEq(uint32(bytes4(keccak256("slotTviqK1()"))), 0x000000dd);
+    }
 }

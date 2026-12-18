@@ -295,11 +295,13 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         winnerPlusOne = _runSigned(handle, region, hdr, state, pair, turnId, revealer);
     }
 
-    /// @notice submitSlotTurnAndExecute without ABI encoding: after the selector, calldata is exactly
+    /// @notice The compact doubles turn entry, "submitSlotTurnCompact": submitSlotTurnAndExecute without
+    ///         ABI encoding. Named `slotTviqK1` for its selector, 0x000000dd (three zero bytes, 396 Mega
+    ///         per turn; see CleanroomEngine.turnStUVA1). After the selector, calldata is exactly
     ///         `region index 3 | committer side word 16 | revealer side word 16 | r 32 | vs 32` (99 bytes,
     ///         big-endian; side words as submitSlotTurnAndExecute's). The handle's generation is the
     ///         region's current one; the revealer signs the same DualSignedSlotReveal.
-    function submitSlotTurnCompact() external returns (uint256 winnerPlusOne) {
+    function slotTviqK1() external returns (uint256 winnerPlusOne) {
         uint256 index;
         uint256 c;
         uint256 rv;

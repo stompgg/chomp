@@ -135,22 +135,22 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         return abi.encodeCall(cr.startPvpSigned, (region, o, r, vs));
     }
 
-    /// @dev Calldata of CleanroomEngine.submitTurnCompact for a committer-first packed turn (as
+    /// @dev Calldata of the compact singles turn entry (CleanroomEngine.turnStUVA1) for a committer-first packed turn (as
     ///      submitTurnAndExecute takes it) in region `index`.
     function _compactTurnCd(uint256 index, uint256 packed, bytes32 r, bytes32 vs) internal pure returns (bytes memory) {
         return abi.encodePacked(
-            CleanroomEngine.submitTurnCompact.selector, uint24(index), uint128(packed), uint128(packed >> 128), r, vs
+            CleanroomEngine.turnStUVA1.selector, uint24(index), uint128(packed), uint128(packed >> 128), r, vs
         );
     }
 
-    /// @dev Calldata of CleanroomDoublesEngine.submitSlotTurnCompact in region `index`.
+    /// @dev Calldata of the compact doubles turn entry (CleanroomDoublesEngine.slotTviqK1) in region `index`.
     function _compactSlotTurnCd(uint256 index, uint256 committer, uint256 revealer, bytes32 r, bytes32 vs)
         internal
         pure
         returns (bytes memory)
     {
         return abi.encodePacked(
-            CleanroomDoublesEngine.submitSlotTurnCompact.selector, uint24(index), uint128(committer), uint128(revealer), r, vs
+            CleanroomDoublesEngine.slotTviqK1.selector, uint24(index), uint128(committer), uint128(revealer), r, vs
         );
     }
 

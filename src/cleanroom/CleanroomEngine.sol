@@ -439,12 +439,16 @@ contract CleanroomEngine is CleanroomShellBase {
         winnerPlusOne = _runSigned(handle, region, hdr, state, packed, turnId, revealer);
     }
 
-    /// @notice submitTurnAndExecute without ABI encoding: after the selector, calldata is exactly
+    /// @notice The compact turn entry, "submitTurnCompact": submitTurnAndExecute without ABI encoding.
+    ///         The function is named `turnStUVA1` because its selector, 0x0000009b, has three zero bytes
+    ///         (found by an offline search over names): a zero calldata byte costs 44 on MegaETH
+    ///         against 176 for a nonzero one, so the selector is worth 396 Mega per turn. After it,
+    ///         calldata is exactly
     ///         `region index 3 | committer half 16 | revealer half 16 | r 32 | vs 32` (99 bytes,
     ///         big-endian), a half being submitTurnAndExecute's 128-bit side (salt 104 | extra 16 |
     ///         move 8, so its bytes are salt 13 | extra 2 | move 1). The handle's generation is the
     ///         region's current one; the revealer signs the same DualSignedReveal.
-    function submitTurnCompact() external returns (uint256 winnerPlusOne) {
+    function turnStUVA1() external returns (uint256 winnerPlusOne) {
         uint256 index;
         uint256 c;
         uint256 rv;
