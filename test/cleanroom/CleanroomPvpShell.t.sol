@@ -292,4 +292,72 @@ contract CleanroomPvpShellTest is CleanroomDoublesBase {
         vm.prank(p0);
         cr.submitTurnAndExecute(hA, packedB, rB, vsB);
     }
+
+    // ---- 6: offer deadline and cancel ----
+
+    function test_expiredOfferIsRefused() public {
+        uint64 deadline = uint64(vm.getBlockTimestamp() + 100);
+        bytes memory cd = _crPvpStartCd(R, address(0), deadline);
+        bytes memory dcd = _doublesStartCd(R, address(0), deadline);
+        vm.warp(deadline + 1);
+        vm.prank(p1);
+        vm.expectRevert(CleanroomShellBase.OfferExpired.selector);
+        address(cr).call(cd);
+        vm.prank(p1);
+        vm.expectRevert(CleanroomShellBase.OfferExpired.selector);
+        address(dce).call(dcd);
+        // At the deadline second it is still good.
+        vm.warp(deadline);
+        vm.prank(p1);
+        _callOrBubble(address(cr), cd);
+        vm.prank(p1);
+        _callOrBubble(address(dce), dcd);
+        assertEq(cr.offerNonces(p0), 1);
+        assertEq(dce.offerNonces(p0), 1);
+    }
+
+    function test_offerDeadlineIsSigned() public {
+        // A deadline other than the signed one fails the signature.
+        bytes memory cd = _crPvpStartCd(R, address(0), uint64(vm.getBlockTimestamp() + 100));
+        (bytes4 sel, bytes memory args) = (bytes4(cd), _slice(cd, 4));
+        (uint256 region, CleanroomEngine.PvpOffer memory o, bytes32 r, bytes32 vs) =
+            abi.decode(args, (uint256, CleanroomEngine.PvpOffer, bytes32, bytes32));
+        o.deadline += 1;
+        vm.prank(p1);
+        vm.expectRevert(CleanroomShellBase.InvalidSignature.selector);
+        address(cr).call(abi.encodePacked(sel, abi.encode(region, o, r, vs)));
+    }
+
+    function _slice(bytes memory b, uint256 from) internal pure returns (bytes memory out) {
+        out = new bytes(b.length - from);
+        for (uint256 i; i < out.length; i++) {
+            out[i] = b[from + i];
+        }
+    }
+
+    function test_cancelOffersVoidsOpenOffers() public {
+        bytes memory cd = _crPvpStartCd(R, address(0));
+        bytes memory dcd = _doublesStartCd(R, address(0));
+        vm.prank(p0);
+        cr.cancelOffers(5);
+        vm.prank(p0);
+        dce.cancelOffers(1);
+        assertEq(cr.offerNonces(p0), 5);
+        vm.prank(p1);
+        vm.expectRevert(CleanroomShellBase.BadNonce.selector);
+        address(cr).call(cd);
+        vm.prank(p1);
+        vm.expectRevert(CleanroomShellBase.BadNonce.selector);
+        address(dce).call(dcd);
+        // The nonce only moves forward.
+        vm.prank(p0);
+        vm.expectRevert(CleanroomShellBase.BadNonce.selector);
+        cr.cancelOffers(5);
+        vm.prank(p0);
+        vm.expectRevert(CleanroomShellBase.BadNonce.selector);
+        cr.cancelOffers(uint256(type(uint64).max) + 1);
+        // A fresh offer at the new nonce works.
+        _start(R, address(0));
+        assertEq(cr.offerNonces(p0), 6);
+    }
 }

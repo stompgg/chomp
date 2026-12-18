@@ -42,6 +42,41 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
         covDh.startWords(p0, p1, version, w);
     }
 
+    /// @dev Calldata of a p0-signed CleanroomDoublesEngine.startDoublesPvpSigned for p0 vs p1 (team 0 each)
+    ///      in `region`, submitted by p1.
+    function _doublesStartCd(uint256 region, address endHook) internal view returns (bytes memory) {
+        return _doublesStartCd(region, endHook, type(uint64).max);
+    }
+
+    function _doublesStartCd(uint256 region, address endHook, uint64 deadline) internal view returns (bytes memory) {
+        CleanroomDoublesEngine.PvpOffer memory o = CleanroomDoublesEngine.PvpOffer({
+            p0: p0,
+            p1: p1,
+            p0Team: 0,
+            p1Team: 0,
+            endHook: endHook,
+            nonce: uint64(dce.offerNonces(p0)),
+            deadline: deadline
+        });
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256(
+                    "DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)"
+                ),
+                o.p0,
+                o.p1,
+                o.p0Team,
+                o.p1Team,
+                o.endHook,
+                o.nonce,
+                o.deadline
+            )
+        );
+        (bytes32 r, bytes32 vs) =
+            _signTypedCompact(P0_PK, _domainSeparatorFor("CleanroomDoublesEngine", address(dce)), structHash);
+        return abi.encodeCall(dce.startDoublesPvpSigned, (region, o, r, vs));
+    }
+
     function _cooled() internal view virtual override returns (address[] memory) {
         return _set(address(catalog), address(legacyRegistry));
     }

@@ -78,25 +78,7 @@ contract CleanroomDoublesGasTest is CleanroomDoublesBase {
     }
 
     function _crPvpStartCd(MockOnBattleEndHook h) internal view returns (bytes memory) {
-        CleanroomDoublesEngine.PvpOffer memory o = CleanroomDoublesEngine.PvpOffer({
-            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: address(h), nonce: uint64(dce.offerNonces(p0))
-        });
-        bytes32 structHash = keccak256(
-            abi.encode(
-                keccak256(
-                    "DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"
-                ),
-                o.p0,
-                o.p1,
-                o.p0Team,
-                o.p1Team,
-                o.endHook,
-                o.nonce
-            )
-        );
-        (bytes32 r, bytes32 vs) =
-            _signTypedCompact(P0_PK, _domainSeparatorFor("CleanroomDoublesEngine", address(dce)), structHash);
-        return abi.encodeCall(dce.startDoublesPvpSigned, (PVP_REGION, o, r, vs));
+        return _doublesStartCd(PVP_REGION, address(h));
     }
 
     function _crPvpGame(MockOnBattleEndHook h, uint256[] memory e)

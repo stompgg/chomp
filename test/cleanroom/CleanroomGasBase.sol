@@ -102,18 +102,32 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
     /// @dev Calldata of a p0-signed CleanroomEngine.startPvpSigned for p0 vs p1 (team 0 each) in `region`,
     ///      submitted by p1.
     function _crPvpStartCd(uint256 region, address endHook) internal view returns (bytes memory) {
+        return _crPvpStartCd(region, endHook, type(uint64).max);
+    }
+
+    /// @dev _crPvpStartCd with an explicit offer deadline.
+    function _crPvpStartCd(uint256 region, address endHook, uint64 deadline) internal view returns (bytes memory) {
         CleanroomEngine.PvpOffer memory o = CleanroomEngine.PvpOffer({
-            p0: p0, p1: p1, p0Team: 0, p1Team: 0, endHook: endHook, nonce: uint64(cr.offerNonces(p0))
+            p0: p0,
+            p1: p1,
+            p0Team: 0,
+            p1Team: 0,
+            endHook: endHook,
+            nonce: uint64(cr.offerNonces(p0)),
+            deadline: deadline
         });
         bytes32 structHash = keccak256(
             abi.encode(
-                keccak256("PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)"),
+                keccak256(
+                    "PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)"
+                ),
                 o.p0,
                 o.p1,
                 o.p0Team,
                 o.p1Team,
                 o.endHook,
-                o.nonce
+                o.nonce,
+                o.deadline
             )
         );
         (bytes32 r, bytes32 vs) =

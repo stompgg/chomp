@@ -25,7 +25,8 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
     uint256 internal constant SALT_MASK = (uint256(1) << 80) - 1;
     uint256 internal constant SIDE_MASK = (uint256(1) << 128) - 1;
 
-    /// @notice A PvP start offer: p0 signs, p1 submits. `nonce` must equal offerNonces[p0].
+    /// @notice A PvP start offer: p0 signs, p1 submits. `nonce` must equal offerNonces[p0]; `deadline` is
+    ///         the last block timestamp p1 may submit it at (cancelOffers voids open ones early).
     struct PvpOffer {
         address p0;
         address p1;
@@ -33,10 +34,11 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint16 p1Team;
         address endHook;
         uint64 nonce;
+        uint64 deadline;
     }
 
     bytes32 internal constant DOUBLES_OFFER_TYPEHASH =
-        keccak256("DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)");
+        keccak256("DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)");
 
     event DoublesBattle(address indexed player, uint256 packed);
     event DoublesPvpStart(uint256 indexed handle, address p0, address p1);
@@ -173,7 +175,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
     /// @notice The EIP-712 digest p0 signs for `o`.
     function hashOffer(PvpOffer calldata o) public view returns (bytes32) {
         bytes32 structHash =
-            keccak256(abi.encode(DOUBLES_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.endHook, o.nonce));
+            keccak256(abi.encode(DOUBLES_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.endHook, o.nonce, o.deadline));
         return _hashTypedData(structHash);
     }
 
@@ -183,7 +185,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         returns (uint256 handle)
     {
         uint256 teamIndices = uint256(o.p0Team) | (uint256(o.p1Team) << 16);
-        handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), r, vs);
+        handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), o.deadline, r, vs);
         emit DoublesPvpStart(handle, o.p0, o.p1);
     }
 

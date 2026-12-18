@@ -89,10 +89,14 @@ abstract contract CleanroomShellBase is EIP712 {
     error UnknownRoster();
     error NotEnoughGas();
     error BadRegion();
+    error OfferExpired();
 
     /// @notice The end hook failed (reverted, ran out of its gas cap or had no ABI to answer): the
     ///         battle's end is settled all the same. Cheap: one topic besides the signature.
     event PvpHookFailed(uint256 indexed handle);
+
+    /// @notice A player voided their open offers: every offer signed with a nonce below `nonce` is dead.
+    event OffersCancelled(address indexed player, uint256 nonce);
 
     constructor(CleanroomCatalog _catalog) {
         owner = msg.sender;
@@ -191,8 +195,18 @@ abstract contract CleanroomShellBase is EIP712 {
     // PvP start
     // =========================================================================================
 
-    /// @dev Checks and consumes p0's signed offer (`digest`: the leaf's EIP-712 offer hash), then
-    ///      starts its battle in region `regionIndex`. Leaves declare the offer struct (its typehash is
+    /// @notice Cancels every open offer the caller signed with a nonce below `newNonce` (offers are
+    ///         consumed in nonce order, so raising the nonce kills all the outstanding ones at once).
+    function cancelOffers(uint256 newNonce) external {
+        if (newNonce <= offerNonces[msg.sender] || newNonce > type(uint64).max) {
+            revert BadNonce();
+        }
+        offerNonces[msg.sender] = newNonce;
+        emit OffersCancelled(msg.sender, newNonce);
+    }
+
+    /// @dev Checks and consumes p0's signed offer (`digest`: the leaf's EIP-712 offer hash, which
+    ///      covers `deadline`: the last second p1 may submit it), then starts its battle in region `regionIndex`. Leaves declare the offer struct (its typehash is
     ///      per mode) and pass its fields.
     function _signedStart(
         uint256 regionIndex,
@@ -202,11 +216,15 @@ abstract contract CleanroomShellBase is EIP712 {
         address endHook,
         uint256 nonce,
         bytes32 digest,
+        uint256 deadline,
         bytes32 r,
         bytes32 vs
     ) internal returns (uint256 handle) {
         if (msg.sender != p1) {
             revert NotAPlayer();
+        }
+        if (block.timestamp > deadline) {
+            revert OfferExpired();
         }
         if (nonce != offerNonces[p0]) {
             revert BadNonce();

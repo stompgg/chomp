@@ -36,7 +36,8 @@ contract CleanroomEngine is CleanroomShellBase {
     uint256 internal constant SEED_ENTRY_BYTES = 8;
     uint256 internal constant FORFEIT = 0xFF;
 
-    /// @notice A PvP start offer: p0 signs, p1 submits. `nonce` must equal offerNonces[p0].
+    /// @notice A PvP start offer: p0 signs, p1 submits. `nonce` must equal offerNonces[p0]; `deadline` is
+    ///         the last block timestamp p1 may submit it at (cancelOffers voids open ones early).
     struct PvpOffer {
         address p0;
         address p1;
@@ -44,10 +45,11 @@ contract CleanroomEngine is CleanroomShellBase {
         uint16 p1Team;
         address endHook;
         uint64 nonce;
+        uint64 deadline;
     }
 
     bytes32 internal constant PVP_OFFER_TYPEHASH =
-        keccak256("PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce)");
+        keccak256("PvpOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)");
 
     /// @notice The game-layer registry (teams and rewards). Set once: it is constructed against this
     ///         engine's address, so it cannot be an immutable here.
@@ -514,7 +516,7 @@ contract CleanroomEngine is CleanroomShellBase {
     /// @notice The EIP-712 digest p0 signs for `o`.
     function hashOffer(PvpOffer calldata o) public view returns (bytes32) {
         bytes32 structHash =
-            keccak256(abi.encode(PVP_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.endHook, o.nonce));
+            keccak256(abi.encode(PVP_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.endHook, o.nonce, o.deadline));
         return _hashTypedData(structHash);
     }
 
@@ -525,7 +527,7 @@ contract CleanroomEngine is CleanroomShellBase {
         returns (uint256 handle)
     {
         uint256 teamIndices = uint256(o.p0Team) | (uint256(o.p1Team) << 16);
-        handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), r, vs);
+        handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), o.deadline, r, vs);
         emit PvpStart(handle, o.p0, o.p1);
     }
 
