@@ -469,9 +469,8 @@ def move_classes():
 
 
 def pair_tables(mode, refs):
-    """The pair tables of src/pairing.rs, over action categories (a move's class, rest, switch): per
-    axis (lines; doubles also joints, as an unordered category pair), the field's mass of each
-    category pair (each pilot one equal share, each game one equal share of its pilot), the familiar
+    """The pair tables of src/pairing.rs, over action categories (a move's class, rest, switch): the
+    field's lines (a mon's action, then its next), the field's mass of each category pair (each pilot one equal share, each game one equal share of its pilot), the familiar
     parts' log marginals and -ln p of every pair (centinats; unseen pairs at the floor)."""
     ex = {p: extract(path) for p, path in refs.items()}
     cls = move_classes()
@@ -480,18 +479,16 @@ def pair_tables(mode, refs):
     cn = lambda x: int(round(100 * x))
     n = len(CATEGORIES)
     print(f"// state_novelty.py {mode} --pair-tables: {len(refs)} field pilots")
-    for axis in (["lines"] if mode == "s" else ["lines", "joints"]):
+    for axis in ["lines"]:
         mass = defaultdict(float)
         for e in ex.values():
             gs = [g for g in e["games"].values() if g[axis]]
             for g in gs:
                 for c in g[axis]:
-                    a, b = (c[1], c[2]) if axis == "lines" else (c[0][1], c[1][1])
+                    a, b = c[1], c[2]
                     ca, cb = cat(a), cat(b)
                     if ca is None or cb is None:
                         continue
-                    if axis == "joints":
-                        ca, cb = min(ca, cb), max(ca, cb)
                     mass[(ca, cb)] += 1 / len(g[axis]) / len(gs) / len(ex)
         tot = sum(mass.values())
         mass = {k: v / tot for k, v in mass.items()}

@@ -1,15 +1,12 @@
 //! Action pairs: the field's frozen table of familiar combinations, for the pair-rarity band
 //! (`values.rs`, notes/PERSONAS.md "Pair rarity"). Actions are scored by category, a move's class
-//! (Physical, Special, Self, Other) or a rest or a switch:
+//! (Physical, Special, Self, Other) or a rest or a switch. A **line** is one mon's action at the
+//! previous own free decision and at this one (while it stayed in front).
 //!
-//! - a **line**: one mon's action at the previous own free decision and at this one (while it stayed
-//!   in front);
-//! - a **joint** (doubles): the two slots' actions on the same turn, as an unordered pair.
-//!
-//! A combination counts only if each of its two categories is familiar to the field (at least 0.1%
-//! of its combinations, in that position), and then scores −ln p(pair) + ln p(first) + ln p(second)
-//! (nats; p floored at 1e-5): familiar actions put together in a way the field does not put them
-//! together score high.
+//! A line counts only if each of its two categories is familiar to the field (at least 0.1% of its
+//! lines, in that position), and then scores −ln p(pair) + ln p(first) + ln p(second) (nats; p
+//! floored at 1e-5): familiar actions put together in a way the field does not put them together
+//! score high.
 //!
 //! The field is every shipped CPU and persona of the mode on the round-robin drafts, one equal share
 //! per pilot and one per game (`scripts/state_novelty.py --pair-tables`).
@@ -52,12 +49,6 @@ pub fn line(mode: BattleMode, a: &str, b: &str) -> Option<f64> {
     score(t, category(a)?, category(b)?)
 }
 
-/// A familiar doubles joint's pairing score (nats), None when either part is unfamiliar.
-pub fn joint(a: &str, b: &str) -> Option<f64> {
-    let (x, y) = (category(a)?, category(b)?);
-    score(&D_JOINTS, x.min(y), x.max(y))
-}
-
 // The field's tables, from `scripts/state_novelty.py s|d --field=... --pair-tables`.
 // state_novelty.py s --pair-tables: 20 field pilots
 pub(crate) const LINES: Table = Table {
@@ -85,25 +76,12 @@ pub(crate) const D_LINES: Table = Table {
         [511, 584, 654, 716, 592, 643],
     ],
 };
-pub(crate) const D_JOINTS: Table = Table {
-    m1: [-52, -136, -277, -370, -291, -485],
-    m2: [-208, -135, -227, -275, -141, -160],
-    pairs: [
-        [208, 162, 294, 335, 230, 249],
-        [1151, 277, 316, 433, 251, 288],
-        [1151, 1151, 481, 426, 392, 389],
-        [1151, 1151, 1151, 618, 447, 449],
-        [1151, 1151, 1151, 1151, 349, 374],
-        [1151, 1151, 1151, 1151, 1151, 485],
-    ],
-};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An action scores by its category (a move by its class), and a joint reads the same from
-    /// either slot.
+    /// An action scores by its category (a move by its class).
     #[test]
     fn pairs_score_by_category() {
         crate::roster::load_roster(&crate::cli::chomp_root());
@@ -111,7 +89,5 @@ mod tests {
         let want = (LINES.pairs[0][2] as i32 + LINES.m1[0] as i32 + LINES.m2[2] as i32) as f64 / 100.0;
         assert_eq!(line(BattleMode::Singles, "Bull Rush", "Iron Wall"), Some(want));
         assert_eq!(line(BattleMode::Singles, "Bull Rush", "Not A Move"), None);
-        assert_eq!(joint("rest", "Bull Rush"), joint("Bull Rush", "rest"));
-        assert!(joint("rest", "Bull Rush").is_some());
     }
 }

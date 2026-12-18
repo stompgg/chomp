@@ -101,7 +101,7 @@ const EXPLORER_VIEWS: [f64; N_VIEWS] = [0.0, 0.0, 1.0, 1.0];
 pub const REMIXER: PairBand = PairBand { band: 35.0, gain: 0.1, extra: 0 };
 
 /// The doubles Remixer: within 30 of the sparse search's best joint (a KO is worth 150 there), a
-/// joint whose lines and joint together pair at least 0.25 nat rarer than the shipped pick's, after
+/// joint whose two lines together pair at least 0.25 nat rarer than the shipped pick's, after
 /// adding the 4 rarest-pairing joints the candidate generator does not offer.
 pub const REMIXER_DOUBLES: PairBand = PairBand { band: 30.0, gain: 0.25, extra: 4 };
 
@@ -324,7 +324,7 @@ impl ValueBot {
 /// - Singles: the active's line (its action at the previous free decision and this one). Only a
 ///   move is traded for (never a rest or a switch), and a decision with no line to complete, or
 ///   whose actions cannot pair `gain` apart, plays the plain search (no wider guidance pass).
-/// - Doubles: both slots' lines and their joint, summed over the parts where the row and the
+/// - Doubles: both slots' lines, summed over the slots where the row and the
 ///   shipped pick both have a familiar pair; the `extra` highest-gain joints the candidate
 ///   generator does not offer join the root first.
 #[derive(Clone, Copy, Debug)]
@@ -633,29 +633,24 @@ fn own_actives(sim: &mut Sim, side: u8) -> [(u32, Option<u32>); 2] {
     })
 }
 
-/// A joint's pairings: each slot's line after its previous action, and the joint (None = no
-/// familiar pair there).
-fn joint_pairings(sim: &mut Sim, side: u8, act: &[(u32, Option<u32>); 2], prev: &[Option<(u32, &'static str)>; 2], j: (Mv, Mv)) -> [Option<f64>; 3] {
+/// A joint's pairings: each slot's line after its previous action (None = no familiar pair there).
+fn line_pairings(sim: &mut Sim, side: u8, act: &[(u32, Option<u32>); 2], prev: &[Option<(u32, &'static str)>; 2], j: (Mv, Mv)) -> [Option<f64>; 2] {
     let labels = [slot_label(sim, side, act[0].0, j.0), slot_label(sim, side, act[1].0, j.1)];
     let line = |i: usize| {
         let (id, b) = (act[i].1?, labels[i]?);
         let (pid, a) = prev[i]?;
         (pid == id).then(|| crate::pairing::line(BattleMode::Doubles, a, b)).flatten()
     };
-    let joint = match (act[0].1, labels[0], act[1].1, labels[1]) {
-        (Some(_), Some(a), Some(_), Some(b)) => crate::pairing::joint(a, b),
-        _ => None,
-    };
-    [line(0), line(1), joint]
+    [line(0), line(1)]
 }
 
-/// The doubles pair band: joints ordered by their pairing gain over the shipped pick's (each line
-/// and the joint, where both have a familiar pair), after adding the highest-gain joints the
+/// The doubles pair band: joints ordered by their pairing gain over the shipped pick's (each slot's
+/// line, where both have a familiar pair), after adding the highest-gain joints the
 /// candidate generator does not offer (at most `pb.extra`).
 fn pair_joint(sim: &mut Sim, jv: &mut JointValues, side: u8, bitmap: u32, prev: &[Option<(u32, &'static str)>; 2], pb: PairBand) -> usize {
     let act = own_actives(sim, side);
-    let hp = joint_pairings(sim, side, &act, prev, jv.rows[jv.hell]);
-    let gain = |p: [Option<f64>; 3]| -> Option<f64> {
+    let hp = line_pairings(sim, side, &act, prev, jv.rows[jv.hell]);
+    let gain = |p: [Option<f64>; 2]| -> Option<f64> {
         let mut acc = None;
         for (x, h) in p.iter().zip(&hp) {
             if let (Some(x), Some(h)) = (x, h) {
@@ -674,7 +669,7 @@ fn pair_joint(sim: &mut Sim, jv: &mut JointValues, side: u8, bitmap: u32, prev: 
                 if x.move_index == SWITCH_MOVE_INDEX && x == y || jv.rows.contains(&(x, y)) {
                     continue;
                 }
-                if let Some(g) = gain(joint_pairings(sim, side, &act, prev, (x, y))).filter(|&g| g >= pb.gain) {
+                if let Some(g) = gain(line_pairings(sim, side, &act, prev, (x, y))).filter(|&g| g >= pb.gain) {
                     extra.push((-(100.0 * g).round() as i64, (x, y)));
                 }
             }
@@ -686,7 +681,7 @@ fn pair_joint(sim: &mut Sim, jv: &mut JointValues, side: u8, bitmap: u32, prev: 
         }
     }
     let rows = jv.rows.clone();
-    let gains: Vec<Option<f64>> = rows.iter().map(|&j| gain(joint_pairings(sim, side, &act, prev, j))).collect();
+    let gains: Vec<Option<f64>> = rows.iter().map(|&j| gain(line_pairings(sim, side, &act, prev, j))).collect();
     pair_pick(sim, jv, &gains, pb)
 }
 

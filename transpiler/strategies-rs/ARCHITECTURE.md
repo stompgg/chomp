@@ -18,7 +18,7 @@ persona  persona.rs (Style, the tolerance band, the doubles stall guard)  archet
          solo.rs (singles-native rules)  solo_lead.rs / duo_lead.rs (lead rules)
          values.rs (value personas: own evaluator, loadouts, rare line, rare-state and pair bands)
          texture.rs (the state-novelty board abstraction from the Engine, the field's rarity tables)
-         pairing.rs (the field's frozen 6x6 tables of familiar action-category pairs, for the Remixers' pair band)
+         pairing.rs (the field's frozen 6x6 tables of familiar action-category lines, for the Remixers' pair band)
          fizzle.rs (dead moves: the check every persona's pick goes through, and the audit)
 eval     evaluator.rs shared.rs view.rs (Seat, Mv, MonSnap/Side snapshots) audit.rs native.rs
          turn_order.rs (the Engine's own scheduler, for munch's CPU oracle)
