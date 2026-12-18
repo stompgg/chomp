@@ -818,7 +818,9 @@ library SinglesKernel {
     function _dispatchEffect(uint256 f, uint256 i, uint256 inst, uint256 step, uint256 callBase) internal {
         unchecked {
             uint256 id = FrameLib.instId(inst);
-            if (id == Cmd.BURN || id == Cmd.FROSTBITE) {
+            // Burn (1) and Frostbite (2) are the two lowest ids, and a dispatched instance is live
+            // (id nonzero): one compare.
+            if (id <= Cmd.FROSTBITE) {
                 _builtinHook(f, inst, step);
                 return;
             }
