@@ -3,8 +3,7 @@ pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
 import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
-import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
-import {DifferentialBase} from "./DifferentialBase.sol";
+import {DoublesDifferentialBase} from "./DoublesDifferentialBase.sol";
 import {DoublesHarness} from "./DoublesHarness.sol";
 import {ReplaySnapshot} from "./LegacyReplayBase.sol";
 import {console} from "forge-std/console.sol";
@@ -13,77 +12,12 @@ import {console} from "forge-std/console.sol";
 ///         legacy Engine (startBattleWithMode(DOUBLES) + executeBatchedSlotTurns, one turn per call) and
 ///         on the clean-room TwoSlotKernel, compared after every turn (all eight lanes, all four slots,
 ///         the forced-switch mask, winner and turn id). CLEANROOM_DIFF_SEED replays one seed.
-contract CleanroomDoublesDifferentialTest is DifferentialBase, IMatchmaker {
-    // Move mix per slot: switch below 10%, rest below 20%, else a move slot at a random target.
-    uint256 constant SWITCH_PCT = 10;
-    uint256 constant REST_PCT = 20;
-
+contract CleanroomDoublesDifferentialTest is DoublesDifferentialBase {
     DoublesHarness dh;
 
     function setUp() public override {
         super.setUp();
         dh = new DoublesHarness(catalog);
-    }
-
-    function _startLegacyDoubles() internal returns (bytes32 key) {
-        _approveMatchmaker(address(this));
-        (key,) = legacy.computeBattleKey(p0, p1);
-        legacy.startBattleWithMode(_doublesBattle(), BATTLE_MODE_DOUBLES);
-    }
-
-    struct Slots {
-        uint256[4] actives;
-        uint256 flag;
-    }
-
-    function _legacySlots(bytes32 key) internal view returns (Slots memory s) {
-        uint256[4] memory a = legacy.getActiveSlots(key);
-        for (uint256 i; i < 4; i++) {
-            s.actives[i] = a[i] == 0xFF ? 0xF : a[i];
-        }
-        s.flag = legacy.getBattleContext(key).playerSwitchForTurnFlag;
-    }
-
-    function _crSlots(uint256[69] memory fr) internal pure returns (Slots memory s) {
-        for (uint256 i; i < 4; i++) {
-            s.actives[i] = (fr[FrameLib.W_P1] >> (FrameLib.ACTIVES_SHIFT + 4 * i)) & 0xF;
-        }
-        s.flag = FrameLib.flagOf(fr[FrameLib.W_CORE]);
-    }
-
-    /// @dev One slot's limb (move 8 | extra 16) for the coming turn.
-    function _pickSlot(uint256 r, ReplaySnapshot memory st, Slots memory sl, uint256 slot, bool mustSwitch)
-        internal
-        pure
-        returns (uint256)
-    {
-        uint256 side = slot >> 1;
-        uint256 roll = r % 100;
-        if (mustSwitch || roll < SWITCH_PCT) {
-            uint256 target = (r >> 8) % 4;
-            for (uint256 k; k < 4; k++) {
-                uint256 t = (target + k) % 4;
-                if (!st.ko[side * 4 + t] && t != sl.actives[slot] && t != sl.actives[slot ^ 1]) {
-                    target = t;
-                    break;
-                }
-            }
-            return SWITCH_MOVE_INDEX | (target << 8);
-        }
-        if (roll < REST_PCT) {
-            return NO_OP_MOVE_INDEX;
-        }
-        uint256 payload = (r >> 24) % 4;
-        uint256 tr = (r >> 32) % 16;
-        uint256 targetBits;
-        if (tr < 9) {
-            targetBits = 1 << ((side ^ 1) * 2 + (tr & 1)); // an opposing slot
-        } else if (tr < 12) {
-            targetBits = 1 << (slot ^ 1); // the ally
-        } else if (tr < 13) {
-            targetBits = 1 << slot; // self
-        }
-        return ((r >> 16) % 4) | ((payload | (targetBits << 12)) << 8);
     }
 
     function testFuzz_doublesDifferential(uint256 seed) public {
