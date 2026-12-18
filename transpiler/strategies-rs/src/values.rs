@@ -40,7 +40,7 @@ use crate::bot::{Action, BattleMode, Bot, DecisionCtx};
 use crate::bots::SearchBot;
 use crate::doubles::{active_slots, side_ko_bitmap, side_slots, slot_options, JointValues, EMPTY_LANE};
 use crate::evaluator::{DoublesSpec, ValueSpec, HELL_WEIGHTS};
-use crate::persona::{band_pick, Band, Pref};
+use crate::persona::{band_pick, settle, Band, Pref};
 use crate::roster::RosterMon;
 use crate::search::{decide_leaf, decide_styled_leaf, Leaf, Reach, RootValues, MUNCH_SINGLES_DEPTH};
 use crate::sim::{pack_side, HypoMove, Sim};
@@ -498,15 +498,16 @@ impl Bot for ValueBot {
                             .iter()
                             .map(|&m| action_label(sim, seat, bk, VCPU, me, m).and_then(|b| crate::pairing::line(BattleMode::Singles, me_id, a, b)))
                             .collect();
-                        let Some(h) = score[rv.hell] else { return rv.hell };
+                        let Some(h) = score[rv.hell] else { return settle(sim, rv, rv.hell, &[]) };
                         // Only a move is traded for.
                         let gain: Vec<Option<f64>> = score.iter().zip(&rv.rows).map(|(s, m)| s.filter(|_| m.move_index < 4).map(|s| s - h)).collect();
-                        pair_pick(sim, rv, &gain, pb)
+                        let pick = pair_pick(sim, rv, &gain, pb);
+                        settle(sim, rv, pick, &[])
                     };
                     let reach = Reach { band: pb.band, of_best: true };
                     decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, reach, &mut policy)
                 }
-                None => decide_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts),
+                None => live_leaf(ctx, pm, leaf, depth, peek, &opts),
             };
             if free {
                 self.last = Some((me_id, action_label(ctx.sim, seat, bk, VCPU, me, mv).unwrap_or("?")));
@@ -516,7 +517,7 @@ impl Bot for ValueBot {
             // Rows by next-board rarity, then by the move's shipped share (switches and rests last).
             let (seat, bk, me) = (ctx.seat, view.bk, view.cpu_active);
             let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
-                let Some(want) = band_rows(&rv.guide, rv.hell, sb.band) else { return rv.hell };
+                let Some(want) = band_rows(&rv.guide, rv.hell, sb.band) else { return settle(sim, rv, rv.hell, &[]) };
                 let rare = next_boards(sim, seat, bk, &rv.rows, &want, pm, &sb);
                 let pref: Vec<(Reverse<i64>, u8)> = rv
                     .rows
@@ -531,7 +532,8 @@ impl Bot for ValueBot {
                         (Reverse(r), share)
                     })
                     .collect();
-                band_pick(sim, rv, &vec![false; pref.len()], &pref, sb.band, 0.0)
+                let pick = band_pick(sim, rv, &vec![false; pref.len()], &pref, sb.band, 0.0);
+                settle(sim, rv, pick, &[])
             };
             let reach = Reach { band: sb.band, of_best: true };
             decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, reach, &mut policy)
@@ -553,18 +555,31 @@ impl Bot for ValueBot {
                     })
                     .collect();
                 if pref[rv.hell].0 == u8::MAX {
-                    return rv.hell;
+                    return settle(sim, rv, rv.hell, &[]);
                 }
-                band_pick(sim, rv, &vec![false; pref.len()], &pref, band, 0.0)
+                let pick = band_pick(sim, rv, &vec![false; pref.len()], &pref, band, 0.0);
+                settle(sim, rv, pick, &[])
             };
             let reach = Reach { band, of_best: true };
             decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, reach, &mut policy)
         } else {
-            decide_leaf(ctx.sim, ctx.seat, view, pm, leaf, depth, peek, ctx.rng, &opts)
+            live_leaf(ctx, pm, leaf, depth, peek, &opts)
         };
         self.inner.record(mv);
         Action::Single(mv)
     }
+}
+
+/// The plain search under the persona's values, except that on a free decision a dead pick is
+/// replaced by the best live row (`persona::settle` over the search's own root: no wider pass, no
+/// second search; one fork pair when the pick is a move).
+fn live_leaf(ctx: &mut DecisionCtx<'_>, pm: Mv, leaf: Leaf, depth: u32, peek: bool, opts: &crate::search::SearchOpts) -> Mv {
+    let view = ctx.singles_view();
+    if !crate::persona::free(ctx) {
+        return decide_leaf(ctx.sim, ctx.seat, view, pm, leaf, depth, peek, ctx.rng, opts);
+    }
+    let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize { settle(sim, rv, rv.hell, &[]) };
+    decide_styled_leaf(ctx.sim, ctx.seat, view, pm, leaf, depth, peek, ctx.rng, opts, Reach { band: 0.0, of_best: false }, &mut policy)
 }
 
 /// Extra joints the rare line adds to the doubles root (as `duo.rs` does for its rules).

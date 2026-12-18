@@ -255,29 +255,44 @@ impl EventLog<'_> {
 /// Play `matches` (game ids from `first_id`) with an event log each: the outcomes in match order
 /// (a panicking game is `Err`) and the log text, in game order.
 pub fn play_logged(matches: &[Match], first_id: usize, book: &HashMap<String, Address>, threads: usize) -> (Vec<Result<Outcome, String>>, String) {
+    let (outcomes, events, _) = play_observed(matches, first_id, book, threads, true, false);
+    (outcomes, events)
+}
+
+/// [`play_logged`] with either log optional: the event lines (`events`) and the fizzle audit's
+/// lines (`audit`, [`crate::fizzle::Audit`]), each in game order.
+pub fn play_observed(
+    matches: &[Match], first_id: usize, book: &HashMap<String, Address>, threads: usize, events: bool, audit: bool,
+) -> (Vec<Result<Outcome, String>>, String, String) {
     let names: HashMap<Address, String> = crate::roster::address_book().into_iter().map(|(n, a)| (a, n)).collect();
     let items: Vec<(usize, &Match)> = matches.iter().enumerate().map(|(i, m)| (first_id + i, m)).collect();
     let recs = run_batch(&items, threads, |&(id, m)| {
-        let mut log = EventLog::new(m, id, &names);
-        let out = play(m, book, &mut log);
-        (out, log.finish(&out))
+        let mut obs = (
+            events.then(|| EventLog::new(m, id, &names)),
+            audit.then(|| crate::fizzle::Audit::new(id, m.pilots.map(|p| p.name), m.peek_seat)),
+        );
+        let out = play(m, book, &mut obs);
+        (out, obs.0.map(|log| log.finish(&out)).unwrap_or_default(), obs.1.map(|a| a.text).unwrap_or_default())
     });
-    let mut text = String::new();
+    let (mut text, mut audit_text) = (String::new(), String::new());
     let outcomes = recs
         .into_iter()
         .zip(&items)
         .map(|(r, &(id, m))| match r {
-            Ok((out, lines)) => {
+            Ok((out, lines, audited)) => {
                 text.push_str(&lines);
+                audit_text.push_str(&audited);
                 Ok(out)
             }
             Err(e) => {
-                let _ = writeln!(text, r#"{{"game":{id},"seed":{},"error":{}}}"#, m.seed, json_str(&e));
+                if events {
+                    let _ = writeln!(text, r#"{{"game":{id},"seed":{},"error":{}}}"#, m.seed, json_str(&e));
+                }
                 Err(e)
             }
         })
         .collect();
-    (outcomes, text)
+    (outcomes, text, audit_text)
 }
 
 /// `s` as a JSON string literal.

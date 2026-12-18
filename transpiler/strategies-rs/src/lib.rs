@@ -36,6 +36,7 @@ pub mod duo;
 pub mod duo_lead;
 pub mod evaluator;
 pub mod events;
+pub mod fizzle;
 pub mod game;
 pub mod heuristic;
 pub mod jsrng;

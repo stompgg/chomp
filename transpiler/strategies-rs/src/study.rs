@@ -129,21 +129,28 @@ impl BenchRow {
 /// Score `cand` against `opp` on the study's drafts, the candidate on p1 for even games and p0 for
 /// odd ones. An engine panic counts with the draws rather than crediting either side, and is listed
 /// in the row's `errors`. With `events` = (first game id, buffer), each game's event log
-/// ([`crate::events`]) is appended to the buffer.
-pub fn bench(st: &Study, cand: Pilot, opp: Pilot, events: Option<(usize, &mut String)>) -> BenchRow {
+/// ([`crate::events`]) is appended to the buffer; with `audit` = (first game id, buffer), each
+/// game's fizzle audit ([`crate::fizzle::Audit`]).
+pub fn bench(st: &Study, cand: Pilot, opp: Pilot, events: Option<(usize, &mut String)>, audit: Option<(usize, &mut String)>) -> BenchRow {
     let mut matches = st.basket(&[[opp, cand], [cand, opp]]);
     if let Some(teams) = &st.cand_teams {
         for (i, (m, t)) in matches.iter_mut().zip(teams).enumerate() {
             seat_fixed_team(m, if i % 2 == 0 { 1 } else { 0 }, t);
         }
     }
-    let outcomes = match events {
-        None => st.outcomes(&matches),
-        Some((first, buf)) => {
-            let (outcomes, text) = crate::events::play_logged(&matches, first, &st.book, st.threads);
+    let outcomes = if events.is_none() && audit.is_none() {
+        st.outcomes(&matches)
+    } else {
+        let first = events.as_ref().map(|e| e.0).or(audit.as_ref().map(|a| a.0)).unwrap_or(0);
+        let (outcomes, text, audited) =
+            crate::events::play_observed(&matches, first, &st.book, st.threads, events.is_some(), audit.is_some());
+        if let Some((_, buf)) = events {
             buf.push_str(&text);
-            outcomes
         }
+        if let Some((_, buf)) = audit {
+            buf.push_str(&audited);
+        }
+        outcomes
     };
     let mut row = BenchRow { opponent: opp.name, drafts: 0, wins: 0, losses: 0, draws: 0, errors: Vec::new() };
     for (i, o) in outcomes.iter().enumerate() {

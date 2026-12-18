@@ -810,6 +810,8 @@ struct Root {
     opp: Vec<Option<Mv>>,
     blind: Option<Blind>,
     blind_rows: Vec<bool>,
+    /// The revealed opposing move the root best-responds to (None = blind).
+    reveal: Option<Mv>,
 }
 
 impl Root {
@@ -878,7 +880,8 @@ fn root_rows(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, peek: bool, o
         let wts = opp.iter().map(|m| prior[class(m)] / counts[class(m)] as f64 / mass.max(1e-12)).collect();
         Blind { opp, wts }
     });
-    Root { my, opp, blind, blind_rows }
+    let reveal = (peek && view.switch_flag != 1).then_some(pm);
+    Root { my, opp, blind, blind_rows, reveal }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -936,6 +939,10 @@ pub struct RootValues<'w> {
     pub extra: u32,
     /// The guidance pass's kept forks (searches with a risk node only).
     kept: Option<RefCell<Kept>>,
+    /// The revealed opposing move (None = blind), for [`Self::dead`].
+    reveal: Option<Mv>,
+    /// Rows already checked by [`Self::dead`].
+    verdicts: crate::fizzle::Verdicts,
 }
 
 impl RootValues<'_> {
@@ -953,6 +960,13 @@ impl RootValues<'_> {
     /// Full-depth value of the shipped pick (always exact).
     pub fn hell_value(&self) -> f64 {
         self.deep[self.hell].map(|(v, _)| v).unwrap_or(f64::NEG_INFINITY)
+    }
+
+    /// Whether row `i` plays a dead move (`fizzle.rs`), against the revealed move or, blind, every
+    /// reply that stays in. Each row is checked once per decision.
+    pub(crate) fn dead(&mut self, sim: &mut Sim, i: usize) -> bool {
+        let (seat, key, mv, reveal) = (self.seat, self.key, self.rows[i], self.reveal);
+        self.verdicts.get_or(i, || crate::fizzle::singles_dead(sim, seat, key, mv, reveal))
     }
 
     /// Full-depth value of row `i`, exact above `floor`.
@@ -1059,8 +1073,11 @@ fn beam_values<'w>(sim: &mut Sim, seat: Seat, key: B256, w: Leaf<'w>, depth: u32
         }
     }
     let rows = my.iter().map(|m| m.unwrap_or(REST_MV)).collect();
-    let Root { blind, blind_rows, .. } = root;
-    RootValues { seat, key, w, depth, opp, blind, blind_rows, k, rows, guide, deep, hell, extra: 0, kept }
+    let Root { blind, blind_rows, reveal, .. } = root;
+    RootValues {
+        seat, key, w, depth, opp, blind, blind_rows, k, rows, guide, deep, hell, extra: 0, kept, reveal,
+        verdicts: Default::default(),
+    }
 }
 
 /// [`decide_with`], except that on a free beam decision `policy` picks the row from the root

@@ -279,7 +279,7 @@ impl Bot for ArchBot {
             }
         }
         if view.switch_flag != 2 || turn_id(ctx.sim, bk) == 0 {
-            return self.inner.decide(ctx); // forced replacement / lead pick: plain Hell
+            return crate::persona::plain(&mut self.inner, ctx); // forced replacement / lead pick: plain Hell
         }
         let front = front_of(view, ctx.peek);
         let opp = ctx.peek.unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
@@ -305,7 +305,7 @@ impl Bot for ArchBot {
                 .map(|w| matches!(decode_meta(ctx.sim, seat, bk, VCPU, me, w).moveClass, MoveClass::Physical | MoveClass::Special))
         });
         if !can_apply(arch, &kinds, &lanes, &facts, used) {
-            let mv = self.inner.decide(ctx).single();
+            let mv = crate::persona::plain(&mut self.inner, ctx).single();
             if mv.move_index < 4 {
                 self.used |= 1 << mv.move_index;
             }

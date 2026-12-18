@@ -8,7 +8,7 @@ Native CPU strategies over the transpiled engine (`rs-output/engine`). There are
 Two binaries sit on top: `bench` and `replay`.
 
 ```
-bins     bench (ladder; --events turn log; --team persona sets)   replay (munch battle logs)
+bins     bench (ladder; --events turn log; --fizzle audit; --team persona sets)   replay (munch battle logs)
 study    study.rs (Study, bench reducer)  draft.rs (drafts, persona team sets)  events.rs  cli.rs
 runner   game.rs (Match, play, Observer, rollout, run_batch)  sim.rs (Sim: engine + forks)  replay.rs
 policy   config.rs (CONFIGS, Policy, Pilot)  bot.rs (Bot, DecisionCtx, BotConfig)  bots.rs
@@ -19,10 +19,12 @@ persona  persona.rs (Style, the tolerance band, the doubles stall guard)  archet
          values.rs (value personas: own evaluator, loadouts, rare line, rare-state and pair bands)
          texture.rs (the state-novelty board abstraction from the Engine, the field's rarity tables)
          pairing.rs (the field's frozen table of familiar move pairs, for the Remixers' pair band)
+         fizzle.rs (dead moves: the check every persona's pick goes through, and the audit)
 eval     evaluator.rs shared.rs view.rs (Seat, Mv, MonSnap/Side snapshots) audit.rs native.rs
          turn_order.rs (the Engine's own scheduler, for munch's CPU oracle)
 data     roster.rs (CSV/JSON -> mons, inline move packing)  jsrng.rs (JS-exact rng streams)
 scripts  persona_metrics.py (trajectory families over --events logs; standard library only)
+         fizzle_rates.py (dead-move rates per pilot over --fizzle audits)
          state_novelty.py (board-state and move-combination rarity under the field; texture.rs and
                            pairing.rs tables)
 ```
@@ -109,6 +111,13 @@ pub fn parse(name: &str) -> Result<Pilot, String>;
   adds its preferred joints the candidate generator does not offer, and carries a loop breaker
   (`persona::StallGuard`). The root costs exactly the shipped search's; the rule pays only for the
   rows it asks about.
+- No persona plays a dead move (`fizzle.rs`: one that changes nothing against resting, the
+  opponent's action held fixed) while a live row is within reach. `band_pick` forbids a dead pick
+  and picks again; every final pick goes through `persona::settle` (the band's pick, the shipped
+  pick on a turn the rule leaves alone, `persona::plain` for the singles idle turns, and the doubles
+  stall guard's `avoid`). Checks are per decision and per row (`RootValues::dead`,
+  `JointValues::dead`); the shipped bots never call them. `bench --fizzle FILE` audits every action
+  of a game against the Engine (`fizzle::Audit`).
 
 ## Engine access (`sim.rs`, `view.rs`)
 

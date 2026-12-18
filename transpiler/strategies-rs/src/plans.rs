@@ -1430,7 +1430,7 @@ impl PlanBot {
             let late = !self.rollout && !running && b.turn >= RAMP_TURNS;
             match self.late.as_mut().filter(|_| late) {
                 Some(brawler) => brawler.decide(ctx).single(),
-                None => self.inner.decide(ctx).single(),
+                None => crate::persona::plain(&mut self.inner, ctx).single(),
             }
         };
         let mut blocked = false;
@@ -1458,7 +1458,7 @@ impl Bot for PlanBot {
         if self.usable.as_ref().is_some_and(|u| u.is_empty()) {
             // No plan on this team: plain Hell, no board.
             self.at = (view.cpu_active, view.opp_active, turn_id(ctx.sim, view.bk));
-            return self.inner.decide(ctx);
+            return crate::persona::plain(&mut self.inner, ctx);
         }
         let mut b = self.board(ctx.sim, ctx.seat, view, ctx.peek);
         if self.usable.is_none() {
@@ -1477,7 +1477,7 @@ impl Bot for PlanBot {
         }
         self.at = (b.me, b.opp, b.turn);
         if !free || self.usable.as_ref().is_some_and(|u| u.is_empty()) {
-            return self.inner.decide(ctx); // forced replacement / lead pick / no plan: plain Hell
+            return crate::persona::plain(&mut self.inner, ctx); // forced replacement / lead pick / no plan: plain Hell
         }
         Action::Single(self.decide_free(ctx, &mut b))
     }

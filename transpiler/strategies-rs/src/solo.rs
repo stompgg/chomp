@@ -279,7 +279,7 @@ impl Bot for SoloBot {
         let me = view.cpu_active;
         let lead_rule = matches!(solo, Solo::Anchor | Solo::Wildcard);
         if view.switch_flag != 2 || (turn == 0 && !lead_rule) {
-            return self.inner.decide(ctx); // forced replacement / lead pick: plain Hell
+            return crate::persona::plain(&mut self.inner, ctx); // forced replacement / lead pick: plain Hell
         }
         let front = front_of(view, ctx.peek);
         let gains = if solo == Solo::Pivot { bench_gains(ctx.sim, seat, view, front) } else { Vec::new() };
@@ -294,7 +294,7 @@ impl Bot for SoloBot {
             Solo::Pacer => !pacer_applies(ctx.sim, seat, view, front),
             Solo::Wildcard => false,
         };
-        let mv = if idle { self.inner.decide(ctx).single() } else { self.styled(ctx, held, &gains) };
+        let mv = if idle { crate::persona::plain(&mut self.inner, ctx).single() } else { self.styled(ctx, held, &gains) };
         if solo == Solo::Converter && turn > 0 && mv.move_index < 4 && !damaging(ctx.sim, seat, view, VCPU, me, mv.move_index) {
             self.invested = Some((turn, me));
         }

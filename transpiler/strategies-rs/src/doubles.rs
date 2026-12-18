@@ -504,7 +504,7 @@ pub fn slot_options(sim: &mut Sim, bk: B256, side: u8, abs_slot: usize, move_use
 
 /// Joint (slot0, slot1) actions for a side on a normal turn, capped at MAX_JOINTS.
 /// `move_used_bitmap` gates the side's OWN configured setups (0 for opponent/interior models).
-fn side_joint(sim: &mut Sim, bk: B256, side: u8, move_used_bitmap: u32) -> Vec<(SlotMove, SlotMove)> {
+pub(crate) fn side_joint(sim: &mut Sim, bk: B256, side: u8, move_used_bitmap: u32) -> Vec<(SlotMove, SlotMove)> {
     side_joint_capped(sim, bk, side, MAX_DAMAGING, MAX_STATUS, move_used_bitmap)
 }
 
@@ -965,6 +965,8 @@ pub struct JointValues {
     pub hell: usize,
     /// Rows deepened beyond the shipped beam.
     pub extra: u32,
+    /// Rows already checked by [`JointValues::dead`].
+    verdicts: crate::fizzle::Verdicts,
 }
 
 /// [`JointValues`] on a normal turn. The caller has ruled out leads and forced switches.
@@ -975,6 +977,7 @@ pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u3
     let n = my.len();
     let mut v = JointValues {
         cpu_side, ev, key: bk, opp, cells, k: NO_KILLERS, rows: my, guide, deep: vec![None; n], hell: top[0].1, extra: 0,
+        verdicts: Default::default(),
     };
     // The d1 argmax survives as the floor.
     let mut best_val = f64::NEG_INFINITY;
@@ -1024,6 +1027,23 @@ impl JointValues {
     /// Deepened value of the shipped pick (always exact).
     pub fn hell_value(&self) -> f64 {
         self.deep[self.hell].map_or(f64::NEG_INFINITY, |(v, _)| v)
+    }
+
+    /// Whether joint `i` plays a dead move in either slot (`fizzle.rs`): against the opposing slots
+    /// resting, then (for a slot dead there) the opposing joints that switch neither slot, most
+    /// threatening to the shipped pick first. Each row is checked once per decision.
+    pub(crate) fn dead(&mut self, sim: &mut Sim, i: usize) -> bool {
+        let (bk, side, joint) = (self.key, self.cpu_side, self.rows[i]);
+        let (opp, cells) = (&self.opp, &self.cells[self.hell]);
+        self.verdicts.get_or(i, || {
+            if joint.0.move_index >= 4 && joint.1.move_index >= 4 {
+                return false;
+            }
+            let mut cols: Vec<usize> = (0..opp.len()).collect();
+            cols.sort_by(|&a, &b| cells[a].total_cmp(&cells[b]));
+            let replies = crate::fizzle::doubles_replies(cols.into_iter().map(|j| opp[j]));
+            crate::fizzle::joint_dead(sim, bk, side, joint, &replies)
+        })
     }
 
     /// Deepened value of row `i`, exact above `floor`. A row whose search makes the Engine revert

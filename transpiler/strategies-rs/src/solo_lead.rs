@@ -10,7 +10,7 @@
 use std::cmp::Reverse;
 
 use crate::bots::SearchBot;
-use crate::bot::{Bot, DecisionCtx};
+use crate::bot::DecisionCtx;
 use crate::persona::{band_decide, Pref};
 use crate::plans::{roles_of, Chg, Lanes, Role};
 use crate::roster::move_name_of;
@@ -98,7 +98,7 @@ pub(crate) fn lead_decide(inner: &mut SearchBot, ctx: &mut DecisionCtx<'_>, lead
     };
     let alive: Vec<Pref> = (0..view.p1.len()).filter(|&m| !view.p1[m].ko).map(|m| pref_of(&Mv { move_index: SWITCH_MOVE_INDEX, extra_data: m as u16 })).collect();
     if alive.iter().all(|p| *p == alive[0]) {
-        return inner.decide(ctx).single();
+        return crate::persona::plain(inner, ctx).single();
     }
     let mut rule = |_: &mut Sim, rv: &RootValues| -> Option<(Vec<bool>, Vec<Pref>)> { Some((vec![false; rv.rows.len()], rv.rows.iter().map(pref_of).collect())) };
     band_decide(inner, ctx, LEAD_DELTA, LEAD_CAT, &mut rule)

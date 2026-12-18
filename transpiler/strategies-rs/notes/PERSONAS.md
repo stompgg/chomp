@@ -1187,6 +1187,82 @@ What did not work:
   joints hold few rarely-paired ones, so the band reaches for worse joints; the 4 extra joints
   (deepened like any row) made the band stronger at every width.
 
+## No dead moves (`fizzle.rs`)
+
+Every persona of both modes avoids moves that do nothing; the shipped bots are unchanged.
+
+**Dead.** A move is dead when playing it changes nothing a player cares about compared with
+resting, the opponent's action held fixed: the two forked turns end identical except for the
+acting mon's own stamina, and that is no higher than after the rest (spending stamina is not a
+change). "Identical" is the whole outcome (`audit::signature`: actives, KOs, every mon's deltas and
+skip flag, every effect and its data, the battlefield, globalKV), read first as a cheap digest. A
+rest or a switch is never dead. Randomness: the Engine's rng is a hash of the salts, so fixed salts
+roll the same accuracy every turn; the salt pairs are drawn from the turn id and the first reply is
+compared on 6 of them, dead only if none changes anything (a 60% move reads dead 0.4% of the time
+when it would only miss). The opponent's action: the revealed move when the persona peeks; blind,
+rest and then each of its moves (dead only against all of them; switches left out); doubles per
+slot, the opposing slots resting, then the 2 most threatening staying joints. Covered by tests
+against the Engine (`fizzle::tests`): Loop again this stint, a second Iron Wall, Chill Out on a
+frostbitten target, Chain Expansion already up, Gilded Recovery with nothing to cure, Invoke Taboo
+against a rest or a switch (live against a move, and blind), the doubles versions, and every
+persona config playing under 1% (doubles 3%) seen-dead decisions where the shipped searches play
+2-7%. Not dead by this definition: Snack Break at full HP (it halves its next heal), and a rest at
+full stamina (the audit reports those separately as idle rests; forbidding them would force
+actions).
+
+**Where.** `persona::band_pick` forbids a dead pick and picks again under the same preference (the
+catastrophe margin then at least `FIZZLE_CAT` = 120); `persona::settle` replaces a dead final pick
+with the best live row; every persona's final pick goes through it (`band_decide`, `persona::plain`
+for the singles turns a rule leaves alone, `values.rs`'s policies and `live_leaf`, the doubles
+stall guard's `avoid`). Only the final pick is checked: one fork pair per free decision that plays
+a move (doubles: one joint fork plus one per slot), more only when it is dead.
+
+**Cost** (callgrind, 24 games, decision Ir): the checks are 1.0-1.7% of a singles decision
+(Maverick 0.97%, Explorer 1.09%, Fortress 1.33%, Pivot 1.44%, Remixer 1.70%, Brawler 1.71%) and
+1.9-2.4% in doubles (Splitter 1.85%, Remixer 1.92%, Hexer 2.11%, Maverick 2.28%, Explorer 2.39%).
+Re-picking after a dead pick adds deepened rows: totals +1.1% to +3.6% in singles, +3% to +7% in
+doubles (game mix included). Lever if needed: one probe instead of two on a dead re-pick.
+
+**Rates** (`bench --fizzle`, `scripts/fizzle_rates.py`; per 1,000 free decisions, against the
+shipped search of the mode, 300 drafts; singles peeking as munch ships, doubles blind). "Seen" is
+dead with the persona's own information; "dead" counts every move that changed nothing against the
+opponent's actual action, most of it a mon knocked out or put to sleep first by a move it could not
+see.
+
+| Pilot | seen before -> after | dead before -> after |
+|---|---|---|
+| search-shipped (peek seat; blind 12.8) | 19.3 | 39.6 (both seats) |
+| greedy / heuristic | 55.7 / 50.4 | 55.7 / 50.4 |
+| Brawler, Sweeper, Countdown, Field Lord | 27-34 -> 0.3-0.8 | same |
+| Hexer, Fortress | 38.6, 41.4 -> 0.7, 0.2 | same |
+| Trickster, Stormcaller, Clockwork, Ramp | 27-44 -> 0.3-0.9 | same |
+| Pivot, Pacer, Anchor, Converter, Wildcard | 28-38 -> 0.2-0.6 | same |
+| Maverick, Explorer, Remixer | 56.1, 35.1, 45.4 -> 1.9, 2.0, 0.6 | same |
+| Blind (1,000 drafts): Maverick, Explorer, Remixer | 21.1, 21.5, 16.7 -> 2.2, 1.2, 0.6 | 56.0, 59.6, 53.4 -> 34.8, 39.3, 36.1 |
+| doubles-sparse-shipped / doubles-hard / doubles-search-d1 | 29.4 / 74.3 / 25.9 | 107.5 / 189.2 / 184.0 |
+| Doubles orderings and duo rules | 25-52 -> 1.3-4.6 (Rotation 13.0, audit artefact) | 104-130 -> 81-90 |
+| Maverick, Explorer, Remixer (doubles) | 62.1, 27.3, 32.0 -> 2.7, 0.7, 3.2 | 133.6, 125.2, 100.4 -> 81.9, 101.9, 74.7 |
+
+In peeking singles most of what is removed is moves that would never run (the mon falls or sleeps
+first), replaced by an equal-valued rest: idle rests rise 5-20 per 1,000. The rest were real
+fizzles: Maverick's Renormalize at Baselight 3 (10.6) and Invoke Taboo against a rest (7.2), Chill
+Out on an afflicted target (Fortress 5.5, Hexer 3.9, Explorer 3.3; greedy 35), Loop again this stint
+(Remixer 2.0, Explorer 1.6), Iron Wall twice (Remixer 3.1 per 100 games blind, now 0), Sneak Attack
+(Pacer 2.7); in doubles the second attack on a target the ally knocks out first, Rubikid's Preordain
+(doubles-hard 16), Glob's Holy Molt (doubles Maverick 28.8). The doubles audit's blind replies are
+the opponent's first joints, not the persona's most threatening ones, so a few of its "seen"
+verdicts (Rotation's Snack Break) disagree with the persona's own check.
+
+**Strength** (blind, 1,000 drafts against the shipped search, after minus before paired per draft):
+Remixer +1.2 [-0.2, +2.7], Explorer +1.4 [+0.0, +2.9], Maverick +0.4 [-0.7, +1.5], Hexer +1.2
+[-0.2, +2.5]; doubles (against Hard and the shipped search) -0.5 to +0.9, none significantly
+negative. The persona_metrics boards / combos families move by at most 0.013.
+
+**Novelty** (partial; the full comparison is deferred): Remixer pairing +0.116 -> +0.095 in singles
+(Loop › Loop and Iron Wall › Iron Wall were rare because they are pointless), +0.240 -> +0.236 lines
+and +0.135 -> +0.118 joints in doubles; Explorer board surprise +0.267 -> +0.244 singles, +0.150 ->
++0.154 doubles.
+
 ## Porting to munch
 
 munch registers persona CPUs next to `maximin` (Hell) in `src/app/services/cpu/registry.ts`. A persona
