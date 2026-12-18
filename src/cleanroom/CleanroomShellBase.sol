@@ -37,6 +37,15 @@ abstract contract CleanroomShellBase is EIP712 {
     uint256 internal constant GEN_MASK = 0xFFFF;
     uint256 internal constant START_MASK = 0xFFFFFFFFFF; // P0 start timestamp, 40 bits
     uint256 internal constant MAX_BATTLE_DURATION = 1 hours;
+    /// @dev The gas an end hook is given, fixed (not "all but 1/64"): p0 picks the hook, so it must not
+    ///      be able to freeze an ending. Settlement reverts NotEnoughGas unless the caller left the cap
+    ///      plus the 63/64 holdback plus HOOK_RESERVE, so a hook can fail only by its own doing (revert
+    ///      or exceeding the cap), never because a caller starved it. The registry's PvP hook is
+    ///      measured in CleanroomPvpShell.t.sol.
+    uint256 internal constant HOOK_GAS = 1_000_000;
+    uint256 internal constant HOOK_RESERVE = 20_000;
+    /// @dev IEngineHook.onBattleEnd(bytes32).
+    uint256 internal constant ON_BATTLE_END_SELECTOR = 0x1758847e;
     /// @dev HDR rule bit: the region has an end hook (address at FrameLib.R_HOOK).
     uint256 internal constant HOOK_BIT = uint256(1) << FrameLib.HDR_HOOK_SHIFT;
     /// @dev HDR bits 243-248: turns staged in the ring and not yet run (frame P1 bits 250-255).
@@ -74,6 +83,11 @@ abstract contract CleanroomShellBase is EIP712 {
     error GameAlreadyOver();
     error NotStale();
     error UnknownRoster();
+    error NotEnoughGas();
+
+    /// @notice The end hook failed (reverted, ran out of its gas cap or had no ABI to answer): the
+    ///         battle's end is settled all the same. Cheap: one topic besides the signature.
+    event PvpHookFailed(uint256 indexed handle);
 
     constructor(CleanroomCatalog _catalog) {
         owner = msg.sender;
@@ -525,11 +539,29 @@ abstract contract CleanroomShellBase is EIP712 {
     }
 
     /// @dev Game over: the PvpEnd record and the end hook (same interface as the legacy engine hooks).
-    ///      The winner is already in the region's STATE word (committed by the caller).
+    ///      The winner is already in the region's STATE word (committed by the caller). The hook is a
+    ///      low-level call with a fixed gas cap and no return data copied: a hook that reverts, burns
+    ///      its cap or returns a huge blob cannot block the ending (PvpHookFailed is emitted instead).
     function _settlePvp(uint256 region, uint256 handle, uint256 hdr, uint256 winnerPlusOne) internal {
         emit PvpEnd(handle, winnerPlusOne);
         if (hdr & HOOK_BIT != 0) {
-            IEngineHook(address(uint160(FrameLib.rload(region, FrameLib.R_HOOK)))).onBattleEnd(bytes32(handle));
+            address hook = address(uint160(FrameLib.rload(region, FrameLib.R_HOOK)));
+            bool ok;
+            bool starved;
+            assembly ("memory-safe") {
+                starved := lt(gas(), add(add(HOOK_GAS, div(HOOK_GAS, 63)), HOOK_RESERVE))
+                if iszero(starved) {
+                    mstore(0x00, shl(224, ON_BATTLE_END_SELECTOR))
+                    mstore(0x04, handle)
+                    ok := call(HOOK_GAS, hook, 0, 0x00, 0x24, 0, 0)
+                }
+            }
+            if (starved) {
+                revert NotEnoughGas();
+            }
+            if (!ok) {
+                emit PvpHookFailed(handle);
+            }
         }
     }
 

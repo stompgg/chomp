@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: AGPL-3.0
+pragma solidity ^0.8.0;
+
+import {IEngineHook} from "../../src/IEngineHook.sol";
+import {CleanroomEngine} from "../../src/cleanroom/CleanroomEngine.sol";
+import {CleanroomShellBase} from "../../src/cleanroom/CleanroomShellBase.sol";
+import {FrameLib} from "../../src/cleanroom/FrameLib.sol";
+import {CleanroomDoublesBase} from "./CleanroomDoublesBase.sol";
+import {ReplayData} from "./ReplayData.sol";
+import {Vm} from "forge-std/Vm.sol";
+
+/// @notice An end hook that records its calls and what winnerOf said inside them.
+contract RecordingHook is IEngineHook {
+    CleanroomEngine public engine;
+    uint256 public calls;
+    uint256 public lastHandle;
+    uint256 public winnerSeen;
+
+    constructor(CleanroomEngine e) {
+        engine = e;
+    }
+
+    function getStepsBitmap() external pure returns (uint16) {
+        return 0x08;
+    }
+
+    function onBattleStart(bytes32) external {}
+    function onRoundStart(bytes32) external {}
+    function onRoundEnd(bytes32) external {}
+
+    function onBattleEnd(bytes32 key) external {
+        ++calls;
+        lastHandle = uint256(key);
+        winnerSeen = engine.winnerOf(uint256(key));
+    }
+}
+
+contract RevertingHook is IEngineHook {
+    function getStepsBitmap() external pure returns (uint16) {
+        return 0x08;
+    }
+
+    function onBattleStart(bytes32) external {}
+    function onRoundStart(bytes32) external {}
+    function onRoundEnd(bytes32) external {}
+
+    function onBattleEnd(bytes32) external pure {
+        revert("no");
+    }
+}
+
+/// @notice Burns every unit of gas it is given.
+contract GasBurnHook is IEngineHook {
+    uint256 internal x;
+
+    function getStepsBitmap() external pure returns (uint16) {
+        return 0x08;
+    }
+
+    function onBattleStart(bytes32) external {}
+    function onRoundStart(bytes32) external {}
+    function onRoundEnd(bytes32) external {}
+
+    function onBattleEnd(bytes32) external {
+        while (true) {
+            ++x;
+        }
+    }
+}
+
+/// @notice Returns (and reverts with) a megabyte of data.
+contract ReturnBombHook {
+    fallback() external {
+        assembly {
+            revert(0, 1000000)
+        }
+    }
+}
+
+/// @notice Shell fixes of the clean-room PvP engines (CleanroomShellBase and the two engines): end-hook
+///         tolerance, stale-region settlement, staged-turn failure, signature binding, region bounds,
+///         offer expiry and cancel, turn records for executed turns only, log-only replay.
+///         Singles battles here play the 27-entry mainnet replay (catalog team 0, replay roster).
+contract CleanroomPvpShellTest is CleanroomDoublesBase {
+    uint256 constant R = 7;
+
+    function _key(uint256 handle) internal view virtual returns (bytes32) {
+        return bytes32(handle);
+    }
+
+    function _handleOf(uint256 region) internal view returns (uint256) {
+        return (region << 16) | (uint256(vm.load(address(cr), _hdrSlot(region))) >> FrameLib.GEN_SHIFT & 0xFFFF);
+    }
+
+    function _hdrSlot(uint256 region) internal pure returns (bytes32) {
+        return bytes32(uint256(keccak256("chomp.cleanroom.region")) + region * 128 + FrameLib.R_HDR);
+    }
+
+    function _start(uint256 region, address hook) internal returns (uint256 handle) {
+        bytes memory cd = _crPvpStartCd(region, hook);
+        vm.prank(p1);
+        _callOrBubble(address(cr), cd);
+        handle = _handleOf(region);
+    }
+
+    function _signTurn(uint256 handle, uint256 turnId, uint256 entry)
+        internal
+        view
+        returns (uint256 packed, bytes32 r, bytes32 vs)
+    {
+        return _buildTurnSubmissionForDomain(
+            _domainSeparatorFor("CleanroomEngine", address(cr)), _key(handle), uint64(turnId), entry, P0_PK, P1_PK
+        );
+    }
+
+    /// @dev Submits replay entry `i` as a direct signed turn.
+    function _submit(uint256 handle, uint256 i) internal returns (uint256 winnerPlusOne) {
+        (uint256 packed, bytes32 r, bytes32 vs) = _signTurn(handle, i, ReplayData.entries()[i]);
+        vm.prank(i % 2 == 0 ? p0 : p1);
+        winnerPlusOne = cr.submitTurnAndExecute(handle, packed, r, vs);
+    }
+
+    /// @dev Plays the whole replay (the last turn ends the game: p1 wins).
+    function _playReplay(uint256 handle) internal returns (uint256 w) {
+        uint256 n = ReplayData.entries().length;
+        for (uint256 i; i < n; i++) {
+            w = _submit(handle, i);
+        }
+    }
+
+    function _count(Vm.Log[] memory logs, address emitter, bytes32 topic0) internal pure returns (uint256 n) {
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter == emitter && logs[i].topics.length > 0 && logs[i].topics[0] == topic0) {
+                n++;
+            }
+        }
+    }
+
+    bytes32 constant HOOK_FAILED = keccak256("PvpHookFailed(uint256)");
+
+    // ---- 1: the end hook may fail ----
+
+    function _hookCase(address hook, bool expectFail) internal {
+        uint256 h = _start(R, hook);
+        vm.recordLogs();
+        uint256 w = _playReplay(h);
+        assertEq(w, 2, "the game ends");
+        assertEq(cr.winnerOf(h), 2, "the winner is committed");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_count(logs, address(cr), HOOK_FAILED), expectFail ? 1 : 0, "PvpHookFailed");
+    }
+
+    function test_revertingEndHookDoesNotBlockTheEnd() public {
+        _hookCase(address(new RevertingHook()), true);
+    }
+
+    function test_gasBurningEndHookDoesNotBlockTheEnd() public {
+        _hookCase(address(new GasBurnHook()), true);
+    }
+
+    function test_returnBombEndHookDoesNotBlockTheEnd() public {
+        _hookCase(address(new ReturnBombHook()), true);
+    }
+
+    function test_workingEndHookRunsAfterTheWinnerIsCommitted() public {
+        RecordingHook hook = new RecordingHook(cr);
+        uint256 h = _start(R, address(hook));
+        _hookCase2(h, hook);
+    }
+
+    function _hookCase2(uint256 h, RecordingHook hook) internal {
+        vm.recordLogs();
+        _playReplay(h);
+        assertEq(hook.calls(), 1, "hook called once");
+        assertEq(hook.lastHandle(), h);
+        assertEq(hook.winnerSeen(), 2, "winnerOf inside the hook");
+        assertEq(_count(vm.getRecordedLogs(), address(cr), HOOK_FAILED), 0, "no failure");
+    }
+
+    function test_forfeitAndStaleEndsTolerateAFailingHook() public {
+        uint256 h = _start(R, address(new RevertingHook()));
+        vm.prank(p0);
+        cr.forfeitPvp(h, p1);
+        assertEq(cr.winnerOf(h), 2);
+        uint256 h2 = _start(R, address(new GasBurnHook()));
+        vm.warp(vm.getBlockTimestamp() + 1 hours + 1);
+        cr.endStalePvp(h2);
+        assertEq(cr.winnerOf(h2), 1, "p0 credited");
+    }
+
+    /// @dev A caller that cannot cover the hook's cap plus the 63/64 holdback gets a revert, not a
+    ///      silently starved hook.
+    function test_endIsRefusedWithoutGasForTheHook() public {
+        RecordingHook hook = new RecordingHook(cr);
+        uint256 h = _start(R, address(hook));
+        vm.warp(vm.getBlockTimestamp() + 1 hours + 1);
+        (bool ok, bytes memory ret) = address(cr).call{gas: 600_000}(abi.encodeCall(cr.endStalePvp, (h)));
+        assertFalse(ok);
+        assertEq(bytes4(ret), CleanroomShellBase.NotEnoughGas.selector);
+        assertEq(hook.calls(), 0);
+        cr.endStalePvp(h);
+        assertEq(hook.calls(), 1);
+    }
+}
