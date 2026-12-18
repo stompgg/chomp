@@ -216,6 +216,12 @@ abstract contract CleanroomShellBase is EIP712 {
         f.setWordRaw(FrameLib.W_P0, f.word(FrameLib.W_P0) | (version << FrameLib.ROSTER_SHIFT));
     }
 
+    /// @dev The registry's match descriptor for msg.sender against `cpu`, on its current roster version.
+    function _registryFrame(address cpu, uint256 teamIndex, uint256 cpuConfig) internal view returns (uint256 f) {
+        (uint256 version, uint256 desc) = registry.getCpuMatchDesc(msg.sender, teamIndex, cpu, cpuConfig);
+        return _descFrame(msg.sender, cpu, version, desc);
+    }
+
     /// @dev The match descriptor and roster version of a stateless frame built by _descFrame.
     function _descOf(uint256 f) internal pure returns (uint256 version, uint256 desc) {
         version = (f.word(FrameLib.W_P0) >> FrameLib.ROSTER_SHIFT) & TeamDescLib.MAX_VERSION;

@@ -369,12 +369,6 @@ contract CleanroomEngine is CleanroomShellBase {
         return _catalogFrame(p0, cpu, teamIndices);
     }
 
-    /// @dev The registry's match descriptor for msg.sender against `cpu`, on its current roster version.
-    function _registryFrame(address cpu, uint256 teamIndex, uint256 cpuConfig) internal view returns (uint256 f) {
-        (uint256 version, uint256 desc) = registry.getCpuMatchDesc(msg.sender, teamIndex, cpu, cpuConfig);
-        return _descFrame(msg.sender, cpu, version, desc);
-    }
-
     // =========================================================================================
     // Storage-backed PvP shell (region layout: FrameLib.R_*; a ring word is one (p0 | p1) turn)
     // =========================================================================================

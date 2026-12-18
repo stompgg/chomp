@@ -376,4 +376,36 @@ contract CleanroomPvpRegistryTest is CleanroomDoublesBase {
         assertEq((hdrA >> FrameLib.ROSTER_SHIFT) & 0xFFFF, V_CSV, "in-flight battle keeps its version");
         assertEq(cr.winnerOf(hA), 0);
     }
+
+    /// @dev The doubles CPU game against the registry: the same rewards path as the singles one.
+    function test_doublesCpuGameAgainstTheRegistryGrantsRewards() public {
+        address cpuAcct = address(0xC0C0);
+        address[] memory w = new address[](1);
+        w[0] = cpuAcct;
+        reg.setWhitelistedOpponents(w, new address[](0));
+        _setTeams(0x03_02_01_00, 0x07_06_05_04);
+        uint256[] memory e = _finishedDoubles();
+        uint256 cfg = 0x07_06_05_04; // the CPU team's mon ids; facets 0, default moves
+        (uint256 version, uint256 desc) = reg.getCpuMatchDesc(p0, 0, cpuAcct, cfg);
+        (uint256 cv, uint256 cd) = catalog.getMatchDesc(p0, 0, p1, 0);
+        assertEq(version, cv);
+        assertEq(desc, cd, "registry CPU descriptor = catalog descriptor");
+        uint256 before = reg.pointsBalance(p0);
+        vm.recordLogs();
+        vm.prank(p0);
+        uint256 winner = dce.playDoublesRegistry(cpuAcct, 0, cfg, e);
+        assertGt(winner, 0);
+        assertGt(reg.pointsBalance(p0), before, "rewarded");
+        bool battle;
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter == address(dce) && logs[i].topics[0] == keccak256("DoublesBattle(address,uint256,uint256)")) {
+                (uint256 packed, uint256 d) = abi.decode(logs[i].data, (uint256, uint256));
+                assertEq(d, desc);
+                assertEq((packed >> 74) & 0xFFFF, version);
+                battle = true;
+            }
+        }
+        assertTrue(battle, "DoublesBattle record");
+    }
 }

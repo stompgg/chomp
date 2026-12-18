@@ -60,6 +60,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
     event DoublesBattle(address indexed player, uint256 packed, uint256 desc);
 
     error OddEntries();
+    error NoWinner();
     error SideWordOverflow();
 
     constructor(CleanroomCatalog _catalog) CleanroomShellBase(_catalog) {}
@@ -103,6 +104,53 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
                 | (FrameLib.turnIdOf(c) << 58) | (version << 74),
             desc
         );
+    }
+
+    /// @notice playDoublesRaw against the game-layer registry: msg.sender's live team (facets and move
+    ///         selections resolved by the registry) against the CPU side configured in `cpuConfig`
+    ///         (GachaTeamRegistry.getCpuMatchDesc), then the registry's battle-end rewards, in one tx.
+    ///         Requires a finished game.
+    function playDoublesRegistry(address cpu, uint256 teamIndex, uint256 cpuConfig, uint256[] calldata entries)
+        external
+        returns (uint256 winnerPlusOne)
+    {
+        uint256 f = _registryFrame(cpu, teamIndex, cpuConfig);
+        uint256 n;
+        (winnerPlusOne, n) = _run(f, entries);
+        _settleRegistry(f, cpu, teamIndex, cpuConfig, winnerPlusOne, n);
+    }
+
+    /// @notice Packed-entry twin of playDoublesRegistry (playDoublesPacked's format).
+    function playDoublesRegistryPacked(address cpu, uint256 teamIndex, uint256 cpuConfig, bytes calldata packed)
+        external
+        returns (uint256 winnerPlusOne)
+    {
+        uint256 f = _registryFrame(cpu, teamIndex, cpuConfig);
+        uint256 n;
+        (winnerPlusOne, n) = _runPacked(f, packed);
+        _settleRegistry(f, cpu, teamIndex, cpuConfig, winnerPlusOne, n);
+    }
+
+    function _settleRegistry(
+        uint256 f,
+        address cpu,
+        uint256 teamIndex,
+        uint256 cpuConfig,
+        uint256 winnerPlusOne,
+        uint256 n
+    ) internal {
+        if (winnerPlusOne == 0) {
+            revert NoWinner();
+        }
+        bytes32 key = keccak256(abi.encode(msg.sender, cpu, block.timestamp, teamIndex, cpuConfig));
+        _stash(
+            f,
+            uint256(key),
+            uint256(uint160(msg.sender)) | (teamIndex << 160),
+            uint256(uint160(cpu)) | (uint256(uint16(uint160(msg.sender))) << 160)
+        );
+        registry.onBattleEnd(key);
+        _emitDoubles(f, winnerPlusOne, n, teamIndex);
     }
 
     /// @dev Runs packed doubles turns (28 bits of slot codes, then escapes in slot order) until game
