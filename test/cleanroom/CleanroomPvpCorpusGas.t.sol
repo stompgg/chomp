@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import "../../src/Constants.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {CleanroomGasBase} from "./CleanroomGasBase.sol";
+import {RecordedGames} from "./RecordedGames.sol";
 import {ReplayData} from "./ReplayData.sol";
 import {console} from "forge-std/console.sol";
 
@@ -16,9 +17,16 @@ import {console} from "forge-std/console.sol";
 ///         differential). Both run on recycled storage (the legacy key and the clean-room region each
 ///         finish the replay game first). Reports per-turn and per-game averages and checks both engines
 ///         agree on every winner.
+///         Each measurement has a `Policy` twin over the policy corpus (strongest-damage moves on 80% of
+///         turns; CleanroomGasBase.policyPct) and a `FirstUse` twin that plays every game in a region that
+///         has never held a battle (the first game on a fresh legacy key for legacy) instead of the recycled
+///         storage the steady lines measure. The signed suite also breaks the per-turn cost down by turn
+///         kind (opening, forced switch, move vs move, switch, rest).
 ///         Default profile: `forge test --match-path test/cleanroom/CleanroomPvpCorpusGas.t.sol -vv`.
 contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
     uint256 constant PVP_REGION = 4;
+    /// @dev First-use games run in region FRESH_REGION + g: no other test or game touches them.
+    uint256 constant FRESH_REGION = 100;
 
     struct Totals {
         uint256 start;
@@ -57,11 +65,11 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         return (PVP_REGION << 16) | cr.offerNonces(p0);
     }
 
-    /// @dev One clean-room PvP game over `e`; returns the winner (0 / 1).
-    function _crGame(uint256[] memory e, Totals memory t) internal returns (uint256) {
-        t.start += _tx(p1, address(cr), _crPvpStartCd(PVP_REGION, address(0)));
+    /// @dev One clean-room PvP game over `e` in `region`; returns the winner (0 / 1).
+    function _crGame(uint256[] memory e, Totals memory t, uint256 region) internal returns (uint256) {
+        t.start += _tx(p1, address(cr), _crPvpStartCd(region, address(0)));
         t.startMega += lastMega;
-        uint256 h = _handle();
+        uint256 h = lastRet; // startPvpSigned returns the handle
         for (uint256 i; i < e.length; i++) {
             t.turns += _tx(p0, address(cr), abi.encodeCall(cr.executePvpTurn, (h, e[i])));
             t.turnsMega += lastMega;
@@ -74,6 +82,16 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
     }
 
     function test_pvpCorpusGas() public {
+        _unsignedCorpus("");
+    }
+
+    /// @notice test_pvpCorpusGas over the policy corpus.
+    function test_pvpCorpusGasPolicy() public {
+        policyPct = POLICY_PCT;
+        _unsignedCorpus(" [policy corpus]");
+    }
+
+    function _unsignedCorpus(string memory label) internal {
         // Recycle the storage both engines measure on: the replay game on the legacy key and in the region.
         uint256[] memory replay = ReplayData.entries();
         bytes32 key = _legacyStart();
@@ -99,14 +117,16 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
             (uint256[] memory e,) = _generateSingles(seed);
             uint256 legacyWinner = legacy.getBattleContext(gameKey).winnerIndex;
             turns += e.length;
-            assertEq(_crGame(e, c), legacyWinner, string.concat("game ", vm.toString(g), " winner"));
+            assertEq(_crGame(e, c, PVP_REGION), legacyWinner, string.concat("game ", vm.toString(g), " winner"));
             if (vm.envOr("CORPUS_LOG", false)) {
                 console.log("game / turns", g, e.length);
             }
         }
         Totals memory l = legacyTotals;
         _logCoverage("singles PvP corpus");
-        console.log("=== PvP corpus: the singles corpus as one tx per turn (unsigned turns, signed start) ===");
+        console.log(
+            string.concat("=== PvP corpus: the singles corpus as one tx per turn (unsigned turns, signed start)", label, " ===")
+        );
         console.log("  games / turns                          :", games, turns);
         console.log("  per turn  legacy / clean-room std      :", l.turns / turns, c.turns / turns);
         console.log("  per turn  legacy / clean-room mega     :", l.turnsMega / turns, c.turnsMega / turns);
@@ -135,6 +155,10 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         uint256 turns;
         uint256 turnsMega;
         uint256 n;
+        // Per turn kind (KIND_*): turns, std gas, Mega gas.
+        uint256[5] kindN;
+        uint256[5] kindStd;
+        uint256[5] kindMega;
     }
 
     function _signedTurn(string memory name, address target, bytes32 key, uint256 turnId, uint256 entry)
@@ -152,6 +176,7 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         t.start += _tx(p1, address(legacyMaker), cd);
         t.startMega += lastMega;
         for (uint256 i; i < e.length && legacy.getWinner(key) == address(0); i++) {
+            uint256 before = t.turns;
             (uint256 packed, bytes32 r, bytes32 vs) = _signedTurn("ChompEngine", address(legacy), key, i, e[i]);
             t.turns += _tx(
                 i % 2 == 0 ? p0 : p1,
@@ -160,6 +185,7 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
             );
             t.turnsMega += lastMega;
             t.n++;
+            _kind(t, i, t.turns - before, lastMega);
         }
         if (legacy.getWinner(key) == address(0)) {
             vm.prank(p0);
@@ -168,15 +194,17 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         return legacy.getBattleContext(key).winnerIndex;
     }
 
-    function _crSignedGame(uint256[] memory e, Signed memory t) internal returns (uint256) {
-        t.start += _tx(p1, address(cr), _crPvpStartCd(PVP_REGION, address(0)));
+    function _crSignedGame(uint256[] memory e, Signed memory t, uint256 region) internal returns (uint256) {
+        t.start += _tx(p1, address(cr), _crPvpStartCd(region, address(0)));
         t.startMega += lastMega;
-        uint256 h = _handle();
+        uint256 h = lastRet; // startPvpSigned returns the handle
         for (uint256 i; i < e.length && cr.winnerOf(h) == 0; i++) {
+            uint256 before = t.turns;
             (uint256 packed, bytes32 r, bytes32 vs) = _signedTurn("CleanroomEngine", address(cr), bytes32(h), i, e[i]);
-            t.turns += _tx(i % 2 == 0 ? p0 : p1, address(cr), _compactTurnCd(PVP_REGION, packed, r, vs));
+            t.turns += _tx(i % 2 == 0 ? p0 : p1, address(cr), _compactTurnCd(region, packed, r, vs));
             t.turnsMega += lastMega;
             t.n++;
+            _kind(t, i, t.turns - before, lastMega);
         }
         if (cr.winnerOf(h) == 0) {
             vm.prank(p0);
@@ -185,12 +213,73 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         return cr.winnerOf(h) - 1;
     }
 
+    /// @dev Books turn `i` of the latest generated game (genKinds) under its kind.
+    function _kind(Signed memory t, uint256 i, uint256 std, uint256 mega) internal view {
+        if (genKinds.length == 0) {
+            return; // a game that was not generated here (the recorded games): no kinds
+        }
+        uint256 k = uint8(genKinds[i]);
+        t.kindN[k]++;
+        t.kindStd[k] += std;
+        t.kindMega[k] += mega;
+    }
+
+    function _add(Signed memory into, Signed memory from) internal pure {
+        into.start += from.start;
+        into.startMega += from.startMega;
+        into.turns += from.turns;
+        into.turnsMega += from.turnsMega;
+        into.n += from.n;
+        for (uint256 k; k < KINDS; k++) {
+            into.kindN[k] += from.kindN[k];
+            into.kindStd[k] += from.kindStd[k];
+            into.kindMega[k] += from.kindMega[k];
+        }
+    }
+
+    /// @dev Per turn kind: how many turns, and legacy / clean-room gas per turn, std then Mega.
+    function _logKinds(Signed memory l, Signed memory c) internal pure {
+        string[5] memory names = ["opening turn   ", "forced switch  ", "move vs move   ", "switch turn    ", "rest turn      "];
+        console.log("  per turn kind: turns | legacy / clean-room std | legacy / clean-room mega");
+        for (uint256 k; k < KINDS; k++) {
+            if (c.kindN[k] == 0) {
+                continue;
+            }
+            console.log(
+                string.concat(
+                    "    ",
+                    names[k],
+                    vm.toString(c.kindN[k]),
+                    " | ",
+                    vm.toString(l.kindStd[k] / l.kindN[k]),
+                    " / ",
+                    vm.toString(c.kindStd[k] / c.kindN[k]),
+                    " | ",
+                    vm.toString(l.kindMega[k] / l.kindN[k]),
+                    " / ",
+                    vm.toString(c.kindMega[k] / c.kindN[k])
+                )
+            );
+        }
+    }
+
     /// @notice The same corpus games as production PvP on both engines: signed start, then one signed
     ///         submit-and-execute per turn (legacy: built-in dual-signed manager; clean room: the compact
     ///         submitTurnCompact entry), so calldata, the turn record and signature recovery are in the
     ///         measure.
     function test_pvpCorpusGasSigned() public {
         _approveMatchmaker(address(legacyMaker));
+        _signedCorpus("");
+    }
+
+    /// @notice test_pvpCorpusGasSigned over the policy corpus.
+    function test_pvpCorpusGasSignedPolicy() public {
+        _approveMatchmaker(address(legacyMaker));
+        policyPct = POLICY_PCT;
+        _signedCorpus(" [policy corpus]");
+    }
+
+    function _signedCorpus(string memory label) internal {
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         Signed memory l;
         Signed memory c;
@@ -204,16 +293,16 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
             Signed memory lt;
             Signed memory ct;
             uint256 lw = _legacySignedGame(e, lt);
-            assertEq(_crSignedGame(e, ct), lw, string.concat("game ", vm.toString(g), " winner"));
+            assertEq(_crSignedGame(e, ct, PVP_REGION), lw, string.concat("game ", vm.toString(g), " winner"));
             if (g != 0) {
-                (l.start, l.startMega, l.turns, l.turnsMega, l.n) =
-                    (l.start + lt.start, l.startMega + lt.startMega, l.turns + lt.turns, l.turnsMega + lt.turnsMega, l.n + lt.n);
-                (c.start, c.startMega, c.turns, c.turnsMega, c.n) =
-                    (c.start + ct.start, c.startMega + ct.startMega, c.turns + ct.turns, c.turnsMega + ct.turnsMega, c.n + ct.n);
+                _add(l, lt);
+                _add(c, ct);
             }
         }
         _logCoverage("singles PvP corpus, signed (the unsigned suite's games plus one warm-up)");
-        console.log("=== PvP corpus, production-signed: signed start, one signed submit-and-execute per turn ===");
+        console.log(
+            string.concat("=== PvP corpus, production-signed: signed start, one signed submit-and-execute per turn", label, " ===")
+        );
         console.log("  games / turns legacy / clean-room      :", games, l.n, c.n);
         console.log("  per turn  legacy / clean-room std      :", l.turns / l.n, c.turns / c.n);
         console.log("  per turn  legacy / clean-room mega     :", l.turnsMega / l.n, c.turnsMega / c.n);
@@ -227,5 +316,133 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
             (l.startMega + l.turnsMega) / games,
             (c.startMega + c.turnsMega) / games
         );
+        _logKinds(l, c);
     }
+
+    // ---- first use: every game in a region that has never held a battle ----
+
+    /// @dev Reports a first-use run: the clean room's games, each started in a never-used region, against the
+    ///      steady-state lines of the matching recycled suite (same corpus games), and the legacy engine's
+    ///      first game on a fresh key (legacy has one key per player pair, so only its first game is first use).
+    function _logFirstUse(
+        string memory name,
+        uint256 games,
+        uint256 turns,
+        Signed memory lFirst,
+        Signed memory cFirst,
+        Signed memory c
+    ) internal pure {
+        console.log(name);
+        console.log("  clean room, every game in a fresh region (the same games as the steady suite):");
+        console.log("    per turn   std / mega                :", c.turns / turns, c.turnsMega / turns);
+        console.log("    start tx   std / mega                :", c.start / games, c.startMega / games);
+        console.log("    per game   std / mega                :", (c.start + c.turns) / games, (c.startMega + c.turnsMega) / games);
+        console.log("  game 0 alone, legacy on a fresh key / clean room in a fresh region:");
+        console.log("    start tx   std legacy / clean-room   :", lFirst.start, cFirst.start);
+        console.log("    start tx   mega legacy / clean-room  :", lFirst.startMega, cFirst.startMega);
+        console.log("    per turn   std legacy / clean-room   :", lFirst.turns / lFirst.n, cFirst.turns / cFirst.n);
+        console.log("    per turn   mega legacy / clean-room  :", lFirst.turnsMega / lFirst.n, cFirst.turnsMega / cFirst.n);
+    }
+
+    /// @notice The signed suite with every clean-room game in a fresh region (no warm-up game, no region
+    ///         reuse): the first-use cost the steady lines leave out. Legacy's game 0 runs on a fresh key; its
+    ///         later games are recycled and not reported here.
+    function test_pvpCorpusGasSignedFirstUse() public {
+        _approveMatchmaker(address(legacyMaker));
+        uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
+        Signed memory lFirst;
+        Signed memory cFirst;
+        Signed memory c;
+        uint256 turns;
+        uint256 mark = _memMark();
+        for (uint256 g; g < games; g++) {
+            _memRelease(mark);
+            uint256 seed = _corpusGame(0xC0FFEE, g);
+            vm.warp(vm.getBlockTimestamp() + 1);
+            (uint256[] memory e,) = _generateSingles(seed);
+            Signed memory lt;
+            Signed memory ct;
+            uint256 lw = _legacySignedGame(e, lt);
+            assertEq(_crSignedGame(e, ct, FRESH_REGION + g), lw, string.concat("game ", vm.toString(g), " winner"));
+            if (g == 0) {
+                _add(lFirst, lt);
+                _add(cFirst, ct);
+            }
+            _add(c, ct);
+            turns += ct.n;
+        }
+        _logFirstUse("=== PvP corpus, production-signed, FIRST USE (fresh region per game) ===", games, turns, lFirst, cFirst, c);
+    }
+
+    /// @notice The unsigned suite with every clean-room game in a fresh region (legacy: game 0 on a fresh key).
+    function test_pvpCorpusGasFirstUse() public {
+        _approveMatchmaker(address(legacyMaker));
+        uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
+        Signed memory lFirst;
+        Signed memory cFirst;
+        Signed memory c;
+        uint256 turns;
+        uint256 mark = _memMark();
+        for (uint256 g; g < games; g++) {
+            _memRelease(mark);
+            uint256 seed = _corpusGame(0xC0FFEE, g);
+            vm.warp(vm.getBlockTimestamp() + 1);
+            Totals memory before = legacyTotals;
+            (uint256[] memory e,) = _generateSingles(seed);
+            uint256 lw = legacy.getBattleContext(gameKey).winnerIndex;
+            Totals memory ct;
+            assertEq(_crGame(e, ct, FRESH_REGION + g), lw, string.concat("game ", vm.toString(g), " winner"));
+            Signed memory cs = Signed(ct.start, ct.startMega, ct.turns, ct.turnsMega, e.length, _z(), _z(), _z());
+            if (g == 0) {
+                Totals memory after_ = legacyTotals;
+                lFirst = Signed(
+                    after_.start - before.start,
+                    after_.startMega - before.startMega,
+                    after_.turns - before.turns,
+                    after_.turnsMega - before.turnsMega,
+                    e.length,
+                    _z(),
+                    _z(),
+                    _z()
+                );
+                _add(cFirst, cs);
+            }
+            _add(c, cs);
+            turns += e.length;
+        }
+        _logFirstUse("=== PvP corpus, unsigned turns, FIRST USE (fresh region per game) ===", games, turns, lFirst, cFirst, c);
+    }
+
+    /// @notice Every real game record in the repo (test/fixtures/desync_reports, via RecordedGames) as the
+    ///         production signed flow on both engines, on recycled storage (one unmeasured corpus game first,
+    ///         as the steady suites). Only a handful of games, so read them as spot checks next to the corpora,
+    ///         not as a score; their equivalence is CleanroomRecordedGamesTest's.
+    function test_pvpRecordedGames() public {
+        _approveMatchmaker(address(legacyMaker));
+        uint256 seed = _corpusGame(0xC0FFEE, 0xFFFF);
+        vm.warp(vm.getBlockTimestamp() + 1);
+        (uint256[] memory warm,) = _generateSingles(seed);
+        Signed memory sink;
+        _legacySignedGame(warm, sink);
+        _crSignedGame(warm, sink, PVP_REGION);
+        delete genKinds;
+        console.log("=== PvP recorded real games, production-signed (spot checks, not a score) ===");
+        for (uint256 g; g < RecordedGames.COUNT; g++) {
+            uint256[] memory e = _loadRecorded(g);
+            Signed memory l;
+            Signed memory c;
+            uint256 lw = _legacySignedGame(e, l);
+            assertEq(_crSignedGame(e, c, PVP_REGION), lw, "recorded game winner");
+            console.log(RecordedGames.game(g).name);
+            console.log("  turns                              :", l.n, c.n);
+            console.log("  per turn  legacy / clean-room std  :", l.turns / l.n, c.turns / c.n);
+            console.log("  per turn  legacy / clean-room mega :", l.turnsMega / l.n, c.turnsMega / c.n);
+            console.log("  start tx  legacy / clean-room std  :", l.start, c.start);
+            console.log("  start tx  legacy / clean-room mega :", l.startMega, c.startMega);
+            console.log("  per game  legacy / clean-room std  :", l.start + l.turns, c.start + c.turns);
+            console.log("  per game  legacy / clean-room mega :", l.startMega + l.turnsMega, c.startMega + c.turnsMega);
+        }
+    }
+
+    function _z() private pure returns (uint256[5] memory) {}
 }

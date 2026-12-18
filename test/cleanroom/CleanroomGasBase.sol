@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
+import {NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
 import {MonStateIndexName} from "../../src/Enums.sol";
 import {Mon} from "../../src/Structs.sol";
 import {CleanroomDoublesEngine} from "../../src/cleanroom/CleanroomDoublesEngine.sol";
@@ -39,11 +39,66 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
     /// @dev The return word of the last `_tx` (0 if it returned less than 32 bytes).
     uint256 lastRet;
 
+    /// @dev The policy corpus: the share (percent) of a side's acting turns on which it plays its strongest
+    ///      affordable damaging move against the opponent's active (_bestSlot) instead of the random mix
+    ///      (_pick / _limb); forced switches and the opening send-in are untouched. 0 is the random corpus
+    ///      every suite measures by default. Env CORPUS_POLICY sets it for any suite; each corpus suite
+    ///      also has a `_policy` twin test that runs it at POLICY_PCT.
+    uint256 policyPct;
+    uint256 constant POLICY_PCT = 80;
+
+    /// @dev Turn kinds, for the per-turn-type breakdown: the opening send-in turn, a forced replacement
+    ///      after a KO, a turn where every acting side plays a move, a turn with at least one voluntary
+    ///      switch, and a turn with at least one rest and no switch.
+    uint256 constant KIND_OPEN = 0;
+    uint256 constant KIND_FORCED = 1;
+    uint256 constant KIND_MOVES = 2;
+    uint256 constant KIND_SWITCH = 3;
+    uint256 constant KIND_REST = 4;
+    uint256 constant KINDS = 5;
+    /// @dev One byte per turn of the latest generated game: its kind (KIND_*).
+    bytes genKinds;
+
     function setUp() public virtual {
         _setUpLegacy();
         _setUpCleanroom();
         vm.warp(vm.getBlockTimestamp() + 1);
         covOn = vm.envOr("CORPUS_COVERAGE", false);
+        policyPct = vm.envOr("CORPUS_POLICY", uint256(0));
+    }
+
+    /// @dev The policy's move for a side's turn: with probability policyPct (drawn from `r`), and when an
+    ///      affordable damaging move against `oppLane` exists, `hit` and that slot. The caller swaps it into
+    ///      the side's random limb (keeping the payload) in place of whatever it rolled, a switch or rest
+    ///      included. `lane` is the acting mon's lane.
+    function _policySlot(uint256 r, uint256 match_, uint256 lane, int256 stamina, uint256 oppLane)
+        internal
+        view
+        returns (bool hit, uint256 slot)
+    {
+        if (policyPct == 0 || _rand(r, 0xB01) % 100 >= policyPct) {
+            return (false, 0);
+        }
+        (slot, hit) = _bestSlot(match_, lane, stamina, oppLane);
+    }
+
+    /// @dev The kind of a turn from the wire move indices of the sides that act (`moves`: one byte each,
+    ///      `n` of them), given whether it is the opening turn and whether a forced switch is pending.
+    function _turnKind(bool turn0, bool forced, uint256[4] memory moves, uint256 n) internal pure returns (uint256) {
+        if (turn0) {
+            return KIND_OPEN;
+        }
+        if (forced) {
+            return KIND_FORCED;
+        }
+        bool rest;
+        for (uint256 i; i < n; i++) {
+            if (moves[i] == SWITCH_MOVE_INDEX) {
+                return KIND_SWITCH;
+            }
+            rest = rest || moves[i] == NO_OP_MOVE_INDEX;
+        }
+        return rest ? KIND_REST : KIND_MOVES;
     }
 
     /// @dev Addresses cooled before every measured transaction besides its target: each suite's
@@ -233,6 +288,7 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
     ///      over or SINGLES_MAX_TURNS, then a forfeit) and returns its wire entries.
     function _generateSingles(uint256 seed) internal returns (uint256[] memory entries, bool finished) {
         bytes32 key = _corpusStart();
+        delete genKinds;
         uint256[] memory buf = new uint256[](SINGLES_MAX_TURNS);
         uint256 n;
         ReplaySnapshot memory st = _legacyPickState(key);
@@ -246,6 +302,15 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
             }
             uint256 m0 = _pick(r, st, 0, turn0 || st.flag == 0, CORPUS_SWITCH_PCT, CORPUS_REST_PCT, match_);
             uint256 m1 = _pick(r >> 128, st, 1, turn0 || st.flag == 1, CORPUS_SWITCH_PCT, CORPUS_REST_PCT, match_);
+            if (policyPct != 0 && !turn0 && st.flag == 2) {
+                uint256 l0 = st.actives[0];
+                uint256 l1 = 4 + st.actives[1];
+                (bool h0, uint256 s0) = _policySlot(r, match_, l0, st.stamina[l0], l1);
+                (bool h1, uint256 s1) = _policySlot(r >> 128, match_, l1, st.stamina[l1], l0);
+                m0 = h0 ? (m0 & ~uint256(0xFF)) | s0 : m0;
+                m1 = h1 ? (m1 & ~uint256(0xFF)) | s1 : m1;
+            }
+            genKinds.push(bytes1(uint8(_turnKind(turn0, st.flag != 2, [m0 & 0xFF, m1 & 0xFF, 0, 0], 2))));
             uint256 entry = saltSeed == 0 ? _entry(m0, m1, r) : _seededSaltEntry(m0, m1, t);
             _corpusStep(key, entry);
             if (covOn) {
