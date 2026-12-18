@@ -37,6 +37,20 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint64 deadline;
     }
 
+    /// @notice A doubles PvP start offer over the game-layer registry's teams (see CleanroomEngine).
+    struct RegistryOffer {
+        address p0;
+        address p1;
+        uint16 p0Team;
+        uint16 p1Team;
+        uint64 nonce;
+        uint64 deadline;
+    }
+
+    bytes32 internal constant DOUBLES_REGISTRY_OFFER_TYPEHASH = keccak256(
+        "DoublesRegistryOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,uint64 nonce,uint64 deadline)"
+    );
+
     bytes32 internal constant DOUBLES_OFFER_TYPEHASH =
         keccak256("DoublesOffer(address p0,address p1,uint16 p0Team,uint16 p1Team,address endHook,uint64 nonce,uint64 deadline)");
 
@@ -191,6 +205,32 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         handle = _signedStart(regionIndex, o.p0, o.p1, teamIndices, o.endHook, o.nonce, hashOffer(o), o.deadline, r, vs);
     }
 
+    /// @notice The EIP-712 digest p0 signs for a registry offer.
+    function hashRegistryOffer(RegistryOffer calldata o) public view returns (bytes32) {
+        return _hashTypedData(
+            keccak256(abi.encode(DOUBLES_REGISTRY_OFFER_TYPEHASH, o.p0, o.p1, o.p0Team, o.p1Team, o.nonce, o.deadline))
+        );
+    }
+
+    /// @notice Starts a doubles PvP battle over the game-layer registry's live teams (the production
+    ///         start; see CleanroomEngine.startPvpRegistrySigned): p0 signs, p1 submits.
+    function startDoublesRegistrySigned(uint256 regionIndex, RegistryOffer calldata o, bytes32 r, bytes32 vs)
+        external
+        returns (uint256 handle)
+    {
+        handle = _signedRegistryStart(
+            regionIndex,
+            o.p0,
+            o.p1,
+            uint256(o.p0Team) | (uint256(o.p1Team) << 16),
+            o.nonce,
+            hashRegistryOffer(o),
+            o.deadline,
+            r,
+            vs
+        );
+    }
+
     /// @notice Real-time doubles turn: the committer (side 0's player on even turns, side 1's on odd)
     ///         submits both side words; the revealer's EIP-712 DualSignedSlotReveal covers them (the
     ///         legacy built-in 2-slot flow). Staged turns run first, all in one load and one commit.
@@ -202,9 +242,9 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         bytes32 vs
     ) external returns (uint256 winnerPlusOne) {
         (uint256 region, uint256 hdr, uint256 state) = _regionHeader(handle);
-        (uint256 pair, uint256 turnId) =
+        (uint256 pair, uint256 turnId, address revealer) =
             _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
-        winnerPlusOne = _runSigned(handle, region, hdr, state, pair, turnId);
+        winnerPlusOne = _runSigned(handle, region, hdr, state, pair, turnId, revealer);
     }
 
     /// @notice submitSlotTurnAndExecute without ABI encoding: after the selector, calldata is exactly
@@ -228,8 +268,8 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
             vs := calldataload(71)
         }
         (uint256 region, uint256 hdr, uint256 state, uint256 handle) = _headerAt(index);
-        (uint256 pair, uint256 turnId) = _validateSlotTurn(handle, hdr, state, c, rv, r, vs);
-        winnerPlusOne = _runSigned(handle, region, hdr, state, pair, turnId);
+        (uint256 pair, uint256 turnId, address revealer) = _validateSlotTurn(handle, hdr, state, c, rv, r, vs);
+        winnerPlusOne = _runSigned(handle, region, hdr, state, pair, turnId, revealer);
     }
 
     /// @notice Stages a signed doubles turn (one ring word); executeBuffered or the next submit runs it.
@@ -241,7 +281,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         bytes32 vs
     ) external {
         (uint256 region, uint256 hdr, uint256 state) = _stagingHeader(handle);
-        (uint256 pair,) = _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
+        (uint256 pair,,) = _validateSlotTurn(handle, hdr, state, committerSidePacked, revealerSidePacked, r, vs);
         _stage(region, hdr, state, pair);
     }
 
@@ -257,7 +297,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         uint256 revealerSidePacked,
         bytes32 r,
         bytes32 vs
-    ) internal view returns (uint256, uint256 turnId) {
+    ) internal view returns (uint256, uint256 turnId, address revealer) {
         if (committerSidePacked >> 128 != 0 || revealerSidePacked >> 128 != 0) {
             revert SideWordOverflow();
         }
@@ -273,10 +313,12 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
                 })
             )
         );
-        _checkPlayers(hdr, even, ECDSA.recover(digest, r, vs));
+        revealer = ECDSA.recover(digest, r, vs);
+        _checkPlayers(hdr, even, revealer);
         return (
             even ? committerSidePacked | (revealerSidePacked << 128) : revealerSidePacked | (committerSidePacked << 128),
-            turnId
+            turnId,
+            revealer
         );
     }
 

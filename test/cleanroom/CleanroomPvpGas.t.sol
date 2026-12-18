@@ -153,7 +153,7 @@ contract CleanroomPvpGasTest is CleanroomGasBase {
                 _signTurn("CleanroomEngine", address(cr), _signKey(address(cr), handle), i, e[i]);
             cStage += _tx(i % 2 == 0 ? p0 : p1, address(cr), abi.encodeCall(cr.submitTurn, (handle, packed, r, vs)));
         }
-        uint256 cDrain = _tx(address(0xCAFE), address(cr), abi.encodeCall(cr.executeBuffered, (handle)));
+        uint256 cDrain = _tx(address(0xCAFE), address(cr), abi.encodeCall(cr.executeBuffered, (handle, p0, p1)));
         assertEq(legacy.getTurnIdForBattleState(key), 3, "legacy drained three turns");
         console.log("=== PvP stage 3 turns, then drain (replay entries 0-2) ===");
         console.log("  stage 3 txs   legacy / clean-room:", lStage, cStage);

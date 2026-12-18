@@ -158,6 +158,11 @@ contract GachaTeamRegistry is
     // Declared last in the leaf, so every base's storage layout is unchanged.
     address public cleanroomPublisher;
     uint16 public cleanroomVersion;
+    /// @notice Clean-room engines besides ENGINE whose end hook this registry serves (the doubles
+    ///         engine; ENGINE itself is the singles one). Each serves its own settlement views.
+    mapping(address engine => bool) public cleanroomEngines;
+    /// @dev Transient: the engine whose battle-end hook is running (it serves the callbacks).
+    uint256 private constant SETTLING_ENGINE_SLOT = uint256(keccak256("chomp.gacha.settlingEngine"));
 
     constructor(
         uint256 _MONS_PER_TEAM,
@@ -625,6 +630,10 @@ contract GachaTeamRegistry is
     /// @notice Points new clean-room battles at roster `version` published by `publisher` (the
     ///         CleanroomCatalog the engines were built with). A rebalance or kit upgrade publishes a
     ///         new version and the owner calls this; battles in flight keep theirs.
+    function setCleanroomEngine(address engine, bool enabled) external onlyOwner {
+        cleanroomEngines[engine] = enabled;
+    }
+
     function setCleanroomRoster(address publisher, uint256 version) external onlyOwner {
         if (TeamDescLib.open(TeamDescLib.rosterAddress(publisher, version)) == 0) {
             revert CleanroomRosterNotSet();
@@ -854,6 +863,16 @@ contract GachaTeamRegistry is
         return prev.balanceOf(player) > 0;
     }
 
+    /// @dev The engine whose onBattleEnd is running (ENGINE outside one).
+    function _settlingEngine() private view returns (IEngine e) {
+        uint256 settling = SETTLING_ENGINE_SLOT;
+        address a;
+        assembly ("memory-safe") {
+            a := tload(settling)
+        }
+        e = a == address(0) ? ENGINE : IEngine(a);
+    }
+
     // ----- IEngineHook -----
     function getStepsBitmap() external pure override returns (uint16) {
         return STEPS_BITMAP;
@@ -866,11 +885,17 @@ contract GachaTeamRegistry is
     function onRoundEnd(bytes32) external override {}
 
     function onBattleEnd(bytes32 battleKey) external override {
-        if (msg.sender != address(ENGINE)) {
+        if (msg.sender != address(ENGINE) && !cleanroomEngines[msg.sender]) {
             revert NotEngine();
         }
+        // The calling engine serves this settlement's callbacks (the doubles clean-room engine is not
+        // ENGINE); for ENGINE itself this is the same address as before.
+        uint256 settling = SETTLING_ENGINE_SLOT;
+        assembly ("memory-safe") {
+            tstore(settling, caller())
+        }
 
-        BattleEndContext memory ctx = ENGINE.getBattleEndContext(battleKey);
+        BattleEndContext memory ctx = IEngine(msg.sender).getBattleEndContext(battleKey);
 
         if (ctx.isMultiMode) {
             _onMultiBattleEnd(battleKey, ctx);
@@ -1227,7 +1252,8 @@ contract GachaTeamRegistry is
             uint256 slot = (uint256(arg) >> MON_STATE_SLOT_SHIFT) & MON_STATE_FIELD_MASK;
             uint256 stateField = uint256(arg) & MON_STATE_FIELD_MASK;
             return int256(
-                ENGINE.getMonStateForBattle(battleKey, sideIndex, quarterShift + slot, MonStateIndexName(stateField))
+                _settlingEngine()
+                .getMonStateForBattle(battleKey, sideIndex, quarterShift + slot, MonStateIndexName(stateField))
             );
         }
         if (opcode == Op.MIN_LEVEL || opcode == Op.MAX_LEVEL) {
@@ -1264,7 +1290,7 @@ contract GachaTeamRegistry is
             return int256(count);
         }
         if (opcode == Op.MIN_HP_DELTA || opcode == Op.MAX_HP_DELTA) {
-            MonState[] memory states = ENGINE.getMonStatesForSide(battleKey, sideIndex);
+            MonState[] memory states = _settlingEngine().getMonStatesForSide(battleKey, sideIndex);
             bool isMin = opcode == Op.MIN_HP_DELTA;
             int256 acc = isMin ? type(int256).max : type(int256).min;
             uint256 hi = ctx.isMultiMode ? quarterShift + 4 : states.length;

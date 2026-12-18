@@ -289,7 +289,7 @@ contract CleanroomPvpShellTest is CleanroomDoublesBase {
         vm.expectRevert(CleanroomShellBase.StaleHandle.selector);
         cr.winnerOf(h | (uint256(1) << 40));
         vm.expectRevert(CleanroomShellBase.StaleHandle.selector);
-        cr.executeBuffered(h | (uint256(1) << 200));
+        cr.executeBuffered(h | (uint256(1) << 200), p0, p1);
         assertEq(cr.winnerOf(h), 0);
     }
 
@@ -430,7 +430,7 @@ contract CleanroomPvpShellTest is CleanroomDoublesBase {
         // Staging logs nothing: a record is emitted when its turn runs.
         _poison(true);
         vm.recordLogs();
-        assertEq(cr.executeBuffered(h), 0);
+        assertEq(cr.executeBuffered(h, p0, p1), 0);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertEq(_count(logs, address(cr), DROPPED), 1, "PvpTurnsDropped");
         assertEq(_turnRecords(logs), 0, "no turn ran, none logged");
@@ -486,7 +486,7 @@ contract CleanroomPvpShellTest is CleanroomDoublesBase {
         }
         bool reverted;
         for (uint256 g = 120_000; g < 2_000_000; g += 20_000) {
-            (bool ok, bytes memory ret) = address(cr).call{gas: g}(abi.encodeCall(cr.executeBuffered, (h)));
+            (bool ok, bytes memory ret) = address(cr).call{gas: g}(abi.encodeCall(cr.executeBuffered, (h, p0, p1)));
             if (ok) {
                 break;
             }

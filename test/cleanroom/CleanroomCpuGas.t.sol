@@ -6,7 +6,7 @@ import {IEngine} from "../../src/IEngine.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
 import "../../src/Structs.sol";
-import {ICleanroomRegistry} from "../../src/cleanroom/CleanroomEngine.sol";
+import {ICleanroomRegistry} from "../../src/cleanroom/CleanroomShellBase.sol";
 import {CPU} from "../../src/cpu/CPU.sol";
 import {GachaTeamRegistry} from "../../src/game-layer/GachaTeamRegistry.sol";
 import {IGachaRNG} from "../../src/rng/IGachaRNG.sol";
