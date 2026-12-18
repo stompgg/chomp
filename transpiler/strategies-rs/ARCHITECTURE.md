@@ -16,13 +16,15 @@ policy   config.rs (CONFIGS, Policy, Pilot)  bot.rs (Bot, DecisionCtx, BotConfig
 persona  persona.rs (Style, the tolerance band, the doubles stall guard)  archetypes.rs (orderings,
          singles and per-slot doubles)  plans.rs (plans)  duo.rs (doubles-native joint rules)
          solo.rs (singles-native rules)  solo_lead.rs / duo_lead.rs (lead rules)
-         values.rs (value personas: own evaluator, loadouts and rare line over the shipped search)
+         values.rs (value personas: own evaluator, loadouts, rare line, rare-state and pair bands)
          texture.rs (the state-novelty board abstraction from the Engine, the field's rarity tables)
+         pairing.rs (the field's frozen table of familiar move pairs, for the Remixers' pair band)
 eval     evaluator.rs shared.rs view.rs (Seat, Mv, MonSnap/Side snapshots) audit.rs native.rs
          turn_order.rs (the Engine's own scheduler, for munch's CPU oracle)
 data     roster.rs (CSV/JSON -> mons, inline move packing)  jsrng.rs (JS-exact rng streams)
 scripts  persona_metrics.py (trajectory families over --events logs; standard library only)
-         state_novelty.py (board-state and move-combination rarity under the field; texture.rs tables)
+         state_novelty.py (board-state and move-combination rarity under the field; texture.rs and
+                           pairing.rs tables)
 ```
 
 ## Runner (`game.rs`)

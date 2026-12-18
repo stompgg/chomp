@@ -464,6 +464,7 @@ pilot as their own rows (singles against `greedy`, the candidate peeking; double
 | Explorer (singles) | 7.08M, 1.38x | 5.93M, 1.16x |
 | Maverick (doubles) | 8.11M, 1.10x | 8.11M, 1.10x |
 | Explorer (doubles) | 8.66M, 1.17x | 8.52M, 1.15x |
+| Remixer (singles; doubles) | | 5.56M, 1.08x; 8.71M, 1.18x |
 
 Where it went (singles Maverick, per decision): the guidance pass 3.3M (the shipped search's is
 3.4M), the deepened rows 3.8M (the shipped search's 1.6M), of which the risk node was 3.7M. That
@@ -1011,8 +1012,8 @@ Where today's pilots land (round-robin logs, 100 drafts per opponent; doubles pe
 | **Explorer** | **+0.18 [+0.12, +0.25]** | -0.02 | +0.19 | +0.02 |
 | Floor | -0.03 [-0.10, +0.04] | -0.01 | -0.01 | +0.02 |
 
-No pilot, old or new, pairs familiar moves in unfamiliar ways (pairing within +-0.1 everywhere): the
-Mavericks' combination novelty is their rare moves.
+No pilot before the Remixer (below) pairs familiar moves in unfamiliar ways (pairing within +-0.1
+everywhere): the Mavericks' combination novelty is their rare moves.
 
 ### Explorer
 
@@ -1058,8 +1059,133 @@ What did not work:
 - **Doubles**: status lanes (afflicted mons worth 20-40) and bands of 10-60: within noise of the
   doubles Maverick's boards (+0.00-0.10). Band 150: +0.22 at -5.4. Double-KO set-ups, mirrored /
   split lines and slot sacrifice were not tried.
-- **Pairing**: no lever here raises it; a combination-seeking persona needs a pair-rarity band (not
-  built).
+- **Pairing**: no lever here raises it; it takes a pair-rarity band (the Remixer, below).
+
+### Remixer (pair rarity, `pairing.rs`)
+
+`remixer` / `remixer-doubles` (`values.rs`): the shipped search itself (its evaluator, the drafted
+loadouts, no risk node) plus a **pair-rarity band** (`PairBand`). The persona remembers what its
+active did at its previous free decision; within a band of the search's best row it plays the row
+that completes the rarest *familiar* pair under a frozen field table, if that pair beats the
+shipped pick's by at least one nat:
+
+- **Table** (`pairing.rs`, `scripts/state_novelty.py s|d --field=... --pair-tables`): the
+  state-novelty field (every shipped CPU and persona of the mode on the round-robin drafts, one
+  share per pilot and per game). A combination counts only when both parts are familiar (at least
+  0.1% of the field's combinations in that position) and scores -ln p(pair) + ln p(first) +
+  ln p(second): exactly the script's pairing. Singles: 81 / 95 familiar first / second parts and
+  481 familiar lines the field plays; doubles: 455 lines, and 2,902 joints over 78 / 79 parts. Mons
+  are keyed by global id, actions by move name (or rest / switch); a familiar pair the field never
+  plays scores at the probability floor.
+- **Singles** (`REMIXER`): band 30, gain 1 nat, only a move is traded for (never a rest or a
+  switch). A decision with no line to complete (the first free turn of a stint), or whose actions
+  cannot pair a nat apart, plays the plain search without the band's wider guidance pass.
+- **Doubles** (`REMIXER_DOUBLES`): band 30 (a KO is worth 150 there), gain 1 nat summed over both
+  slots' lines and the joint, and the 4 highest-gain joints the candidate generator does not offer
+  join the root first (`JointValues::add_row`); the doubles stall guard as every doubles persona.
+
+**Abstraction.** The table is at the move-name level, the measure's own. Measured at band 20 / gain
+0.25 (all rows tradable, 1,000 blind drafts against the shipped search): names +0.191 pairing at
+-2.6 points; move class (Physical / Special / Self / Other, rest, switch) +0.099 at +0.6; attack /
+support +0.073 at +0.5. A coarser table trades less often and for less: at equal strength names pair
+higher (band 30 / gain 1 / moves only: +0.116 at +0.5; band 40: +0.156 at -0.3).
+
+Strength is measured blind (no reveal), paired per draft against the shipped search's own mirror on
+the same drafts (1,000 drafts; doubles against `doubles-hard` and `doubles-sparse-shipped`),
+floor the shipped search on `--seed-base 20000`. Novelty on the same blind runs is
+`state_novelty.py` against the round-robin field (held-out sets `--oos`); the round-robin rows are
+the 100-draft round-robins (the candidate peeking in singles).
+
+| | Remixer (singles) | Remixer (doubles) |
+|---|---|---|
+| Blind win vs the shipped search's mirror (train) | +0.5 [-1.9, +3.0] (raw 50.5%, mirror 50.0%) | -0.1 [-2.1, +1.9]; vs shipped +0.7 [-2.1, +3.7], vs Hard -0.9 [-3.7, +1.6] |
+| Held-out `--seed 4242` | -3.1 [-5.5, -0.6] (raw 50.4%; the mirror read 53.5%, its floor -3.7) | -0.5 [-2.6, +1.5]; vs shipped -0.6, vs Hard -0.4 |
+| Held-out `--seed 777` | +0.3 [-2.2, +2.6] (raw 49.7%, mirror 49.4%, floor +1.3) | |
+| Head-to-head, blind | 50.5% / 50.4% / 49.7% vs the shipped search | 49.6% vs shipped (mirror 48.9%), 76.0% vs Hard (shipped 77.0%) |
+| Round-robin: vs the shipped search / across the field | 62% (mirror 65%) / 69.7% (shipped 71.8%) | 49% / 54.3% (shipped 54.2%) |
+| Pairing, lines (blind train / held-out; floor) | +0.116 [+0.106, +0.127] / +0.119, +0.115; floors +0.005, +0.008, +0.001 | +0.240 [+0.228, +0.254] / +0.249; floor +0.005 |
+| Pairing, joints | | +0.135 [+0.104, +0.165] / +0.190; floor -0.032 (a pilot playing the shipped search's moves under a new name reads -0.165: the shipped search is left out of its own field) |
+| Pairing, round-robin (floor; Explorer; Maverick) | +0.113 [+0.095, +0.130] (-0.012; -0.066; +0.004) | lines +0.261 (+0.034; +0.018; +0.012); joints +0.077 [+0.001, +0.151] (-0.049; -0.174; -0.096) |
+| Board surprise (blind train / held-out; round-robin) | +0.038 / +0.047, +0.070 (floors +0.003, +0.040, +0.077); +0.057 [+0.002, +0.111] (floor +0.029) | +0.031 / +0.037 (floors -0.031, +0.020); +0.074 [+0.003, +0.138] (floor -0.063) |
+| Move-name JS distance, round-robin: shipped / nearest pilot | 0.064 / Trickster 0.064 (two shipped runs: 0.04) | 0.181 / Late Bloomer 0.219 (25-draft field: 0.241 / 0.152) |
+| Turn caps | 2 of 1,000 (base 0, floor 2); held-out 2 and 2 (floors 3 and 1); round-robin 1 of 1,800 | 1 of 2,000 (base 4); held-out 1 (base 2); round-robin 0 |
+| Other (blind train) | rest -0.9pp, support moves +1.9pp, repeats -2.5pp; games +0.9 turns | support moves +2.2pp; games -0.1 turns |
+| Cost (decision Ir vs the shipped search; "Cost") | 5.56M, 1.08x | 8.71M, 1.18x |
+
+The pairing is not stalling: turn caps sit at the floor's, games are within a turn of the shipped
+search's, and the singles Remixer rests less than it.
+
+- Singles lines it plays that the field does not (per 100 games, Remixer / shipped search): Embursa
+  rest › Heat Beacon 34.0 / 3.9; Ghouliath Infernal Flame › Osteoporosis 17.0 / 0.9; Iblivion
+  Loop › Loop 12.0 / 1.9; Volthare Dual Shock › Round Trip 8.1 / 0.3; Ekineki Sneak Attack › Sneak
+  Attack 6.5 / 0.2; Sofabbi Guest Feature › Gachachacha 5.8 / 0.3 and back 6.7 / 0.7; Aurox Iron
+  Wall › Iron Wall 4.1 / 0.5 and Iron Wall › Volatile Punch 4.8 / 0.5; Glob Water Claw › Get
+  Slippery 10.0 / 4.2.
+- Doubles lines: Embursa Set Ablaze › Honey Bribe 10.2 / 0.0 and back 7.7 / 0.0, rest › Heat Beacon
+  6.7 / 0.0; Sofabbi rest › Snack Break 10.7 / 2.4; Inutia Initialize › rest 7.5 / 0.7. Joints:
+  Glob rest beside Embursa Set Ablaze 9.8 / 2.5; Inutia Big Bite beside Gorillax Blow 3.1 / 1.1;
+  Glob Water Claw beside Volthare Mega Star Blast 2.4 / 0.8; Nirvamma Scary Numbers beside Rubikid
+  Preordain 1.6 / 0.1; Iblivion Unbounded Strike beside Embursa Honey Bribe 1.8 / 0.0.
+- persona_metrics against the shipped search (blind): singles combos and combo breadth distinct;
+  doubles boards, combos and payoff hits distinct.
+
+What each lever costs (singles: band / gain / moves only, blind train, 1,000 drafts):
+
+| Variant | Win | Pairing | Board |
+|---|---|---|---|
+| band 10 / gain 0.25 | -1.9 | +0.115 | +0.063 |
+| band 20 / 0.25 | -2.6 | +0.191 | +0.088 |
+| band 20 / 0 | -4.1 | +0.210 | +0.102 |
+| band 20 / 1 | +2.3 | +0.096 | +0.017 |
+| band 30 / 0.5 | -4.1 | +0.239 | +0.115 |
+| band 40 / 0.25 | -11.1 | +0.360 | +0.189 |
+| band 40 / 1 | -2.0 | +0.187 | +0.042 |
+| band 60 / 1 | -6.6 | +0.263 | +0.073 |
+| **band 30 / 1 / moves only (shipped)** | **+0.5 (held-out -3.1, +0.3)** | **+0.116** | **+0.038** |
+| band 40 / 1 / moves only | -0.3 (held-out -4.4, -1.8) | +0.156 | +0.054 |
+| band 40 / 0.75 / moves only | -2.3 (held-out -5.7) | +0.204 | +0.102 |
+| band 40 / 0.5 / moves only | -3.0 (held-out -10.8) | +0.258 | +0.169 |
+| band 50 / 1 / moves only | -2.5 | +0.183 | +0.072 |
+| the shipped one with the Maverick's loadouts | -1.8 | +0.064 | +0.028 |
+| the shipped one under the Maverick's values (no risk) | -1.6 | +0.105 | +0.045 |
+| the Maverick's values (no risk), no band | -1.3 | +0.008 | +0.031 |
+
+Doubles (blind train, against Hard and the shipped search; pairing lines / joints):
+
+| Variant | Win (Hard / shipped) | Pairing | Board |
+|---|---|---|---|
+| band 10 / gain 0.25 | -1.5 / -0.5 | +0.149 / -0.033 | -0.022 |
+| band 30 / 0.25 | -6.7 / -4.9 | +0.237 / +0.125 | -0.021 |
+| band 100 / 0.25 | -22.9 / -19.6 | +0.380 / +0.356 | -0.005 |
+| band 30 / 1 | -3.2 / -2.9 | +0.187 / +0.068 | -0.024 |
+| band 30 / 1, joint weighed 2 | -5.4 / -4.2 | +0.164 / +0.150 | -0.018 |
+| band 10 / 0.25 / 4 extra joints | +2.1 / +3.3 | +0.192 / +0.015 | +0.025 |
+| band 20 / 0.25 / 4 extra | -0.4 / +0.8 (held-out -0.2 / +1.8) | +0.243 / +0.099 | +0.030 |
+| band 30 / 0.25 / 4 extra | -2.1 / -1.8 | +0.296 / +0.171 | +0.052 |
+| **band 30 / 1 / 4 extra (shipped)** | **-0.9 / +0.7** | **+0.240 / +0.135** | **+0.031** |
+| band 30 / 1 / 8 extra | -2.1 / +0.9 | +0.248 / +0.137 | +0.045 |
+| band 40 / 1 / 4 extra | -3.4 / -1.5 | +0.283 / +0.177 | +0.047 |
+| the shipped one under the doubles Maverick's values | +0.4 / +1.1 | +0.246 / +0.149 | -0.003 |
+| the shipped one with the Maverick's loadouts | -1.8 / -0.6 | +0.249 / +0.158 | +0.020 |
+| no band (the stall guard alone) | -0.1 / +0.0 | +0.008 / -0.165 | -0.018 |
+
+What did not work:
+- **Wide bands, low gains.** Pairing grows with the band, strength falls faster: singles band 40 at
+  gain 0.25 cost 11 points; doubles band 100 cost 21. The one-nat gain is the efficient lever: it
+  keeps only trades worth making.
+- **A priced walk** (a row's tolerance = 5-20 eval units per nat of gain, capped by the band):
+  +0.081 at -0.3, +0.117 at -1.7, +0.214 at -4.0; below the flat band with a one-nat gain.
+- **Coarser tables** (move class, attack / support): less pairing at equal strength (above).
+- **Trading toward rests and switches** (singles): band 40 / gain 1 with every row +0.187 at -2.0,
+  moves only +0.156 at -0.3; the rests it trades for are expensive. Band 40 moves only is the more
+  novel option (one constant away), at about -2.2 points over the three draft sets against -0.8
+  for band 30.
+- **The Maverick's value system or loadouts** under the band: in singles less pairing (+0.105, and
+  +0.064 with loadouts: they bring moves the field does not play, which pair with nothing) for no
+  gain in strength; in doubles the same pairing within noise, the loadouts 1.2 points weaker.
+- **Doubles without extra joints**, or the joint weighed double: the candidate generator's own
+  joints hold few rarely-paired ones, so the band reaches for worse joints; the 4 extra joints
+  (deepened like any row) made the band stronger at every width.
 
 ## Porting to munch
 

@@ -66,6 +66,7 @@ pub const CONFIGS: &[(&str, Policy)] = {
         // Value personas: the shipped search under its own value system (`values.rs`).
         ("maverick", Value(crate::values::Values::Maverick)),
         ("explorer", Value(crate::values::Values::Explorer)),
+        ("remixer", Value(crate::values::Values::Remixer)),
         ("doubles-easy", DoublesGreedy(Difficulty::Easy)),
         ("doubles-medium", DoublesGreedy(Difficulty::Medium)),
         ("doubles-hard", DoublesGreedy(Difficulty::Hard)),
@@ -89,6 +90,7 @@ pub const CONFIGS: &[(&str, Policy)] = {
         // Value personas, doubles: the sparse search under its own value system (`values.rs`).
         ("maverick-doubles", Value(crate::values::Values::MaverickDoubles)),
         ("explorer-doubles", Value(crate::values::Values::ExplorerDoubles)),
+        ("remixer-doubles", Value(crate::values::Values::RemixerDoubles)),
     ]
 };
 

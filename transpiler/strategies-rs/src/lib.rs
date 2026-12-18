@@ -41,6 +41,7 @@ pub mod heuristic;
 pub mod jsrng;
 pub mod native;
 pub mod greedy;
+pub mod pairing;
 pub mod persona;
 pub mod plans;
 pub mod replay;

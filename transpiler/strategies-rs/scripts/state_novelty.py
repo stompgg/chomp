@@ -50,6 +50,7 @@ Usage:
   state_novelty.py s|d --field=FILE [--base=LOG] [--floor=LOG] [--axis=states|lines|joints] [--views]
                    [--survey] [--oos] [--n=K] [--json=OUT] [--cache=DIR] cand.jsonl ...
   state_novelty.py s|d --field=FILE --tables       the rarity tables of src/texture.rs
+  state_novelty.py s|d --field=FILE --pair-tables  the pair tables of src/pairing.rs
 FILE lists one reference log per line; the shipped search's (search-shipped / doubles-sparse-shipped)
 is the base unless --base names another log.
 """
@@ -456,11 +457,59 @@ def tables(mode, refs):
         print("];")
 
 
+def pair_tables(mode, refs):
+    """The pair tables of src/pairing.rs: per axis (lines; doubles also joints), the field's mass of each
+    combination (each pilot one equal share, each game one equal share of its pilot), the familiar
+    parts' log marginals and -ln p of every familiar combination the field plays above the floor
+    (centinats). A joint's parts also carry their rank in this script's (str) order."""
+    ex = {p: extract(path) for p, path in refs.items()}
+    pre = "" if mode == "s" else "D_"
+    cn = lambda x: int(round(100 * x))
+    print(f"// state_novelty.py {mode} --pair-tables: {len(refs)} field pilots")
+    for axis in (["lines"] if mode == "s" else ["lines", "joints"]):
+        mass = defaultdict(float)
+        for e in ex.values():
+            gs = [g for g in e["games"].values() if g[axis]]
+            for g in gs:
+                for c in g[axis]:
+                    mass[c] += 1 / len(g[axis]) / len(gs) / len(ex)
+        m1, m2 = defaultdict(float), defaultdict(float)
+        for c, v in mass.items():
+            a, b = (c[:2], (c[0], c[2])) if axis == "lines" else (c[0], c[1])
+            m1[a] += v
+            m2[b] += v
+        fam1 = {k for k, v in m1.items() if v >= FAMILIAR}
+        fam2 = {k for k, v in m2.items() if v >= FAMILIAR}
+        items = sorted(fam1 | fam2)
+        lm = lambda m, fam, it: cn(math.log(m[it])) if it in fam else -32768
+        if axis == "lines":
+            print(f"pub(crate) const {pre}LINE_PARTS: &[(u8, &str, i16, i16)] = &[")
+            for it in items:
+                print(f'    ({it[0]}, "{it[1]}", {lm(m1, fam1, it)}, {lm(m2, fam2, it)}),')
+            print("];")
+            keep = sorted(c for c in mass if c[:2] in fam1 and (c[0], c[2]) in fam2 and mass[c] > P_FLOOR)
+            print(f"pub(crate) const {pre}LINE_PAIRS: &[(u8, &str, &str, i16)] = &[")
+            for c in keep:
+                print(f'    ({c[0]}, "{c[1]}", "{c[2]}", {cn(-math.log(mass[c]))}),')
+            print("];")
+        else:
+            rank = {it: i for i, it in enumerate(sorted(items, key=str))}
+            print(f"pub(crate) const {pre}JOINT_PARTS: &[(u8, &str, u16, i16, i16)] = &[")
+            for it in items:
+                print(f'    ({it[0]}, "{it[1]}", {rank[it]}, {lm(m1, fam1, it)}, {lm(m2, fam2, it)}),')
+            print("];")
+            keep = sorted((rank[c[0]], rank[c[1]]) + (c,) for c in mass if c[0] in fam1 and c[1] in fam2 and mass[c] > P_FLOOR)
+            print(f"pub(crate) const {pre}JOINT_PAIRS: &[(u16, u16, i16)] = &[")
+            for r0, r1, c in keep:
+                print(f"    ({r0}, {r1}, {cn(-math.log(mass[c]))}),")
+            print("];")
+
+
 def main():
     mode = sys.argv[1]
     args = sys.argv[2:]
     n = fn = None
-    survey = oos = views = want_tables = False
+    survey = oos = views = want_tables = want_pairs = False
     proj = "board"
     base_path = None
     out_json = None
@@ -489,6 +538,8 @@ def main():
             CACHE = a[8:]
         elif a == "--tables":
             want_tables = True
+        elif a == "--pair-tables":
+            want_pairs = True
         elif a.startswith("--axis="):
             global AXIS
             AXIS = a[7:]
@@ -500,6 +551,9 @@ def main():
         raise SystemExit("--field=FILE is required")
     if want_tables:
         tables(mode, ref_logs(mode)[0])
+        return []
+    if want_pairs:
+        pair_tables(mode, ref_logs(mode)[0])
         return []
     if AXIS != "states":
         proj = "full"  # combinations are scored as they are

@@ -21,6 +21,14 @@
 //!    distribution (`texture::rarity`): a board-novelty seeker whose cost per decision is bounded
 //!    by the band.
 //!
+//! The Remixers keep the shipped search whole (its evaluator, the drafted loadouts) and add one
+//! lever:
+//!
+//! 5. **The pair-rarity band** ([`PairBand`]). Within a band of the search's best row, it plays the
+//!    row that completes the rarest familiar move pair under the field's frozen pair table
+//!    (`pairing`): its active's previous action and this one, and in doubles also the two slots'
+//!    joint. Familiar moves in unfamiliar combinations; a single rare move earns nothing.
+//!
 //! notes/PERSONAS.md ("Value personas", "State novelty") has the measurements.
 
 use std::cmp::Reverse;
@@ -31,13 +39,13 @@ use chomp_rt::{B256, U256};
 use crate::bot::{Action, BattleMode, Bot, DecisionCtx};
 use crate::bots::SearchBot;
 use crate::doubles::{active_slots, side_ko_bitmap, side_slots, slot_options, JointValues, EMPTY_LANE};
-use crate::evaluator::{DoublesSpec, ValueSpec};
-use crate::persona::{band_pick, Pref};
+use crate::evaluator::{DoublesSpec, ValueSpec, HELL_WEIGHTS};
+use crate::persona::{band_pick, Band, Pref};
 use crate::roster::RosterMon;
 use crate::search::{decide_leaf, decide_styled_leaf, Leaf, Reach, RootValues, MUNCH_SINGLES_DEPTH};
 use crate::sim::{pack_side, HypoMove, Sim};
 use crate::texture::{rarity, Texture, N_VIEWS};
-use crate::view::{capture_view, move_slot, read_team, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU};
+use crate::view::{capture_view, move_slot, read_team, turn_id, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU};
 
 /// The named value personas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +60,11 @@ pub enum Values {
     /// Doubles: the doubles Maverick's value system and loadouts, the joint whose own textures
     /// (`texture::Texture::agency`) are rarest within [`EXPLORER_DOUBLES_STATE_BAND`].
     ExplorerDoubles,
+    /// Singles: the shipped search and drafted loadouts, the pair-rarity band [`REMIXER`].
+    Remixer,
+    /// Doubles: the shipped sparse search and drafted loadouts, the pair-rarity band
+    /// [`REMIXER_DOUBLES`].
+    RemixerDoubles,
 }
 
 /// The Maverick's singles value system. HP is worth Σ 100·(4·√h − 1.5·h) per mon (h = its HP
@@ -83,11 +96,20 @@ pub const EXPLORER_DOUBLES_STATE_BAND: f64 = 100.0;
 /// effects (field, boosts, active stamina); tempo and health are left to the value system.
 const EXPLORER_VIEWS: [f64; N_VIEWS] = [0.0, 0.0, 1.0, 1.0];
 
+/// The singles Remixer: within 30 of the search's best row, a move completing a line that pairs
+/// at least one nat rarer than the shipped pick's.
+pub const REMIXER: PairBand = PairBand { band: 30.0, gain: 1.0, extra: 0 };
+
+/// The doubles Remixer: within 30 of the sparse search's best joint (a KO is worth 150 there), a
+/// joint whose lines and joint together pair at least one nat rarer than the shipped pick's, after
+/// adding the 4 rarest-pairing joints the candidate generator does not offer.
+pub const REMIXER_DOUBLES: PairBand = PairBand { band: 30.0, gain: 1.0, extra: 4 };
+
 impl Values {
     pub fn mode(self) -> BattleMode {
         match self {
-            Values::Maverick | Values::Explorer => BattleMode::Singles,
-            Values::MaverickDoubles | Values::ExplorerDoubles => BattleMode::Doubles,
+            Values::Maverick | Values::Explorer | Values::Remixer => BattleMode::Singles,
+            Values::MaverickDoubles | Values::ExplorerDoubles | Values::RemixerDoubles => BattleMode::Doubles,
         }
     }
 
@@ -100,6 +122,8 @@ impl Values {
                 state: Some(StateBand { band: EXPLORER_DOUBLES_STATE_BAND, views: EXPLORER_VIEWS, agency: true }),
                 ..DoublesValueBot::new(&MAVERICK_DOUBLES, 0.0)
             }),
+            Values::Remixer => Box::new(ValueBot::paired(REMIXER)),
+            Values::RemixerDoubles => Box::new(DoublesValueBot::paired(REMIXER_DOUBLES)),
         }
     }
 
@@ -109,6 +133,7 @@ impl Values {
         match self {
             Values::Maverick | Values::Explorer => unlocked_loadout(m, SHIPPED_SHARE),
             Values::MaverickDoubles | Values::ExplorerDoubles => unlocked_loadout(m, DOUBLES_SHIPPED_SHARE),
+            Values::Remixer | Values::RemixerDoubles => None,
         }
     }
 }
@@ -270,16 +295,89 @@ fn share_of(table: &[(&str, u8)], name: Option<&str>) -> u8 {
 /// `rare_band` of it (0 = never).
 pub struct ValueBot {
     inner: SearchBot,
-    spec: ValueSpec,
+    /// The value system (None = the shipped evaluator).
+    spec: Option<ValueSpec>,
     rare_band: f64,
     /// The rare-state band (None = off); when on, it replaces the rare line.
     state: Option<StateBand>,
+    /// The pair-rarity band (None = off).
+    pair: Option<PairBand>,
+    /// The own active (global id) and its action at the previous free decision: the first half of
+    /// the line this decision completes.
+    last: Option<(u32, &'static str)>,
 }
 
 impl ValueBot {
     pub fn new(spec: ValueSpec, rare_band: f64) -> Self {
-        ValueBot { inner: SearchBot::new(MUNCH_SINGLES_DEPTH), spec, rare_band, state: None }
+        ValueBot { inner: SearchBot::new(MUNCH_SINGLES_DEPTH), spec: Some(spec), rare_band, state: None, pair: None, last: None }
     }
+
+    /// The shipped search (its own evaluator) under the pair-rarity band `pb`.
+    pub fn paired(pb: PairBand) -> Self {
+        ValueBot { inner: SearchBot::new(MUNCH_SINGLES_DEPTH), spec: None, rare_band: 0.0, state: None, pair: Some(pb), last: None }
+    }
+}
+
+/// The pair-rarity band: within `band` of the search's best row, the row that completes the rarest
+/// familiar pair under the field's frozen pair table (`pairing`), when its pairing beats the shipped
+/// pick's by at least `gain` nats.
+/// - Singles: the active's line (its action at the previous free decision and this one). Only a
+///   move is traded for (never a rest or a switch), and a decision with no line to complete, or
+///   whose actions cannot pair `gain` apart, plays the plain search (no wider guidance pass).
+/// - Doubles: both slots' lines and their joint, summed over the parts where the row and the
+///   shipped pick both have a familiar pair; the `extra` highest-gain joints the candidate
+///   generator does not offer join the root first.
+#[derive(Clone, Copy, Debug)]
+pub struct PairBand {
+    pub band: f64,
+    pub gain: f64,
+    pub extra: usize,
+}
+
+/// A singles row's action as the pair table names it (a move name, `rest`, `switch`).
+fn action_label(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, m: Mv) -> Option<&'static str> {
+    match m.move_index {
+        SWITCH_MOVE_INDEX => Some("switch"),
+        NO_OP_INDEX => Some("rest"),
+        i if i < 4 => move_slot(sim, seat, bk, vp, mon, i as usize).and_then(crate::roster::move_name_of),
+        _ => None,
+    }
+}
+
+/// Whether some move of the active completes a line after `a` that pairs at least `gain` above
+/// another of its actions (its four moves, a rest, a switch): if not, the band cannot move the
+/// shipped pick, and the decision skips the band's wider guidance pass.
+fn pair_can_move(sim: &mut Sim, seat: Seat, bk: B256, me: usize, me_id: u32, a: &str, gain: f64) -> bool {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for mi in [0u8, 1, 2, 3, NO_OP_INDEX, SWITCH_MOVE_INDEX] {
+        let b = action_label(sim, seat, bk, VCPU, me, Mv { move_index: mi, extra_data: 0 });
+        if let Some(s) = b.and_then(|b| crate::pairing::line(BattleMode::Singles, me_id, a, b)) {
+            lo = lo.min(s);
+            if mi < 4 {
+                hi = hi.max(s);
+            }
+        }
+    }
+    hi - lo >= gain
+}
+
+/// The band pick over rows ordered by their pairing gain over the shipped pick's (None = no
+/// familiar pair to compare: never preferred). Only a gain of at least `pb.gain` is traded for.
+fn pair_pick<B: Band>(sim: &mut Sim, rv: &mut B, gain: &[Option<f64>], pb: PairBand) -> usize {
+    let hell = rv.hell();
+    let pref: Vec<i64> = gain
+        .iter()
+        .enumerate()
+        .map(|(i, g)| match *g {
+            Some(g) if i != hell && g >= pb.gain => -(100.0 * g).round() as i64,
+            _ => i64::MAX,
+        })
+        .collect();
+    if pref.iter().all(|&p| p == i64::MAX) {
+        return hell;
+    }
+    band_pick(sim, rv, &vec![false; pref.len()], &pref, pb.band, 0.0)
 }
 
 /// The rare-state band: within `band` of the search's best row, the row whose next board is rarest
@@ -384,8 +482,37 @@ impl Bot for ValueBot {
         let (pm, peek, opts) = self.inner.prepare(ctx);
         let depth = self.inner.depth;
         let view = ctx.singles_view();
-        let leaf = Leaf::Value(&self.spec);
-        let mv = if let Some(sb) = self.state {
+        let leaf = match &self.spec {
+            Some(spec) => Leaf::Value(spec),
+            None => Leaf::Linear(&HELL_WEIGHTS),
+        };
+        let mv = if let Some(pb) = self.pair {
+            let (seat, bk, me, me_id) = (ctx.seat, view.bk, view.cpu_active, view.cpu_active_id);
+            let free = view.switch_flag == 2 && turn_id(ctx.sim, bk) > 0;
+            let prev = if free { self.last.filter(|l| l.0 == me_id).map(|l| l.1) } else { None };
+            let mv = match prev.filter(|a| pair_can_move(ctx.sim, seat, bk, me, me_id, a, pb.gain)) {
+                Some(a) => {
+                    let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
+                        let score: Vec<Option<f64>> = rv
+                            .rows
+                            .iter()
+                            .map(|&m| action_label(sim, seat, bk, VCPU, me, m).and_then(|b| crate::pairing::line(BattleMode::Singles, me_id, a, b)))
+                            .collect();
+                        let Some(h) = score[rv.hell] else { return rv.hell };
+                        // Only a move is traded for.
+                        let gain: Vec<Option<f64>> = score.iter().zip(&rv.rows).map(|(s, m)| s.filter(|_| m.move_index < 4).map(|s| s - h)).collect();
+                        pair_pick(sim, rv, &gain, pb)
+                    };
+                    let reach = Reach { band: pb.band, of_best: true };
+                    decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, reach, &mut policy)
+                }
+                None => decide_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts),
+            };
+            if free {
+                self.last = Some((me_id, action_label(ctx.sim, seat, bk, VCPU, me, mv).unwrap_or("?")));
+            }
+            mv
+        } else if let Some(sb) = self.state {
             // Rows by next-board rarity, then by the move's shipped share (switches and rests last).
             let (seat, bk, me) = (ctx.seat, view.bk, view.cpu_active);
             let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
@@ -447,18 +574,105 @@ const EXTRA_JOINTS: usize = 4;
 /// its pick for the rarest joint within `rare_band` of it, with the doubles personas' loop
 /// breaker.
 pub struct DoublesValueBot {
-    spec: &'static DoublesSpec,
+    /// The value system (None = the shipped doubles evaluator).
+    spec: Option<&'static DoublesSpec>,
     rare_band: f64,
     /// The rare-state band (None = off); when on, it replaces the rare joint.
     state: Option<StateBand>,
+    /// The pair-rarity band (None = off); when on, it replaces the rare joint.
+    pair: Option<PairBand>,
+    /// Per own slot: its mon (global id) and action at the previous normal turn.
+    last: [Option<(u32, &'static str)>; 2],
     bitmap: u32,
     stall: crate::persona::StallGuard,
 }
 
 impl DoublesValueBot {
     pub fn new(spec: &'static DoublesSpec, rare_band: f64) -> Self {
-        DoublesValueBot { spec, rare_band, state: None, bitmap: 0, stall: Default::default() }
+        DoublesValueBot { spec: Some(spec), rare_band, state: None, pair: None, last: [None; 2], bitmap: 0, stall: Default::default() }
     }
+
+    /// The shipped sparse search (its own evaluator) under the pair-rarity band `pb`.
+    pub fn paired(pb: PairBand) -> Self {
+        DoublesValueBot { spec: None, rare_band: 0.0, state: None, pair: Some(pb), last: [None; 2], bitmap: 0, stall: Default::default() }
+    }
+}
+
+/// A doubles slot submission's action as the pair table names it.
+fn slot_label(sim: &mut Sim, side: u8, mon: u32, m: Mv) -> Option<&'static str> {
+    match m.move_index {
+        SWITCH_MOVE_INDEX => Some("switch"),
+        NO_OP_INDEX => Some("rest"),
+        _ if mon == EMPTY_LANE => None,
+        i if i < 4 => move_slot(sim, Seat { cpu: 1 }, sim.battle_key, side, mon as usize, i as usize).and_then(crate::roster::move_name_of),
+        _ => None,
+    }
+}
+
+/// The side's actives: each own slot's roster index and global mon id (None = an empty lane).
+fn own_actives(sim: &mut Sim, side: u8) -> [(u32, Option<u32>); 2] {
+    let slots = active_slots(sim, sim.battle_key);
+    side_slots(side).map(|abs| {
+        let m = slots[abs];
+        (m, (m != EMPTY_LANE).then(|| sim.mon_id_phys(U256::from(side), m as usize)))
+    })
+}
+
+/// A joint's pairings: each slot's line after its previous action, and the joint (None = no
+/// familiar pair there).
+fn joint_pairings(sim: &mut Sim, side: u8, act: &[(u32, Option<u32>); 2], prev: &[Option<(u32, &'static str)>; 2], j: (Mv, Mv)) -> [Option<f64>; 3] {
+    let labels = [slot_label(sim, side, act[0].0, j.0), slot_label(sim, side, act[1].0, j.1)];
+    let line = |i: usize| {
+        let (id, b) = (act[i].1?, labels[i]?);
+        let (pid, a) = prev[i]?;
+        (pid == id).then(|| crate::pairing::line(BattleMode::Doubles, id, a, b)).flatten()
+    };
+    let joint = match (act[0].1, labels[0], act[1].1, labels[1]) {
+        (Some(x), Some(a), Some(y), Some(b)) => crate::pairing::joint((x, a), (y, b)),
+        _ => None,
+    };
+    [line(0), line(1), joint]
+}
+
+/// The doubles pair band: joints ordered by their pairing gain over the shipped pick's (each line
+/// and the joint, where both have a familiar pair), after adding the highest-gain joints the
+/// candidate generator does not offer (at most `pb.extra`).
+fn pair_joint(sim: &mut Sim, jv: &mut JointValues, side: u8, bitmap: u32, prev: &[Option<(u32, &'static str)>; 2], pb: PairBand) -> usize {
+    let act = own_actives(sim, side);
+    let hp = joint_pairings(sim, side, &act, prev, jv.rows[jv.hell]);
+    let gain = |p: [Option<f64>; 3]| -> Option<f64> {
+        let mut acc = None;
+        for (x, h) in p.iter().zip(&hp) {
+            if let (Some(x), Some(h)) = (x, h) {
+                acc = Some(acc.unwrap_or(0.0) + (x - h));
+            }
+        }
+        acc
+    };
+    if pb.extra > 0 && hp.iter().any(Option::is_some) {
+        let bk = sim.battle_key;
+        let [a0, a1] = side_slots(side);
+        let (o0, o1) = (slot_options(sim, bk, side, a0, bitmap), slot_options(sim, bk, side, a1, bitmap));
+        let mut extra: Vec<(i64, (Mv, Mv))> = Vec::new();
+        for &x in &o0 {
+            for &y in &o1 {
+                if x.move_index == SWITCH_MOVE_INDEX && x == y || jv.rows.contains(&(x, y)) {
+                    continue;
+                }
+                if let Some(g) = gain(joint_pairings(sim, side, &act, prev, (x, y))).filter(|&g| g >= pb.gain) {
+                    extra.push((-(100.0 * g).round() as i64, (x, y)));
+                }
+            }
+        }
+        extra.sort_by_key(|e| e.0);
+        let floor = jv.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max) - pb.band;
+        for (_, j) in extra.into_iter().take(pb.extra) {
+            jv.add_row(sim, j, floor);
+        }
+    }
+    let rows = jv.rows.clone();
+    let gains: Vec<Option<f64>> = rows.iter().map(|&j| gain(joint_pairings(sim, side, &act, prev, j))).collect();
+    pair_pick(sim, jv, &gains, pb)
 }
 
 /// A slot submission's shipped doubles share (switches, rests and empty lanes last).
@@ -474,10 +688,13 @@ impl Bot for DoublesValueBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let (sim, side) = (&mut *ctx.sim, ctx.seat.cpu);
         let bk = sim.battle_key;
-        let (band, bitmap, state) = (self.rare_band, self.bitmap, self.state);
+        let (band, bitmap, state, pair, prev) = (self.rare_band, self.bitmap, self.state, self.pair, self.last);
+        let normal = pair.is_some() && turn_id(sim, bk) > 0 && chomp_engine::Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag == 2;
         let vetoed = self.stall.vetoes(sim);
         let mut policy = |sim: &mut Sim, jv: &mut JointValues| -> usize {
-            let pick = if let Some(sb) = state {
+            let pick = if let Some(pb) = pair {
+                pair_joint(sim, jv, side, bitmap, &prev, pb)
+            } else if let Some(sb) = state {
                 match band_rows(&jv.guide, jv.hell, sb.band) {
                     Some(want) => {
                         let pref: Vec<Reverse<i64>> = next_boards_doubles(sim, side, &jv.rows, &want, &sb).into_iter().map(Reverse).collect();
@@ -492,8 +709,13 @@ impl Bot for DoublesValueBot {
             };
             crate::persona::avoid(sim, jv, pick, &vetoed)
         };
-        let (a, c) = crate::doubles::sparse_styled_with(sim, bk, side, &mut self.bitmap, Some(self.spec), &mut policy);
+        let (a, c) = crate::doubles::sparse_styled_with(sim, bk, side, &mut self.bitmap, self.spec, &mut policy);
         self.stall.record((a, c));
+        if normal {
+            let act = own_actives(sim, side);
+            let labels = [slot_label(sim, side, act[0].0, a), slot_label(sim, side, act[1].0, c)];
+            self.last = [0, 1].map(|i| act[i].1.map(|id| (id, labels[i].unwrap_or("?"))));
+        }
         Action::Slots([a, c])
     }
 }
@@ -561,6 +783,39 @@ mod tests {
         assert_eq!(names(Values::MaverickDoubles, "Ghouliath"), ["Eternal Grudge", "Infernal Flame", "Osteoporosis", "Grave Affliction"]);
         let gorillax = roster.mons.iter().find(|m| m.name == "Gorillax").unwrap();
         assert_eq!(Values::Maverick.loadout(gorillax), None);
+    }
+
+    /// On the same drafts, the Remixer's lines pair more rarely under the field's table than the
+    /// shipped search's (a mean over the familiar lines its seat plays).
+    #[test]
+    fn the_remixer_pairs_its_moves_more_rarely() {
+        let roster = crate::roster::load_roster(&crate::cli::chomp_root());
+        let book = crate::roster::address_book();
+        let ship = crate::config::Pilot::named("search-shipped");
+        let mean_pairing = |pilot: &str| -> f64 {
+            let cand = crate::config::Pilot::named(pilot);
+            let matches = crate::draft::basket(&roster, BattleMode::Singles, 6, 0xbeefcafe, 10_000, &[[cand, ship]], false);
+            let (mut sum, mut n) = (0.0, 0);
+            for m in &matches {
+                let mut last: Option<(u32, &'static str)> = None;
+                play(m, &book, &mut OnExecute(|sim: &mut Sim, turn: &Turn| {
+                    let Some(mv) = turn.mv(0).filter(|_| turn.t > 0 && turn.flag == 2) else { return };
+                    let (seat, bk) = (Seat { cpu: 0 }, sim.battle_key);
+                    let view = capture_view(sim, seat, bk);
+                    let b = action_label(sim, seat, bk, VCPU, view.cpu_active, mv).unwrap_or("?");
+                    let id = view.cpu_active_id;
+                    if let Some(s) = last.filter(|l| l.0 == id).and_then(|(_, a)| crate::pairing::line(BattleMode::Singles, id, a, b)) {
+                        sum += s;
+                        n += 1;
+                    }
+                    last = Some((id, b));
+                }));
+            }
+            assert!(n > 50, "too few lines: {n}");
+            sum / n as f64
+        };
+        let (remixer, shipped) = (mean_pairing("remixer"), mean_pairing("search-shipped"));
+        assert!(remixer > shipped + 0.05, "remixer {remixer:.3} vs shipped {shipped:.3}");
     }
 
     /// A value system equal to the shipped evaluator (no extra lanes, maximin) decides exactly as
