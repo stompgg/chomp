@@ -297,6 +297,27 @@ fn doubles_eval(sim: &mut Sim, bk: B256, cpu_side: u8) -> f64 {
     W_HP * hp + W_KO * ko + W_STAMINA * (my_stam - op_stam) + W_BOOST * (my_boost - op_boost)
 }
 
+/// A doubles value persona's leaf evaluator (`values.rs`); None = the shipped [`doubles_eval`].
+pub type DEv = Option<&'static crate::evaluator::DoublesSpec>;
+
+fn leaf_eval(sim: &mut Sim, bk: B256, cpu_side: u8, ev: DEv) -> f64 {
+    match ev {
+        None => doubles_eval(sim, bk, cpu_side),
+        Some(spec) => {
+            let opp_side = 1 - cpu_side;
+            let my_ko = side_ko_bitmap(sim, bk, cpu_side);
+            let op_ko = side_ko_bitmap(sim, bk, opp_side);
+            let (mine, theirs) = (read_team(sim, bk, U256::from(cpu_side), my_ko, 8), read_team(sim, bk, U256::from(opp_side), op_ko, 8));
+            let slots = active_slots(sim, bk);
+            let status = |sim: &mut Sim| {
+                let sk = sim.storage_key(bk);
+                U256::from(sim.world.Engine.battleConfig.read(&sk, |c| c.monStatusLanes))
+            };
+            crate::evaluator::doubles_value(spec, cpu_side, &mine, &theirs, my_ko, op_ko, &slots, status(sim))
+        }
+    }
+}
+
 /// Terminal value if a side is fully KO'd, else None. Mate-distance discounted:
 /// more remaining depth = reached sooner, so faster wins / later losses score better.
 fn terminal(sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32) -> Option<f64> {
@@ -534,10 +555,11 @@ fn forced_joint_model(sim: &mut Sim, bk: B256, side: u8, mask: u32, slots: &[u32
 /// deterministically and recursed WITHOUT consuming depth (they don't burn horizon; the chain is
 /// bounded by roster size / the terminal check).
 /// Fail-soft alpha-beta: a value outside `(alpha, beta)` is only a bound on the side it fell.
+#[allow(clippy::too_many_arguments)]
 fn search_value(
-    sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, alpha: f64, beta: f64, k: &mut Killers,
+    sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, alpha: f64, beta: f64, k: &mut Killers, ev: DEv,
 ) -> f64 {
-    search_value_capped(sim, bk, cpu_side, depth, MAX_DAMAGING, MAX_STATUS, alpha, beta, k)
+    search_value_capped(sim, bk, cpu_side, depth, MAX_DAMAGING, MAX_STATUS, alpha, beta, k, ev)
 }
 
 pub type Joint = (SlotMove, SlotMove);
@@ -566,7 +588,7 @@ struct Guide {
     rows: Vec<f64>,
 }
 
-fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Joint], k_rows: usize) -> Guide {
+fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Joint], k_rows: usize, ev: DEv) -> Guide {
     let k_rows = k_rows.max(1);
     let mut k = NO_KILLERS;
     let mut cells = vec![vec![f64::INFINITY; opp.len()]; my.len()];
@@ -581,7 +603,7 @@ fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Join
         for &j in &col_order {
             if cells[i][j] == f64::INFINITY {
                 let child = fork_joint(sim, bk, cpu_side, my[i], opp[j]);
-                cells[i][j] = search_value(sim, child, cpu_side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut k);
+                cells[i][j] = search_value(sim, child, cpu_side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut k, ev);
                 sim.dispose_fork(child);
             }
             row_val = row_val.min(cells[i][j]);
@@ -600,7 +622,7 @@ fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Join
             let c0 = col_order[0];
             for &i2 in &rows[1..] {
                 let child = fork_joint(sim, bk, cpu_side, my[i2], opp[c0]);
-                cells[i2][c0] = search_value(sim, child, cpu_side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut k);
+                cells[i2][c0] = search_value(sim, child, cpu_side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut k, ev);
                 sim.dispose_fork(child);
             }
             rows[1..].sort_by(|&a, &b| cells[b][c0].total_cmp(&cells[a][c0]));
@@ -626,12 +648,13 @@ fn search_value_capped(
     alpha: f64,
     beta: f64,
     k: &mut Killers,
+    ev: DEv,
 ) -> f64 {
     if let Some(v) = terminal(sim, bk, cpu_side, depth) {
         return v;
     }
     if depth == 0 {
-        return doubles_eval(sim, bk, cpu_side);
+        return leaf_eval(sim, bk, cpu_side, ev);
     }
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
     if flag != 2 {
@@ -640,10 +663,10 @@ fn search_value_capped(
         let mine = forced_joint_model(sim, bk, cpu_side, mask, &slots);
         let theirs = forced_joint_model(sim, bk, 1 - cpu_side, mask, &slots);
         if mine == (NO_OP_MOVE, NO_OP_MOVE) && theirs == (NO_OP_MOVE, NO_OP_MOVE) {
-            return doubles_eval(sim, bk, cpu_side); // no legal resolution — don't loop
+            return leaf_eval(sim, bk, cpu_side, ev); // no legal resolution — don't loop
         }
         let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-        let v = search_value_capped(sim, child, cpu_side, depth, max_dmg, max_status, alpha, beta, k);
+        let v = search_value_capped(sim, child, cpu_side, depth, max_dmg, max_status, alpha, beta, k, ev);
         sim.dispose_fork(child);
         return v;
     }
@@ -661,7 +684,7 @@ fn search_value_capped(
         for (j, &theirs) in opp.iter().enumerate() {
             let lo = best.max(alpha);
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value_capped(sim, child, cpu_side, depth - 1, max_dmg, max_status, lo, worst.min(beta), k);
+            let v = search_value_capped(sim, child, cpu_side, depth - 1, max_dmg, max_status, lo, worst.min(beta), k, ev);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
@@ -689,7 +712,7 @@ fn search_value_capped(
 /// switch: the best legal bench combo; a normal turn: the joint matrix). A reverting hypothetical
 /// mid-search is contained to this decision (fall back to resting both slots).
 pub fn search_side_moves(sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32) -> (SlotMove, SlotMove) {
-    guarded(sim, bk, cpu_side, bitmap, |sim, bm| search_side_moves_inner(sim, bk, cpu_side, bm))
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| search_side_moves_inner(sim, bk, cpu_side, bm, None))
 }
 
 /// Run one search decision with a reverting hypothetical contained to it (rest both slots), and
@@ -736,7 +759,7 @@ fn update_used_bitmap(sim: &mut Sim, bk: B256, cpu_side: u8, mut bitmap: u32, pi
     bitmap
 }
 
-fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) -> (SlotMove, SlotMove) {
+fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32, ev: DEv) -> (SlotMove, SlotMove) {
     let [a0, a1] = side_slots(cpu_side);
     let sw = |i: u16| SlotMove { move_index: SWITCH, extra_data: i };
 
@@ -745,7 +768,7 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
         let lead_pairs = |n: usize| switch_pairs(&(0..n as u16).collect::<Vec<_>>(), &(0..n as u16).collect::<Vec<_>>());
         let my = lead_pairs(team_size_of(sim, cpu_side));
         let mut opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
-        return maximin(sim, bk, cpu_side, &my, &mut opp, 0, (sw(0), sw(1)));
+        return maximin(sim, bk, cpu_side, &my, &mut opp, 0, (sw(0), sw(1)), ev);
     }
 
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
@@ -776,7 +799,7 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
         let mut best_val = f64::NEG_INFINITY;
         for &mine in &combos {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, 1, best_val, f64::INFINITY, &mut k);
+            let v = search_value(sim, child, cpu_side, 1, best_val, f64::INFINITY, &mut k, ev);
             sim.dispose_fork(child);
             if v > best_val {
                 best_val = v;
@@ -788,7 +811,7 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
     // Normal turn: the depth-1 joint matrix's argmax.
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
     let opp = side_joint(sim, bk, 1 - cpu_side, 0);
-    let top = guide_matrix(sim, bk, cpu_side, &my, &opp, 1).top;
+    let top = guide_matrix(sim, bk, cpu_side, &my, &opp, 1, ev).top;
     my[top[0].1]
 }
 
@@ -796,6 +819,7 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
 /// (the shipped lead search's matrix), exact within `band` of the best (a pair whose worst reply
 /// falls below that comes back as an upper bound), in the shipped search's order.
 pub fn lead_values(sim: &mut Sim, bk: B256, cpu_side: u8, band: f64) -> Vec<(Joint, f64)> {
+    let ev: DEv = None;
     let lead_pairs = |n: usize| switch_pairs(&(0..n as u16).collect::<Vec<_>>(), &(0..n as u16).collect::<Vec<_>>());
     let my = lead_pairs(team_size_of(sim, cpu_side));
     let opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
@@ -806,7 +830,7 @@ pub fn lead_values(sim: &mut Sim, bk: B256, cpu_side: u8, band: f64) -> Vec<(Joi
         let mut worst = f64::INFINITY;
         for &theirs in &opp {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, 0, best - band, worst, &mut k);
+            let v = search_value(sim, child, cpu_side, 0, best - band, worst, &mut k, ev);
             sim.dispose_fork(child);
             worst = worst.min(v);
             if worst < best - band {
@@ -829,8 +853,9 @@ fn switch_pairs(xs: &[u16], ys: &[u16]) -> Vec<Joint> {
 /// the earliest row (`fallback` when `my` is empty). A row stops once its running min cannot beat
 /// the best row (argmax-invariant prune), and the reply that refuted it is tried first against the
 /// next.
+#[allow(clippy::too_many_arguments)]
 fn maximin(
-    sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &mut [Joint], depth: u32, fallback: Joint,
+    sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &mut [Joint], depth: u32, fallback: Joint, ev: DEv,
 ) -> Joint {
     let mut k = NO_KILLERS;
     let (mut best, mut best_val) = (fallback, f64::NEG_INFINITY);
@@ -839,7 +864,7 @@ fn maximin(
         let mut refute = 0usize;
         for (j, &theirs) in opp.iter().enumerate() {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, depth, best_val, worst, &mut k);
+            let v = search_value(sim, child, cpu_side, depth, best_val, worst, &mut k, ev);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
@@ -870,17 +895,25 @@ const SPARSE_ROWS: usize = 4;
 const SPARSE_REPLIES: usize = 2;
 
 pub fn search_side_moves_sparse(sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32) -> (SlotMove, SlotMove) {
-    guarded(sim, bk, cpu_side, bitmap, |sim, bm| sparse_inner(sim, bk, cpu_side, bm))
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| sparse_inner(sim, bk, cpu_side, bm, None))
 }
 
-fn sparse_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) -> (SlotMove, SlotMove) {
+/// [`search_side_moves_sparse`] under a value persona's leaf evaluator (leads and forced switches
+/// included).
+pub fn search_side_moves_sparse_valued(
+    sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32, ev: &'static crate::evaluator::DoublesSpec,
+) -> (SlotMove, SlotMove) {
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| sparse_inner(sim, bk, cpu_side, bm, Some(ev)))
+}
+
+fn sparse_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32, ev: DEv) -> (SlotMove, SlotMove) {
     // Leads and forced switches keep the shipped depth-1 paths — d2's edge is in normal turns.
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
     if turn_id(sim, bk) == 0 || flag != 2 {
-        return search_side_moves_inner(sim, bk, cpu_side, move_used_bitmap);
+        return search_side_moves_inner(sim, bk, cpu_side, move_used_bitmap, ev);
     }
 
-    let v = sparse_values(sim, bk, cpu_side, move_used_bitmap);
+    let v = sparse_values(sim, bk, cpu_side, move_used_bitmap, ev);
     v.rows[v.hell]
 }
 
@@ -890,12 +923,20 @@ pub fn sparse_styled(
     sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32,
     policy: &mut dyn FnMut(&mut Sim, &mut JointValues) -> usize,
 ) -> (SlotMove, SlotMove) {
+    sparse_styled_with(sim, bk, cpu_side, bitmap, None, policy)
+}
+
+/// [`sparse_styled`] under a leaf evaluator (None = the shipped one).
+pub fn sparse_styled_with(
+    sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32, ev: DEv,
+    policy: &mut dyn FnMut(&mut Sim, &mut JointValues) -> usize,
+) -> (SlotMove, SlotMove) {
     guarded(sim, bk, cpu_side, bitmap, |sim, bm| {
         let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
         if turn_id(sim, bk) == 0 || flag != 2 {
-            return search_side_moves_inner(sim, bk, cpu_side, bm);
+            return search_side_moves_inner(sim, bk, cpu_side, bm, ev);
         }
-        let mut v = sparse_values(sim, bk, cpu_side, bm);
+        let mut v = sparse_values(sim, bk, cpu_side, bm, ev);
         let i = policy(sim, &mut v);
         v.rows[i]
     })
@@ -908,6 +949,7 @@ pub fn sparse_styled(
 /// a row's missing guidance cells and deepens it on demand.
 pub struct JointValues {
     cpu_side: u8,
+    ev: DEv,
     key: B256,
     opp: Vec<Joint>,
     cells: Vec<Vec<f64>>,
@@ -926,13 +968,13 @@ pub struct JointValues {
 }
 
 /// [`JointValues`] on a normal turn. The caller has ruled out leads and forced switches.
-pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) -> JointValues {
+pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32, ev: DEv) -> JointValues {
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
     let opp = side_joint(sim, bk, 1 - cpu_side, 0);
-    let Guide { cells, top, rows: guide } = guide_matrix(sim, bk, cpu_side, &my, &opp, SPARSE_ROWS);
+    let Guide { cells, top, rows: guide } = guide_matrix(sim, bk, cpu_side, &my, &opp, SPARSE_ROWS, ev);
     let n = my.len();
     let mut v = JointValues {
-        cpu_side, key: bk, opp, cells, k: NO_KILLERS, rows: my, guide, deep: vec![None; n], hell: top[0].1, extra: 0,
+        cpu_side, ev, key: bk, opp, cells, k: NO_KILLERS, rows: my, guide, deep: vec![None; n], hell: top[0].1, extra: 0,
     };
     // The d1 argmax survives as the floor.
     let mut best_val = f64::NEG_INFINITY;
@@ -951,12 +993,12 @@ pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u3
 impl JointValues {
     /// Row `i` deepened against its `SPARSE_REPLIES` worst d1 replies: exact above `floor`.
     fn deep_row(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64 {
-        let (bk, side) = (self.key, self.cpu_side);
+        let (bk, side, ev) = (self.key, self.cpu_side, self.ev);
         // A row the guidance pass abandoned has unforked replies; fork them first.
         for j in 0..self.opp.len() {
             if self.cells[i][j] == f64::INFINITY {
                 let child = fork_joint(sim, bk, side, self.rows[i], self.opp[j]);
-                self.cells[i][j] = search_value(sim, child, side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut NO_KILLERS.clone());
+                self.cells[i][j] = search_value(sim, child, side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut NO_KILLERS.clone(), ev);
                 sim.dispose_fork(child);
             }
         }
@@ -967,7 +1009,7 @@ impl JointValues {
         let mut worst = f64::INFINITY;
         for &j in &cols {
             let child = fork_joint(sim, bk, side, self.rows[i], self.opp[j]);
-            let v = search_value_capped(sim, child, side, 1, 1, 0, floor, worst, &mut self.k);
+            let v = search_value_capped(sim, child, side, 1, 1, 0, floor, worst, &mut self.k, ev);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
@@ -1014,7 +1056,7 @@ impl JointValues {
         if let Some(i) = self.rows.iter().position(|r| *r == joint) {
             return Some(i);
         }
-        let (bk, side) = (self.key, self.cpu_side);
+        let (bk, side, ev) = (self.key, self.cpu_side, self.ev);
         let hell = self.hell;
         let mut cols: Vec<usize> = (0..self.opp.len()).collect();
         cols.sort_by(|&a, &b| self.cells[hell][a].total_cmp(&self.cells[hell][b]));
@@ -1024,7 +1066,7 @@ impl JointValues {
             let mut val = f64::INFINITY;
             for &j in &cols {
                 let child = fork_joint(sim, bk, side, joint, self.opp[j]);
-                cells[j] = search_value(sim, child, side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut NO_KILLERS.clone());
+                cells[j] = search_value(sim, child, side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut NO_KILLERS.clone(), ev);
                 sim.dispose_fork(child);
                 val = val.min(cells[j]);
                 if val <= floor {

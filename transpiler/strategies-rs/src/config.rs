@@ -32,6 +32,8 @@ pub enum Policy {
     DoublesDuo(crate::duo::Duo),
     /// A singles-native persona over the shipped Hell search (`solo.rs`).
     Solo(crate::solo::Solo),
+    /// A value persona: the shipped search of its mode under its own value system (`values.rs`).
+    Value(crate::values::Values),
 }
 
 /// Every named CPU, ladder order (weakest first) within each mode.
@@ -61,6 +63,9 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("anchor", Solo(crate::solo::Solo::Anchor)),
         ("converter", Solo(crate::solo::Solo::Converter)),
         ("wildcard", Solo(crate::solo::Solo::Wildcard)),
+        // Value personas: the shipped search under its own value system (`values.rs`).
+        ("maverick", Value(crate::values::Values::Maverick)),
+        ("values-tune", Value(crate::values::Values::Tune)),
         ("doubles-easy", DoublesGreedy(Difficulty::Easy)),
         ("doubles-medium", DoublesGreedy(Difficulty::Medium)),
         ("doubles-hard", DoublesGreedy(Difficulty::Hard)),
@@ -81,6 +86,9 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("opener", DoublesDuo(crate::duo::Duo::Opener)),
         ("stacker", DoublesDuo(crate::duo::Duo::Stacker)),
         ("latebloomer", DoublesDuo(crate::duo::Duo::LateBloomer)),
+        // Value personas, doubles: the sparse search under its own value system (`values.rs`).
+        ("maverick-doubles", Value(crate::values::Values::MaverickDoubles)),
+        ("values-tune-doubles", Value(crate::values::Values::DoublesTune)),
     ]
 };
 
@@ -88,7 +96,17 @@ impl Policy {
     pub fn mode(self) -> BattleMode {
         match self {
             Policy::Random | Policy::Greedy | Policy::Heuristic | Policy::Search(_) | Policy::Solo(_) => BattleMode::Singles,
+            Policy::Value(v) => v.mode(),
             Policy::DoublesGreedy(_) | Policy::DoublesSearch | Policy::DoublesSparse(_) | Policy::DoublesDuo(_) => BattleMode::Doubles,
+        }
+    }
+
+    /// The catalog lanes this policy equips on a drafted mon (None = the drafted loadout). Only a
+    /// value persona with its own loadouts pins any (`values.rs`).
+    pub fn loadout(self, m: &crate::roster::RosterMon) -> Option<Vec<usize>> {
+        match self {
+            Policy::Value(v) => v.loadout(m),
+            _ => None,
         }
     }
 
@@ -111,6 +129,7 @@ impl Policy {
             Policy::DoublesSparse(Some(style)) => style.build_doubles().unwrap_or_else(|| panic!("{style:?} has no doubles version")),
             Policy::DoublesDuo(duo) => Box::new(crate::duo::DuoBot::new(duo)),
             Policy::Solo(solo) => Box::new(crate::solo::SoloBot::new(SearchBot::new(MUNCH_SINGLES_DEPTH), solo)),
+            Policy::Value(values) => values.build(),
         }
     }
 }

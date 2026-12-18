@@ -82,6 +82,7 @@ impl Study {
     pub fn basket(&self, pairs: &[[Pilot; 2]]) -> Vec<Match> {
         let mut m = rotation(field(&self.roster, self.games, self.seed, self.rotate), self.seed_base, self.mode, pairs);
         m.iter_mut().for_each(|g| g.field = self.field);
+        m.iter_mut().for_each(|g| crate::draft::equip_pilot_loadouts(&self.roster, g));
         apply_info_mode(&mut m, pairs.len(), self.info);
         m
     }

@@ -221,3 +221,225 @@ pub fn dot(f: &[f64; N_FEATURES], w: &Weights) -> f64 {
 pub fn score_state(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -> f64 {
     dot(&features_ext(sim, seat, view, w), w)
 }
+
+// ── Value systems: the linear evaluator plus extra proxies for winning ───────────────────────
+//
+// A value persona (`values.rs`) runs the shipped search with its own leaf evaluator: the twelve
+// lanes above under its own weights, plus the lanes below. Nothing here runs for the shipped
+// bots, which score through [`score_state`] alone.
+
+/// Σ 100·√(hp/max) over the roster, cpu minus opp: concave, so a hit on a hurt mon is worth more
+/// than the same hit on a healthy one (finish what is started; keep hurt mons out of reach).
+pub const X_HP_SQRT: usize = 0;
+/// Σ 100·(hp/max)² over the roster, cpu minus opp: convex, so chipping a healthy mon is worth
+/// more than finishing a hurt one (spread damage; keep own mons topped up).
+pub const X_HP_SQ: usize = 1;
+/// Active HP %, cpu minus opp.
+pub const X_ACTIVE_HP: usize = 2;
+/// Live benched mons at or above half HP, cpu minus opp (healthy switch-ins in hand).
+pub const X_BENCH_OK: usize = 3;
+/// Afflicted mons (burn, frostbite, sleep, panic, zap) over the roster, opp minus cpu.
+pub const X_STATUS: usize = 4;
+/// The active afflicted, opp minus cpu.
+pub const X_STATUS_ACTIVE: usize = 5;
+/// Own active's saturating boost (`stat_sat_score`) alone.
+pub const X_OWN_BOOST: usize = 6;
+/// Opposing active's saturating boost, negated (debuffs on it count, its set-ups cost).
+pub const X_OPP_BOOST: usize = 7;
+/// Live benched mons whose type matchup against the opposing active is positive, cpu minus opp
+/// (against the cpu active).
+pub const X_SWITCH_OPTS: usize = 8;
+/// Live mons' stamina clamped to [0, 5], whole roster, opp's negated alone (stamina denial).
+pub const X_OPP_STAM: usize = 9;
+pub const N_X: usize = 10;
+
+/// A value system: the base lanes' weights, the extra lanes' weights, and the risk attitude of
+/// the search's interior opponent nodes (0 = maximin, the shipped search; λ in (0, 1] values a
+/// row as (1-λ)·worst + λ·mean over the opponent's replies).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ValueSpec {
+    pub w: Weights,
+    pub x: [f64; N_X],
+    pub risk: f64,
+}
+
+fn hp_frac(m: &MonSnap) -> f64 {
+    if m.max_hp <= 0 || m.ko {
+        return 0.0;
+    }
+    (m.hp.max(0) as f64 / m.max_hp as f64).clamp(0.0, 1.0)
+}
+
+/// The extra lanes, each read only when its weight is nonzero.
+pub fn features_x(sim: &mut Sim, seat: Seat, view: &BattleView, x: &[f64; N_X]) -> [f64; N_X] {
+    let mut f = [0.0f64; N_X];
+    let sides = [(&view.p1, view.cpu_active, view.cpu_ko), (&view.p0, view.opp_active, view.opp_ko)];
+    let sum = |g: &dyn Fn(&MonSnap) -> f64| -> f64 {
+        let s = |m: &[MonSnap]| m.iter().map(g).sum::<f64>();
+        s(sides[0].0) - s(sides[1].0)
+    };
+    if x[X_HP_SQRT] != 0.0 {
+        f[X_HP_SQRT] = sum(&|m| 100.0 * hp_frac(m).sqrt());
+    }
+    if x[X_HP_SQ] != 0.0 {
+        f[X_HP_SQ] = sum(&|m| 100.0 * hp_frac(m) * hp_frac(m));
+    }
+    let actives = view.cpu_active < view.p1.len() && view.opp_active < view.p0.len();
+    if x[X_ACTIVE_HP] != 0.0 && actives {
+        f[X_ACTIVE_HP] = 100.0 * (hp_frac(&view.p1[view.cpu_active]) - hp_frac(&view.p0[view.opp_active]));
+    }
+    if x[X_BENCH_OK] != 0.0 {
+        let ok = |(m, a, _): (&crate::view::Side, usize, u32)| {
+            m.iter().enumerate().filter(|&(i, s)| i != a && !s.ko && hp_frac(s) >= 0.5).count() as f64
+        };
+        f[X_BENCH_OK] = ok(sides[0]) - ok(sides[1]);
+    }
+    if x[X_STATUS] != 0.0 || x[X_STATUS_ACTIVE] != 0.0 {
+        let sk = sim.storage_key(view.bk);
+        let lanes = U256::from(sim.world.Engine.battleConfig.read(&sk, |c| c.monStatusLanes));
+        let class = |vp: u8, mon: usize| -> u8 {
+            let shift = chomp_engine::Engine::_statusLaneShift(seat.phys(vp), U256::from(mon as u64));
+            ((lanes >> shift.to::<usize>()) & U256::from(15u64)).to::<u8>()
+        };
+        let afflicted = |vp: u8, side: &crate::view::Side| -> f64 {
+            (0..side.len()).filter(|&i| !side[i].ko && crate::view::is_statused(class(vp, i))).count() as f64
+        };
+        f[X_STATUS] = afflicted(VOPP, &view.p0) - afflicted(VCPU, &view.p1);
+        if actives {
+            let a = |vp: u8, i: usize| crate::view::is_statused(class(vp, i)) as i64 as f64;
+            f[X_STATUS_ACTIVE] = a(VOPP, view.opp_active) - a(VCPU, view.cpu_active);
+        }
+    }
+    if actives {
+        let (cpu, opp) = (&view.p1[view.cpu_active], &view.p0[view.opp_active]);
+        if x[X_OWN_BOOST] != 0.0 {
+            f[X_OWN_BOOST] = cpu.stat_sat_score();
+        }
+        if x[X_OPP_BOOST] != 0.0 {
+            f[X_OPP_BOOST] = -opp.stat_sat_score();
+        }
+        if x[X_SWITCH_OPTS] != 0.0 {
+            let opts = |side: &crate::view::Side, a: usize, foe: &MonSnap| -> f64 {
+                let (o1, o2) = foe.types;
+                side.iter()
+                    .enumerate()
+                    .filter(|&(i, m)| {
+                        i != a && !m.ko && {
+                            let (c1, c2) = m.types;
+                            offensive_matchup_score(c1, c2, o1, o2) - offensive_matchup_score(o1, o2, c1, c2) > 0
+                        }
+                    })
+                    .count() as f64
+            };
+            f[X_SWITCH_OPTS] = opts(&view.p1, view.cpu_active, opp) - opts(&view.p0, view.opp_active, cpu);
+        }
+    }
+    if x[X_OPP_STAM] != 0.0 {
+        f[X_OPP_STAM] = -view.p0.iter().filter(|m| !m.ko).map(|m| m.stamina().clamp(0, 5) as f64).sum::<f64>();
+    }
+    f
+}
+
+/// A value system's position score, CPU-perspective: the base lanes under its weights plus the
+/// extra lanes.
+pub fn score_value(sim: &mut Sim, seat: Seat, view: &BattleView, v: &ValueSpec) -> f64 {
+    let base = dot(&features_ext(sim, seat, view, &v.w), &v.w);
+    let fx = features_x(sim, seat, view, &v.x);
+    let mut acc = base;
+    for (w, f) in v.x.iter().zip(fx) {
+        acc += w * f;
+    }
+    acc
+}
+
+// ── Doubles value systems ────────────────────────────────────────────────────────────────────
+
+/// Σ 100·√(hp/max) over the roster, mine minus theirs.
+pub const DX_HP_SQRT: usize = 0;
+/// Afflicted live mons over the roster, theirs minus mine.
+pub const DX_STATUS: usize = 1;
+/// Live benched mons at or above half HP, mine minus theirs.
+pub const DX_BENCH_OK: usize = 2;
+/// Live mons' stamina clamped to [0, 5] over the opposing roster, negated (stamina denial).
+pub const DX_OPP_STAM: usize = 3;
+/// Saturating boosts (`stat_sat_score`) over the live actives, mine minus theirs.
+pub const DX_STAT_SAT: usize = 4;
+/// Pairs (my live active, their live active) where mine is faster, minus the reverse.
+pub const DX_SPEED: usize = 5;
+pub const N_DX: usize = 6;
+
+/// A doubles value system: the shipped doubles evaluator's four lanes (roster HP %, KOs, live
+/// actives' stamina, live actives' delta/base boosts) under its own weights, plus the lanes above.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DoublesSpec {
+    pub hp: f64,
+    pub ko: f64,
+    pub stamina: f64,
+    pub boost: f64,
+    pub x: [f64; N_DX],
+}
+
+/// The shipped doubles weights (`doubles::doubles_eval`), no extra lanes.
+pub const DOUBLES_SHIPPED: DoublesSpec = DoublesSpec { hp: 1.0, ko: 150.0, stamina: 2.0, boost: 40.0, x: [0.0; N_DX] };
+
+/// A doubles value system's position score, `cpu_side`-perspective. `mine` / `theirs` are the
+/// sides' rosters, `slots` the absolute-slot actives, `status` the battle's packed status lanes.
+#[allow(clippy::too_many_arguments)]
+pub fn doubles_value(
+    v: &DoublesSpec, cpu_side: u8, mine: &crate::view::Side, theirs: &crate::view::Side, my_ko: u32, op_ko: u32,
+    slots: &[u32; 4], status: U256,
+) -> f64 {
+    const EMPTY: u32 = 0xFF;
+    let live_actives = |side: u8, team: &crate::view::Side, ko: u32| -> Vec<usize> {
+        [side as usize * 2, side as usize * 2 + 1]
+            .into_iter()
+            .map(|abs| slots[abs])
+            .filter(|&m| m != EMPTY && ko & (1 << m) == 0 && (m as usize) < team.len())
+            .map(|m| m as usize)
+            .collect()
+    };
+    let (ma, ta) = (live_actives(cpu_side, mine, my_ko), live_actives(1 - cpu_side, theirs, op_ko));
+    let roster_hp = |t: &crate::view::Side| t.iter().filter(|m| m.max_hp > 0).map(|m| (m.hp.max(0) * 100) as f64 / m.max_hp as f64).sum::<f64>();
+    let hp = roster_hp(mine) - roster_hp(theirs);
+    let ko = (op_ko.count_ones() as i64 - my_ko.count_ones() as i64) as f64;
+    let stam = |t: &crate::view::Side, a: &[usize]| a.iter().map(|&i| t[i].stamina() as f64).sum::<f64>();
+    let boost = |t: &crate::view::Side, a: &[usize]| a.iter().map(|&i| t[i].stat_delta_score()).sum::<f64>();
+    let mut acc = v.hp * hp + v.ko * ko + v.stamina * (stam(mine, &ma) - stam(theirs, &ta)) + v.boost * (boost(mine, &ma) - boost(theirs, &ta));
+    let x = &v.x;
+    if x[DX_HP_SQRT] != 0.0 {
+        let s = |t: &crate::view::Side| t.iter().map(|m| 100.0 * hp_frac(m).sqrt()).sum::<f64>();
+        acc += x[DX_HP_SQRT] * (s(mine) - s(theirs));
+    }
+    if x[DX_STATUS] != 0.0 {
+        let afflicted = |side: u8, t: &crate::view::Side| -> f64 {
+            (0..t.len())
+                .filter(|&i| {
+                    let shift = chomp_engine::Engine::_statusLaneShift(U256::from(side), U256::from(i as u64));
+                    !t[i].ko && crate::view::is_statused(((status >> shift.to::<usize>()) & U256::from(15u64)).to::<u8>())
+                })
+                .count() as f64
+        };
+        acc += x[DX_STATUS] * (afflicted(1 - cpu_side, theirs) - afflicted(cpu_side, mine));
+    }
+    if x[DX_BENCH_OK] != 0.0 {
+        let ok = |t: &crate::view::Side, a: &[usize]| t.iter().enumerate().filter(|&(i, m)| !a.contains(&i) && !m.ko && hp_frac(m) >= 0.5).count() as f64;
+        acc += x[DX_BENCH_OK] * (ok(mine, &ma) - ok(theirs, &ta));
+    }
+    if x[DX_OPP_STAM] != 0.0 {
+        acc -= x[DX_OPP_STAM] * theirs.iter().filter(|m| !m.ko).map(|m| m.stamina().clamp(0, 5) as f64).sum::<f64>();
+    }
+    if x[DX_STAT_SAT] != 0.0 {
+        let s = |t: &crate::view::Side, a: &[usize]| a.iter().map(|&i| t[i].stat_sat_score()).sum::<f64>();
+        acc += x[DX_STAT_SAT] * (s(mine, &ma) - s(theirs, &ta));
+    }
+    if x[DX_SPEED] != 0.0 {
+        let mut d = 0.0;
+        for &i in &ma {
+            for &j in &ta {
+                d += (mine[i].speed() > theirs[j].speed()) as i64 as f64 - (mine[i].speed() < theirs[j].speed()) as i64 as f64;
+            }
+        }
+        acc += x[DX_SPEED] * d;
+    }
+    acc
+}

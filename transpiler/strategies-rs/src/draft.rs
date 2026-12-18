@@ -126,6 +126,24 @@ pub fn field(roster: &Roster, n: usize, wseed: u32, rotate: bool) -> Vec<Draft> 
         .collect()
 }
 
+/// Re-equip each seat whose pilot pins its own loadouts (`Policy::loadout`): the drafted mons stay,
+/// only their 4-move loadouts change (an on-chain CPU team pins any loadout via `moveSelections`).
+pub fn equip_pilot_loadouts(roster: &Roster, m: &mut Match) {
+    for seat in 0..2 {
+        let policy = m.pilots[seat].policy;
+        for (k, id) in m.ids[seat].iter().enumerate() {
+            let Some(rm) = roster.mon_by_id(*id) else { continue };
+            if let Some(ix) = policy.loadout(rm) {
+                let mut moves: Vec<_> = ix.iter().map(|&j| rm.catalog[j].word).collect();
+                while moves.len() < 4 {
+                    moves.push(*moves.last().unwrap());
+                }
+                m.teams[seat][k] = Mon { stats: rm.stats, ability: rm.ability, moves };
+            }
+        }
+    }
+}
+
 /// Match `i` plays draft `i` at seed `seed_base + i` with the physical [p0, p1] pilots
 /// `pairs[i % len]`.
 pub fn rotation(drafts: Vec<Draft>, seed_base: u32, mode: BattleMode, pairs: &[[Pilot; 2]]) -> Vec<Match> {

@@ -19,7 +19,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use chomp_rt::B256;
 
-use crate::evaluator::{score_state, Weights};
+use crate::evaluator::{score_state, score_value, ValueSpec, Weights};
 use crate::jsrng::JsRng;
 use crate::sim::{HypoMove, Sim};
 use crate::shared::get_move_base_power;
@@ -147,13 +147,41 @@ fn alive(view: &BattleView) -> (i64, i64) {
     )
 }
 
+/// The leaf evaluator a search scores positions with: the linear evaluator under a weight vector
+/// (every shipped bot), or a value persona's value system (`values.rs`).
+#[derive(Clone, Copy)]
+pub enum Leaf<'a> {
+    Linear(&'a Weights),
+    Value(&'a ValueSpec),
+}
+
+impl Leaf<'_> {
+    fn score(self, sim: &mut Sim, seat: Seat, view: &BattleView) -> f64 {
+        match self {
+            Leaf::Linear(w) => score_state(sim, seat, view, w),
+            Leaf::Value(v) => score_value(sim, seat, view, v),
+        }
+    }
+
+    /// The risk attitude of the deepened rows' interior opponent nodes (0 = maximin).
+    fn risk(self) -> f64 {
+        match self {
+            Leaf::Linear(_) => 0.0,
+            Leaf::Value(v) => v.risk,
+        }
+    }
+}
+
 /// Per-search interior-node shape, threaded through the recursion: the evaluator and the interior
 /// candidate cap (0 = full width), with its own cap at the last ply.
 #[derive(Clone, Copy)]
 struct Node<'a> {
-    w: &'a Weights,
+    w: Leaf<'a>,
     int_cap: usize,
     int_cap_deep: usize,
+    /// 0: the opponent minimises (maximin). λ > 0: a row is worth (1-λ)·worst + λ·mean over the
+    /// opponent's replies, every reply searched exactly (no pruning).
+    risk: f64,
 }
 
 /// Per-remaining-depth move-ordering hints shared by sibling nodes: the CPU row that last won a
@@ -191,7 +219,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
         return if winner == VCPU { WIN + depth as f64 } else { LOSS - depth as f64 };
     }
     if depth == 0 {
-        return score_state(sim, seat, &view, n.w);
+        return n.w.score(sim, seat, &view);
     }
 
     let cap = if depth >= 2 || n.int_cap_deep == 0 { n.int_cap } else { n.int_cap_deep };
@@ -199,6 +227,9 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
     let d = depth as usize;
     hint_first(&mut my, k[d][0]);
     hint_first(&mut opp, k[d][1]);
+    if n.risk > 0.0 {
+        return risk_value(sim, seat, key, n, depth, &my, &opp, k);
+    }
     let mut best = f64::NEG_INFINITY;
     for a in &my {
         let mut worst = f64::INFINITY;
@@ -225,6 +256,34 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
         }
         if best >= beta {
             break; // the caller already holds a reply at or below this
+        }
+    }
+    best
+}
+
+/// [`value`]'s node under a risk attitude: each row is (1-λ)·worst + λ·mean over every reply,
+/// each reply searched exactly; the CPU takes the best row. Only this node mixes: the plies below
+/// it are plain maximin (pruned), so the attitude applies to the opponent's first reply.
+#[allow(clippy::too_many_arguments)]
+fn risk_value(
+    sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, my: &[Option<Mv>], opp: &[Option<Mv>], k: &mut Killers,
+) -> f64 {
+    let lam = n.risk;
+    let below = Node { risk: 0.0, ..*n };
+    let n = &below;
+    let mut best = f64::NEG_INFINITY;
+    for a in my {
+        let (mut worst, mut sum) = (f64::INFINITY, 0.0f64);
+        for o in opp {
+            let child = step(sim, seat, key, *a, *o);
+            let v = value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY, k);
+            sim.dispose_fork(child);
+            worst = worst.min(v);
+            sum += v;
+        }
+        let v = (1.0 - lam) * worst + lam * sum / opp.len() as f64;
+        if v > best {
+            best = v;
         }
     }
     best
@@ -368,6 +427,15 @@ pub fn decide_with(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool,
     rng: &mut JsRng, opts: &SearchOpts,
 ) -> Mv {
+    decide_leaf(sim, seat, view, pm, Leaf::Linear(w), depth, peek, rng, opts)
+}
+
+/// [`decide_with`] over any leaf evaluator.
+#[allow(clippy::too_many_arguments)]
+pub fn decide_leaf(
+    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: Leaf, depth: u32, peek: bool,
+    rng: &mut JsRng, opts: &SearchOpts,
+) -> Mv {
     let saved_fc = sim.fork_counter();
     match catch_unwind(AssertUnwindSafe(|| decide_inner(sim, seat, view, pm, w, depth, peek, opts))) {
         Ok(mv) => mv,
@@ -386,10 +454,10 @@ pub fn decide_with(
 /// is the exact prior-weighted mean over its replies instead.
 #[allow(clippy::too_many_arguments)]
 fn guide_row(
-    sim: &mut Sim, seat: Seat, key: B256, w: &Weights, depth: u32, a: Option<Mv>, opp: &mut [Option<Mv>],
+    sim: &mut Sim, seat: Seat, key: B256, w: Leaf, depth: u32, a: Option<Mv>, opp: &mut [Option<Mv>],
     blind: Option<&Blind>, bound: f64, k: &mut Killers,
 ) -> f64 {
-    let node = Node { w, int_cap: 0, int_cap_deep: 0 };
+    let node = Node { w, int_cap: 0, int_cap_deep: 0, risk: 0.0 };
     if let Some(b) = blind {
         return b.value(sim, seat, key, a, &node, depth - 2, k);
     }
@@ -416,10 +484,10 @@ fn guide_row(
 /// prior-weighted mean over its replies instead.
 #[allow(clippy::too_many_arguments)]
 fn deep_row(
-    sim: &mut Sim, seat: Seat, key: B256, w: &Weights, depth: u32, a: Option<Mv>, opp: &mut [Option<Mv>],
+    sim: &mut Sim, seat: Seat, key: B256, w: Leaf, depth: u32, a: Option<Mv>, opp: &mut [Option<Mv>],
     blind: Option<&Blind>, floor: f64, k: &mut Killers,
 ) -> f64 {
-    let node = Node { w, int_cap: INT_CAP, int_cap_deep: INT_CAP_DEEP };
+    let node = Node { w, int_cap: INT_CAP, int_cap_deep: INT_CAP_DEEP, risk: w.risk() };
     if let Some(b) = blind {
         return b.value(sim, seat, key, a, &node, depth - 1, k);
     }
@@ -566,7 +634,7 @@ fn root_rows(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, peek: bool, o
 
 #[allow(clippy::too_many_arguments)]
 fn decide_inner(
-    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, opts: &SearchOpts,
+    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: Leaf, depth: u32, peek: bool, opts: &SearchOpts,
 ) -> Mv {
     let depth = depth.clamp(2, MAX_DEPTH);
     let saved_fc = sim.fork_counter();
@@ -598,7 +666,7 @@ fn decide_inner(
 pub struct RootValues<'w> {
     seat: Seat,
     key: B256,
-    w: &'w Weights,
+    w: Leaf<'w>,
     depth: u32,
     opp: Vec<Option<Mv>>,
     blind: Option<Blind>,
@@ -645,7 +713,7 @@ impl RootValues<'_> {
 /// the shipped pick is unchanged. None when the position is not a free beam decision.
 #[allow(clippy::too_many_arguments)]
 fn root_values<'w>(
-    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &'w Weights, depth: u32, peek: bool,
+    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: Leaf<'w>, depth: u32, peek: bool,
     opts: &SearchOpts, band: f64,
 ) -> Option<RootValues<'w>> {
     if view.switch_flag != 2 {
@@ -662,7 +730,7 @@ fn root_values<'w>(
 /// [`BEAM_K`]-th best minus `band`, else an upper bound), then the beam rows deepened to full depth
 /// (exact above the running best minus `band`). `hell` is the beam's pick; `band` 0 is exactly the
 /// shipped search.
-fn beam_values<'w>(sim: &mut Sim, seat: Seat, key: B256, w: &'w Weights, depth: u32, root: Root, band: f64) -> RootValues<'w> {
+fn beam_values<'w>(sim: &mut Sim, seat: Seat, key: B256, w: Leaf<'w>, depth: u32, root: Root, band: f64) -> RootValues<'w> {
     let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
     let my = &root.my;
     // The reply that refuted a row is tried first against the next (as interior nodes do), so the
@@ -707,6 +775,15 @@ pub fn decide_styled(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, rng: &mut JsRng,
     opts: &SearchOpts, band: f64, policy: &mut dyn FnMut(&mut Sim, &mut RootValues) -> usize,
 ) -> Mv {
+    decide_styled_leaf(sim, seat, view, pm, Leaf::Linear(w), depth, peek, rng, opts, band, policy)
+}
+
+/// [`decide_styled`] over any leaf evaluator.
+#[allow(clippy::too_many_arguments)]
+pub fn decide_styled_leaf(
+    sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: Leaf, depth: u32, peek: bool, rng: &mut JsRng,
+    opts: &SearchOpts, band: f64, policy: &mut dyn FnMut(&mut Sim, &mut RootValues) -> usize,
+) -> Mv {
     let saved_fc = sim.fork_counter();
     let run = catch_unwind(AssertUnwindSafe(|| match root_values(sim, seat, view, pm, w, depth, peek, opts, band) {
         Some(mut rv) => {
@@ -718,7 +795,7 @@ pub fn decide_styled(
     }));
     match run {
         Ok(Some(mv)) => mv,
-        Ok(None) => decide_with(sim, seat, view, pm, w, depth, peek, rng, opts),
+        Ok(None) => decide_leaf(sim, seat, view, pm, w, depth, peek, rng, opts),
         Err(_) => {
             sim.world.reset_transient();
             sim.set_fork_counter(saved_fc);
