@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {Type} from "../../src/Enums.sol";
+import {TypeCalcLib} from "../../src/types/TypeCalcLib.sol";
 import {INLINE_STAMINA_REGEN_RULESET, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
 import {Battle, Mon, MonStats} from "../../src/Structs.sol";
@@ -15,6 +17,7 @@ import {defaultBattle} from "../abstract/SlotWire.sol";
 import {CleanroomHarness} from "./CleanroomHarness.sol";
 import {CorpusMoveTags} from "./CorpusMoveTags.sol";
 import {LegacyReplayBase, ReplaySnapshot} from "./LegacyReplayBase.sol";
+import {RecordedGames} from "./RecordedGames.sol";
 import {ReplayData} from "./ReplayData.sol";
 
 /// @notice Both engines over the 27-entry mainnet replay: the legacy stack (LegacyReplayBase) and the
@@ -24,6 +27,9 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
     ///      replay's own roster (its eight mons exactly as played on mainnet: rows 0-3 p0, 4-7 p1).
     uint256 constant V_CSV = 1;
     uint256 constant V_REPLAY = 2;
+    /// @dev The roster of recorded real game g (_loadRecorded) is published as version V_RECORDED + g: its
+    ///      eight mons' recorded stats.
+    uint256 constant V_RECORDED = 3;
     /// @dev A move record's 3-bit stamina cost (processing/cleanroom/generateRoster.py record()).
     uint256 constant REC_STAMINA_SHIFT = 26;
 
@@ -55,6 +61,28 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
             pools[r] = RosterData.pool(ids[r >> 2][r & 3]);
         }
         return RosterLib.encode(baseS, pools);
+    }
+
+    /// @dev Loads recorded real game `g` (RecordedGames) on both engines: the legacy registry's teams get the
+    ///      recorded stats and the species' moves, a roster of those eight mons exactly as recorded is
+    ///      published as V_RECORDED + g (rows 0-3 p0, 4-7 p1, as the replay roster), and both catalog team 0s
+    ///      name it. Returns the game's wire entries.
+    function _loadRecorded(uint256 g) internal returns (uint256[] memory) {
+        RecordedGames.Game memory game = RecordedGames.game(g);
+        legacyRegistry.setTeam(p0, _legacyTeam(game.p0Ids, game.p0Stats));
+        legacyRegistry.setTeam(p1, _legacyTeam(game.p1Ids, game.p1Stats));
+        uint256[] memory baseS = new uint256[](8);
+        uint256[][] memory pools = new uint256[][](8);
+        for (uint256 r; r < 8; r++) {
+            uint256 id = r < 4 ? game.p0Ids[r] : game.p1Ids[r - 4];
+            baseS[r] = _staticS(id, r < 4 ? game.p0Stats[r] : game.p1Stats[r - 4]);
+            pools[r] = RosterData.pool(id);
+        }
+        catalog.publishRoster(V_RECORDED + g, type(ParityKitBundle).runtimeCode, RosterLib.encode(baseS, pools));
+        uint256 d = TeamDescLib.DEFAULT_PICKS;
+        catalog.setTeam(p0, 0, V_RECORDED + g, _team(0, 1, 2, 3, d));
+        catalog.setTeam(p1, 0, V_RECORDED + g, _team(4, 5, 6, 7, d));
+        return game.entries;
     }
 
     /// @dev A team of rows a-d (facet 0), every mon with picks `picks`.
@@ -208,6 +236,54 @@ abstract contract CleanroomReplayBase is LegacyReplayBase {
             x -= w;
         }
         return 0; // unreachable
+    }
+
+    /// @dev The corpus policy's pick for the mon in `lane` against the mon in `oppLane`: the affordable
+    ///      damaging slot (a physical or special pool move with nonzero base power; a dynamic stamina cost
+    ///      counts as affordable) with the highest expected damage, power x accuracy x STAB (3/2 when the
+    ///      move's type is one of the user's) x the type chart against each of the target's types (x0, x1/2,
+    ///      x1, x2). Stats, status and effects are not modelled. Ties go to the earliest slot. `found` is
+    ///      false when no slot qualifies.
+    function _bestSlot(uint256 match_, uint256 lane, int256 stamina, uint256 oppLane)
+        internal
+        pure
+        returns (uint256 slot, bool found)
+    {
+        uint256 mon = TeamDescLib.monAt(match_, lane);
+        uint256 row = mon & TeamDescLib.ROW_MASK;
+        uint256[] memory pool = RosterData.pool(row);
+        uint256 own = RosterData.baseStatic(row);
+        uint256 opp = RosterData.baseStatic(TeamDescLib.monAt(match_, oppLane) & TeamDescLib.ROW_MASK);
+        uint256 best;
+        for (uint256 k; k < 4; k++) {
+            uint256 pos = (mon >> (TeamDescLib.PICKS_SHIFT + (k << 2))) & 0xF;
+            if (pos == TeamDescLib.PICK_EMPTY) {
+                continue;
+            }
+            uint256 rec = pool[pos];
+            uint256 cost = (rec >> REC_STAMINA_SHIFT) & 7;
+            uint256 class = (rec >> 33) & 3;
+            uint256 power = (rec >> 18) & 0xFF;
+            if ((cost != FrameLib.DYNAMIC_STAMINA && int256(cost) > stamina) || class > 1 || power == 0) {
+                continue;
+            }
+            uint256 mtype = (rec >> 29) & 0xF;
+            uint256 dmg = power * ((rec >> 38) & 0x7F); // accuracy in percent
+            if (mtype < 14) {
+                if (mtype == ((own >> FrameLib.S_TYPE1_SHIFT) & 0xF) || mtype == ((own >> FrameLib.S_TYPE2_SHIFT) & 0xF)) {
+                    dmg = dmg * 3 / 2;
+                }
+                for (uint256 t; t < 2; t++) {
+                    uint256 dt = (opp >> (FrameLib.S_TYPE1_SHIFT + (t << 2))) & 0xF;
+                    if (dt < 14) {
+                        dmg = dmg * TypeCalcLib.getTypeEffectiveness(Type(mtype), Type(dt), 100) / 100;
+                    }
+                }
+            }
+            if (dmg > best) {
+                (best, slot, found) = (dmg, k, true);
+            }
+        }
     }
 
     /// @dev A doubles Battle on the legacy Engine with this contract as matchmaker and move manager.

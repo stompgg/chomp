@@ -23,6 +23,18 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
     }
 
     function test_corpusGas() public {
+        _corpusGas("");
+    }
+
+    /// @notice The same measurement over the policy corpus: each side plays its strongest affordable
+    ///         damaging move against the opponent's active on POLICY_PCT% of its turns (_bestSlot) and the
+    ///         random mix otherwise. Same seeds and teams as test_corpusGas; the games differ.
+    function test_corpusGasPolicy() public {
+        policyPct = POLICY_PCT;
+        _corpusGas(" [policy corpus]");
+    }
+
+    function _corpusGas(string memory label) internal {
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         uint256 lTotal;
         uint256 cTotal;
@@ -80,7 +92,7 @@ contract CleanroomCorpusGasTest is CleanroomGasBase {
         }
         saltSeed = 0;
         _logCoverage("singles CPU corpus (seeded salts)");
-        console.log("=== Corpus: random teams over all 16 species, legal random moves ===");
+        console.log(string.concat("=== Corpus: random teams over all 16 species, legal random moves", label, " ==="));
         console.log("  games / turns                       :", games, turns);
         console.log("  legacy total     std / mega         :", lTotal, lTotalMega);
         console.log("  clean-room total std / mega         :", cTotal, cTotalMega);

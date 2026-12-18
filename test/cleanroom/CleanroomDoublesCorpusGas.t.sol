@@ -15,6 +15,17 @@ import {console} from "forge-std/console.sol";
 ///         Default profile: `forge test --match-path test/cleanroom/CleanroomDoublesCorpusGas.t.sol -vv`.
 contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
     function test_doublesCorpusGas() public {
+        _doublesCorpusGas("");
+    }
+
+    /// @notice The policy corpus (see CleanroomCorpusGasTest.test_corpusGasPolicy), doubles: each acting slot
+    ///         plays its strongest affordable damaging move at a live opposing slot on POLICY_PCT% of turns.
+    function test_doublesCorpusGasPolicy() public {
+        policyPct = POLICY_PCT;
+        _doublesCorpusGas(" [policy corpus]");
+    }
+
+    function _doublesCorpusGas(string memory label) internal {
         uint256 games = vm.envOr("CORPUS_GAMES", uint256(24));
         uint256 lTotal;
         uint256 cTotal;
@@ -71,7 +82,7 @@ contract CleanroomDoublesCorpusGasTest is CleanroomDoublesBase {
             }
         }
         _logCoverage("doubles CPU corpus (random salts)");
-        console.log("=== Doubles corpus: random teams over all 16 species, legal random slot moves ===");
+        console.log(string.concat("=== Doubles corpus: random teams over all 16 species, legal random slot moves", label, " ==="));
         console.log("  games / turns                       :", games, turns);
         console.log("  legacy total     std / mega         :", lTotal, lTotalMega);
         console.log("  clean-room total std / mega         :", cTotal, cTotalMega);

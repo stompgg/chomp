@@ -122,6 +122,30 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
         return move | ((((r >> 24) % 4) | ((uint256(1) << opp) << 12)) << 8);
     }
 
+    /// @dev The policy's move for slot `slot` in place of `limb` (see _policySlot): the strongest affordable
+    ///      damaging move against a live opposing slot, chosen as _limb chooses its target, with the target
+    ///      bits set in the payload.
+    function _policyLimb(
+        uint256 limb,
+        uint256 rr,
+        uint256[4] memory act,
+        uint256 slot,
+        ReplaySnapshot memory st,
+        uint256 match_
+    ) internal view returns (uint256) {
+        uint256 side = slot >> 1;
+        uint256 opp = (side ^ 1) * 2 + ((rr >> 32) & 1);
+        if (act[opp] == 0xFF || st.ko[(side ^ 1) * 4 + act[opp]]) {
+            opp ^= 1;
+        }
+        if (act[opp] == 0xFF) {
+            return limb;
+        }
+        uint256 lane = side * 4 + act[slot];
+        (bool hit, uint256 pick) = _policySlot(rr, match_, lane, st.stamina[lane], (side ^ 1) * 4 + act[opp]);
+        return hit ? pick | ((((rr >> 24) % 4) | ((uint256(1) << opp) << 12)) << 8) : limb;
+    }
+
     /// @dev Plays a legal random doubles game on the legacy Engine (one turn per call, until game over
     ///      or DOUBLES_MAX_TURNS, then a forfeit) and returns its wire-word pairs. Turn t's rng is
     ///      `_rand(seed, saltBase + t)`.
@@ -131,6 +155,7 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
     {
         (bytes32 key,) = legacy.computeBattleKey(p0, p1);
         legacy.startBattleWithMode(_doublesBattle(), BATTLE_MODE_DOUBLES);
+        delete genKinds;
         uint256[] memory buf = new uint256[](DOUBLES_MAX_TURNS * 2);
         uint256 n;
         ReplaySnapshot memory st = _legacyPickState(key);
@@ -151,10 +176,20 @@ abstract contract CleanroomDoublesBase is CleanroomGasBase, IMatchmaker {
                 }
                 _withLanes(key, st, lanes);
             }
+            uint256[4] memory played;
+            uint256 acting;
             for (uint256 s; s < 4; s++) {
                 bool forced = st.flag != 2 && (st.flag & (1 << s)) != 0;
-                pair[s >> 1] |= _limb(_rand(r, s), st, act, s, forced || st.turnId == 0, match_) << ((s & 1) * 24);
+                uint256 limb = _limb(_rand(r, s), st, act, s, forced || st.turnId == 0, match_);
+                if (policyPct != 0 && st.flag == 2 && st.turnId != 0 && act[s] != 0xFF) {
+                    limb = _policyLimb(limb, _rand(r, s), act, s, st, match_);
+                }
+                pair[s >> 1] |= limb << ((s & 1) * 24);
+                if (act[s] != 0xFF) {
+                    played[acting++] = limb & 0xFF;
+                }
             }
+            genKinds.push(bytes1(uint8(_turnKind(st.turnId == 0, st.flag != 2, played, acting))));
             if (saltSeed == 0) {
                 pair[0] |= uint256(uint80(r >> 48)) << 48;
                 pair[1] |= uint256(uint80(r >> 160)) << 48;
