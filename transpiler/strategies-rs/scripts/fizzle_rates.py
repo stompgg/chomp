@@ -3,15 +3,15 @@
 
     python3 scripts/fizzle_rates.py audit.tsv [more.tsv ...] [--top N] [--pilot NAME]
 
-Each audit line is one side's free decision: `game turn side pilot slot:mon:action:verdict ...`
-(`fizzle::Audit`). A decision is dead when any of its slots played a dead move. Verdicts: `-` live,
-`P` a rest at full stamina (reported, never dead), and for a dead move its cause: `D` it acted and
-changed nothing, `K` it fell before acting, `Z` it was asleep / zapped or put to sleep first, `T`
-its target fell before it landed (in doubles mostly to the ally's hit), then
-`:1` when the decider could have seen it (the personas' own check with the seat's information) or
-`:0` when only the opponent's actual action made it dead. `seen/1k` counts decisions with a
-seen-dead move: what the personas' check removes. Rates are per 1,000 decisions; the top list
-names the dead moves by mon and move (`*` = seen).
+Each audit line is one side's free decision: `game turn side pilot slot:mon:action:verdict[:seen] ...`
+(`fizzle::Audit`). A decision is dead when any of its slots played a dead action. Verdicts: `-` live;
+for a dead action its kind: `P` a rest at the stamina cap that changes nothing, `B` a move whose only
+change is its own bookkeeping (Snack Break at full HP), `D` it acted and changed nothing, `K` it fell
+before acting, `Z` it was asleep / zapped or put to sleep first, `T` its target fell before it
+landed (in doubles mostly to the ally's hit); then `:1` when the decider could have seen it (the
+personas' own check with the seat's information) or `:0` when only the opponent's actual action made
+it dead. `seen/1k` counts decisions with a seen-dead action: what the personas' check removes. Rates
+are per 1,000 decisions; the top list names the dead actions by mon and action (`*` = seen).
 """
 
 import csv
@@ -40,7 +40,6 @@ def main(argv):
     dec = Counter()
     dead = Counter()
     cause = defaultdict(Counter)
-    passes = Counter()
     seen = Counter()
     which = defaultdict(Counter)
     for p in paths:
@@ -56,21 +55,20 @@ def main(argv):
                     parts = slot.split(":")
                     mon, action, v = parts[1], parts[2], parts[3]
                     s = len(parts) > 4 and parts[4] == "1"
-                    if v == "P":
-                        passes[pilot] += 1
-                    elif v in "DKZT":
+                    if v in "DKZTPB":
                         any_dead = True
                         any_seen |= s
                         cause[pilot][v] += 1
                         which[pilot][(names.get(int(mon), mon), action, v + ("*" if s else ""))] += 1
                 dead[pilot] += any_dead
                 seen[pilot] += any_seen
-    print(f"{'pilot':>24} {'decisions':>9} {'dead/1k':>8} {'seen/1k':>8} {'D':>6} {'K':>6} {'Z':>6} {'T':>6} {'idle rest/1k':>12}")
+    kinds = "PBDKZT"
+    print(f"{'pilot':>24} {'decisions':>9} {'dead/1k':>8} {'seen/1k':>8} " + " ".join(f"{c:>6}" for c in kinds))
     for pilot in sorted(dec, key=lambda k: -dead[k] / dec[k]):
         n = dec[pilot]
         k = 1000.0 / n
         c = cause[pilot]
-        print(f"{pilot:>24} {n:>9} {dead[pilot] * k:>8.2f} {seen[pilot] * k:>8.2f} {c['D'] * k:>6.2f} {c['K'] * k:>6.2f} {c['Z'] * k:>6.2f} {c['T'] * k:>6.2f} {passes[pilot] * k:>12.2f}")
+        print(f"{pilot:>24} {n:>9} {dead[pilot] * k:>8.2f} {seen[pilot] * k:>8.2f} " + " ".join(f"{c[x] * k:>6.2f}" for x in kinds))
     if top:
         for pilot in sorted(dec):
             if not which[pilot]:

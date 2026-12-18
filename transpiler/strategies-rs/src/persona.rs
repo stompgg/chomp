@@ -31,6 +31,7 @@ use std::cmp::Reverse;
 use chomp_engine::Enums::MoveClass;
 
 use crate::bot::DecisionCtx;
+use crate::fizzle::Dead;
 use crate::bots::SearchBot;
 use crate::search::{decide_styled, RootValues};
 use crate::shared::{build_damage_calc_context, estimate_damage_meta};
@@ -185,8 +186,10 @@ pub(crate) trait Band {
     fn hell_value(&self) -> f64;
     fn extra(&self) -> u32;
     fn deepen(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64;
-    /// Whether row `i` plays a dead move (`fizzle.rs`).
-    fn dead(&mut self, sim: &mut Sim, i: usize) -> bool;
+    /// Whether row `i` is dead (`fizzle.rs`), and how: a dead move outranks a dead rest.
+    fn dead(&mut self, sim: &mut Sim, i: usize) -> Dead;
+    /// Row `i` with its dead slots resting, if that row is on offer.
+    fn rested(&mut self, sim: &mut Sim, i: usize) -> Option<usize>;
 }
 
 impl Band for RootValues<'_> {
@@ -205,8 +208,11 @@ impl Band for RootValues<'_> {
     fn deepen(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64 {
         RootValues::deepen(self, sim, i, floor)
     }
-    fn dead(&mut self, sim: &mut Sim, i: usize) -> bool {
+    fn dead(&mut self, sim: &mut Sim, i: usize) -> Dead {
         RootValues::dead(self, sim, i)
+    }
+    fn rested(&mut self, _: &mut Sim, _: usize) -> Option<usize> {
+        self.rows.iter().position(|m| *m == Mv::NO_OP)
     }
 }
 
@@ -226,8 +232,11 @@ impl Band for crate::doubles::JointValues {
     fn deepen(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64 {
         crate::doubles::JointValues::deepen(self, sim, i, floor)
     }
-    fn dead(&mut self, sim: &mut Sim, i: usize) -> bool {
+    fn dead(&mut self, sim: &mut Sim, i: usize) -> Dead {
         crate::doubles::JointValues::dead(self, sim, i)
+    }
+    fn rested(&mut self, sim: &mut Sim, i: usize) -> Option<usize> {
+        crate::doubles::JointValues::rested(self, sim, i)
     }
 }
 
@@ -236,12 +245,19 @@ impl Band for crate::doubles::JointValues {
 /// band picks again (the catastrophe margin then at least [`FIZZLE_CAT`]); a dead row comes back
 /// only when no live row is within the margin.
 pub(crate) fn band_pick<B: Band, P: Ord>(sim: &mut Sim, rv: &mut B, forbid: &[bool], pref: &[P], delta: f64, cat: f64) -> usize {
+    band_pick_upto(sim, rv, forbid, pref, delta, cat, Dead::Live)
+}
+
+/// [`band_pick`] accepting rows dead up to `ok` (a dead rest is acceptable when nothing live is in
+/// reach).
+#[allow(clippy::too_many_arguments)]
+fn band_pick_upto<B: Band, P: Ord>(sim: &mut Sim, rv: &mut B, forbid: &[bool], pref: &[P], delta: f64, cat: f64, ok: Dead) -> usize {
     let mut forbid = forbid.to_vec();
     let mut cat_now = cat;
     loop {
         let i = band_pick_once(sim, rv, &forbid, pref, delta, cat_now);
-        if forbid[i] || !rv.dead(sim, i) {
-            return i; // live, or the margin lifted every forbid
+        if forbid[i] || rv.dead(sim, i) <= ok {
+            return i; // acceptable, or the margin lifted every forbid
         }
         forbid[i] = true;
         cat_now = cat.max(FIZZLE_CAT);
@@ -250,15 +266,30 @@ pub(crate) fn band_pick<B: Band, P: Ord>(sim: &mut Sim, rv: &mut B, forbid: &[bo
 
 /// The final pick, live where a live row is within [`FIZZLE_CAT`]: `pick` itself if live, else the
 /// shipped pick if live, else the best live row by full-depth value (the band's reference
-/// search). `barred` rows (the doubles stall guard's vetoes) are never the replacement.
+/// search). `barred` rows (the doubles stall guard's vetoes) are never the replacement. When no
+/// live row is within the margin the pick rests its dead slots ([`Band::rested`]).
 pub(crate) fn settle<B: Band>(sim: &mut Sim, rv: &mut B, pick: usize, barred: &[bool]) -> usize {
-    if !rv.dead(sim, pick) {
+    if rv.dead(sim, pick) == Dead::Live {
         return pick;
     }
     let n = rv.guide().len();
     let mut forbid: Vec<bool> = (0..n).map(|i| barred.get(i).copied().unwrap_or(false)).collect();
     forbid[pick] = true;
-    band_pick(sim, rv, &forbid, &vec![0u8; n], 0.0, FIZZLE_CAT)
+    let uniform = vec![0u8; n];
+    let got = band_pick(sim, rv, &forbid, &uniform, 0.0, FIZZLE_CAT);
+    if got != pick && rv.dead(sim, got) == Dead::Live {
+        return got;
+    }
+    // No live row within the margin. A slot with no live option (every move dead, the rest at the
+    // cap) makes every joint it is in dead, so the next best is a row whose only dead part is a
+    // rest: the other slot still plays its best live move.
+    forbid[pick] = false;
+    let got = band_pick_upto(sim, rv, &forbid, &uniform, 0.0, FIZZLE_CAT, Dead::Rest);
+    if rv.dead(sim, got) <= Dead::Rest {
+        return got;
+    }
+    // Nothing better than a dead move: rest its slots instead (a rest spends nothing).
+    rv.rested(sim, got).unwrap_or(got)
 }
 
 fn band_pick_once<B: Band, P: Ord>(sim: &mut Sim, rv: &mut B, forbid: &[bool], pref: &[P], delta: f64, cat: f64) -> usize {
@@ -457,4 +488,71 @@ pub(crate) fn plain(inner: &mut SearchBot, ctx: &mut DecisionCtx<'_>) -> crate::
     let mv = decide_styled(ctx.sim, ctx.seat, view, pm, w, inner.depth, peek, ctx.rng, &opts, 0.0, &mut policy);
     inner.record(mv);
     crate::bot::Action::Single(mv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rows with fixed values (deepening returns the guidance value), dead flags and a rest row.
+    struct Rows {
+        guide: Vec<f64>,
+        dead: Vec<bool>,
+        rest: Option<usize>,
+    }
+
+    impl Band for Rows {
+        fn guide(&self) -> &[f64] {
+            &self.guide
+        }
+        fn hell(&self) -> usize {
+            0
+        }
+        fn hell_value(&self) -> f64 {
+            self.guide[0]
+        }
+        fn extra(&self) -> u32 {
+            0
+        }
+        fn deepen(&mut self, _: &mut Sim, i: usize, _: f64) -> f64 {
+            self.guide[i]
+        }
+        fn dead(&mut self, _: &mut Sim, i: usize) -> Dead {
+            match (self.dead[i], Some(i) == self.rest) {
+                (false, _) => Dead::Live,
+                (true, true) => Dead::Rest,
+                (true, false) => Dead::Move,
+            }
+        }
+        fn rested(&mut self, _: &mut Sim, _: usize) -> Option<usize> {
+            self.rest
+        }
+    }
+
+    fn sim() -> Sim {
+        let roster = crate::roster::load_roster(&crate::cli::chomp_root());
+        let ids: Vec<u32> = roster.mons.iter().take(4).map(|m| m.id).collect();
+        let team = crate::draft::team(&roster, &ids);
+        let book = crate::roster::address_book();
+        Sim::new(crate::bot::BattleMode::Singles, [team.clone(), team], [ids.clone(), ids], &book, crate::sim::Field::None)
+    }
+
+    /// A dead pick gives way to the best live row within the margin; with none (every option dead,
+    /// or the live ones far worse), the dead slots rest instead, and the pick is always some row.
+    #[test]
+    fn settle_rests_when_every_option_is_dead() {
+        let mut sim = sim();
+        // Shipped pick dead, a live row within the margin: play it.
+        let mut rows = Rows { guide: vec![10.0, 9.0, 5.0], dead: vec![true, false, true], rest: Some(2) };
+        assert_eq!(settle(&mut sim, &mut rows, 0, &[]), 1);
+        // Every row dead: the rest.
+        let mut rows = Rows { guide: vec![10.0, 9.0, 5.0], dead: vec![true, true, true], rest: Some(2) };
+        assert_eq!(settle(&mut sim, &mut rows, 0, &[]), 2);
+        // The only live row is far outside the margin: the rest.
+        let mut rows = Rows { guide: vec![10.0, -500.0, 9.0], dead: vec![true, false, true], rest: Some(2) };
+        assert_eq!(settle(&mut sim, &mut rows, 0, &[]), 2);
+        // No rest on offer: the dead pick itself.
+        let mut rows = Rows { guide: vec![10.0, 9.0], dead: vec![true, true], rest: None };
+        assert_eq!(settle(&mut sim, &mut rows, 0, &[]), 0);
+    }
 }

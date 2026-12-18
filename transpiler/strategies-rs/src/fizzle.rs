@@ -9,8 +9,13 @@
 //! as a cheap digest (HP, deltas, KOs, lanes) that settles nearly every live move without the full
 //! read.
 //!
-//! - **Rests and switches are never dead.** A rest is the pass itself; a switch always changes the
-//!   board.
+//! - **A rest** restores stamina, so it is live below the stamina cap. At the cap it is compared
+//!   the same way with the slot making no submission at all, and is dead when that changes nothing
+//!   (a rest under Hard Reset, which swaps the rester out, is live). **A switch** is never dead.
+//! - **A move's own bookkeeping is not a change**: the data (not the presence) of its own
+//!   contract's effects on the mover, and the globalKV entries keyed by (the mover, the move's
+//!   contract) ([`crate::audit::Own`]). Snack Break at full HP only bumps its own halving counter,
+//!   so it is dead; Iron Wall's first cast adds its effect, so it is live.
 //! - **Randomness.** The Engine's turn rng is a hash of the two salts, so a fixed salt pair rolls
 //!   the same accuracy for a side in every position: two fixed pairs read a 60% move as dead
 //!   whenever both happen to miss for that side. The pairs are therefore drawn from the position
@@ -37,6 +42,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use chomp_rt::{B256, U256};
 
+use crate::audit::{signature_with, Own};
+
 use crate::bot::{Action, BattleMode};
 use crate::doubles::{active_slots, side_ko_bitmap, side_slots, EMPTY_LANE};
 use crate::game::{Observer, Turn};
@@ -46,6 +53,10 @@ use crate::view::{
     active_mon_indices, apply_hypothetical_from, calculate_valid_moves, mon_current_stamina, move_slot, read_team,
     turn_id, Mv, Seat, NO_OP_INDEX,
 };
+
+/// No submission at all: a lane past the mon's four, which the Engine skips silently (no move, and
+/// unlike a rest no stamina and no rest triggers). What a rest is compared with.
+const NOTHING: Mv = Mv { move_index: 4, extra_data: 0 };
 
 /// Salt pairs the first reply is compared on.
 pub const ROLLS: u64 = 6;
@@ -66,12 +77,22 @@ pub const DOUBLES_REPLIES: usize = 2;
 /// draw from any seat's stream).
 const REPLY_SEED: u32 = 0xF122;
 
+/// A row's verdict: live, dead only by a slot resting at the stamina cap, or dead by a move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Dead {
+    Live,
+    /// A rest at the cap that changes nothing (what a slot with no live option falls back to).
+    Rest,
+    /// A move that changes nothing.
+    Move,
+}
+
 /// Per-row verdicts of one decision (a row is checked at most once).
 #[derive(Default, Debug)]
-pub struct Verdicts(HashMap<usize, bool>);
+pub struct Verdicts(HashMap<usize, Dead>);
 
 impl Verdicts {
-    pub fn get_or(&mut self, i: usize, f: impl FnOnce() -> bool) -> bool {
+    pub fn get_or(&mut self, i: usize, f: impl FnOnce() -> Dead) -> Dead {
         if let Some(&d) = self.0.get(&i) {
             return d;
         }
@@ -117,14 +138,15 @@ fn outcome(sim: &mut Sim, key: B256, actors: &[(u8, usize)]) -> Outcome {
     Outcome { digest: digest(sim, key, actors), stamina, key }
 }
 
-/// Whether the action's fork (`act`) changed nothing for `actors[i]` that the pass's fork (`pass`,
-/// that actor resting) did not: equal digests, equal full signatures (all but the actor's
-/// stamina), and the actor's stamina no higher. Disposes `pass`.
-fn same(sim: &mut Sim, act: &Outcome, pass: Outcome, actors: &[(u8, usize)], i: usize) -> bool {
+/// Whether the action's fork (`act`) changed nothing for `actors[i]` that the reference fork
+/// (`pass`: that actor resting, or for a rest not acting at all) did not: equal digests, equal full
+/// signatures (all but the actor's stamina and `own`'s bookkeeping), and the actor's stamina no
+/// higher. Disposes `pass`.
+fn same(sim: &mut Sim, act: &Outcome, pass: Outcome, actors: &[(u8, usize)], i: usize, own: Option<Own>) -> bool {
     let mut eq = act.digest == pass.digest && act.stamina[i] <= pass.stamina[i];
     if eq {
         let skip = Some(actors[i]);
-        eq = crate::audit::signature(sim, act.key, skip) == crate::audit::signature(sim, pass.key, skip);
+        eq = signature_with(sim, act.key, skip, own) == signature_with(sim, pass.key, skip, own);
     }
     sim.dispose_fork(pass.key);
     eq
@@ -154,25 +176,67 @@ pub fn singles_replies(sim: &mut Sim, seat: Seat, bk: B256, reveal: Option<Mv>) 
 }
 
 /// Whether the CPU's singles action `mv` at `bk` is dead (module docs), the opponent's action
-/// `reveal` (None = blind: every reply of [`singles_replies`]). Only a regular move can be.
+/// `reveal` (None = blind: every reply of [`singles_replies`]). A switch never is.
 pub fn singles_dead(sim: &mut Sim, seat: Seat, bk: B256, mv: Mv, reveal: Option<Mv>) -> bool {
-    if mv.move_index >= 4 {
+    singles_dead_as(sim, seat, bk, mv, reveal, Rules::ALL)
+}
+
+/// Which of the rules a check applies (the personas apply all of them; the audit also asks
+/// without the bookkeeping rule, to tell which verdicts it decides).
+#[derive(Clone, Copy, Debug)]
+struct Rules {
+    /// A rest at the stamina cap can be dead.
+    rest: bool,
+    /// A move's own bookkeeping ([`Own`]) is not a change.
+    bookkeeping: bool,
+}
+
+impl Rules {
+    const ALL: Rules = Rules { rest: true, bookkeeping: true };
+    const STRICT: Rules = Rules { rest: true, bookkeeping: false };
+}
+
+/// The contract whose own bookkeeping `side`'s mon `mon` leaves out when playing lane `lane`
+/// (None for an inline move: it keeps no state).
+fn own_of(sim: &mut Sim, bk: B256, side: u8, mon: usize, lane: u8) -> Option<Own> {
+    let word = move_slot(sim, Seat { cpu: 1 }, bk, side, mon, lane as usize)?;
+    if chomp_engine::moves::MoveSlotLib::isInline(word) {
+        return None;
+    }
+    Some(Own { side, mon, contract: chomp_engine::moves::MoveSlotLib::toIMoveSet(word) })
+}
+
+/// A rest by a mon whose stamina is already at its cap (only then can a rest be dead).
+fn capped(sim: &mut Sim, bk: B256, side: u8, mon: usize) -> bool {
+    crate::view::mon_state(sim, Seat { cpu: 1 }, bk, side, mon, chomp_engine::Enums::MonStateIndexName::Stamina) >= 0
+}
+
+/// [`singles_dead`] under `rules`.
+fn singles_dead_as(sim: &mut Sim, seat: Seat, bk: B256, mv: Mv, reveal: Option<Mv>, rules: Rules) -> bool {
+    let rest = mv.move_index == NO_OP_INDEX && rules.rest;
+    if !(mv.move_index < 4 || rest) {
         return false;
     }
     let (_, me) = active_mon_indices(sim, seat, bk);
+    if rest && !capped(sim, bk, seat.cpu, me) {
+        return false; // the rest restores stamina
+    }
+    let own = if rest || !rules.bookkeeping { None } else { own_of(sim, bk, seat.cpu, me, mv.move_index) };
     let actor = [(seat.cpu, me)];
     let hypo = |m: Mv, salt: u128| HypoMove { move_index: m.move_index, salt, extra_data: m.extra_data };
     let check = |sim: &mut Sim, o: Mv, rolls: u64| {
         (0..rolls).all(|k| {
             let (s0, s1) = salt_pair(sim, bk, k);
             guarded(sim, |sim| {
-                // Virtual sides: vp0 = the opponent, vp1 = the CPU; salts by physical side.
+                // Virtual sides: vp0 = the opponent, vp1 = the CPU; salts by physical side. A move
+                // is compared with a rest, a rest with no submission at all.
                 let (mine, theirs) = if seat.cpu == 1 { (s1, s0) } else { (s0, s1) };
                 let a = apply_hypothetical_from(sim, seat, bk, Some(hypo(o, theirs)), Some(hypo(mv, mine)));
                 let a = outcome(sim, a, &actor);
-                let p = apply_hypothetical_from(sim, seat, bk, Some(hypo(o, theirs)), Some(hypo(Mv::NO_OP, mine)));
+                let reference = if rest { NOTHING } else { Mv::NO_OP };
+                let p = apply_hypothetical_from(sim, seat, bk, Some(hypo(o, theirs)), Some(hypo(reference, mine)));
                 let p = outcome(sim, p, &actor);
-                let dead = same(sim, &a, p, &actor, 0);
+                let dead = same(sim, &a, p, &actor, 0, own);
                 sim.dispose_fork(a.key);
                 dead
             })
@@ -196,29 +260,40 @@ pub type Joint = (Mv, Mv);
 /// joints `replies` held fixed (the first is checked for every slot; the others only for a slot
 /// dead against all before them).
 pub fn joint_dead(sim: &mut Sim, bk: B256, side: u8, joint: Joint, replies: &[Joint]) -> bool {
-    !dead_slots(sim, bk, side, joint, &[0, 1], replies).is_empty()
+    !dead_slots(sim, bk, side, joint, &[0, 1], replies, Rules::ALL).is_empty()
 }
 
 /// Whether slot `s` of `side`'s joint plays a dead move.
 pub fn slot_dead(sim: &mut Sim, bk: B256, side: u8, joint: Joint, s: usize, replies: &[Joint]) -> bool {
-    !dead_slots(sim, bk, side, joint, &[s], replies).is_empty()
+    !dead_slots(sim, bk, side, joint, &[s], replies, Rules::ALL).is_empty()
+}
+
+/// The slots of `side`'s joint whose action is dead (doubles; empty when none is).
+pub fn joint_dead_slots(sim: &mut Sim, bk: B256, side: u8, joint: Joint, replies: &[Joint]) -> Vec<usize> {
+    dead_slots(sim, bk, side, joint, &[0, 1], replies, Rules::ALL)
 }
 
 /// The slots among `slots` whose move is dead. Each (reply, roll) forks the joint once and, per
 /// slot still in question, the joint with that slot resting: a slot leaves at its first change.
-fn dead_slots(sim: &mut Sim, bk: B256, side: u8, joint: Joint, slots: &[usize], replies: &[Joint]) -> Vec<usize> {
+fn dead_slots(sim: &mut Sim, bk: B256, side: u8, joint: Joint, slots: &[usize], replies: &[Joint], rules: Rules) -> Vec<usize> {
     let lanes = active_slots(sim, bk);
     let ko = side_ko_bitmap(sim, bk, side);
-    // Slots playing a move with a live mon in the lane (a KO'd mon left standing in its lane, or an
-    // empty one, makes no decision).
+    let pick = |s: usize| if s == 0 { joint.0 } else { joint.1 };
+    // Slots playing a move, or resting at the stamina cap, with a live mon in the lane (a KO'd mon
+    // left standing in its lane, or an empty one, makes no decision).
     let mut open: Vec<(usize, (u8, usize))> = slots
         .iter()
-        .filter(|&&s| (if s == 0 { joint.0 } else { joint.1 }).move_index < 4)
         .filter_map(|&s| {
             let mon = lanes[side_slots(side)[s]];
             (mon != EMPTY_LANE && ko & (1 << mon) == 0).then_some((s, (side, mon as usize)))
         })
+        .filter(|&(s, (_, mon))| pick(s).move_index < 4 || (rules.rest && pick(s).move_index == NO_OP_INDEX && capped(sim, bk, side, mon)))
         .collect();
+    let owns: Vec<(usize, Option<Own>)> = open
+        .iter()
+        .map(|&(s, (_, mon))| (s, if rules.bookkeeping && pick(s).move_index < 4 { own_of(sim, bk, side, mon, pick(s).move_index) } else { None }))
+        .collect();
+    let own = |s: usize| owns.iter().find(|x| x.0 == s).and_then(|x| x.1);
     if replies.is_empty() {
         return Vec::new();
     }
@@ -240,9 +315,11 @@ fn dead_slots(sim: &mut Sim, bk: B256, side: u8, joint: Joint, slots: &[usize], 
                 let a = fork(sim, joint);
                 let still: Vec<bool> = (0..open.len())
                     .map(|i| {
-                        let pass = if open[i].0 == 0 { (Mv::NO_OP, joint.1) } else { (joint.0, Mv::NO_OP) };
-                        let p = fork(sim, pass);
-                        same(sim, &a, p, &actors, i)
+                        let s = open[i].0;
+                        // A move is compared with a rest, a rest with no submission at all.
+                        let instead = if pick(s).move_index == NO_OP_INDEX { NOTHING } else { Mv::NO_OP };
+                        let p = fork(sim, if s == 0 { (instead, joint.1) } else { (joint.0, instead) });
+                        same(sim, &a, p, &actors, i, own(s))
                     })
                     .collect();
                 sim.dispose_fork(a.key);
@@ -273,8 +350,9 @@ pub fn doubles_replies(candidates: impl IntoIterator<Item = Joint>) -> Vec<Joint
 /// The fizzle audit behind `bench --fizzle`: on every free turn (both sides acting, past the lead
 /// pick), each acting slot's action is checked as the personas check theirs, against the
 /// opponent's actual action. One line per side per free turn:
-/// `game  turn  side  pilot  slot:mon id:action:verdict ...`, where verdict is `-` (live), `P` (a rest
-/// at full stamina: a pass that restores nothing), or for a dead move its cause: `Z` (the mon was
+/// `game  turn  side  pilot  slot:mon id:action:verdict ...`, where verdict is `-` (live), or for a
+/// dead action its kind: `P` (a rest at the stamina cap that changes nothing), `B` (a move whose
+/// only change is its own bookkeeping, e.g. Snack Break at full HP), `Z` (the mon was
 /// asleep or zapped, or put to sleep before it acted), `K` (it fell before it acted), `T` (its
 /// target fell before it landed) or `D` (it acted and changed nothing). A dead move's verdict carries a fifth field: `1` when the decider
 /// could have seen it was dead (the check the personas run with the seat's information: the
@@ -304,15 +382,6 @@ fn label(sim: &mut Sim, bk: B256, side: u8, mon: usize, m: Mv) -> String {
         NO_OP_INDEX => "rest".to_string(),
         _ => "switch".to_string(),
     }
-}
-
-/// A rest by a mon whose stamina is already full.
-fn idle_rest(sim: &mut Sim, bk: B256, side: u8, mon: usize, m: Mv) -> bool {
-    if m.move_index != NO_OP_INDEX {
-        return false;
-    }
-    let obs = Seat { cpu: 1 };
-    crate::view::mon_state(sim, obs, bk, side, mon, chomp_engine::Enums::MonStateIndexName::Stamina) >= 0
 }
 
 /// Why a dead move changed nothing (the [`Audit`] verdicts): `Z` (asleep or zapped before the turn,
@@ -374,9 +443,14 @@ impl Observer for Audit<'_> {
                         let front = active_mon_indices(sim, seat, bk).0;
                         let h = |m: Mv, salt: u128| Some(HypoMove { move_index: m.move_index, salt, extra_data: m.extra_data });
                         let (p0, p1) = if side == 0 { (h(Mv::NO_OP, s0), h(theirs, s1)) } else { (h(theirs, s0), h(Mv::NO_OP, s1)) };
-                        format!("{}{seen}", cause(sim, bk, (side, me), Some(front), |sim| sim.apply_hypothetical_from(bk, p0, p1)))
-                    } else if idle_rest(sim, bk, side, me, mv) {
-                        "P".to_string()
+                        let why = if mv.move_index == NO_OP_INDEX {
+                            "P"
+                        } else if !singles_dead_as(sim, seat, bk, mv, Some(theirs), Rules::STRICT) {
+                            "B"
+                        } else {
+                            cause(sim, bk, (side, me), Some(front), |sim| sim.apply_hypothetical_from(bk, p0, p1))
+                        };
+                        format!("{why}{seen}")
                     } else {
                         "-".to_string()
                     };
@@ -407,9 +481,15 @@ impl Observer for Audit<'_> {
                             let (s0, s1) = salt_pair(sim, bk, 0);
                             let word = |j: (Mv, Mv), salt: u128| pack_side(j.0.move_index, j.0.extra_data, j.1.move_index, j.1.extra_data, salt);
                             let (w0, w1) = if side == 0 { (word(pass, s0), word((theirs[0], theirs[1]), s1)) } else { (word((theirs[0], theirs[1]), s0), word(pass, s1)) };
-                            format!("{}{seen}", cause(sim, bk, (side, mon), aim, |sim| sim.apply_hypothetical_slot(bk, w0, w1)))
-                        } else if idle_rest(sim, bk, side, mon, m) {
-                            "P".to_string()
+                            let joint = (mine[0], mine[1]);
+                            let why = if m.move_index == NO_OP_INDEX {
+                                "P"
+                            } else if dead_slots(sim, bk, side, joint, &[s], &[(theirs[0], theirs[1])], Rules::STRICT).is_empty() {
+                                "B"
+                            } else {
+                                cause(sim, bk, (side, mon), aim, |sim| sim.apply_hypothetical_slot(bk, w0, w1))
+                            };
+                            format!("{why}{seen}")
                         } else {
                             "-".to_string()
                         };
@@ -493,7 +573,7 @@ mod tests {
         turn(&mut sim, Mv::NO_OP, lane(0));
         assert!(dead(&mut sim, lane(0), REST), "a second Loop this stint does nothing");
         assert!(dead(&mut sim, lane(0), None), "dead blind too: against every reply that stays in");
-        assert!(!dead(&mut sim, Mv::NO_OP, REST) && !dead(&mut sim, Mv { move_index: SWITCH_MOVE_INDEX, extra_data: 1 }, REST));
+        assert!(!dead(&mut sim, Mv { move_index: SWITCH_MOVE_INDEX, extra_data: 1 }, REST), "a switch is never dead");
         turn(&mut sim, Mv::NO_OP, Mv { move_index: SWITCH_MOVE_INDEX, extra_data: 1 });
         turn(&mut sim, Mv::NO_OP, Mv { move_index: SWITCH_MOVE_INDEX, extra_data: 0 });
         assert!(!dead(&mut sim, lane(0), REST), "re-armed by the switch out");
@@ -538,8 +618,42 @@ mod tests {
         let r = load_roster(&crate::cli::chomp_root());
         let mut sim = battle(&r, BattleMode::Singles, [vec![mon(&r, "Gorillax", &[])], vec![mon(&r, "Aurox", &["Gilded Recovery"])]]);
         assert!(dead(&mut sim, lane(0), REST), "nothing to cure");
-        let mut sim = battle(&r, BattleMode::Singles, [vec![mon(&r, "Gorillax", &[])], vec![mon(&r, "Sofabbi", &["Snack Break"])]]);
-        assert!(!dead(&mut sim, lane(0), REST), "full HP, but the next Snack Break heals half as much");
+    }
+
+    /// A move's own bookkeeping is not a change: Snack Break at full HP only bumps its own halving
+    /// counter (a globalKV entry keyed by the mon and the move), so it is dead; hurt, it heals. Iron
+    /// Wall's and Loop's first casts add their effect, so they stay live.
+    #[test]
+    fn own_bookkeeping_is_not_a_change() {
+        let r = load_roster(&crate::cli::chomp_root());
+        let foe = || vec![mon(&r, "Gorillax", &["Throw Pebble"])];
+        let mut sim = battle(&r, BattleMode::Singles, [foe(), vec![mon(&r, "Sofabbi", &["Snack Break"])]]);
+        assert!(dead(&mut sim, lane(0), REST), "full HP: only the counter moves");
+        let bk = sim.battle_key;
+        assert!(!singles_dead_as(&mut sim, CPU, bk, lane(0), REST, Rules::STRICT), "the counter is a change to the strict check");
+        turn(&mut sim, lane(0), Mv::NO_OP);
+        assert!(!dead(&mut sim, lane(0), REST), "hurt: it heals");
+        let mut sim = battle(&r, BattleMode::Singles, [foe(), vec![mon(&r, "Aurox", &["Iron Wall"])]]);
+        assert!(!dead(&mut sim, lane(0), REST), "Iron Wall's first cast adds its effect");
+        let mut sim = battle(&r, BattleMode::Singles, [foe(), vec![mon(&r, "Iblivion", &["Loop"])]]);
+        assert!(!dead(&mut sim, lane(0), REST), "Loop's first cast boosts");
+    }
+
+    /// A rest restores stamina, so it is live below the cap; at the cap it changes nothing (against
+    /// a rest or an attack) and is dead. A switch never is.
+    #[test]
+    fn a_rest_at_the_stamina_cap_is_dead() {
+        let r = load_roster(&crate::cli::chomp_root());
+        let mut sim = battle(&r, BattleMode::Singles, [vec![mon(&r, "Gorillax", &["Throw Pebble"])], vec![mon(&r, "Pengym", &["Pistol Squat"])]]);
+        assert!(dead(&mut sim, Mv::NO_OP, REST), "full stamina, nothing else to change");
+        assert!(dead(&mut sim, Mv::NO_OP, Some(lane(0))), "the attack lands either way");
+        assert!(!dead(&mut sim, lane(0), REST), "the attack is live");
+        turn(&mut sim, Mv::NO_OP, lane(0));
+        assert!(!dead(&mut sim, Mv::NO_OP, REST), "below the cap the rest restores stamina");
+        let mut sim = battle(&r, BattleMode::Doubles, [vec![mon(&r, "Gorillax", &[]), mon(&r, "Embursa", &[])], vec![mon(&r, "Pengym", &[]), mon(&r, "Aurox", &[])]]);
+        let bk = sim.battle_key;
+        let rest = [(Mv::NO_OP, Mv::NO_OP)];
+        assert!(slot_dead(&mut sim, bk, 1, (Mv::NO_OP, Mv::NO_OP), 0, &rest), "doubles: a capped rest per slot");
     }
 
     /// Invoke Taboo brands the move the opponent plays this turn: dead against a rest or a switch,
@@ -572,7 +686,7 @@ mod tests {
         assert!(slot_dead(&mut sim, bk, 1, joint, 0, &rest), "Loop again");
         assert!(slot_dead(&mut sim, bk, 1, joint, 1, &rest), "Iron Wall again");
         assert!(joint_dead(&mut sim, bk, 1, (lane(0), Mv::NO_OP), &rest));
-        assert!(!joint_dead(&mut sim, bk, 1, (Mv::NO_OP, Mv::NO_OP), &rest));
+        assert!(!slot_dead(&mut sim, bk, 1, (Mv::NO_OP, Mv::NO_OP), 1, &rest), "Aurox spent 3 stamina: its rest restores");
 
         let cpu = vec![mon(&r, "Pengym", &["Chill Out"]), mon(&r, "Aurox", &[])];
         let mut sim = battle(&r, BattleMode::Doubles, [opp, cpu]);
@@ -606,14 +720,15 @@ mod tests {
         };
         let got = played(lane(0));
         assert_ne!(got, lane(0), "the dead Loop is replaced");
-        assert_eq!(played(Mv::NO_OP), Mv::NO_OP, "a live pick stands");
+        let switch = Mv { move_index: SWITCH_MOVE_INDEX, extra_data: 1 };
+        assert_eq!(played(switch), switch, "a live pick stands");
     }
 
     /// Every persona of both modes (orderings, plans, singles-native, duo rules, value personas)
     /// plays almost no move the audit finds dead with the persona's own information (under 1% of
-    /// its decisions in singles, 3% in doubles; a dead row stays only when no live one is within
-    /// the margin), and the shipped
-    /// search, which is not guarded, plays several: the check covers every persona path.
+    /// its decisions in singles, 3% in doubles; not counting the rest a persona falls back to when
+    /// nothing live is within the margin), and the shipped searches, which are not guarded, play
+    /// several: the check covers every persona path.
     #[test]
     fn every_persona_avoids_moves_it_can_see_are_dead() {
         use crate::config::{Pilot, Policy, CONFIGS};
@@ -636,7 +751,8 @@ mod tests {
                 play(m, &book, &mut audit);
                 for line in audit.text.lines().filter(|l| l.split('\t').nth(2) == Some("1")) {
                     decisions += 1;
-                    dead += line.split('\t').skip(4).any(|s| s.ends_with(":1")) as usize;
+                    // A dead rest is what a persona plays when nothing live is within the margin.
+                    dead += line.split('\t').skip(4).any(|s| s.ends_with(":1") && !s.ends_with(":P:1")) as usize;
                 }
             }
             (decisions, dead)

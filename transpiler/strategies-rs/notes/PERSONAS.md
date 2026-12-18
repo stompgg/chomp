@@ -1203,26 +1203,41 @@ What did not work:
 
 ## No dead moves (`fizzle.rs`)
 
-Every persona of both modes avoids moves that do nothing; the shipped bots are unchanged.
+Every persona of both modes avoids actions that do nothing; the shipped bots are unchanged.
 
 **Dead.** A move is dead when playing it changes nothing a player cares about compared with
 resting, the opponent's action held fixed: the two forked turns end identical except for the
 acting mon's own stamina, and that is no higher than after the rest (spending stamina is not a
 change). "Identical" is the whole outcome (`audit::signature`: actives, KOs, every mon's deltas and
-skip flag, every effect and its data, the battlefield, globalKV), read first as a cheap digest. A
-rest or a switch is never dead. Randomness: the Engine's rng is a hash of the salts, so fixed salts
-roll the same accuracy every turn; the salt pairs are drawn from the turn id and the first reply is
-compared on 6 of them, dead only if none changes anything (a 60% move reads dead 0.4% of the time
-when it would only miss). The opponent's action: the revealed move when the persona peeks; blind,
-rest and then each of its moves (dead only against all of them; switches left out); doubles per
-slot, the opposing slots resting, then the 2 most threatening staying joints. Covered by tests
-against the Engine (`fizzle::tests`): Loop again this stint, a second Iron Wall, Chill Out on a
-frostbitten target, Chain Expansion already up, Gilded Recovery with nothing to cure, Invoke Taboo
-against a rest or a switch (live against a move, and blind), the doubles versions, and every
-persona config playing under 1% (doubles 3%) seen-dead decisions where the shipped searches play
-2-7%. Not dead by this definition: Snack Break at full HP (it halves its next heal), and a rest at
-full stamina (the audit reports those separately as idle rests; forbidding them would force
-actions).
+skip flag, every effect and its data, the battlefield, globalKV), read first as a cheap digest.
+- **Own bookkeeping is not a change** (`audit::Own`): the data (not the presence) of the move's own
+  contract's effects on the mover, and the globalKV entries keyed by (the mover, the move's
+  contract). Snack Break at full HP only bumps its halving counter (globalKV, keyed
+  `keccak(player, mon, SnackBreak)`), so it is dead; hurt, it heals. Iron Wall's and Loop's first
+  casts add their effect, so they stay live. In the survey the rule decides Snack Break almost
+  entirely (558 of 583 verdicts), then Modal Bolt (17, a spent mode) and Chronoffense (8).
+- **A rest** is live below the stamina cap (it restores stamina). At the cap it is compared with
+  the slot making no submission at all (a lane past the mon's four, which the Engine skips: no
+  move, no rest trigger) and is dead when that changes nothing; a rest that triggers something
+  (Hard Reset) stays live. Against Xmon the comparison reverts (Old Vengeance reads the submitted
+  lane) and the rest reads live. **A switch** is never dead.
+- **No live option.** A dead rest outranks a dead move: when nothing live is within the margin the
+  pick is the best row whose only dead part is a rest (in doubles the other slot keeps its best
+  live move), else the dead slots rest (`persona::settle`, `fizzle::Dead`).
+- **Randomness**: the Engine's rng is a hash of the salts, so fixed salts roll the same accuracy
+  every turn; the salt pairs are drawn from the turn id and the first reply is compared on 6 of
+  them, dead only if none changes anything (a 60% move reads dead 0.4% of the time when it would
+  only miss).
+- **The opponent's action**: the revealed move when the persona peeks; blind, rest and then each of
+  its moves (dead only against all of them; switches left out); doubles per slot, the opposing slots
+  resting, then the 2 most threatening staying joints.
+
+Tests against the Engine (`fizzle::tests`, `persona::tests`): Loop again this stint, a second Iron
+Wall, Chill Out on a frostbitten target, Chain Expansion already up, Gilded Recovery with nothing to
+cure, Snack Break at full HP (dead) and hurt (live), Iron Wall's and Loop's first casts (live), a rest
+at and below the cap (singles and doubles), Invoke Taboo against a rest, a switch, a move and blind,
+the doubles slots, the no-live-option fallback, and every persona config playing under 1% (doubles
+3%) seen-dead moves where the shipped searches play 2-9%.
 
 **Where.** `persona::band_pick` forbids a dead pick and picks again under the same preference (the
 catastrophe margin then at least `FIZZLE_CAT` = 120); `persona::settle` replaces a dead final pick
@@ -1236,6 +1251,25 @@ a move (doubles: one joint fork plus one per slot), more only when it is dead.
 1.9-2.4% in doubles (Splitter 1.85%, Remixer 1.92%, Hexer 2.11%, Maverick 2.28%, Explorer 2.39%).
 Re-picking after a dead pick adds deepened rows: totals +1.1% to +3.6% in singles, +3% to +7% in
 doubles (game mix included). Lever if needed: one probe instead of two on a dead re-pick.
+
+**Capped rests and bookkeeping (on top of 009e68a).** Before = 009e68a's rules, after = with
+capped rests and own bookkeeping dead, per 1,000 free decisions (doubles survey, 300 drafts blind
+against the shipped search; "seen" is dead with the persona's own information, P a capped rest, B
+bookkeeping): Bodyguard 13.5 -> 5.0, Fieldlord 17.5 -> 5.4, Late Bloomer 21.1 -> 5.8, Splitter 15.0
+-> 4.5, Stacker 16.7 -> 7.2, Sweeper 18.2 -> 5.5, Rotation 25.2 -> 17.7 (mostly the audit's blind
+replies disagreeing with the persona's), the doubles Maverick / Explorer 5.9 / 10.7 -> 2.4 / 5.5; the shipped doubles searches 34
+(sparse) and 75 (Hard). The doubles Remixer reads 38.6 -> 82.9, all but a few of it one
+300-turn game in which both sides' last Iblivions can only rest (every move dead, no bench): a
+dead position, played to the cap. Singles (009e68a, peeking, 300 drafts): capped rests were most of
+what was left, 3-41 per 1,000 (Anchor 41, Clockwork 38, Countdown 27; Hell 24 blind, plus B 0.8);
+blind after (1,000 drafts): Fortress, Hexer, Maverick, Explorer, Remixer seen-dead 2.2, 2.2, 2.8,
+2.4, 2.1. Strength, after minus 009e68a paired per draft (blind, 1,000 drafts): Fortress +1.6
+[+0.1, +3.0], Hexer +1.3 [+0.1, +2.5], Maverick +0.7 [-0.4, +1.9], Explorer +0.4 [-0.4, +1.2], Remixer
++0.1 [-1.4, +1.7]; doubles (against Hard and the shipped search) Remixer +1.5 [+0.5, +2.5], Field
+Lord +0.7 [+0.0, +1.4], Late Bloomer +0.3 [-0.7, +1.1]. The singles after-survey and the cost of
+the rest checks were not re-measured.
+
+The measurements below are the first version's (moves only, before capped rests and bookkeeping).
 
 **Rates** (`bench --fizzle`, `scripts/fizzle_rates.py`; per 1,000 free decisions, against the
 shipped search of the mode, 300 drafts; singles peeking as munch ships, doubles blind). "Seen" is

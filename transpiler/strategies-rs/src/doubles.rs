@@ -1025,20 +1025,44 @@ impl JointValues {
         self.deep[self.hell].map_or(f64::NEG_INFINITY, |(v, _)| v)
     }
 
-    /// Whether joint `i` plays a dead move in either slot (`fizzle.rs`): against the opposing slots
-    /// resting, then (for a slot dead there) the opposing joints that switch neither slot, most
-    /// threatening to the shipped pick first. Each row is checked once per decision.
-    pub(crate) fn dead(&mut self, sim: &mut Sim, i: usize) -> bool {
+    /// The opposing joints the dead check holds fixed for this decision (`fizzle.rs`).
+    fn replies(&self) -> Vec<Joint> {
+        let cells = &self.cells[self.hell];
+        let mut cols: Vec<usize> = (0..self.opp.len()).collect();
+        cols.sort_by(|&a, &b| cells[a].total_cmp(&cells[b]));
+        crate::fizzle::doubles_replies(cols.into_iter().map(|j| self.opp[j]))
+    }
+
+    /// Joint `i` with its dead slots resting, if that joint is a row.
+    pub(crate) fn rested(&mut self, sim: &mut Sim, i: usize) -> Option<usize> {
         let (bk, side, joint) = (self.key, self.cpu_side, self.rows[i]);
-        let (opp, cells) = (&self.opp, &self.cells[self.hell]);
+        let replies = self.replies();
+        let dead = crate::fizzle::joint_dead_slots(sim, bk, side, joint, &replies);
+        let rest = |s: usize, m: Mv| if dead.contains(&s) { NO_OP_MOVE } else { m };
+        let want = (rest(0, joint.0), rest(1, joint.1));
+        self.rows.iter().position(|r| *r == want)
+    }
+
+    /// Whether joint `i` plays a dead action in either slot (`fizzle.rs`): against the opposing
+    /// slots resting, then (for a slot dead there) the opposing joints that switch neither slot,
+    /// most threatening to the shipped pick first; a dead move outranks a dead rest. Each row is
+    /// checked once per decision.
+    pub(crate) fn dead(&mut self, sim: &mut Sim, i: usize) -> crate::fizzle::Dead {
+        use crate::fizzle::Dead;
+        let (bk, side, joint) = (self.key, self.cpu_side, self.rows[i]);
+        let switching = |m: Mv| m.move_index == SWITCH;
+        if switching(joint.0) && switching(joint.1) {
+            return Dead::Live;
+        }
+        let replies = self.replies();
         self.verdicts.get_or(i, || {
-            if joint.0.move_index >= 4 && joint.1.move_index >= 4 {
-                return false;
+            let dead = crate::fizzle::joint_dead_slots(sim, bk, side, joint, &replies);
+            let slot = |s: usize| if s == 0 { joint.0 } else { joint.1 };
+            match dead.iter().map(|&s| slot(s).move_index == NO_OP).min() {
+                None => Dead::Live,
+                Some(true) => Dead::Rest,
+                Some(false) => Dead::Move,
             }
-            let mut cols: Vec<usize> = (0..opp.len()).collect();
-            cols.sort_by(|&a, &b| cells[a].total_cmp(&cells[b]));
-            let replies = crate::fizzle::doubles_replies(cols.into_iter().map(|j| opp[j]));
-            crate::fizzle::joint_dead(sim, bk, side, joint, &replies)
         })
     }
 

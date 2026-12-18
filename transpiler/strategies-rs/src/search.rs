@@ -962,11 +962,16 @@ impl RootValues<'_> {
         self.deep[self.hell].map(|(v, _)| v).unwrap_or(f64::NEG_INFINITY)
     }
 
-    /// Whether row `i` plays a dead move (`fizzle.rs`), against the revealed move or, blind, every
-    /// reply that stays in. Each row is checked once per decision.
-    pub(crate) fn dead(&mut self, sim: &mut Sim, i: usize) -> bool {
+    /// Whether row `i` is dead (`fizzle.rs`: a move or a capped rest that changes nothing), against
+    /// the revealed move or, blind, every reply that stays in. Each row is checked once per decision.
+    pub(crate) fn dead(&mut self, sim: &mut Sim, i: usize) -> crate::fizzle::Dead {
+        use crate::fizzle::Dead;
         let (seat, key, mv, reveal) = (self.seat, self.key, self.rows[i], self.reveal);
-        self.verdicts.get_or(i, || crate::fizzle::singles_dead(sim, seat, key, mv, reveal))
+        self.verdicts.get_or(i, || match crate::fizzle::singles_dead(sim, seat, key, mv, reveal) {
+            false => Dead::Live,
+            true if mv == Mv::NO_OP => Dead::Rest,
+            true => Dead::Move,
+        })
     }
 
     /// Full-depth value of row `i`, exact above `floor`.
