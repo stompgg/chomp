@@ -459,15 +459,12 @@ abstract contract CleanroomShellBase is EIP712 {
         }
     }
 
-    /// @dev Index of the lowest set bit of a nonzero x below 2^32.
+    /// @dev Index of the lowest set bit of a nonzero x below 2^28 (the commit's dirty masks: 27 EFFECT
+    ///      words, 16 BOOST words). The lowest bit is 2^r, and 2^r mod 29 is different for every r
+    ///      below 28, so it indexes a byte table: byte (2^r mod 29) holds r.
     function _lowestBit32(uint256 x) internal pure returns (uint256 r) {
         assembly ("memory-safe") {
-            let b := and(x, sub(0, x))
-            r := shl(4, gt(b, 0xffff))
-            r := or(r, shl(3, gt(shr(r, b), 0xff)))
-            r := or(r, shl(2, gt(shr(r, b), 0xf)))
-            r := or(r, shl(1, gt(shr(r, b), 0x3)))
-            r := or(r, gt(shr(r, b), 0x1))
+            r := byte(mod(and(x, sub(0, x)), 29), 0x000001050216060c030a171907120d1b04150b0918111a140810130f0e000000)
         }
     }
 
