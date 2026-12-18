@@ -1346,18 +1346,9 @@ library SinglesKernel {
                     cmd := mload(add(out, shl(5, add(i, 1))))
                 }
                 uint256 op = cmd & 0xFF;
+                // Tested in order of how often kits issue each (corpus counts).
                 if (op == Cmd.OP_ATTACK) {
                     result = _attack(f, cmd, attackRng, Cmd.mechanicSource(issuer));
-                } else if (op == Cmd.OP_DAMAGE) {
-                    _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF, Cmd.mechanicSource(issuer));
-                } else if (op == Cmd.OP_HP_DELTA) {
-                    _hpDelta(f, (cmd >> 8) & 0xF, int256(int32(uint32(cmd >> 16))));
-                } else if (op == Cmd.OP_STAMINA) {
-                    _staminaDelta(f, (cmd >> 8) & 0xF, int256(int8(uint8(cmd >> 16))));
-                } else if (op == Cmd.OP_BOOST_ADD) {
-                    _boostAdd(f, (cmd >> 8) & 0xF, (cmd >> 12) & 1 != 0, (cmd >> 16) & ((1 << 80) - 1), issuer);
-                } else if (op == Cmd.OP_BOOST_REMOVE) {
-                    _boostRemove(f, (cmd >> 8) & 0xF, (cmd >> 12) & 1 != 0, issuer);
                 } else if (op == Cmd.OP_EFFECT_ADD) {
                     _addEffect(
                         f,
@@ -1367,22 +1358,38 @@ library SinglesKernel {
                         (cmd >> 64) & FrameLib.DATA_MASK,
                         (cmd >> 49) & 1 != 0
                     );
+                } else if (op == Cmd.OP_HP_DELTA) {
+                    _hpDelta(f, (cmd >> 8) & 0xF, int256(int32(uint32(cmd >> 16))));
+                } else if (op == Cmd.OP_BOOST_ADD) {
+                    _boostAdd(f, (cmd >> 8) & 0xF, (cmd >> 12) & 1 != 0, (cmd >> 16) & ((1 << 80) - 1), issuer);
+                } else if (op == Cmd.OP_STAMINA) {
+                    _staminaDelta(f, (cmd >> 8) & 0xF, int256(int8(uint8(cmd >> 16))));
+                } else if (op == Cmd.OP_DAMAGE) {
+                    _dealDamage(f, (cmd >> 8) & 0xF, (cmd >> 16) & 0xFFFFFFFF, Cmd.mechanicSource(issuer));
                 } else if (op == Cmd.OP_EFFECT_REMOVE) {
                     uint256 idx = _find(f, (cmd >> 16) & 0xFFFF, (cmd >> 44) & 0x1F);
                     if (idx != NOT_FOUND) {
                         _removeEffectAt(f, idx);
                     }
+                } else if (op == Cmd.OP_SWITCH) {
+                    if (f.twoSlot()) {
+                        _slotSwitchFromCommand(f, (((cmd >> 8) & 1) << 1) | ((cmd >> 9) & 1), (cmd >> 12) & 0xF);
+                    } else {
+                        _switchFromCommand(f, (cmd >> 8) & 1, (cmd >> 12) & 0xF);
+                    }
+                } else if (op == Cmd.OP_SET_MOVE) {
+                    uint256 sh = (((cmd >> 8) & 1) << 7) | (((cmd >> 9) & 1) << 6);
+                    uint256 mv = f.word(FrameLib.W_MOVES);
+                    f.setWordRaw(FrameLib.W_MOVES, (mv & ~(uint256(0xFFFFFF) << sh)) | (((cmd >> 16) & 0xFFFFFF) << sh));
+                } else if (op == Cmd.OP_BOOST_REMOVE) {
+                    _boostRemove(f, (cmd >> 8) & 0xF, (cmd >> 12) & 1 != 0, issuer);
+                } else if (op == Cmd.OP_STATUS_CLEAR) {
+                    _statusClear(f, (cmd >> 8) & 0xF, (cmd >> 12) & 0xF);
                 } else if (op == Cmd.OP_EFFECT_EDIT) {
                     uint256 idx = _find(f, (cmd >> 16) & 0xFFFF, (cmd >> 44) & 0x1F);
                     if (idx != NOT_FOUND) {
                         _setEffectData(f, idx, (cmd >> 64) & FrameLib.DATA_MASK);
                     }
-                } else if (op == Cmd.OP_STATUS_CLEAR) {
-                    _statusClear(f, (cmd >> 8) & 0xF, (cmd >> 12) & 0xF);
-                } else if (op == Cmd.OP_SET_MOVE) {
-                    uint256 sh = (((cmd >> 8) & 1) << 7) | (((cmd >> 9) & 1) << 6);
-                    uint256 mv = f.word(FrameLib.W_MOVES);
-                    f.setWordRaw(FrameLib.W_MOVES, (mv & ~(uint256(0xFFFFFF) << sh)) | (((cmd >> 16) & 0xFFFFFF) << sh));
                 } else if (op == Cmd.OP_SET_SKIP) {
                     uint256 l = (cmd >> 8) & 0xF;
                     uint256 ln = f.lane(l);
@@ -1392,12 +1399,6 @@ library SinglesKernel {
                     _setKo(f, (cmd >> 8) & 0xF, (cmd >> 12) & 1 != 0);
                 } else if (op == Cmd.OP_BOOST_CLEAR) {
                     _boostClear(f, (cmd >> 8) & 0xF);
-                } else if (op == Cmd.OP_SWITCH) {
-                    if (f.twoSlot()) {
-                        _slotSwitchFromCommand(f, (((cmd >> 8) & 1) << 1) | ((cmd >> 9) & 1), (cmd >> 12) & 0xF);
-                    } else {
-                        _switchFromCommand(f, (cmd >> 8) & 1, (cmd >> 12) & 0xF);
-                    }
                 } else {
                     revert Unsupported(op);
                 }
