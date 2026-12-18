@@ -237,6 +237,14 @@ pub fn move_name_of(word: U256) -> Option<&'static str> {
     MOVE_NAME_BY_WORD.get().and_then(|m| m.get(&word)).map(|s| s.as_str())
 }
 
+// Move name → move class (0 Physical, 1 Special, 2 Self, 3 Other), filled once by load_roster.
+static MOVE_CLASS_BY_NAME: OnceLock<std::collections::HashMap<String, u8>> = OnceLock::new();
+
+/// The move class of a move by name (moves.csv's Class; None for names outside the roster).
+pub fn move_class_of(name: &str) -> Option<u8> {
+    MOVE_CLASS_BY_NAME.get().and_then(|m| m.get(name)).copied()
+}
+
 static TARGET_SPEC_BY_ADDR: OnceLock<std::collections::HashMap<Address, TargetSpec>> = OnceLock::new();
 
 /// The target domain for a deployed move's address (defaults to AnyOtherSlot for unknown moves —
@@ -296,7 +304,9 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
     let mut moves_by_mon: Vec<(String, Vec<(String, InlineParams)>)> = Vec::new();
     let mut input_by_addr: std::collections::HashMap<Address, InputType> = std::collections::HashMap::new();
     let mut tspec_by_addr: std::collections::HashMap<Address, TargetSpec> = std::collections::HashMap::new();
+    let mut class_by_name: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
     for r in &mrows {
+        class_by_name.insert(r[m_name].clone(), class_from_name(&r[m_class]) as u8);
         let mon = &r[m_mon];
         let entry = match moves_by_mon.iter_mut().find(|(m, _)| m == mon) {
             Some(e) => e,
@@ -322,6 +332,7 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
     }
     let _ = INPUT_TYPE_BY_ADDR.set(input_by_addr); // first load wins; deterministic, so re-loads are no-ops
     let _ = TARGET_SPEC_BY_ADDR.set(tspec_by_addr);
+    let _ = MOVE_CLASS_BY_NAME.set(class_by_name);
     let moves_for = |mon: &str| moves_by_mon.iter().find(|(m, _)| m == mon).map(|(_, v)| v.clone()).unwrap_or_default();
 
     // abilities.csv → per-mon ability name.

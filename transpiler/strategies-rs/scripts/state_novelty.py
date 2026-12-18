@@ -457,14 +457,28 @@ def tables(mode, refs):
         print("];")
 
 
+CATEGORIES = ("Physical", "Special", "Self", "Other", "rest", "switch")
+
+
+def move_classes():
+    """Move name -> category index (drool/moves.csv's Class)."""
+    import csv
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "drool", "moves.csv")
+    with open(path, newline="") as f:
+        return {r["Name"]: CATEGORIES.index(r["Class"]) for r in csv.DictReader(f)}
+
+
 def pair_tables(mode, refs):
-    """The pair tables of src/pairing.rs: per axis (lines; doubles also joints), the field's mass of each
-    combination (each pilot one equal share, each game one equal share of its pilot), the familiar
-    parts' log marginals and -ln p of every familiar combination the field plays above the floor
-    (centinats). A joint's parts also carry their rank in this script's (str) order."""
+    """The pair tables of src/pairing.rs, over action categories (a move's class, rest, switch): per
+    axis (lines; doubles also joints, as an unordered category pair), the field's mass of each
+    category pair (each pilot one equal share, each game one equal share of its pilot), the familiar
+    parts' log marginals and -ln p of every pair (centinats; unseen pairs at the floor)."""
     ex = {p: extract(path) for p, path in refs.items()}
+    cls = move_classes()
+    cat = lambda act: CATEGORIES.index(act) if act in ("rest", "switch") else cls.get(act)
     pre = "" if mode == "s" else "D_"
     cn = lambda x: int(round(100 * x))
+    n = len(CATEGORIES)
     print(f"// state_novelty.py {mode} --pair-tables: {len(refs)} field pilots")
     for axis in (["lines"] if mode == "s" else ["lines", "joints"]):
         mass = defaultdict(float)
@@ -472,37 +486,30 @@ def pair_tables(mode, refs):
             gs = [g for g in e["games"].values() if g[axis]]
             for g in gs:
                 for c in g[axis]:
-                    mass[c] += 1 / len(g[axis]) / len(gs) / len(ex)
-        m1, m2 = defaultdict(float), defaultdict(float)
-        for c, v in mass.items():
-            a, b = (c[:2], (c[0], c[2])) if axis == "lines" else (c[0], c[1])
+                    a, b = (c[1], c[2]) if axis == "lines" else (c[0][1], c[1][1])
+                    ca, cb = cat(a), cat(b)
+                    if ca is None or cb is None:
+                        continue
+                    if axis == "joints":
+                        ca, cb = min(ca, cb), max(ca, cb)
+                    mass[(ca, cb)] += 1 / len(g[axis]) / len(gs) / len(ex)
+        tot = sum(mass.values())
+        mass = {k: v / tot for k, v in mass.items()}
+        m1, m2 = [0.0] * n, [0.0] * n
+        for (a, b), v in mass.items():
             m1[a] += v
             m2[b] += v
-        fam1 = {k for k, v in m1.items() if v >= FAMILIAR}
-        fam2 = {k for k, v in m2.items() if v >= FAMILIAR}
-        items = sorted(fam1 | fam2)
-        lm = lambda m, fam, it: cn(math.log(m[it])) if it in fam else -32768
-        if axis == "lines":
-            print(f"pub(crate) const {pre}LINE_PARTS: &[(u8, &str, i16, i16)] = &[")
-            for it in items:
-                print(f'    ({it[0]}, "{it[1]}", {lm(m1, fam1, it)}, {lm(m2, fam2, it)}),')
-            print("];")
-            keep = sorted(c for c in mass if c[:2] in fam1 and (c[0], c[2]) in fam2 and mass[c] > P_FLOOR)
-            print(f"pub(crate) const {pre}LINE_PAIRS: &[(u8, &str, &str, i16)] = &[")
-            for c in keep:
-                print(f'    ({c[0]}, "{c[1]}", "{c[2]}", {cn(-math.log(mass[c]))}),')
-            print("];")
-        else:
-            rank = {it: i for i, it in enumerate(sorted(items, key=str))}
-            print(f"pub(crate) const {pre}JOINT_PARTS: &[(u8, &str, u16, i16, i16)] = &[")
-            for it in items:
-                print(f'    ({it[0]}, "{it[1]}", {rank[it]}, {lm(m1, fam1, it)}, {lm(m2, fam2, it)}),')
-            print("];")
-            keep = sorted((rank[c[0]], rank[c[1]]) + (c,) for c in mass if c[0] in fam1 and c[1] in fam2 and mass[c] > P_FLOOR)
-            print(f"pub(crate) const {pre}JOINT_PAIRS: &[(u16, u16, i16)] = &[")
-            for r0, r1, c in keep:
-                print(f"    ({r0}, {r1}, {cn(-math.log(mass[c]))}),")
-            print("];")
+        lm = lambda m: [cn(math.log(x)) if x >= FAMILIAR else -32768 for x in m]
+        rows = [[cn(-math.log(max(mass.get((a, b), 0.0), P_FLOOR))) for b in range(n)] for a in range(n)]
+        name = f"{pre}{axis.upper()}"
+        print(f"pub(crate) const {name}: Table = Table {{")
+        print(f"    m1: {lm(m1)},")
+        print(f"    m2: {lm(m2)},")
+        print("    pairs: [")
+        for r in rows:
+            print(f"        {r},")
+        print("    ],")
+        print("};")
 
 
 def main():

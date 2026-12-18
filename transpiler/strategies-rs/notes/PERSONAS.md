@@ -1067,28 +1067,40 @@ What did not work:
 loadouts, no risk node) plus a **pair-rarity band** (`PairBand`). The persona remembers what its
 active did at its previous free decision; within a band of the search's best row it plays the row
 that completes the rarest *familiar* pair under a frozen field table, if that pair beats the
-shipped pick's by at least one nat:
+shipped pick's by at least the band's gain:
 
-- **Table** (`pairing.rs`, `scripts/state_novelty.py s|d --field=... --pair-tables`): the
-  state-novelty field (every shipped CPU and persona of the mode on the round-robin drafts, one
-  share per pilot and per game). A combination counts only when both parts are familiar (at least
+- **Table** (`pairing.rs`, `scripts/state_novelty.py s|d --field=... --pair-tables`): per action
+  *category* (a move's class: Physical / Special / Self / Other; rest; switch), three 6x6 tables
+  (singles lines, doubles lines, doubles joints as unordered pairs) over the state-novelty field
+  (every shipped CPU and persona of the mode except the Remixer on the round-robin drafts, one share
+  per pilot and per game). A combination counts only when both categories are familiar (at least
   0.1% of the field's combinations in that position) and scores -ln p(pair) + ln p(first) +
-  ln p(second): exactly the script's pairing. Singles: 81 / 95 familiar first / second parts and
-  481 familiar lines the field plays; doubles: 455 lines, and 2,902 joints over 78 / 79 parts. Mons
-  are keyed by global id, actions by move name (or rest / switch); a familiar pair the field never
-  plays scores at the probability floor.
-- **Singles** (`REMIXER`): band 30, gain 1 nat, only a move is traded for (never a rest or a
+  ln p(second); a pair the field never plays scores at the probability floor. Move classes come
+  from `drool/moves.csv`, so the tables do not go stale when a move is renamed or added.
+- **Singles** (`REMIXER`): band 35, gain 0.1 nat, only a move is traded for (never a rest or a
   switch). A decision with no line to complete (the first free turn of a stint), or whose actions
-  cannot pair a nat apart, plays the plain search without the band's wider guidance pass.
-- **Doubles** (`REMIXER_DOUBLES`): band 30 (a KO is worth 150 there), gain 1 nat summed over both
+  cannot pair the gain apart, plays the plain search without the band's wider guidance pass.
+- **Doubles** (`REMIXER_DOUBLES`): band 30 (a KO is worth 150 there), gain 0.25 nat summed over both
   slots' lines and the joint, and the 4 highest-gain joints the candidate generator does not offer
   join the root first (`JointValues::add_row`); the doubles stall guard as every doubles persona.
 
-**Abstraction.** The table is at the move-name level, the measure's own. Measured at band 20 / gain
-0.25 (all rows tradable, 1,000 blind drafts against the shipped search): names +0.191 pairing at
--2.6 points; move class (Physical / Special / Self / Other, rest, switch) +0.099 at +0.6; attack /
-support +0.073 at +0.5. A coarser table trades less often and for less: at equal strength names pair
-higher (band 30 / gain 1 / moves only: +0.116 at +0.5; band 40: +0.156 at -0.3).
+**Abstraction (2026-12-18).** The tables were at the move-name level (4,150 table lines) until they
+were cut to categories. Measured on a fresh round-robin field (100 drafts per opponent in singles,
+25 in doubles), 1,000 blind drafts, pairing scored at the move-name level as above, paired against
+the shipped search's mirror (singles 50.0%; doubles 50.0% vs shipped, 77.0% vs Hard):
+
+| | Names, band 30 / gain 1 | Categories, shipped band / gain |
+|---|---|---|
+| Singles: pairing (lines) / win | +0.087 / 51.7% | +0.082 (94%) / 50.0% (band 35 / 0.1) |
+| Doubles: pairing lines / joints | +0.211 / +0.265 | +0.121 (57%) / -0.028 (band 30 / 0.25) |
+| Doubles: win vs shipped / Hard | 49.8% / 76.4% | 50.0% / 76.4% |
+
+At category level a 1-nat gain rarely fires (singles +0.031, doubles lines +0.108 at band 30 / gain
+1); lowering the gain recovers it. Singles settings tried (pairing / win): 30 / 0.5 +0.058 / 52.4%;
+30 / 0.25 +0.065 / 51.3%; 30 / 0.1 +0.070 / 51.1%; 20 / 0.25 +0.045 / 50.5%; 40 / 0.25 +0.086 /
+48.9%. Doubles joint pairing stays near zero at every setting (gain 0.1: -0.021; band 45: -0.046 at
+46.8% / 73.2%), so the doubles Remixer keeps about half its line novelty and none of its joint
+novelty under categories. The results table below was measured with the move-name tables.
 
 Strength is measured blind (no reveal), paired per draft against the shipped search's own mirror on
 the same drafts (1,000 drafts; doubles against `doubles-hard` and `doubles-sparse-shipped`),

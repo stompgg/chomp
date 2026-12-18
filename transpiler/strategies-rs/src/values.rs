@@ -96,14 +96,14 @@ pub const EXPLORER_DOUBLES_STATE_BAND: f64 = 100.0;
 /// effects (field, boosts, active stamina); tempo and health are left to the value system.
 const EXPLORER_VIEWS: [f64; N_VIEWS] = [0.0, 0.0, 1.0, 1.0];
 
-/// The singles Remixer: within 30 of the search's best row, a move completing a line that pairs
-/// at least one nat rarer than the shipped pick's.
-pub const REMIXER: PairBand = PairBand { band: 30.0, gain: 1.0, extra: 0 };
+/// The singles Remixer: within 35 of the search's best row, a move completing a line that pairs
+/// at least 0.1 nat rarer than the shipped pick's (the category table's scores are coarse).
+pub const REMIXER: PairBand = PairBand { band: 35.0, gain: 0.1, extra: 0 };
 
 /// The doubles Remixer: within 30 of the sparse search's best joint (a KO is worth 150 there), a
-/// joint whose lines and joint together pair at least one nat rarer than the shipped pick's, after
+/// joint whose lines and joint together pair at least 0.25 nat rarer than the shipped pick's, after
 /// adding the 4 rarest-pairing joints the candidate generator does not offer.
-pub const REMIXER_DOUBLES: PairBand = PairBand { band: 30.0, gain: 1.0, extra: 4 };
+pub const REMIXER_DOUBLES: PairBand = PairBand { band: 30.0, gain: 0.25, extra: 4 };
 
 impl Values {
     pub fn mode(self) -> BattleMode {
@@ -334,7 +334,7 @@ pub struct PairBand {
     pub extra: usize,
 }
 
-/// A singles row's action as the pair table names it (a move name, `rest`, `switch`).
+/// A singles row's action label (a move name, `rest`, `switch`); `pairing` reads its category.
 fn action_label(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, m: Mv) -> Option<&'static str> {
     match m.move_index {
         SWITCH_MOVE_INDEX => Some("switch"),
@@ -347,12 +347,12 @@ fn action_label(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, m: Mv) 
 /// Whether some move of the active completes a line after `a` that pairs at least `gain` above
 /// another of its actions (its four moves, a rest, a switch): if not, the band cannot move the
 /// shipped pick, and the decision skips the band's wider guidance pass.
-fn pair_can_move(sim: &mut Sim, seat: Seat, bk: B256, me: usize, me_id: u32, a: &str, gain: f64) -> bool {
+fn pair_can_move(sim: &mut Sim, seat: Seat, bk: B256, me: usize, a: &str, gain: f64) -> bool {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for mi in [0u8, 1, 2, 3, NO_OP_INDEX, SWITCH_MOVE_INDEX] {
         let b = action_label(sim, seat, bk, VCPU, me, Mv { move_index: mi, extra_data: 0 });
-        if let Some(s) = b.and_then(|b| crate::pairing::line(BattleMode::Singles, me_id, a, b)) {
+        if let Some(s) = b.and_then(|b| crate::pairing::line(BattleMode::Singles, a, b)) {
             lo = lo.min(s);
             if mi < 4 {
                 hi = hi.max(s);
@@ -490,13 +490,13 @@ impl Bot for ValueBot {
             let (seat, bk, me, me_id) = (ctx.seat, view.bk, view.cpu_active, view.cpu_active_id);
             let free = view.switch_flag == 2 && turn_id(ctx.sim, bk) > 0;
             let prev = if free { self.last.filter(|l| l.0 == me_id).map(|l| l.1) } else { None };
-            let mv = match prev.filter(|a| pair_can_move(ctx.sim, seat, bk, me, me_id, a, pb.gain)) {
+            let mv = match prev.filter(|a| pair_can_move(ctx.sim, seat, bk, me, a, pb.gain)) {
                 Some(a) => {
                     let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
                         let score: Vec<Option<f64>> = rv
                             .rows
                             .iter()
-                            .map(|&m| action_label(sim, seat, bk, VCPU, me, m).and_then(|b| crate::pairing::line(BattleMode::Singles, me_id, a, b)))
+                            .map(|&m| action_label(sim, seat, bk, VCPU, me, m).and_then(|b| crate::pairing::line(BattleMode::Singles, a, b)))
                             .collect();
                         let Some(h) = score[rv.hell] else { return settle(sim, rv, rv.hell, &[]) };
                         // Only a move is traded for.
@@ -640,10 +640,10 @@ fn joint_pairings(sim: &mut Sim, side: u8, act: &[(u32, Option<u32>); 2], prev: 
     let line = |i: usize| {
         let (id, b) = (act[i].1?, labels[i]?);
         let (pid, a) = prev[i]?;
-        (pid == id).then(|| crate::pairing::line(BattleMode::Doubles, id, a, b)).flatten()
+        (pid == id).then(|| crate::pairing::line(BattleMode::Doubles, a, b)).flatten()
     };
     let joint = match (act[0].1, labels[0], act[1].1, labels[1]) {
-        (Some(x), Some(a), Some(y), Some(b)) => crate::pairing::joint((x, a), (y, b)),
+        (Some(_), Some(a), Some(_), Some(b)) => crate::pairing::joint(a, b),
         _ => None,
     };
     [line(0), line(1), joint]
@@ -819,7 +819,7 @@ mod tests {
                     let view = capture_view(sim, seat, bk);
                     let b = action_label(sim, seat, bk, VCPU, view.cpu_active, mv).unwrap_or("?");
                     let id = view.cpu_active_id;
-                    if let Some(s) = last.filter(|l| l.0 == id).and_then(|(_, a)| crate::pairing::line(BattleMode::Singles, id, a, b)) {
+                    if let Some(s) = last.filter(|l| l.0 == id).and_then(|(_, a)| crate::pairing::line(BattleMode::Singles, a, b)) {
                         sum += s;
                         n += 1;
                     }
