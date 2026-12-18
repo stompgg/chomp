@@ -735,37 +735,6 @@ library SinglesKernel {
         }
     }
 
-    /// @dev First index in [i, n) whose instance satisfies inst & mask == want, else n. Word-parallel:
-    ///      mask and want only use bits below 33 of a lane, so adding 2^63 - 1 to each masked lane of
-    ///      (word xor want) sets that lane's top bit unless the lane matched, with no carry across lanes.
-    function _scan(uint256 f, uint256 i, uint256 n, uint256 mask, uint256 want) internal pure returns (uint256 r) {
-        assembly ("memory-safe") {
-            r := n
-            if lt(i, n) {
-                let ones := 0x0000000000000001000000000000000100000000000000010000000000000001
-                let low := 0x7fffffffffffffff7fffffffffffffff7fffffffffffffff7fffffffffffffff
-                let high := not(low)
-                let base := add(f, EFFECT_BYTE_OFFSET)
-                let mrep := mul(mask, ones)
-                let wrep := mul(want, ones)
-                let wi := shr(2, i)
-                let wend := shr(2, add(n, 3))
-                let valid := and(high, shl(shl(6, and(i, 3)), not(0)))
-                for {} lt(wi, wend) { wi := add(wi, 1) } {
-                    let x := and(xor(mload(add(base, shl(5, wi))), wrep), mrep)
-                    let m := and(and(not(add(x, low)), valid), high)
-                    if m {
-                        let b := and(m, sub(0, m))
-                        let idx := add(shl(2, wi), add(gt(b, shl(63, 1)), add(gt(b, shl(127, 1)), gt(b, shl(191, 1)))))
-                        if lt(idx, n) { r := idx }
-                        break
-                    }
-                    valid := high
-                }
-            }
-        }
-    }
-
     /// @dev Live length of a bucket (one past its last live instance).
     /// @custom:solar-inline always
     function _len(uint256 f, uint256 b) internal pure returns (uint256) {
@@ -889,8 +858,13 @@ library SinglesKernel {
             ensureBucket(f, b);
             uint256 base = b * FrameLib.BUCKET_SLOTS;
             uint256 end = base + _len(f, b);
-            uint256 i = _scan(f, base, end, FrameLib.INST_KEY_MASK, id | (target << 28));
-            return i < end ? i : NOT_FOUND;
+            uint256 want = id | (target << 28);
+            for (uint256 i = base; i < end; ++i) {
+                if (f.effectAt(i) & FrameLib.INST_KEY_MASK == want) {
+                    return i;
+                }
+            }
+            return NOT_FOUND;
         }
     }
 
