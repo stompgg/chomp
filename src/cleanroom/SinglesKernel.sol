@@ -1340,10 +1340,12 @@ library SinglesKernel {
         returns (uint256 result)
     {
         unchecked {
-            for (uint256 i; i < n; ++i) {
+            // Commands follow the header word.
+            uint256 end = out + ((n + 1) << 5);
+            for (uint256 p = out + 0x20; p < end; p += 0x20) {
                 uint256 cmd;
                 assembly ("memory-safe") {
-                    cmd := mload(add(out, shl(5, add(i, 1))))
+                    cmd := mload(p)
                 }
                 uint256 op = cmd & 0xFF;
                 // Tested in order of how often kits issue each (corpus counts).
