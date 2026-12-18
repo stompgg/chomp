@@ -1180,6 +1180,13 @@ library SinglesKernel {
                 rebuildBucket(f, b);
             }
             if (b < 8) {
+                if (n == 0) {
+                    // Empty: drop the unloaded lane's all-ones step union (FrameLib.TMP_UNLOADED_UNIONS).
+                    f.setWordRaw(
+                        FrameLib.W_TMP,
+                        f.word(FrameLib.W_TMP) & ~(uint256(0xFFF) << (FrameLib.TMP_UNION_SHIFT + 12 * b))
+                    );
+                }
                 // A mon's STATIC_S word loads with its bucket, so whatever reaches a bench mon (damage
                 // and its KO test, an OnUpdateMonState pass with it as subject) can read max HP.
                 f.ensureStaticS(b);
@@ -1316,12 +1323,27 @@ library SinglesKernel {
     }
 
     /// @dev A lane's step union is only known once its bucket is loaded (the PvP shell loads a bench
-    ///      mon's bucket lazily): where damage or a state change can reach a bench mon, the caller
-    ///      loads it first (_ensureLoaded).
+    ///      mon's bucket lazily). Until then it reads as listening at every step
+    ///      (FrameLib.TMP_UNLOADED_UNIONS): where damage or a state change can reach a bench mon, the
+    ///      caller tests with _listens, which loads the bucket on a hit and tests again.
     /// @custom:solar-inline always
     function _laneListens(uint256 f, uint256 l, uint256 step) internal view returns (bool) {
         unchecked {
             return (f.word(FrameLib.W_TMP) >> (FrameLib.TMP_UNION_SHIFT + 12 * l + step)) & 1 != 0;
+        }
+    }
+
+    /// @dev _laneListens for a lane that may not be loaded. A miss means the lane is loaded and does
+    ///      not listen (the common case: one test, no loaded check); a hit loads it if needed and
+    ///      tests the real union. Either way the lane is loaded afterwards.
+    /// @custom:solar-inline always
+    function _listens(uint256 f, uint256 l, uint256 step) internal view returns (bool) {
+        unchecked {
+            if (!_laneListens(f, l, step)) {
+                return false;
+            }
+            _ensureLoaded(f, l);
+            return _laneListens(f, l, step);
         }
     }
 
@@ -1541,8 +1563,8 @@ library SinglesKernel {
                 return;
             }
             uint256 side = l >> 2;
-            _ensureLoaded(f, l); // a bench mon's bucket loads lazily in the PvP shell
-            if (_laneListens(f, l, Cmd.STEP_PRE_DAMAGE)) {
+            // A bench mon's bucket (and STATIC_S word) loads here in the PvP shell.
+            if (_listens(f, l, Cmd.STEP_PRE_DAMAGE)) {
                 // Victim-side effects compose the in-flight value in list order (legacy tempPreDamage).
                 uint256 tmp = f.word(FrameLib.W_TMP) & ~(uint256(0xFFFFFFFF) << FrameLib.TMP_INFLIGHT_SHIFT);
                 f.setWordRaw(FrameLib.W_TMP, tmp | ((dmg & 0xFFFFFFFF) << FrameLib.TMP_INFLIGHT_SHIFT));
@@ -1637,8 +1659,7 @@ library SinglesKernel {
     /// @custom:solar-inline always
     function _updateStateHook(uint256 f, uint256 l, uint256 stateVar, uint256 value) internal {
         unchecked {
-            _ensureLoaded(f, l);
-            if (_laneListens(f, l, Cmd.STEP_UPDATE_STATE)) {
+            if (_listens(f, l, Cmd.STEP_UPDATE_STATE)) {
                 uint256 activeLane = _pipelineLane(f, l);
                 _runEffects(f, activeLane, Cmd.STEP_UPDATE_STATE, l, (stateVar << 32) | (value & 0xFFFFFFFF));
             }
@@ -1763,8 +1784,7 @@ library SinglesKernel {
     /// @dev Folded stats before a boost change when the mon has OnUpdateMonState listeners (else 0).
     /// @custom:solar-inline always
     function _boostListeners(uint256 f, uint256 l) internal view returns (uint256) {
-        _ensureLoaded(f, l);
-        return _laneListens(f, l, Cmd.STEP_UPDATE_STATE) ? _currentFold(f, l) | (uint256(1) << 255) : 0;
+        return _listens(f, l, Cmd.STEP_UPDATE_STATE) ? _currentFold(f, l) | (uint256(1) << 255) : 0;
     }
 
     /// @dev The lane's folded stats: an active's EFFSTAT slice (kept current by every refresh), else a

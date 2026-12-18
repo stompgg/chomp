@@ -155,6 +155,11 @@ library FrameLib {
     /// @dev Set by a removal from a bucket past COMPACT_AT slots; cleared by end-of-turn compaction.
     uint256 internal constant TMP_TOMB_BIT = 1 << 9;
     uint256 internal constant TMP_UNION_SHIFT = 16;
+    /// @dev The PvP shell's TMP before any bucket is loaded: every lane's step union all ones. A lane
+    ///      whose bucket is not loaded reads as listening at every step, so the kernel's "does this
+    ///      lane listen" test doubles as its loaded test (SinglesKernel._listens); loading a bucket
+    ///      writes the lane's real union. Stateless frames load everything and start from zero.
+    uint256 internal constant TMP_UNLOADED_UNIONS = ((uint256(1) << 96) - 1) << TMP_UNION_SHIFT;
     uint256 internal constant TMP_GLOBAL_UNION_SHIFT = 112;
     /// @dev The stored word counts are in P1; these are the live slot counts (one past the last live).
     uint256 internal constant TMP_LEN_SHIFT = 128;

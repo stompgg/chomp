@@ -377,6 +377,7 @@ abstract contract CleanroomShellBase is EIP712 {
 
     function _loadFrame(uint256 region, uint256 hdr, uint256 state) internal view returns (uint256 f) {
         f = _newFrame();
+        f.setWordRaw(FrameLib.W_TMP, FrameLib.TMP_UNLOADED_UNIONS);
         (uint256 core, uint256 p1Vol) = FrameLib.unpackState(state);
         (uint256 p0Word, uint256 p1Stable) = FrameLib.hdrFrameWords(hdr);
         f.setWordRaw(FrameLib.W_CORE, core);
