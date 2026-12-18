@@ -221,9 +221,26 @@ abstract contract CleanroomShellBase is EIP712 {
     {
         uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
         uint256 oldHdr = FrameLib.rload(region, FrameLib.R_HDR);
-        if (oldHdr != 0 && FrameLib.stWinner(FrameLib.rload(region, FrameLib.R_STATE)) == 0) {
-            if (block.timestamp < _startOf(oldHdr) + MAX_BATTLE_DURATION) {
-                revert RegionBusy();
+        if (oldHdr != 0) {
+            uint256 oldState = FrameLib.rload(region, FrameLib.R_STATE);
+            if (FrameLib.stWinner(oldState) == 0) {
+                if (block.timestamp < _startOf(oldHdr) + MAX_BATTLE_DURATION) {
+                    revert RegionBusy();
+                }
+                // A stale battle is settled before its region is reused, as endStalePvp would: p0
+                // credited, PvpEnd emitted, the hook called (failure tolerated).
+                _endRegion(
+                    region,
+                    (regionIndex << HANDLE_INDEX_SHIFT) | ((oldHdr >> FrameLib.GEN_SHIFT) & GEN_MASK),
+                    oldHdr,
+                    oldState,
+                    1
+                );
+                // The hook ran arbitrary code: the region must be as settled (a re-entrant start would
+                // have bumped the generation).
+                if (FrameLib.rload(region, FrameLib.R_HDR) != oldHdr) {
+                    revert RegionBusy();
+                }
             }
         }
         (uint256 version, uint256 desc) = catalog.getMatchDesc(p0, teamIndices & 0xFFFF, p1, teamIndices >> 16);

@@ -201,4 +201,47 @@ contract CleanroomPvpShellTest is CleanroomDoublesBase {
         cr.endStalePvp(h);
         assertEq(hook.calls(), 1);
     }
+
+    // ---- 2: a stale battle is settled before its region is reused ----
+
+    function test_staleOverwriteSettlesTheOldBattle() public {
+        RecordingHook hook = new RecordingHook(cr);
+        uint256 h = _start(R, address(hook));
+        _submit(h, 0);
+        vm.warp(vm.getBlockTimestamp() + 1 hours + 1);
+        vm.recordLogs();
+        uint256 h2 = _start(R, address(0));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertTrue(h2 != h, "a new generation");
+        assertEq(hook.calls(), 1, "old battle's hook called");
+        assertEq(hook.lastHandle(), h);
+        assertEq(hook.winnerSeen(), 1, "p0 credited, committed before the hook");
+        uint256 ends;
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter == address(cr) && logs[i].topics.length == 2 && uint256(logs[i].topics[0]) == h) {
+                ends++;
+                assertEq(uint256(logs[i].topics[1]), 1, "PvpEnd winner");
+            }
+        }
+        assertEq(ends, 1, "PvpEnd for the old battle");
+        vm.expectRevert(CleanroomShellBase.StaleHandle.selector);
+        cr.winnerOf(h);
+    }
+
+    function test_staleOverwriteWithAFailingHookStillStarts() public {
+        uint256 h = _start(R, address(new RevertingHook()));
+        vm.warp(vm.getBlockTimestamp() + 1 hours + 1);
+        vm.recordLogs();
+        uint256 h2 = _start(R, address(0));
+        assertTrue(h2 != h);
+        assertEq(_count(vm.getRecordedLogs(), address(cr), HOOK_FAILED), 1);
+    }
+
+    function test_liveRegionIsNotOverwritten() public {
+        _start(R, address(0));
+        bytes memory cd = _crPvpStartCd(R, address(0));
+        vm.prank(p1);
+        vm.expectRevert(CleanroomShellBase.RegionBusy.selector);
+        address(cr).call(cd);
+    }
 }
