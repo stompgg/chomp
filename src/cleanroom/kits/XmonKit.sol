@@ -29,6 +29,18 @@ abstract contract XmonKit is KitBase {
             uint256 id = (KitIds.XMON << 6) | Cmd.callLocalId(c);
             uint256 hook = Cmd.callHook(c);
             uint256 self = Cmd.callSelfLane(c);
+            if (id == KitIds.DREAMCATCHER && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_UPDATE_STATE) {
+                // First: this hook runs on every state change of an active Xmon (each stamina regen,
+                // HP change and boost), far more often than any other Xmon mechanic.
+                // Heal max HP / 16 (capped at full) whenever the changed mon gains stamina.
+                if (Cmd.callPayload(c) == Cmd.VAR_STAMINA && _prior(c) > 0) {
+                    int256 heal = _cappedHeal(self, int256(_maxHp(self) / 16));
+                    if (heal > 0) {
+                        _push(o, Cmd.hpDelta(self, heal));
+                    }
+                }
+                return;
+            }
             uint256 side = self >> 2;
             if (hook == Cmd.HOOK_MOVE) {
                 if (id == KitIds.CONTAGIOUS_SLUMBER) {
@@ -166,15 +178,6 @@ abstract contract XmonKit is KitBase {
                     _removeSelf(o);
                     return;
                 }
-            } else if (id == KitIds.DREAMCATCHER && hook == Cmd.HOOK_STEP_BASE + Cmd.STEP_UPDATE_STATE) {
-                // Heal max HP / 16 (capped at full) whenever the changed mon gains stamina.
-                if (Cmd.callPayload(c) == Cmd.VAR_STAMINA && _prior(c) > 0) {
-                    int256 heal = _cappedHeal(self, int256(_maxHp(self) / 16));
-                    if (heal > 0) {
-                        _push(o, Cmd.hpDelta(self, heal));
-                    }
-                }
-                return;
             }
             revert UnknownMechanic(id, hook);
         }
