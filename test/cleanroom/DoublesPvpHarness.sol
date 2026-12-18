@@ -50,8 +50,5 @@ contract DoublesPvpHarness is CleanroomDoublesEngine {
         for (uint256 i; i < 3 * FrameLib.BUCKETS; ++i) {
             out[FrameLib.W_EFFECT + i] = FrameLib.rload(region, FrameLib.R_EFFECT + i);
         }
-        for (uint256 j; j < 16; ++j) {
-            out[FrameLib.W_BOOST + j] = FrameLib.rload(region, FrameLib.R_BOOST + j);
-        }
     }
 }

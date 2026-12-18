@@ -278,8 +278,7 @@ abstract contract PvpRegionBase is DoublesDifferentialBase, BatchHelper {
     /// @dev Equality of the battle state two frames hold: CORE (the elapsed field is not stored), P1's
     ///      battle bits (actives, end-hook rule bit, implied-debuff bits; not the address, the staged count
     ///      or the bucket word counts), every STATIC word, each bucket's live effect instances in order
-    ///      (_liveInstances), and the live boost sources (the unused half of an odd count's last word is
-    ///      stale). The word counts are left out because a bucket's compaction depends on the kernel's
+    ///      (_liveInstances; boost sources are instances in their lane's bucket, so they are compared there). The word counts are left out because a bucket's compaction depends on the kernel's
     ///      memory-only "tombstone since the last compaction" flag, which a fully loaded frame carries from
     ///      turn to turn and a PvP call starts without; the live instances are the same either way.
     function _assertFramesEqual(uint256[69] memory a, uint256[69] memory b, string memory tag) internal pure {
@@ -299,15 +298,6 @@ abstract contract PvpRegionBase is DoublesDifferentialBase, BatchHelper {
             for (uint256 j; j < x.length && j < y.length; j++) {
                 assertEq(x[j], y[j], string.concat(bk, " instance ", vm.toString(j)));
             }
-        }
-        // Two sources per word, 128 bits each; the unused half of an odd count's last word is stale.
-        uint256 boosts = FrameLib.boostCountOf(a[FrameLib.W_CORE]);
-        for (uint256 j; j < boosts; j++) {
-            assertEq(
-                (a[FrameLib.W_BOOST + (j >> 1)] >> ((j & 1) << 7)) & type(uint128).max,
-                (b[FrameLib.W_BOOST + (j >> 1)] >> ((j & 1) << 7)) & type(uint128).max,
-                string.concat(tag, " boost source ", vm.toString(j))
-            );
         }
     }
 }
