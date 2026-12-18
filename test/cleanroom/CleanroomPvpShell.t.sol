@@ -84,8 +84,8 @@ contract ReturnBombHook {
 contract CleanroomPvpShellTest is CleanroomDoublesBase {
     uint256 constant R = 7;
 
-    function _key(uint256 handle) internal view virtual returns (bytes32) {
-        return bytes32(handle);
+    function _key(uint256 handle) internal view returns (bytes32) {
+        return _signKey(address(cr), handle);
     }
 
     function _handleOf(uint256 region) internal view returns (uint256) {
@@ -261,5 +261,35 @@ contract CleanroomPvpShellTest is CleanroomDoublesBase {
         vm.expectRevert(CleanroomShellBase.StaleHandle.selector);
         cr.executeBuffered(h | (uint256(1) << 200));
         assertEq(cr.winnerOf(h), 0);
+    }
+
+    // ---- 4: turn signatures bind the battle, not just its 16-bit generation ----
+
+    /// @dev After the generation wraps (65,536 starts in a region), an old battle's signed turn must not
+    ///      verify in the new battle that carries the same generation: the key also binds the start time.
+    function test_signatureDoesNotReplayAcrossGenerations() public {
+        uint256 hA = _start(R, address(0));
+        (uint256 packedA, bytes32 rA, bytes32 vsA) = _signTurn(hA, 0, ReplayData.entries()[0]);
+        vm.prank(p0);
+        cr.forfeitPvp(hA, p1);
+        vm.warp(vm.getBlockTimestamp() + 5);
+        uint256 hB = _start(R, address(0));
+        assertTrue(hA != hB);
+        // Emulate 65,535 more starts: battle B now carries battle A's generation.
+        bytes32 slot = _hdrSlot(R);
+        uint256 hdr = uint256(vm.load(address(cr), slot));
+        hdr = (hdr & ~(uint256(0xFFFF) << FrameLib.GEN_SHIFT)) | ((hA & 0xFFFF) << FrameLib.GEN_SHIFT);
+        vm.store(address(cr), slot, bytes32(hdr));
+        assertEq(_handleOf(R), hA, "same handle again");
+        vm.prank(p0);
+        vm.expectRevert();
+        cr.submitTurnAndExecute(hA, packedA, rA, vsA);
+        vm.prank(p0);
+        vm.expectRevert();
+        address(cr).call(_compactTurnCd(R, packedA, rA, vsA));
+        // Battle B's own signature still works.
+        (uint256 packedB, bytes32 rB, bytes32 vsB) = _signTurn(hA, 0, ReplayData.entries()[0]);
+        vm.prank(p0);
+        cr.submitTurnAndExecute(hA, packedB, rB, vsB);
     }
 }

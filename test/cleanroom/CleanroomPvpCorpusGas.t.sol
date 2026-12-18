@@ -173,7 +173,7 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
         t.startMega += lastMega;
         uint256 h = _handle();
         for (uint256 i; i < e.length && cr.winnerOf(h) == 0; i++) {
-            (uint256 packed, bytes32 r, bytes32 vs) = _signedTurn("CleanroomEngine", address(cr), bytes32(h), i, e[i]);
+            (uint256 packed, bytes32 r, bytes32 vs) = _signedTurn("CleanroomEngine", address(cr), _signKey(address(cr), h), i, e[i]);
             t.turns += _tx(i % 2 == 0 ? p0 : p1, address(cr), _compactTurnCd(PVP_REGION, packed, r, vs));
             t.turnsMega += lastMega;
             t.n++;

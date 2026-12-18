@@ -582,7 +582,8 @@ contract CleanroomEngine is CleanroomShellBase {
         _emitTurn(handle, turnId, packed);
     }
 
-    /// @dev The revealer signs (handle, turn id, committer move hash, own move); the committer must be
+    /// @dev The revealer signs (battle key, turn id, committer move hash, own move) where the battle key
+    ///      is the handle with the start timestamp above it (CleanroomShellBase._battleKey); the committer must be
     ///      msg.sender and the pair (committer, revealer) must be the battle's players in turn order.
     ///      Returns the turn as a (p0 | p1) word and its turn id.
     function _validateTurn(uint256 handle, uint256 hdr, uint256 state, uint256 packedMoves, bytes32 r, bytes32 vs)
@@ -597,7 +598,7 @@ contract CleanroomEngine is CleanroomShellBase {
         bytes32 digest = _hashTypedData(
             SignedCommitLib.hashDualSignedReveal(
                 SignedCommitLib.DualSignedReveal({
-                    battleKey: bytes32(handle),
+                    battleKey: _battleKey(handle, hdr),
                     turnId: uint64(turnId),
                     committerMoveHash: committerMoveHash,
                     revealerMoveIndex: uint8(packedMoves >> 128),

@@ -409,8 +409,8 @@ abstract contract CleanroomShellBase is EIP712 {
     }
 
     /// @dev _loadPvp for a compact entry, which names only the region: the handle carries the region's
-    ///      current generation. Needs no stale check: the turn signature binds the full handle, so a
-    ///      signature for an earlier battle in the region does not verify.
+    ///      current generation. Needs no stale check: the turn signature binds the battle key (handle and
+    ///      start timestamp), so a signature for an earlier battle in the region does not verify.
     function _loadPvpAt(uint256 regionIndex) internal view returns (uint256 f, uint256 region, uint256 handle) {
         region = REGION_BASE + regionIndex * REGION_WORDS;
         uint256 hdr = FrameLib.rload(region, FrameLib.R_HDR);
@@ -601,6 +601,15 @@ abstract contract CleanroomShellBase is EIP712 {
     /// @dev The start timestamp of a HDR or frame P0 word.
     function _startOf(uint256 hdr) internal pure returns (uint256) {
         return (hdr >> FrameLib.START_SHIFT) & START_MASK;
+    }
+
+    /// @dev The battle key turn signatures bind (the DualSigned*Reveal `battleKey`): the handle (region
+    ///      index and 16-bit generation) with the battle's start timestamp above it, bits 40-79. The
+    ///      generation alone repeats after 65,536 starts in a region, and then an old reveal signature
+    ///      would verify again; the start timestamp (already in HDR, so no extra read) makes the key
+    ///      unique to the battle for as long as two battles in one region start in different seconds.
+    function _battleKey(uint256 handle, uint256 hdr) internal pure returns (bytes32) {
+        return bytes32(handle | (_startOf(hdr) << 40));
     }
 
     /// @dev The staged-turn count of a HDR word.

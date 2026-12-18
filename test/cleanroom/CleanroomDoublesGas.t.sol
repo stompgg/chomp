@@ -109,7 +109,7 @@ contract CleanroomDoublesGasTest is CleanroomDoublesBase {
         vm.warp(vm.getBlockTimestamp() + 1);
         for (uint256 i; i * 2 < e.length && dce.winnerOf(handle) == 0; i++) {
             (uint256 c, uint256 rv, bytes32 r, bytes32 vs) =
-                _signSlotTurn("CleanroomDoublesEngine", address(dce), bytes32(handle), i, e[2 * i], e[2 * i + 1]);
+                _signSlotTurn("CleanroomDoublesEngine", address(dce), _signKey(address(dce), handle), i, e[2 * i], e[2 * i + 1]);
             cTurns += _tx(
                 i % 2 == 0 ? p0 : p1, address(dce), abi.encodeCall(dce.submitSlotTurnAndExecute, (handle, c, rv, r, vs))
             );

@@ -94,7 +94,7 @@ contract CleanroomPvpGasTest is CleanroomGasBase {
         uint256 w;
         for (uint256 i; i < e.length && w == 0; i++) {
             (uint256 packed, bytes32 r, bytes32 vs) =
-                _signTurn("CleanroomEngine", address(cr), bytes32(handle), i, e[i]);
+                _signTurn("CleanroomEngine", address(cr), _signKey(address(cr), handle), i, e[i]);
             address committer = i % 2 == 0 ? p0 : p1;
             uint256 g = _tx(committer, address(cr), abi.encodeCall(cr.submitTurnAndExecute, (handle, packed, r, vs)));
             if (measure) {
@@ -150,7 +150,7 @@ contract CleanroomPvpGasTest is CleanroomGasBase {
         uint256 cStage;
         for (uint256 i; i < 3; i++) {
             (uint256 packed, bytes32 r, bytes32 vs) =
-                _signTurn("CleanroomEngine", address(cr), bytes32(handle), i, e[i]);
+                _signTurn("CleanroomEngine", address(cr), _signKey(address(cr), handle), i, e[i]);
             cStage += _tx(i % 2 == 0 ? p0 : p1, address(cr), abi.encodeCall(cr.submitTurn, (handle, packed, r, vs)));
         }
         uint256 cDrain = _tx(address(0xCAFE), address(cr), abi.encodeCall(cr.executeBuffered, (handle)));
@@ -249,7 +249,7 @@ contract CleanroomPvpGasTest is CleanroomGasBase {
             vm.warp(vm.getBlockTimestamp() + 1);
             for (uint256 i; i < e.length && cr.winnerOf(handle) == 0; i++) {
                 (uint256 packed, bytes32 r, bytes32 vs) =
-                    _signTurn("CleanroomEngine", address(cr), bytes32(handle), i, e[i]);
+                    _signTurn("CleanroomEngine", address(cr), _signKey(address(cr), handle), i, e[i]);
                 _part(
                     c,
                     i % 2 == 0 ? p0 : p1,

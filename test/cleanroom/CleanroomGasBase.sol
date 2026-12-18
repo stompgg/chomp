@@ -91,6 +91,14 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         legacy.resetCallContext();
     }
 
+    /// @dev The battle key a turn signature binds for `handle` on `engine`: the handle with the battle's
+    ///      start timestamp (read from its region's HDR word) at bit 40 (CleanroomShellBase._battleKey).
+    function _signKey(address engine, uint256 handle) internal view returns (bytes32) {
+        uint256 slot = uint256(keccak256("chomp.cleanroom.region")) + (handle >> 16) * 128 + FrameLib.R_HDR;
+        uint256 hdr = uint256(vm.load(engine, bytes32(slot)));
+        return bytes32(handle | (((hdr >> FrameLib.START_SHIFT) & 0xFFFFFFFFFF) << 40));
+    }
+
     /// @dev Calldata of a p0-signed CleanroomEngine.startPvpSigned for p0 vs p1 (team 0 each) in `region`,
     ///      submitted by p1.
     function _crPvpStartCd(uint256 region, address endHook) internal view returns (bytes memory) {

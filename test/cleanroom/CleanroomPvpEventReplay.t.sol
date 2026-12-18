@@ -108,7 +108,7 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
             uint256 h = (LIVE_REGION << 16) | cr.offerNonces(p0);
             vm.recordLogs();
             for (uint256 i; i < e.length && cr.winnerOf(h) == 0; i++) {
-                (uint256 packed, bytes32 r, bytes32 vs) = _signed(i, bytes32(h), e[i], "CleanroomEngine", address(cr));
+                (uint256 packed, bytes32 r, bytes32 vs) = _signed(i, _signKey(address(cr), h), e[i], "CleanroomEngine", address(cr));
                 vm.prank(i % 2 == 0 ? p0 : p1);
                 if (g % 2 == 0) {
                     cr.submitTurnAndExecute(h, packed, r, vs);
@@ -187,7 +187,7 @@ contract CleanroomPvpEventReplayTest is CleanroomDoublesBase {
             for (uint256 i; i * 2 < e.length && dce.winnerOf(h) == 0; i++) {
                 (uint256 c, uint256 rv, bytes32 r, bytes32 vs) = _buildSlotTurnSubmissionForDomain(
                     _domainSeparatorFor("CleanroomDoublesEngine", address(dce)),
-                    bytes32(h),
+                    _signKey(address(dce), h),
                     uint64(i),
                     e[2 * i],
                     e[2 * i + 1],

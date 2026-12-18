@@ -248,7 +248,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
     }
 
     /// @dev Legacy _validateAndPackSlotTurn (doubles): committer by turn parity, revealer signs
-    ///      DualSignedSlotReveal(handle, turn id, keccak(committer side word), revealer side word); the
+    ///      DualSignedSlotReveal(battle key, turn id, keccak(committer side word), revealer side word); the
     ///      pair (committer, revealer) must be the battle's players in turn order.
     ///      Returns side0 | side1 << 128 and the turn id.
     function _validateSlotTurn(
@@ -268,7 +268,7 @@ contract CleanroomDoublesEngine is CleanroomShellBase {
         bytes32 digest = _hashTypedData(
             SignedCommitLib.hashDualSignedSlotReveal(
                 SignedCommitLib.DualSignedSlotReveal({
-                    battleKey: bytes32(handle),
+                    battleKey: _battleKey(handle, hdr),
                     turnId: uint64(turnId),
                     committerMovesHash: keccak256(abi.encodePacked(committerSidePacked)),
                     revealerSidePacked: revealerSidePacked
