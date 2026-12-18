@@ -35,6 +35,10 @@ abstract contract CleanroomShellBase is EIP712 {
     /// @dev A handle is region index << HANDLE_INDEX_SHIFT | region generation.
     uint256 internal constant HANDLE_INDEX_SHIFT = 16;
     uint256 internal constant GEN_MASK = 0xFFFF;
+    /// @dev Region indices are below 2^24 (a handle is 40 bits, the compact entries name 3 bytes), so
+    ///      REGION_BASE + index * REGION_WORDS stays in the region space and cannot be aimed at another
+    ///      mapping's slots (offerNonces) by a crafted index.
+    uint256 internal constant MAX_REGIONS = uint256(1) << 24;
     uint256 internal constant START_MASK = 0xFFFFFFFFFF; // P0 start timestamp, 40 bits
     uint256 internal constant MAX_BATTLE_DURATION = 1 hours;
     /// @dev The gas an end hook is given, fixed (not "all but 1/64"): p0 picks the hook, so it must not
@@ -84,6 +88,7 @@ abstract contract CleanroomShellBase is EIP712 {
     error NotStale();
     error UnknownRoster();
     error NotEnoughGas();
+    error BadRegion();
 
     /// @notice The end hook failed (reverted, ran out of its gas cap or had no ABI to answer): the
     ///         battle's end is settled all the same. Cheap: one topic besides the signature.
@@ -219,6 +224,9 @@ abstract contract CleanroomShellBase is EIP712 {
         internal
         returns (uint256 handle)
     {
+        if (regionIndex >= MAX_REGIONS) {
+            revert BadRegion();
+        }
         uint256 region = REGION_BASE + regionIndex * REGION_WORDS;
         uint256 oldHdr = FrameLib.rload(region, FrameLib.R_HDR);
         if (oldHdr != 0) {
@@ -261,6 +269,9 @@ abstract contract CleanroomShellBase is EIP712 {
         uint256 desc,
         address endHook
     ) internal returns (uint256 handle) {
+        if (regionIndex >= MAX_REGIONS) {
+            revert BadRegion();
+        }
         if (version > TeamDescLib.MAX_VERSION) {
             revert UnknownRoster();
         }
@@ -304,7 +315,8 @@ abstract contract CleanroomShellBase is EIP712 {
         region = REGION_BASE + (handle >> HANDLE_INDEX_SHIFT) * REGION_WORDS;
         hdr = FrameLib.rload(region, FrameLib.R_HDR);
         state = FrameLib.rload(region, FrameLib.R_STATE);
-        if ((hdr >> FrameLib.GEN_SHIFT) & GEN_MASK != handle & GEN_MASK) {
+        // A handle is 40 bits: a longer one names no region (and must not alias other storage).
+        if ((hdr >> FrameLib.GEN_SHIFT) & GEN_MASK != handle & GEN_MASK || handle >> 40 != 0) {
             revert StaleHandle();
         }
     }

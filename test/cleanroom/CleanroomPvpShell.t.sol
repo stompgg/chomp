@@ -244,4 +244,22 @@ contract CleanroomPvpShellTest is CleanroomDoublesBase {
         vm.expectRevert(CleanroomShellBase.RegionBusy.selector);
         address(cr).call(cd);
     }
+
+    // ---- 5: region indices are bounded ----
+
+    function test_regionIndexIsBounded() public {
+        uint256 top = (uint256(1) << 24) - 1;
+        _start(top, address(0)); // the last region is fine
+        bytes memory cd = _crPvpStartCd(1 << 24, address(0));
+        vm.prank(p1);
+        vm.expectRevert(CleanroomShellBase.BadRegion.selector);
+        address(cr).call(cd);
+        // A handle longer than 40 bits names no region, even when its low bits match one that exists.
+        uint256 h = _handleOf(top);
+        vm.expectRevert(CleanroomShellBase.StaleHandle.selector);
+        cr.winnerOf(h | (uint256(1) << 40));
+        vm.expectRevert(CleanroomShellBase.StaleHandle.selector);
+        cr.executeBuffered(h | (uint256(1) << 200));
+        assertEq(cr.winnerOf(h), 0);
+    }
 }
