@@ -367,12 +367,28 @@ contract CleanroomPvpCorpusGasTest is CleanroomGasBase {
             if (g == 0) {
                 _add(lFirst, lt);
                 _add(cFirst, ct);
+                game0 = e;
             }
             _add(c, ct);
             turns += ct.n;
         }
         _logFirstUse("=== PvP corpus, production-signed, FIRST USE (fresh region per game) ===", games, turns, lFirst, cFirst, c);
+        // Game 0 again on the storage it just used (legacy's key, the region): the best case of reuse, the
+        // other end from the fresh storage above, same game on both.
+        delete genKinds; // the kinds are the last generated game's, not game 0's
+        Signed memory lAgain;
+        Signed memory cAgain;
+        _legacySignedGame(game0, lAgain);
+        _crSignedGame(game0, cAgain, FRESH_REGION);
+        console.log("  game 0 replayed on the storage it just used (best case reuse), legacy / clean room:");
+        console.log("    start tx   std                       :", lAgain.start, cAgain.start);
+        console.log("    per turn   std                       :", lAgain.turns / lAgain.n, cAgain.turns / cAgain.n);
+        console.log("    start tx   mega                      :", lAgain.startMega, cAgain.startMega);
+        console.log("    per turn   mega                      :", lAgain.turnsMega / lAgain.n, cAgain.turnsMega / cAgain.n);
     }
+
+    /// @dev Game 0's entries, kept past the per-game memory release.
+    uint256[] game0;
 
     /// @notice The unsigned suite with every clean-room game in a fresh region (legacy: game 0 on a fresh key).
     function test_pvpCorpusGasFirstUse() public {
