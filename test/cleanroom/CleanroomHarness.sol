@@ -83,9 +83,6 @@ contract CleanroomHarness is CleanroomEngine {
         for (uint256 i; i < 3 * FrameLib.BUCKETS; ++i) {
             out[FrameLib.W_EFFECT + i] = FrameLib.rload(region, FrameLib.R_EFFECT + i);
         }
-        for (uint256 j; j < 16; ++j) {
-            out[FrameLib.W_BOOST + j] = FrameLib.rload(region, FrameLib.R_BOOST + j);
-        }
     }
 
     /// @notice Boosted minus base stat for every lane (atk, def, spAtk, spDef, speed).
@@ -94,6 +91,8 @@ contract CleanroomHarness is CleanroomEngine {
         assembly ("memory-safe") {
             f := frame
         }
+        // A rebuilt region frame has no TMP: have every lane's fold scan its bucket for boosts.
+        f.setWordRaw(FrameLib.W_TMP, uint256(0xFF) << FrameLib.TMP_SRC_LANES_SHIFT);
         for (uint256 l; l < 8; ++l) {
             uint256 s = f.word(FrameLib.W_STATIC_S + l);
             for (uint256 k; k < 5; ++k) {

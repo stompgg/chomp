@@ -43,7 +43,6 @@ library SinglesKernel {
     uint256 internal constant COMPACT_AT = 8;
     /// @dev Frame byte offsets for assembly blocks (Yul cannot name another library's constants).
     uint256 private constant EFFECT_BYTE_OFFSET = FrameLib.W_EFFECT * 32;
-    uint256 private constant BOOST_BYTE_OFFSET = FrameLib.W_BOOST * 32;
     uint256 private constant ROSTER_OFFSET = FrameLib.ROSTER_OFFSET;
     uint256 private constant CALL_KIT_SHIFT = Cmd.CALL_KIT_SHIFT;
 
@@ -1203,6 +1202,7 @@ library SinglesKernel {
             uint256 len;
             uint256 steps;
             uint256 idx;
+            uint256 boosted;
             assembly ("memory-safe") {
                 // A word at a time, stopping at its last nonzero lane (a tombstone is nonzero, an
                 // unused lane zero). Step bit s of slot j goes to index bit 16s + j: st * IDX_COPIES
@@ -1212,6 +1212,7 @@ library SinglesKernel {
                     for { let j := shl(2, k) } w { j := add(j, 1) } {
                         if and(w, 0xFFFF) {
                             len := add(j, 1)
+                            boosted := or(boosted, and(w, 0x8000))
                             let st := and(shr(16, w), 0x7FF)
                             steps := or(steps, st)
                             if iszero(and(w, IDX_TOMB_BIT)) {
@@ -1226,7 +1227,13 @@ library SinglesKernel {
             uint256 ush = FrameLib.TMP_UNION_SHIFT + 12 * b;
             uint256 lsh = FrameLib.TMP_LEN_SHIFT + (b << 2);
             uint256 tmp = f.word(FrameLib.W_TMP) & ~((uint256(0xFFF) << ush) | (uint256(0xF) << lsh));
-            f.setWordRaw(FrameLib.W_TMP, tmp | (steps << ush) | (len << lsh));
+            tmp |= (steps << ush) | (len << lsh);
+            if (b < 8) {
+                // Lane b's boost bit (FrameLib.TMP_SRC_LANES_SHIFT): set iff the bucket holds a boost.
+                uint256 bit = uint256(1) << (FrameLib.TMP_SRC_LANES_SHIFT + b);
+                tmp = boosted != 0 ? tmp | bit : tmp & ~bit;
+            }
+            f.setWordRaw(FrameLib.W_TMP, tmp);
             uint256 ip = f + FrameLib.IDX_OFFSET + (b << 5);
             assembly ("memory-safe") {
                 mstore(ip, idx)
@@ -1684,67 +1691,186 @@ library SinglesKernel {
 
     // =========================================================================================
     // Stat boosts (StatBoostLib semantics, keyed by mechanic id)
-    // Source (128 bits): id 16 | lane 4 @16 | perm @20 | speed lane 16 @21 | atk, def, spAtk, spDef @64
+    // A source is up to three boost instances (FrameLib "boost instance") in its lane's effect bucket,
+    // one per stat group, so a bench mon's sources load with its bucket and never before it.
     // =========================================================================================
 
+    /// @dev Adds `inst` (a boost instance, not an effect: it has no steps and no order) to lane l's bucket
+    ///      and sets the lane's TMP boost bit. One TMP write; the stored word count (P1) changes only when
+    ///      the instance opens a new word. A full bucket is compacted when no pass is running; failing
+    ///      that, a boost takes a tombstone's slot (only effects are order-bound, and passes never hold a
+    ///      boost's index).
     /// @custom:solar-inline always
-    function _statLaneShift(uint256 k) internal pure returns (uint256) {
+    function _appendBoost(uint256 f, uint256 l, uint256 inst) internal pure {
         unchecked {
-            return k == 4 ? 21 : 64 + (k << 4);
+            uint256 tmp = f.word(FrameLib.W_TMP);
+            uint256 sh = FrameLib.TMP_LEN_SHIFT + (l << 2);
+            uint256 len = (tmp >> sh) & 0xF;
+            uint256 base = l * FrameLib.BUCKET_SLOTS;
+            if (len >= FrameLib.BUCKET_SLOTS) {
+                if ((tmp >> FrameLib.TMP_DEPTH_SHIFT) & 0xFF == 0) {
+                    len = _compact(f, l);
+                    tmp = f.word(FrameLib.W_TMP);
+                }
+                if (len >= FrameLib.BUCKET_SLOTS) {
+                    for (uint256 i; i < len; ++i) {
+                        if (f.effectAt(base + i) & 0xFFFF == 0) {
+                            f.setEffectAt(base + i, inst);
+                            f.setWordRaw(FrameLib.W_TMP, tmp | (uint256(1) << (FrameLib.TMP_SRC_LANES_SHIFT + l)));
+                            return;
+                        }
+                    }
+                    revert TooManyBoosts();
+                }
+            }
+            f.setEffectAt(base + len, inst);
+            f.setWordRaw(
+                FrameLib.W_TMP,
+                (tmp & ~(uint256(0xF) << sh)) | ((len + 1) << sh) | (uint256(1) << (FrameLib.TMP_SRC_LANES_SHIFT + l))
+            );
+            if (len & 3 == 0) {
+                uint256 ws = FrameLib.BUCKET_WORDS_SHIFT + (l << 1);
+                uint256 p1 = f.word(FrameLib.W_P1);
+                f.setWord(FrameLib.W_P1, (p1 & ~(uint256(3) << ws)) | (((len + 4) >> 2) << ws));
+            }
+        }
+    }
+
+    /// @dev Tombstones every boost instance of lane l whose id satisfies `id & mask == want` (one source:
+    ///      mask BOOST_KEY_MASK, want its key; every source: mask and want BOOST_TAG; the Temp ones: mask
+    ///      BOOST_TAG | BOOST_PERM, want BOOST_TAG). A tombstone keeps its word nonzero (FrameLib.TOMB_BIT).
+    ///      Trims the bucket's length, flags a long bucket for end-of-turn compaction and leaves the lane's
+    ///      TMP boost bit true to what remains, in one TMP write. Returns whether any went.
+    /// @custom:solar-inline always
+    function _dropBoosts(uint256 f, uint256 l, uint256 mask, uint256 want) internal pure returns (bool dropped) {
+        unchecked {
+            uint256 tmp = f.word(FrameLib.W_TMP);
+            uint256 sh = FrameLib.TMP_LEN_SHIFT + (l << 2);
+            uint256 len = (tmp >> sh) & 0xF;
+            uint256 base = l * FrameLib.BUCKET_SLOTS;
+            uint256 top; // one past the last instance still live
+            bool others;
+            for (uint256 i; i < len; ++i) {
+                uint256 inst = f.effectAt(base + i);
+                if (inst & mask == want) {
+                    f.setEffectAt(base + i, (inst & ~uint256(0xFFFF)) | FrameLib.TOMB_BIT);
+                    dropped = true;
+                } else if (inst & 0xFFFF != 0) {
+                    top = i + 1;
+                    if (inst & FrameLib.BOOST_TAG != 0) {
+                        others = true;
+                    }
+                }
+            }
+            if (dropped) {
+                uint256 bit = uint256(1) << (FrameLib.TMP_SRC_LANES_SHIFT + l);
+                tmp = (tmp & ~((uint256(0xF) << sh) | bit)) | (top << sh) | (others ? bit : 0);
+                if (len > COMPACT_AT) {
+                    tmp |= FrameLib.TMP_TOMB_BIT;
+                }
+                f.setWordRaw(FrameLib.W_TMP, tmp);
+                uint256 words = (top + 3) >> 2;
+                if (words != (len + 3) >> 2) {
+                    uint256 ws = FrameLib.BUCKET_WORDS_SHIFT + (l << 1);
+                    f.setWord(FrameLib.W_P1, (f.word(FrameLib.W_P1) & ~(uint256(3) << ws)) | (words << ws));
+                }
+            }
         }
     }
 
     /// @custom:solar-inline always
     function _boostAdd(uint256 f, uint256 l, bool perm, uint256 lanes, uint256 issuer) internal {
+        _ensureLoaded(f, l);
         uint256 hookBefore = _boostListeners(f, l);
         unchecked {
-            uint256 n = f.boostCount();
-            uint256 key = issuer | (l << 16) | ((perm ? uint256(1) : 0) << 20);
-            for (uint256 j; j < n; ++j) {
-                uint256 src = f.boostAt(j);
-                if (src & 0x1FFFFF != key) {
-                    continue;
+            uint256 idKey = FrameLib.BOOST_TAG | (perm ? FrameLib.BOOST_PERM : 0) | issuer;
+            // A lane with no boost yet (its bit clear) has nothing to stack onto.
+            if ((f.word(FrameLib.W_TMP) >> (FrameLib.TMP_SRC_LANES_SHIFT + l)) & 1 != 0) {
+                lanes = _stackBoosts(f, l, idKey, lanes);
+            }
+            // Stats the source does not hold yet start new instances, two to a pair in stat order.
+            uint256 k;
+            while (lanes != 0) {
+                while ((lanes >> (k << 4)) & 0xFFFF == 0) {
+                    ++k;
                 }
-                for (uint256 k; k < 5; ++k) {
-                    uint256 cl = (lanes >> (k << 4)) & 0xFFFF;
-                    if (cl == 0) {
-                        continue;
-                    }
-                    uint256 sh = _statLaneShift(k);
-                    uint256 ex = (src >> sh) & 0xFFFF;
-                    if (ex >> 8 != 0) {
-                        if ((ex >> 1) & 0x7F < 127) {
-                            ex += 2;
-                        }
-                    } else {
-                        ex = cl;
-                    }
-                    src = (src & ~(uint256(0xFFFF) << sh)) | (ex << sh);
+                uint256 a = (lanes >> (k << 4)) & 0xFFFF;
+                lanes &= ~(uint256(0xFFFF) << (k << 4));
+                if (lanes == 0) {
+                    _appendBoost(f, l, idKey | (a << 44) | (k << 60));
+                    break;
                 }
-                f.setBoostAt(j, src);
-                _refreshIfActive(f, l);
-                _fireBoostHooks(f, l, hookBefore);
-                return;
+                uint256 k2 = k + 1;
+                while ((lanes >> (k2 << 4)) & 0xFFFF == 0) {
+                    ++k2;
+                }
+                uint256 b = (lanes >> (k2 << 4)) & 0xFFFF;
+                lanes &= ~(uint256(0xFFFF) << (k2 << 4));
+                _appendBoost(f, l, idKey | (k << 12) | (a << 28) | (b << 44) | (k2 << 60));
+                k = k2 + 1;
             }
-            if (n >= FrameLib.MAX_BOOSTS) {
-                revert TooManyBoosts();
-            }
-            uint256 fresh = key;
-            for (uint256 k; k < 5; ++k) {
-                fresh |= ((lanes >> (k << 4)) & 0xFFFF) << _statLaneShift(k);
-            }
-            f.setBoostAt(n, fresh);
-            f.setBoostCount(n + 1);
-            f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) | (uint256(1) << (FrameLib.TMP_SRC_LANES_SHIFT + l)));
             _refreshIfActive(f, l);
             _fireBoostHooks(f, l, hookBefore);
         }
     }
 
+    /// @dev Stacks the stats of `lanes` (five 16-bit lanes) that lane l's source `idKey` already holds, and
+    ///      returns `lanes` without them.
+    /// @custom:solar-inline always
+    function _stackBoosts(uint256 f, uint256 l, uint256 idKey, uint256 lanes) internal pure returns (uint256) {
+        unchecked {
+            uint256 base = l * FrameLib.BUCKET_SLOTS;
+            uint256 end = base + _len(f, l);
+            for (uint256 i = base; i < end; ++i) {
+                uint256 inst = f.effectAt(i);
+                if (inst & FrameLib.BOOST_KEY_MASK != idKey) {
+                    continue;
+                }
+                uint256 changed;
+                uint256 ln = (inst >> 28) & 0xFFFF;
+                if (ln != 0) {
+                    uint256 sh = ((inst >> 12) & 3) << 4;
+                    uint256 cl = (lanes >> sh) & 0xFFFF;
+                    if (cl != 0) {
+                        inst = (inst & ~(uint256(0xFFFF) << 28)) | (_stackLane(ln, cl) << 28);
+                        lanes &= ~(uint256(0xFFFF) << sh);
+                        changed = 1;
+                    }
+                }
+                ln = (inst >> 44) & 0xFFFF;
+                if (ln != 0) {
+                    uint256 sh = ((inst >> 60) & 7) << 4;
+                    uint256 cl = (lanes >> sh) & 0xFFFF;
+                    if (cl != 0) {
+                        inst = (inst & ~(uint256(0xFFFF) << 44)) | (_stackLane(ln, cl) << 44);
+                        lanes &= ~(uint256(0xFFFF) << sh);
+                        changed = 1;
+                    }
+                }
+                if (changed != 0) {
+                    f.setEffectAt(i, inst);
+                }
+            }
+            return lanes;
+        }
+    }
+
+    /// @dev A boost lane after another application of `cl` (nonzero): an existing lane gains one stack (up
+    ///      to 127), a lane with no percent starts at `cl`.
+    /// @custom:solar-inline always
+    function _stackLane(uint256 ex, uint256 cl) internal pure returns (uint256) {
+        unchecked {
+            if (ex >> 8 == 0) {
+                return cl;
+            }
+            return (ex >> 1) & 0x7F < 127 ? ex + 2 : ex;
+        }
+    }
+
     /// @dev clearAllStatBoosts: drops every source on the mon, perm and temp, including the Burn /
     ///      Frostbite debuff implied by its status (legacy kept it as the status's Perm boost source).
-    /// @custom:solar-inline always
     function _boostClear(uint256 f, uint256 l) internal {
+        _ensureLoaded(f, l);
         unchecked {
             uint256 before = _boostListeners(f, l);
             bool implied;
@@ -1757,24 +1883,9 @@ library SinglesKernel {
                     f.setWord(FrameLib.W_P1, p1 | off);
                 }
             }
-            uint256 n = f.boostCount();
-            uint256 kept = n;
-            uint256 j;
-            while (j < kept) {
-                if ((f.boostAt(j) >> 16) & 0xF != l) {
-                    ++j;
-                    continue;
-                }
-                --kept;
-                if (j != kept) {
-                    f.setBoostAt(j, f.boostAt(kept));
-                }
-            }
-            if (kept != n || implied) {
-                if (kept != n) {
-                    f.setBoostCount(kept);
-                    f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~FrameLib.TMP_SRC_LANES_VALID);
-                }
+            bool dropped = (f.word(FrameLib.W_TMP) >> (FrameLib.TMP_SRC_LANES_SHIFT + l)) & 1 != 0
+                && _dropBoosts(f, l, FrameLib.BOOST_TAG, FrameLib.BOOST_TAG);
+            if (dropped || implied) {
                 _refreshIfActive(f, l);
                 _fireBoostHooks(f, l, before);
             }
@@ -1796,7 +1907,7 @@ library SinglesKernel {
                 return (f.word(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7))
                     & ((uint256(1) << (5 * FrameLib.EFFSTAT_BITS)) - 1);
             }
-            f.ensureStaticS(l);
+            _ensureLoaded(f, l);
             return _foldAll(f, l);
         }
     }
@@ -1819,50 +1930,28 @@ library SinglesKernel {
         }
     }
 
-    /// @custom:solar-inline always
     function _boostRemove(uint256 f, uint256 l, bool perm, uint256 issuer) internal {
+        _ensureLoaded(f, l);
+        if ((f.word(FrameLib.W_TMP) >> (FrameLib.TMP_SRC_LANES_SHIFT + l)) & 1 == 0) {
+            return;
+        }
         uint256 hookBefore = _boostListeners(f, l);
         unchecked {
-            uint256 n = f.boostCount();
-            uint256 key = issuer | (l << 16) | ((perm ? uint256(1) : 0) << 20);
-            for (uint256 j; j < n; ++j) {
-                if (f.boostAt(j) & 0x1FFFFF != key) {
-                    continue;
-                }
-                uint256 last = n - 1;
-                if (j != last) {
-                    f.setBoostAt(j, f.boostAt(last));
-                }
-                f.setBoostCount(last);
-                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~FrameLib.TMP_SRC_LANES_VALID);
+            if (_dropBoosts(f, l, FrameLib.BOOST_KEY_MASK, FrameLib.BOOST_TAG | (perm ? FrameLib.BOOST_PERM : 0) | issuer)) {
                 _refreshIfActive(f, l);
                 _fireBoostHooks(f, l, hookBefore);
-                return;
             }
         }
     }
 
     /// @custom:solar-inline always
     function _expireTempBoosts(uint256 f, uint256 l) internal {
+        if ((f.word(FrameLib.W_TMP) >> (FrameLib.TMP_SRC_LANES_SHIFT + l)) & 1 == 0) {
+            return;
+        }
         uint256 hookBefore = _boostListeners(f, l);
         unchecked {
-            uint256 n = f.boostCount();
-            uint256 kept = n;
-            uint256 j;
-            while (j < kept) {
-                uint256 src = f.boostAt(j);
-                if ((src >> 16) & 0xF != l || (src >> 20) & 1 != 0) {
-                    ++j;
-                    continue;
-                }
-                --kept;
-                if (j != kept) {
-                    f.setBoostAt(j, f.boostAt(kept));
-                }
-            }
-            if (kept != n) {
-                f.setBoostCount(kept);
-                f.setWordRaw(FrameLib.W_TMP, f.word(FrameLib.W_TMP) & ~FrameLib.TMP_SRC_LANES_VALID);
+            if (_dropBoosts(f, l, FrameLib.BOOST_TAG | FrameLib.BOOST_PERM, FrameLib.BOOST_TAG)) {
                 _refreshIfActive(f, l);
                 _fireBoostHooks(f, l, hookBefore);
             }
@@ -1923,7 +2012,7 @@ library SinglesKernel {
             if (slot != FrameLib.NO_SLOT) {
                 return FrameLib.effStatOf(f.word(FrameLib.W_EFFSTAT + (slot >> 1)) >> ((slot & 1) << 7), k);
             }
-            f.ensureStaticS(l);
+            _ensureLoaded(f, l);
             return FrameLib.effStatOf(_foldAll(f, l), k);
         }
     }
@@ -1941,22 +2030,10 @@ library SinglesKernel {
     ///         unless clearAllStatBoosts dropped it (P1 DEBUFF_OFF bit).
     function _foldAll(uint256 f, uint256 l) internal pure returns (uint256 w) {
         uint256 s = f.word(FrameLib.W_STATIC_S + l);
-        uint256 n = f.boostCount();
-        if (n != 0) {
-            uint256 tmp = f.word(FrameLib.W_TMP);
-            if (tmp & FrameLib.TMP_SRC_LANES_VALID == 0) {
-                uint256 lanes;
-                for (uint256 j; j < n; ++j) {
-                    lanes |= uint256(1) << ((f.boostAt(j) >> 16) & 0xF);
-                }
-                tmp = (tmp & ~(uint256(0xFF) << FrameLib.TMP_SRC_LANES_SHIFT)) | ((lanes & 0xFF) << FrameLib.TMP_SRC_LANES_SHIFT)
-                    | FrameLib.TMP_SRC_LANES_VALID;
-                f.setWordRaw(FrameLib.W_TMP, tmp);
-            }
-            if ((tmp >> (FrameLib.TMP_SRC_LANES_SHIFT + l)) & 1 == 0) {
-                n = 0; // no source on this lane
-            }
-        }
+        // Words of lane l's bucket to scan for boost instances: none unless its TMP bit is set.
+        uint256 n = (f.word(FrameLib.W_TMP) >> (FrameLib.TMP_SRC_LANES_SHIFT + l)) & 1 == 0
+            ? 0
+            : FrameLib.bucketWordsOf(f.word(FrameLib.W_P1), l);
         uint256 status = FrameLib.statusOf(f.lane(l));
         if ((f.word(FrameLib.W_P1) >> (FrameLib.DEBUFF_OFF_SHIFT + l)) & 1 != 0) {
             status = 0; // the implied debuff was cleared
@@ -1998,39 +2075,61 @@ library SinglesKernel {
                     let cnt := and(shr(1, ln), 0x7F)
                     if gt(cnt, 1) { fct := exp(fct, cnt) }
                 }
-                let bw := add(f, BOOST_BYTE_OFFSET)
-                for { let j := 0 } lt(j, n) { j := add(j, 1) } {
-                    let src := shr(shl(7, and(j, 1)), mload(add(bw, shl(5, shr(1, j)))))
-                    if eq(and(shr(16, src), 0xF), l) {
-                        let ln := and(shr(64, src), 0xFE)
-                        if ln {
-                            ln := and(shr(64, src), 0xFFFF)
-                            n0 := mul(n0, fac(ln))
-                            t0 := add(t0, and(shr(1, ln), 0x7F))
-                        }
-                        ln := and(shr(80, src), 0xFE)
-                        if ln {
-                            ln := and(shr(80, src), 0xFFFF)
-                            n1 := mul(n1, fac(ln))
-                            t1 := add(t1, and(shr(1, ln), 0x7F))
-                        }
-                        ln := and(shr(96, src), 0xFE)
-                        if ln {
-                            ln := and(shr(96, src), 0xFFFF)
-                            n2 := mul(n2, fac(ln))
-                            t2 := add(t2, and(shr(1, ln), 0x7F))
-                        }
-                        ln := and(shr(112, src), 0xFE)
-                        if ln {
-                            ln := and(shr(112, src), 0xFFFF)
-                            n3 := mul(n3, fac(ln))
-                            t3 := add(t3, and(shr(1, ln), 0x7F))
-                        }
-                        ln := and(shr(21, src), 0xFE)
-                        if ln {
-                            ln := and(shr(21, src), 0xFFFF)
-                            n4 := mul(n4, fac(ln))
-                            t4 := add(t4, and(shr(1, ln), 0x7F))
+                // A boost's lane applies when it holds a stack (count bits 1-7 nonzero).
+                function stk(num, ln) -> r {
+                    r := num
+                    if and(ln, 0xFE) { r := mul(num, fac(ln)) }
+                }
+                // Lane l's bucket (three words); a source is up to three tagged instances in it.
+                let wp := add(f, add(EFFECT_BYTE_OFFSET, mul(l, 96)))
+                for { let k := 0 } lt(k, n) { k := add(k, 1) } {
+                    for { let w := mload(add(wp, shl(5, k))) } w { w := shr(64, w) } {
+                        if and(w, 0x8000) {
+                            // Lane A: stat 0-3 (bits 12-13); lane B: stat 0-4 (bits 60-62).
+                            let ln := and(shr(28, w), 0xFFFF)
+                            if ln {
+                                switch and(shr(12, w), 3)
+                                case 0 {
+                                    n0 := stk(n0, ln)
+                                    t0 := add(t0, and(shr(1, ln), 0x7F))
+                                }
+                                case 1 {
+                                    n1 := stk(n1, ln)
+                                    t1 := add(t1, and(shr(1, ln), 0x7F))
+                                }
+                                case 2 {
+                                    n2 := stk(n2, ln)
+                                    t2 := add(t2, and(shr(1, ln), 0x7F))
+                                }
+                                default {
+                                    n3 := stk(n3, ln)
+                                    t3 := add(t3, and(shr(1, ln), 0x7F))
+                                }
+                            }
+                            ln := and(shr(44, w), 0xFFFF)
+                            if ln {
+                                switch and(shr(60, w), 7)
+                                case 0 {
+                                    n0 := stk(n0, ln)
+                                    t0 := add(t0, and(shr(1, ln), 0x7F))
+                                }
+                                case 1 {
+                                    n1 := stk(n1, ln)
+                                    t1 := add(t1, and(shr(1, ln), 0x7F))
+                                }
+                                case 2 {
+                                    n2 := stk(n2, ln)
+                                    t2 := add(t2, and(shr(1, ln), 0x7F))
+                                }
+                                case 3 {
+                                    n3 := stk(n3, ln)
+                                    t3 := add(t3, and(shr(1, ln), 0x7F))
+                                }
+                                default {
+                                    n4 := stk(n4, ln)
+                                    t4 := add(t4, and(shr(1, ln), 0x7F))
+                                }
+                            }
                         }
                     }
                 }

@@ -357,7 +357,7 @@ abstract contract CleanroomShellBase is EIP712 {
         }
     }
 
-    /// @dev A frame over the region's header words, boost words and actives (the mode's load).
+    /// @dev A frame over the region's header words and actives (the mode's load).
     function _loadPvp(uint256 handle) internal view returns (uint256 f, uint256 region) {
         uint256 hdr;
         uint256 state;
@@ -391,14 +391,6 @@ abstract contract CleanroomShellBase is EIP712 {
         f.setWordRaw(FrameLib.W_REGION, region);
         f.setDesc(FrameLib.rload(region, FrameLib.R_DESC));
         f.setRoster(_rosterOf((p0Word >> FrameLib.ROSTER_SHIFT) & TeamDescLib.MAX_VERSION));
-        uint256 bw = (FrameLib.boostCountOf(core) + 1) >> 1;
-        uint256 src = region + FrameLib.R_BOOST;
-        uint256 dst = f + FrameLib.W_BOOST * 32;
-        assembly ("memory-safe") {
-            for { let i := 0 } lt(i, bw) { i := add(i, 1) } {
-                mstore(add(dst, shl(5, i)), sload(add(src, i)))
-            }
-        }
         _loadActives(f, f.word(FrameLib.W_P1));
     }
 
@@ -421,9 +413,9 @@ abstract contract CleanroomShellBase is EIP712 {
     }
 
     /// @dev Writes only words that changed: STATE (CORE plus P1's per-turn bits) and HDR (P1's other
-    ///      bits) when their packed values differ from the loaded ones, and dirty EFFECT and BOOST words.
-    ///      EFFECT and BOOST words entirely past the live counts are stale by definition and are never
-    ///      written (and so never cleared to zero).
+    ///      bits) when their packed values differ from the loaded ones, and dirty EFFECT words (a boost
+    ///      source is an instance in its lane's bucket). EFFECT words entirely past a bucket's live word count
+    ///      are stale by definition and are never written (and so never cleared to zero).
     function _commitPvp(uint256 f, uint256 region) internal {
         uint256 d = f.word(FrameLib.W_DIRTY);
         uint256 c = f.core();
@@ -449,13 +441,6 @@ abstract contract CleanroomShellBase is EIP712 {
             if (w - 3 * b < FrameLib.bucketWordsOf(p1Word, b)) {
                 FrameLib.rstore(region, FrameLib.R_EFFECT + w, f.word(FrameLib.W_EFFECT + w));
             }
-        }
-        // BOOST words: dirty ones within the live count.
-        dirty = (d >> FrameLib.W_BOOST) & ((uint256(1) << ((FrameLib.boostCountOf(c) + 1) >> 1)) - 1);
-        while (dirty != 0) {
-            uint256 j = _lowestBit32(dirty);
-            dirty &= dirty - 1;
-            FrameLib.rstore(region, FrameLib.R_BOOST + j, f.word(FrameLib.W_BOOST + j));
         }
     }
 

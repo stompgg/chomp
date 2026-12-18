@@ -28,7 +28,8 @@ import {TeamDescLib} from "./TeamDescLib.sol";
 ///              then global (which also holds the side-marker targets). A bucket is one legacy
 ///              per-mon (or global) list; its word count lives in P1 so a PvP turn loads only the
 ///              buckets it touches.
-///        53-68 BOOST (2 sources/word, 31 sources)
+///        53-68 unused (zero). A boost source is up to three boost instances in its lane's EFFECT bucket
+///              (see "boost instance" below), so a bench mon's sources load with its bucket only.
 ///      Kits receive [CALL word | the 69 frame words] as raw calldata (CALL_LEN bytes).
 library FrameLib {
     // ---- word indices ----
@@ -44,7 +45,6 @@ library FrameLib {
     uint256 internal constant W_STATIC_S = 10;
     uint256 internal constant W_STATIC_M = 18;
     uint256 internal constant W_EFFECT = 26;
-    uint256 internal constant W_BOOST = 53;
     uint256 internal constant FRAME_WORDS = 69;
     uint256 internal constant FRAME_BYTES = FRAME_WORDS * 32; // 2208
     uint256 internal constant BUCKETS = 9;
@@ -52,7 +52,6 @@ library FrameLib {
     uint256 internal constant GLOBAL_BUCKET = 8;
     /// @dev P1 bits holding each bucket's live word count (2 bits per bucket).
     uint256 internal constant BUCKET_WORDS_SHIFT = 208;
-    uint256 internal constant MAX_BOOSTS = 31;
 
     // ---- memory around the frame (byte offsets from the frame pointer f) ----
     //   f - 32    CALL word: a kit's calldata starts here, [CALL | frame] is CALL_LEN bytes
@@ -78,7 +77,7 @@ library FrameLib {
     // ---- PvP storage region (slot offsets from the region's first slot) ----
     //   0 HDR (what a battle fixes at start, HDR_* below) | 2 STATE (every per-turn field, ST_* below)
     //   | 3 end hook | 4 match descriptor (TeamDescLib) | 40-66 EFFECT (bucket b at 40 + 3b)
-    //   | 80-95 BOOST | 96-111 staged-turn ring (1, 5-39, 67-79 and 112+ unused). A turn reads three
+    //   | 80-95 unused (the former BOOST words) | 96-111 staged-turn ring (1, 5-39, 67-79 and 112+ unused). A turn reads three
     //   header slots (HDR, STATE, descriptor). The STATIC words are not stored: the PvP shell decodes
     //   them from the descriptor and the battle's roster table on demand.
     uint256 internal constant R_HDR = 0;
@@ -86,7 +85,6 @@ library FrameLib {
     uint256 internal constant R_HOOK = 3;
     uint256 internal constant R_DESC = 4;
     uint256 internal constant R_EFFECT = 40;
-    uint256 internal constant R_BOOST = 80;
     uint256 internal constant R_RING = 96;
 
     // ---- PvP storage HDR word: the battle's fixed fields and P1's rarely changing bits ----
@@ -109,7 +107,7 @@ library FrameLib {
     // ---- PvP storage STATE word: what a turn changes, in one slot ----
     //   The frame's CORE and the per-turn half of its P1 (actives, bucket word counts) are unpacked
     //   from it on load and packed back on commit, so a turn writes one header slot, switch turns
-    //   included. The mon lanes, turnId and boost count keep their CORE bits (ST_KEEP), so the
+    //   included. The mon lanes and turnId keep their CORE bits (ST_KEEP), so the
     //   transform moves only the small fields, which fill the top 16 bits of each limb:
     //     48-63    turnId (as CORE)
     //     112-127  bucket word counts, buckets 0-7 (P1 208-223); CORE's elapsed field is not stored
@@ -118,7 +116,7 @@ library FrameLib {
     //     181-182  winner + 1
     //     183-190  side 0's slot lanes (P1 160-167)
     //     191      spare
-    //     240-244  boost source count (as CORE)
+    //     240-244  free (the former boost source count; kept zero by the CORE mask ST_KEEP)
     //     245-252  side 1's slot lanes (P1 168-175)
     //     253-254  global bucket word count (P1 224-225)
     //     255      spare
@@ -141,9 +139,8 @@ library FrameLib {
     //   bits 124-127  free
     //   bits 128-163  bucket live lengths, 9 x 4                         TMP_LEN_SHIFT
     //   bits 164-171  effect passes (and OnRemove dispatches) running    TMP_DEPTH_SHIFT
-    //   bits 172-179  lanes holding at least one boost source            TMP_SRC_LANES_SHIFT
-    //   bit  180      bits 172-179 are current                           TMP_SRC_LANES_VALID
-    //   bits 181-191  free
+    //   bits 172-179  lanes whose bucket holds at least one boost instance TMP_SRC_LANES_SHIFT
+    //   bits 180-191  free
     //   bits 192-223  in-flight PreDamage value (int32)                  TMP_INFLIGHT_SHIFT
     //   bits 224-255  free
     uint256 internal constant TMP_KO_BIT = 1;
@@ -165,10 +162,9 @@ library FrameLib {
     uint256 internal constant TMP_LEN_SHIFT = 128;
     /// @dev Passes hold bucket indices, so a full bucket is compacted only at depth 0.
     uint256 internal constant TMP_DEPTH_SHIFT = 164;
-    /// @dev Adds keep the lane set current; removals clear TMP_SRC_LANES_VALID and the next fold
-    ///      rebuilds it.
+    /// @dev Kept exact: a bucket load or compaction recomputes a lane's bit from its words, adds set it,
+    ///      and a removal that empties the lane clears it (a fold scans a lane's bucket only when it is set).
     uint256 internal constant TMP_SRC_LANES_SHIFT = 172;
-    uint256 internal constant TMP_SRC_LANES_VALID = uint256(1) << 180;
     uint256 internal constant TMP_INFLIGHT_SHIFT = 192;
 
     // ---- CORE ----
@@ -187,7 +183,7 @@ library FrameLib {
     uint256 internal constant ELAPSED_SHIFT = 112; // limb 1
     uint256 internal constant FLAG_SHIFT = 176; // limb 2: switch flag 8
     uint256 internal constant WINNER_SHIFT = 184; // limb 2: winner+1 (0 = none)
-    uint256 internal constant BCOUNT_SHIFT = 240; // limb 3: boost sources 5 (250-255: the PvP shell's staged turns)
+    // limb 3 bits 240-249 are unused (the former boost source count); 250-255 are the PvP shell's staged turns
 
     // ---- P0 / P1 ----
     uint256 internal constant GEN_SHIFT = 160;
@@ -231,6 +227,20 @@ library FrameLib {
     ///      (max HP, stats, types, base stamina), so the PvP shell loads all eight before the HOOK_MOVE /
     ///      HOOK_ABILITY call. Params bit 11.
     uint256 internal constant CAP_ALL_STATICS = 1 << 11;
+
+    // ---- boost instance (64 bits, in its lane's effect bucket) ----
+    //   issuer mechanic id 12 @0 | stat A 2 @12 | perm 1 @14 | tag 1 @15 | steps 0 @16 | lane A 16 @28
+    //   | lane B 16 @44 | stat B 3 @60. A source (issuer, perm) is one to three instances; an instance holds
+    //   one or two of its stats, stat A < stat B (a lone stat sits in the B slot, lane A zero). A stat
+    //   lane is StatBoostLib's: percent 8 | count 7 | multiply 1, never zero in a stored lane. The tag keeps
+    //   a boost out of every id lookup (effect ids are below 2^15) and the zero steps out of every pass;
+    //   the target field is unused. Mechanic ids are kit << 6 | local, so the 12-bit issuer allows kits
+    //   up to 63 (kit id = mon id + 1).
+    uint256 internal constant BOOST_TAG = 0x8000;
+    uint256 internal constant BOOST_PERM = 0x4000;
+    /// @dev The (tag, perm, issuer) bits of a boost instance's low 16: a source's key.
+    uint256 internal constant BOOST_KEY_MASK = 0xCFFF;
+    uint256 internal constant BOOST_ISSUER_MAX = 0xFFF;
 
     // ---- effect instance (64 bits): id 16 | steps 12 @16 | target 5 @28 | data 30 @34 ----
     /// @dev Tombstone marker: the spare top step bit, set when an instance is removed (its id is
@@ -334,13 +344,6 @@ library FrameLib {
     function winnerOf(uint256 core) internal pure returns (uint256) {
         unchecked {
             return (core >> WINNER_SHIFT) & 0x3;
-        }
-    }
-
-    /// @custom:solar-inline always
-    function boostCountOf(uint256 core) internal pure returns (uint256) {
-        unchecked {
-            return (core >> BCOUNT_SHIFT) & 0x1F;
         }
     }
 
@@ -645,20 +648,6 @@ library FrameLib {
     }
 
     /// @custom:solar-inline always
-    function boostCount(uint256 f) internal pure returns (uint256) {
-        unchecked {
-            return boostCountOf(core(f));
-        }
-    }
-
-    /// @custom:solar-inline always
-    function setBoostCount(uint256 f, uint256 n) internal pure {
-        unchecked {
-            setCore(f, (core(f) & ~(uint256(0x1F) << BCOUNT_SHIFT)) | (n << BCOUNT_SHIFT));
-        }
-    }
-
-    /// @custom:solar-inline always
     function active(uint256 f, uint256 side) internal pure returns (uint256) {
         unchecked {
             return activeOf(word(f, W_P1), side);
@@ -850,23 +839,6 @@ library FrameLib {
             uint256 w = W_EFFECT + (i >> 2);
             uint256 sh = (i & 3) << 6;
             setWord(f, w, (word(f, w) & ~(REC_MASK << sh)) | (inst << sh));
-        }
-    }
-
-    /// @dev Boost source j as its two limbs packed in the low 128 bits.
-    /// @custom:solar-inline always
-    function boostAt(uint256 f, uint256 j) internal pure returns (uint256) {
-        unchecked {
-            return (word(f, W_BOOST + (j >> 1)) >> ((j & 1) << 7)) & type(uint128).max;
-        }
-    }
-
-    /// @custom:solar-inline always
-    function setBoostAt(uint256 f, uint256 j, uint256 src) internal pure {
-        unchecked {
-            uint256 w = W_BOOST + (j >> 1);
-            uint256 sh = (j & 1) << 7;
-            setWord(f, w, (word(f, w) & ~(uint256(type(uint128).max) << sh)) | (src << sh));
         }
     }
 

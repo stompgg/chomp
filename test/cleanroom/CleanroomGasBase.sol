@@ -451,10 +451,7 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
             covStatusAny[s] += (seenAny >> s) & 1;
             covStatusActive[s] += (seenActive >> s) & 1;
         }
-        uint256 boosts = FrameLib.boostCountOf(c);
-        covBoostTurns += boosts != 0 ? 1 : 0;
-        covBoostSum += boosts;
-        covBoostMax = boosts > covBoostMax ? boosts : covBoostMax;
+        uint256 boosts; // boost instances (a source is up to three, one per stat group)
         uint256 local;
         uint256 global;
         for (uint256 b; b < FrameLib.BUCKETS; b++) {
@@ -462,7 +459,10 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
             covEffWordSum += words;
             for (uint256 j; j < words * 4; j++) {
                 uint256 slot = b * FrameLib.BUCKET_SLOTS + j;
-                if ((fr[FrameLib.W_EFFECT + (slot >> 2)] >> ((slot & 3) << 6)) & 0xFFFF != 0) {
+                uint256 id = (fr[FrameLib.W_EFFECT + (slot >> 2)] >> ((slot & 3) << 6)) & 0xFFFF;
+                if (id & FrameLib.BOOST_TAG != 0) {
+                    boosts++;
+                } else if (id != 0) {
                     if (b == FrameLib.GLOBAL_BUCKET) {
                         global++;
                     } else {
@@ -471,6 +471,9 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
                 }
             }
         }
+        covBoostTurns += boosts != 0 ? 1 : 0;
+        covBoostSum += boosts;
+        covBoostMax = boosts > covBoostMax ? boosts : covBoostMax;
         covLocalTurns += local != 0 ? 1 : 0;
         covLocalSum += local;
         covLocalMax = local > covLocalMax ? local : covLocalMax;
@@ -588,7 +591,7 @@ abstract contract CleanroomGasBase is CleanroomReplayBase, BatchHelper, GasMeasu
         console.log(line);
         console.log(
             string.concat(
-                "  boost sources: turns with one ",
+                "  boost instances: turns with one ",
                 _bps(covBoostTurns, covTurns),
                 " bps, mean ",
                 _dec2(covBoostSum, covTurns),

@@ -184,6 +184,11 @@ replace the once-per-battle guards and flags that use `setGlobalKV` today.
 
 ### 2.7 BOOST words (two sources per word, one battle-wide list)
 
+> **Superseded (2026-12-18).** Boost sources are no longer a battle-wide list: each source is up to three
+> *boost instances* in its lane's EFFECT bucket (`FrameLib` "boost instance"), so a bench mon's sources
+> load with its bucket and never before it. The BOOST words, the 5-bit count in CORE and `R_BOOST` are
+> gone. What follows is the original design, kept for history.
+
 Source, 128 bits (two limbs). Limb 0: source mechanic id 16, target lane 4, perm 1, the fifth
 stat lane 16, spare 27. Limb 1: stat lanes 0-3 at 16 bits each. A stat lane is today's
 `StatBoostLib` lane unchanged (percent 8, count 7, multiply 1). Same multiplicative per-source
@@ -465,7 +470,23 @@ counts 27% / 34%), so those turns wrote a second header slot. The region now hol
 A turn reads three header slots and writes one (the frame's CORE and P1 are unpacked from them and
 packed back), and a start writes three. `FrameLib.HDR_*` and `ST_*` hold the layouts.
 
-Tried and not landed: loading boost words lazily behind a lane mask kept in STATE. An active held a
+**Boost sources in lane buckets (implemented, 2026-12-18).** A source (issuer, perm) is now one to three
+tagged instances in its lane's EFFECT bucket, each holding one or two of its stats as 16-bit
+`StatBoostLib` lanes (`FrameLib` "boost instance"). The tag sits in the id field (`BOOST_TAG` 0x8000, so
+no effect-id lookup can match one) and the steps are zero (so no pass runs one). The bucket word counts
+that already gate lazy EFFECT loads gate them, so a bench mon's sources cost nothing until its bucket
+loads, and a lane's TMP boost bit (set on load, add and compaction, cleared when a removal empties the
+lane) lets a fold skip a lane with none. A boost instance has no order, so a boost may take a tombstone's
+slot in a full bucket even mid-pass. Measured on the corpora (std, per turn or game, against afa7211):
+signed singles PvP -3.3k, unsigned -3.3k, doubles PvP -5.4k, singles CPU -0.4%, doubles CPU -1.2%
+(a bucket append is cheaper than the old array's, and a fold scans the lane's bucket only).
+Stacking and removal act per instance, so semantics are unchanged; the cap is now the bucket's 12
+slots shared with effects (a full bucket reverts `TooManyBoosts`; see PORTING.md, "Representational
+limits"). A first draft with one instance per fixed stat group (attack/defense, spAtk/spDef, speed)
+filled a bucket in the differential: sources on stats 0 and 2 took two instances, and mid-pass
+tombstones cannot be compacted.
+
+Tried and not landed (earlier, before the bucket layout): loading boost words lazily behind a lane mask kept in STATE. An active held a
 boost source on 56% of singles turns and 85% of doubles turns, so it saved about 0.7k per singles
 turn, nothing on doubles, and its checks in the shared kernel cost the CPU corpora 0.2-0.3%. Lazy
 EFFECT buckets need a stored step union per bucket (99 bits) and kits read the actives' buckets
