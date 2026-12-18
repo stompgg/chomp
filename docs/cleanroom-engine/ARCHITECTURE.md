@@ -1340,8 +1340,9 @@ to bound. The shell's policy:
   self-call so a shortfall there cannot masquerade as a failure either.
 - A deterministic reverter reachable from the state itself (not from the turn) keeps dropping; the
   players forfeit or the stale end applies. This is the residual until timeouts exist.
-Cost: none on the direct path; a drain pays one self-call (about 2-3k) and the submit-on-staged path an
-extra header read. The staged-flow gas test moved 190k/224k to 177k/224k (stage no longer logs).
+Cost: none on the direct path; a drain pays one extra call and the submit-on-staged path an extra
+header read (the 3-turn stage-then-drain test measures 177k for the three stage txs and 224k for the
+drain; staging no longer logs).
 
 ### 19.4 Signatures bind the battle
 The signed `battleKey` of `DualSignedReveal` / `DualSignedSlotReveal` is no longer the handle but
