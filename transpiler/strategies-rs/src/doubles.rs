@@ -313,13 +313,7 @@ fn leaf_eval(sim: &mut Sim, bk: B256, cpu_side: u8, ev: DEv) -> f64 {
                 let sk = sim.storage_key(bk);
                 U256::from(sim.world.Engine.battleConfig.read(&sk, |c| c.monStatusLanes))
             };
-            let v = crate::evaluator::doubles_value(spec, cpu_side, &mine, &theirs, my_ko, op_ko, &slots, status(sim));
-            let nov: [f64; crate::texture::N_VIEWS] = std::array::from_fn(|i| spec.x[crate::evaluator::DX_NOV + i]);
-            if nov.iter().all(|&w| w == 0.0) {
-                return v;
-            }
-            let t = crate::texture::doubles(sim, bk, cpu_side, &mine, &theirs, &slots);
-            v + crate::texture::rarity(&t, crate::bot::BattleMode::Doubles, &nov)
+            crate::evaluator::doubles_value(spec, cpu_side, &mine, &theirs, my_ko, op_ko, &slots, status(sim))
         }
     }
 }

@@ -15,7 +15,7 @@
 //!
 //! The tables hold -ln p of each view's value under the reference field: every shipped CPU and persona
 //! of the mode on the round-robin drafts, one equal share per pilot, one per game
-//! (`scripts/novelty.py --tables`).
+//! (`scripts/state_novelty.py --tables`).
 
 use chomp_engine::Engine;
 use chomp_rt::{B256, U256};
@@ -189,6 +189,9 @@ pub fn rarity(t: &Texture, mode: BattleMode, w: &[f64; N_VIEWS]) -> f64 {
     acc
 }
 
+
+// The field's rarity per view (-ln p, nats), singles then doubles, from
+// `scripts/state_novelty.py s|d --field=... --tables` over every pilot's round-robin log.
 pub const TEMPO: [f32; 100] = [
     9.22, 9.22, 9.22, 9.22, 9.22, 9.22, 9.22, 9.22, 9.22, 9.22, 9.22, 9.22,
     9.22, 9.22, 9.22, 9.22, 9.22, 9.22, 9.22, 7.98, 9.22, 9.22, 9.22, 7.68,
@@ -234,9 +237,9 @@ pub const D_TEMPO: [f32; 100] = [
     8.08, 8.70, 9.16, 9.22,
 ];
 pub const D_HEALTH: [f32; 81] = [
-    3.41, 3.39, 4.46, 3.57, 3.68, 4.84, 4.62, 4.88, 6.32, 3.83, 3.88, 5.14,
-    3.95, 4.25, 5.49, 4.87, 5.49, 6.78, 5.79, 7.08, 9.22, 6.21, 7.03, 9.22,
-    7.14, 8.81, 9.22, 3.85, 3.96, 4.91, 4.04, 4.19, 5.37, 5.05, 5.38, 6.53,
+    3.41, 3.39, 4.46, 3.57, 3.68, 4.84, 4.61, 4.88, 6.32, 3.83, 3.88, 5.14,
+    3.96, 4.25, 5.49, 4.87, 5.49, 6.78, 5.79, 7.08, 9.22, 6.21, 7.03, 9.22,
+    7.14, 8.81, 9.22, 3.85, 3.95, 4.91, 4.04, 4.19, 5.37, 5.05, 5.38, 6.53,
     3.10, 3.29, 4.41, 3.24, 3.60, 4.89, 4.61, 5.02, 6.46, 3.72, 4.79, 8.51,
     4.00, 4.80, 9.19, 5.10, 6.44, 9.18, 5.72, 5.90, 7.07, 6.30, 6.53, 7.53,
     9.22, 9.22, 9.22, 3.75, 3.99, 5.24, 4.70, 4.67, 6.11, 8.50, 9.03, 9.13,
@@ -255,3 +258,47 @@ pub const D_EFFECTS: [f32; 72] = [
     4.14, 3.58, 4.83, 5.34, 5.02, 6.05, 4.62, 4.29, 5.64, 4.26, 4.09, 5.22,
     5.91, 5.17, 6.20, 4.77, 4.56, 6.31, 4.53, 3.96, 5.13, 6.21, 5.25, 5.55,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Pilot;
+    use crate::game::{play, OnExecute, Turn};
+    use crate::view::capture_view;
+
+    /// The opening board reads as the field's most common one: turns 1-3, four live mons a side at
+    /// full HP, nothing hurt, afflicted or up, actives rested.
+    #[test]
+    fn the_opening_board() {
+        let roster = crate::roster::load_roster(&crate::cli::chomp_root());
+        let book = crate::roster::address_book();
+        let ship = Pilot::named("search-shipped");
+        let mut seen = 0;
+        for m in crate::draft::basket(&roster, BattleMode::Singles, 2, 0xbeefcafe, 10_000, &[[ship; 2]], false) {
+            play(&m, &book, &mut OnExecute(|sim: &mut Sim, turn: &Turn| {
+                if turn.t == 1 {
+                    for cpu in 0..2u8 {
+                        let seat = Seat { cpu };
+                        let view = capture_view(sim, seat, sim.battle_key);
+                        let t = singles(sim, seat, &view);
+                        let want = Texture { phase: 0, live: [4, 4], hp: [2, 2], hurt: [0, 0], aff: [0, 0], field: false, boost: [false, false], stam: [2, 2] };
+                        assert_eq!(t, want, "seed {}", m.seed);
+                        seen += 1;
+                    }
+                }
+            }));
+        }
+        assert_eq!(seen, 4);
+    }
+
+    /// Agency keeps what a side's own play makes rare and holds the rest at its common value.
+    #[test]
+    fn agency_masks_what_the_side_suffers() {
+        let t = Texture { phase: 2, live: [3, 2], hp: [1, 0], hurt: [1, 2], aff: [2, 1], field: true, boost: [true, true], stam: [0, 0] };
+        let a = t.agency();
+        assert_eq!((a.aff, a.boost, a.stam), ([0, 1], [true, false], [2, 0]));
+        assert_eq!((a.phase, a.live, a.hp, a.hurt, a.field), (t.phase, t.live, t.hp, t.hurt, t.field));
+        let w = [0.0, 0.0, 1.0, 1.0];
+        assert!(rarity(&t, BattleMode::Singles, &w) > rarity(&Texture { aff: [0, 0], ..t }, BattleMode::Singles, &w));
+    }
+}

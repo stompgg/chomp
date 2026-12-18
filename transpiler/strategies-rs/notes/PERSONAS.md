@@ -913,6 +913,106 @@ against the shipped search's round-robin there.
 - Loadouts on the shipped search play some unlocked moves rarely (Grave Affliction 1-2% of
   Ghouliath's moves, Sanctify 2-4% of Inutia's); Big Bellow is the exception.
 
+## State novelty (`texture.rs`, `scripts/state_novelty.py`)
+
+Every family above compares a persona with the shipped search. `scripts/state_novelty.py` asks a
+different question: how rarely does the rest of the FIELD (every shipped CPU and persona of the mode)
+reach the boards a pilot reaches, and play the move combinations it plays?
+
+- **Board.** At each free decision: phase (turns 1-3 / 4-8 / 9-15 / 16+), live mons per side, team HP
+  share in thirds, hurt mons (under a third of their HP), afflicted mons (last seen burn..zap), any
+  field up, actives net boosted, active stamina band. Scored on a projection (late phases merged, a
+  KO lead) and on four views: tempo, health, status, effects.
+- **Combinations.** A mon's two-turn line (its action at the previous own free decision and this one)
+  and, in doubles, the two slots' joint. `pairing` keeps only combinations whose two parts the field
+  plays often (each >= 0.1% of its combinations) and scores -ln p(pair) + ln p(first) + ln p(second):
+  familiar moves put together in an unfamiliar way. A single rare move is not a novel combination.
+- **Field and scoring.** One equal share per reference pilot, one per game (a stalled game weighs no
+  more than a short one), the pilot itself left out. A game is scored against the field's games on
+  the other draft folds (draft % 5): the field's personas replay many of the shipped search's games
+  exactly, and scored in-sample the shipped search read as the least novel pilot of all and its own
+  floor as novel. Paired differences against the shipped search on the same games, bootstrap over
+  drafts. `tail`: share of decisions in the rarest states holding 10% of the field's mass. Board
+  distance: Jensen-Shannon divergence summed over the views.
+- **Calibration.** The floor (the shipped search on `--seed-base 20000`) reads as noise on every axis:
+  singles board surprise +0.03 [-0.07, +0.13] nats, tail +0.002, board distance 0.014; doubles
+  -0.03 [-0.10, +0.04]. Turn-capped games carry no measurable share of any pilot's tail visits.
+- `texture.rs` reads the same board from the Engine; its rarity tables are `state_novelty.py --tables`
+  (cross-checked against the logs on 451 singles and 55 doubles decisions: they differ only where a
+  benched mon's status changed out of sight).
+
+Where today's pilots land (round-robin logs, 100 drafts per opponent; doubles personas 25):
+
+| Singles | board surprise vs shipped | tail | lines surprise | pairing |
+|---|---|---|---|---|
+| Greedy | +0.56 [+0.44, +0.68] | +0.100 | +0.07 | +0.02 |
+| Heuristic | +0.45 [+0.35, +0.56] | +0.082 | +0.09 | -0.05 |
+| Hexer | +0.40 [+0.29, +0.50] | +0.060 | +0.18 | -0.00 |
+| Converter / Brawler | +0.27 / +0.24 | +0.052 / +0.048 | +0.05 / -0.01 | |
+| Ramp, Anchor, Sweeper, Countdown, Fieldlord, Fortress, Pacer | +0.09 to +0.14 | | | |
+| Wildcard | +0.04 | +0.007 | +0.16 | +0.03 |
+| Maverick | +0.07 [-0.03, +0.18] | +0.006 | +0.91 | +0.00 |
+| **Explorer** | **+0.25 [+0.16, +0.35]** | **+0.029** | +0.48 | -0.07 |
+| Floor | +0.03 [-0.07, +0.13] | +0.002 | +0.01 | -0.01 |
+
+| Doubles | board surprise | joints surprise | lines surprise | pairing (lines) |
+|---|---|---|---|---|
+| Hexer | +0.38 [+0.25, +0.52] | -0.02 | +0.25 | +0.04 |
+| Late Bloomer / Fortress / Countdown | +0.20 / +0.20 / +0.18 | | +0.33 / +0.13 / +0.19 | / +0.08 / +0.07 |
+| Maverick | +0.07 [+0.02, +0.13] | +0.53 | +1.26 | +0.01 |
+| **Explorer** | **+0.18 [+0.12, +0.25]** | -0.02 | +0.19 | +0.02 |
+| Floor | -0.03 [-0.10, +0.04] | -0.01 | -0.01 | +0.02 |
+
+No pilot, old or new, pairs familiar moves in unfamiliar ways (pairing within +-0.1 everywhere): the
+Mavericks' combination novelty is their rare moves.
+
+### Explorer
+
+`explorer` / `explorer-doubles` (`values.rs`): the Maverick's value system and loadouts plus a
+**rare-state band**. Each row's next board is simulated one turn ahead on a fork (singles: against the
+revealed move; doubles: the opposing slots resting) and scored by `texture::rarity` on the status and
+effects views; within the band of its own search's best row it plays the rarest. Singles band 20
+(ties by the Maverick's move rarity); doubles band 100, scoring only what its own play makes
+(`Texture::agency`: opposing afflictions, fields, own boosts, opposing stamina drain).
+
+| | Explorer (singles) | Explorer (doubles) |
+|---|---|---|
+| Win vs the shipped search: round-robin | +1.1 [-4.2, +7.0] | -0.2 [-4.9, +4.8] |
+| Second training set (`--seed 777`, 200 drafts) | +1.3 [-2.6, +5.1] | -2.8 [-6.0, +0.1] |
+| Held-out (`--seed 4242`, 200 drafts) | +0.7 [-3.2, +4.4] | -0.1 [-3.2, +3.0] |
+| Head-to-head vs the shipped search | 71% (mirror 65%) | 45% (mirror 51%) |
+| Win rate across the field | 72.8% (shipped 71.8%) | 54.0% (shipped 54.2%) |
+| Board surprise vs shipped (round-robin / seed 777 / held-out) | +0.25 / +0.24 / +0.20 | +0.18 / +0.14 / +0.17 |
+| Board surprise vs the Maverick (paired) | +0.20 [+0.13, +0.28] | |
+| Board distance: shipped / nearest pilot (floor 0.014) | 0.060 / Maverick 0.015 | 0.063 / Maverick 0.049 |
+| persona_metrics families | boards +0.040, combos +0.200, combo breadth +3.4/game, payoff hits +1.3/game | boards +0.153, combos +0.120, board breadth +0.49/game, payoff hits +0.39/game |
+| Turn caps | 2 of 1,800 (shipped 0); held-out 14 of 3,600 | 0 |
+| Other | games +3.2 turns; rest -4.7pp, support moves +10pp | double-KO turns +1.9pp, pivots -2.2pp |
+| Cost (decision Ir vs the shipped search; the Mavericks 1.43x / 1.10x) | 1.38x | 1.17x |
+
+- Singles boards: late wins played out slowly, four live mons against one to three past turn 15
+  (23% of its decisions, shipped 14%), two own mons under a third of their HP while still four up, stamina run down to 0-1,
+  more afflicted boards late. Lines: Aurox's Big Bellow (twice running), Sofabbi's All In, Xmon's
+  Contagious Slumber twice and Invoke Taboo, Nirvamma's Equilibrium, Volthare's Round Trip.
+- Doubles boards: a field up with both sides' stamina drained (4.0% of its decisions, shipped 1.7%),
+  two opposing mons afflicted by turns 4-8. Lines: Rubikid's Time Flip › Color Launch, Embursa's
+  Q5 › Set Ablaze, Volthare's Dual Shock twice, Sofabbi's Snack Break › All In.
+- Its distribution of boards stays close to the Maverick's (board distance 0.015 in singles), but its
+  boards are significantly rarer: it is the Maverick pushed into the field's tail.
+
+What did not work:
+- **Curiosity in the value system** (the views' rarity as leaf lanes): singles +0.10 at -1 point,
+  doubles +0.00-0.03. The search absorbs a small bonus; a large one loses.
+- **Wider singles bands**: status + effects at 30 / 40: +0.31 / +0.44 but -2.6 / -4.6 points over
+  the training sets; all four views (tempo and health too) at 20 / 40: less novelty per point;
+  status alone or effects alone: no better. Agency in singles: -3 to -5 points.
+- **Shipped values under the band** (no Maverick value system): -4.9 and -9.8 on the two training sets.
+- **Doubles**: status lanes (afflicted mons worth 20-40) and bands of 10-60: within noise of the
+  doubles Maverick's boards (+0.00-0.10). Band 150: +0.22 at -5.4. Double-KO set-ups, mirrored /
+  split lines and slot sacrifice were not tried.
+- **Pairing**: no lever here raises it; a combination-seeking persona needs a pair-rarity band (not
+  built).
+
 ## Porting to munch
 
 munch registers persona CPUs next to `maximin` (Hell) in `src/app/services/cpu/registry.ts`. A persona

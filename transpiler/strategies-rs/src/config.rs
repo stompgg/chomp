@@ -65,7 +65,7 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("wildcard", Solo(crate::solo::Solo::Wildcard)),
         // Value personas: the shipped search under its own value system (`values.rs`).
         ("maverick", Value(crate::values::Values::Maverick)),
-        ("novel-tune", Value(crate::values::Values::Tune)),
+        ("explorer", Value(crate::values::Values::Explorer)),
         ("doubles-easy", DoublesGreedy(Difficulty::Easy)),
         ("doubles-medium", DoublesGreedy(Difficulty::Medium)),
         ("doubles-hard", DoublesGreedy(Difficulty::Hard)),
@@ -88,7 +88,7 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("latebloomer", DoublesDuo(crate::duo::Duo::LateBloomer)),
         // Value personas, doubles: the sparse search under its own value system (`values.rs`).
         ("maverick-doubles", Value(crate::values::Values::MaverickDoubles)),
-        ("novel-tune-doubles", Value(crate::values::Values::DoublesTune)),
+        ("explorer-doubles", Value(crate::values::Values::ExplorerDoubles)),
     ]
 };
 

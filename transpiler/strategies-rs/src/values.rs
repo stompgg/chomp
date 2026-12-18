@@ -14,19 +14,30 @@
 //!    (`persona::band_pick`); in doubles it also adds the rarest joints the candidate generator
 //!    does not offer.
 //!
-//! notes/PERSONAS.md ("Value personas") has the measurements.
+//! The Explorers add a fourth lever on top of the Maverick's three:
+//!
+//! 4. **The rare-state band.** Within a band of its own search's best row, it plays the row whose
+//!    next board (one turn simulated on a fork) is rarest under the field's frozen board
+//!    distribution (`texture::rarity`): a board-novelty seeker whose cost per decision is bounded
+//!    by the band.
+//!
+//! notes/PERSONAS.md ("Value personas", "State novelty") has the measurements.
 
 use std::cmp::Reverse;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use chomp_rt::{B256, U256};
 
 use crate::bot::{Action, BattleMode, Bot, DecisionCtx};
 use crate::bots::SearchBot;
-use crate::doubles::{active_slots, side_slots, slot_options, JointValues, EMPTY_LANE};
+use crate::doubles::{active_slots, side_ko_bitmap, side_slots, slot_options, JointValues, EMPTY_LANE};
 use crate::evaluator::{DoublesSpec, ValueSpec};
 use crate::persona::{band_pick, Pref};
 use crate::roster::RosterMon;
 use crate::search::{decide_leaf, decide_styled_leaf, Leaf, RootValues, MUNCH_SINGLES_DEPTH};
-use crate::sim::Sim;
-use crate::view::{move_slot, Mv, Seat, SWITCH_MOVE_INDEX, VCPU};
+use crate::sim::{pack_side, HypoMove, Sim};
+use crate::texture::{rarity, Texture, N_VIEWS};
+use crate::view::{capture_view, move_slot, read_team, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU};
 
 /// The named value personas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,10 +46,12 @@ pub enum Values {
     Maverick,
     /// Doubles: [`MAVERICK_DOUBLES`], its unlocked moves, the rare joint within [`MAVERICK_RARE_BAND`].
     MaverickDoubles,
-    /// EXPLORATION ONLY: singles levers from the environment (`tune` module).
-    Tune,
-    /// EXPLORATION ONLY: doubles levers from the environment.
-    DoublesTune,
+    /// Singles: the Maverick's value system and loadouts, the rarest next board (status and effect
+    /// textures) within [`EXPLORER_STATE_BAND`].
+    Explorer,
+    /// Doubles: the doubles Maverick's value system and loadouts, the joint whose own textures
+    /// (`texture::Texture::agency`) are rarest within [`EXPLORER_DOUBLES_STATE_BAND`].
+    ExplorerDoubles,
 }
 
 /// The Maverick's singles value system. HP is worth Σ 100·(4·√h − 1.5·h) per mon (h = its HP
@@ -48,22 +61,33 @@ pub enum Values {
 /// instead of the worst alone.
 pub const MAVERICK: ValueSpec = ValueSpec {
     w: [-1.5, 55.0, 1.1, 0.0, 0.0, 30.0, 10.5, 21.7, 14.8, 8.2, 34.0, 0.0],
-    x: [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    x: [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     risk: 0.6,
 };
 
 /// The Maverick's doubles value system: the shipped doubles evaluator with a KO worth 60 instead of
 /// 150, and 20 per healthy benched mon (at or above half HP), mine minus theirs.
-pub const MAVERICK_DOUBLES: DoublesSpec = DoublesSpec { hp: 1.0, ko: 60.0, stamina: 2.0, boost: 40.0, x: [0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] };
+pub const MAVERICK_DOUBLES: DoublesSpec = DoublesSpec { hp: 1.0, ko: 60.0, stamina: 2.0, boost: 40.0, x: [0.0, 0.0, 20.0, 0.0, 0.0, 0.0] };
 
 /// The band (eval units) within which the Maverick trades its search's pick for a rarer move.
 pub const MAVERICK_RARE_BAND: f64 = 10.0;
 
+/// The band (eval units) within which the Explorer trades its search's pick for a rarer next board.
+pub const EXPLORER_STATE_BAND: f64 = 20.0;
+
+/// The doubles Explorer's band. Doubles values run larger (a KO is worth 60 there), and every joint
+/// within the band is one the sparse search's guidance already values close to its pick.
+pub const EXPLORER_DOUBLES_STATE_BAND: f64 = 100.0;
+
+/// The views the Explorers' boards are scored on: status (phase, afflicted mons per side) and
+/// effects (field, boosts, active stamina); tempo and health are left to the value system.
+const EXPLORER_VIEWS: [f64; N_VIEWS] = [0.0, 0.0, 1.0, 1.0];
+
 impl Values {
     pub fn mode(self) -> BattleMode {
         match self {
-            Values::Maverick | Values::Tune => BattleMode::Singles,
-            Values::MaverickDoubles | Values::DoublesTune => BattleMode::Doubles,
+            Values::Maverick | Values::Explorer => BattleMode::Singles,
+            Values::MaverickDoubles | Values::ExplorerDoubles => BattleMode::Doubles,
         }
     }
 
@@ -71,14 +95,11 @@ impl Values {
         match self {
             Values::Maverick => Box::new(ValueBot::new(MAVERICK, MAVERICK_RARE_BAND)),
             Values::MaverickDoubles => Box::new(DoublesValueBot::new(&MAVERICK_DOUBLES, MAVERICK_RARE_BAND)),
-            Values::Tune => Box::new(tune::bot()),
-            Values::DoublesTune => {
-                let mut b = DoublesValueBot::new(tune::dspec(), tune::f("CHOMP_DRARE"));
-                b.state_band = tune::f("CHOMP_DSBAND");
-                b.sviews = tune::sviews();
-                b.agency = tune::f("CHOMP_AGENCY") != 0.0;
-                Box::new(b)
-            }
+            Values::Explorer => Box::new(ValueBot { state: Some(StateBand { band: EXPLORER_STATE_BAND, views: EXPLORER_VIEWS, agency: false }), ..ValueBot::new(MAVERICK, 0.0) }),
+            Values::ExplorerDoubles => Box::new(DoublesValueBot {
+                state: Some(StateBand { band: EXPLORER_DOUBLES_STATE_BAND, views: EXPLORER_VIEWS, agency: true }),
+                ..DoublesValueBot::new(&MAVERICK_DOUBLES, 0.0)
+            }),
         }
     }
 
@@ -86,92 +107,9 @@ impl Values {
     /// drafted loadout).
     pub fn loadout(self, m: &RosterMon) -> Option<Vec<usize>> {
         match self {
-            Values::Maverick => unlocked_loadout(m, SHIPPED_SHARE),
-            Values::MaverickDoubles => unlocked_loadout(m, DOUBLES_SHIPPED_SHARE),
-            Values::Tune => tune::loadout(m, SHIPPED_SHARE),
-            Values::DoublesTune => tune::loadout(m, DOUBLES_SHIPPED_SHARE),
+            Values::Maverick | Values::Explorer => unlocked_loadout(m, SHIPPED_SHARE),
+            Values::MaverickDoubles | Values::ExplorerDoubles => unlocked_loadout(m, DOUBLES_SHIPPED_SHARE),
         }
-    }
-}
-
-/// EXPLORATION ONLY (removed before shipping): levers read from the environment.
-/// - `CHOMP_VALUES` = `w0..w11;x0..x16;risk` (singles), `CHOMP_DVALUES` = `hp,ko,stamina,boost;x0..x9`;
-/// - `CHOMP_LOADOUT` = `unlocked` (the Maverick's) or `Mon=i,j,k,l;...` (catalog indices);
-/// - `CHOMP_RARE` / `CHOMP_DRARE`: the rare-move band; `CHOMP_SBAND`: the rare-state band, with
-///   `CHOMP_SVIEWS` = per-view weights (tempo, health, status, effects; default 1,1,1,1).
-pub mod tune {
-    use super::*;
-    use crate::evaluator::{DOUBLES_SHIPPED, HELL_WEIGHTS, N_DX, N_X};
-    use crate::texture::N_VIEWS;
-    use std::collections::HashMap;
-    use std::sync::OnceLock;
-
-    pub fn f(var: &str) -> f64 {
-        std::env::var(var).ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
-    }
-
-    fn parse_into(s: Option<&str>, out: &mut [f64]) {
-        if let Some(s) = s.filter(|s| !s.trim().is_empty()) {
-            for (i, v) in s.split(',').enumerate() {
-                out[i] = v.trim().parse().expect("a number");
-            }
-        }
-    }
-
-    pub fn spec() -> ValueSpec {
-        static SPEC: OnceLock<ValueSpec> = OnceLock::new();
-        *SPEC.get_or_init(|| {
-            let raw = std::env::var("CHOMP_VALUES").unwrap_or_default();
-            let mut parts = raw.split(';');
-            let mut w = HELL_WEIGHTS;
-            let mut x = [0.0f64; N_X];
-            parse_into(parts.next(), &mut w);
-            parse_into(parts.next(), &mut x);
-            let risk = parts.next().map_or(0.0, |r| r.trim().parse().unwrap_or(0.0));
-            ValueSpec { w, x, risk }
-        })
-    }
-
-    pub fn dspec() -> &'static DoublesSpec {
-        static SPEC: OnceLock<DoublesSpec> = OnceLock::new();
-        SPEC.get_or_init(|| {
-            let raw = std::env::var("CHOMP_DVALUES").unwrap_or_default();
-            let mut parts = raw.split(';');
-            let mut base = [DOUBLES_SHIPPED.hp, DOUBLES_SHIPPED.ko, DOUBLES_SHIPPED.stamina, DOUBLES_SHIPPED.boost];
-            let mut x = [0.0f64; N_DX];
-            parse_into(parts.next(), &mut base);
-            parse_into(parts.next(), &mut x);
-            DoublesSpec { hp: base[0], ko: base[1], stamina: base[2], boost: base[3], x }
-        })
-    }
-
-    pub fn sviews() -> [f64; N_VIEWS] {
-        let mut v = [1.0; N_VIEWS];
-        parse_into(std::env::var("CHOMP_SVIEWS").ok().as_deref(), &mut v);
-        v
-    }
-
-    pub fn bot() -> ValueBot {
-        let mut b = ValueBot::new(spec(), f("CHOMP_RARE"));
-        b.state_band = f("CHOMP_SBAND");
-        b.sviews = sviews();
-        b.agency = f("CHOMP_AGENCY") != 0.0;
-        b
-    }
-
-    pub fn loadout(m: &RosterMon, share: &[(&str, u8)]) -> Option<Vec<usize>> {
-        static L: OnceLock<(bool, HashMap<String, Vec<usize>>)> = OnceLock::new();
-        let (unlocked, table) = L.get_or_init(|| {
-            let raw = std::env::var("CHOMP_LOADOUT").unwrap_or_default();
-            let unlocked = raw.split(';').any(|e| e.trim() == "unlocked");
-            let table = raw
-                .split(';')
-                .filter_map(|e| e.split_once('='))
-                .map(|(m, ix)| (m.trim().to_string(), ix.split(',').map(|i| i.trim().parse().expect("CHOMP_LOADOUT: an index")).collect()))
-                .collect();
-            (unlocked, table)
-        });
-        table.get(&m.name).cloned().or_else(|| if *unlocked { unlocked_loadout(m, share) } else { None })
     }
 }
 
@@ -334,26 +272,38 @@ pub struct ValueBot {
     inner: SearchBot,
     spec: ValueSpec,
     rare_band: f64,
-    /// The rare-state band (0 = off): within it, the row whose next board (one simulated turn
-    /// against the revealed move) is rarest under the field, by `sviews` (`texture::rarity`).
-    state_band: f64,
-    sviews: [f64; crate::texture::N_VIEWS],
-    /// Score only the textures its own play makes (`texture::Texture::agency`).
-    agency: bool,
+    /// The rare-state band (None = off); when on, it replaces the rare line.
+    state: Option<StateBand>,
 }
 
 impl ValueBot {
     pub fn new(spec: ValueSpec, rare_band: f64) -> Self {
-        ValueBot { inner: SearchBot::new(MUNCH_SINGLES_DEPTH), spec, rare_band, state_band: 0.0, sviews: [0.0; crate::texture::N_VIEWS], agency: false }
+        ValueBot { inner: SearchBot::new(MUNCH_SINGLES_DEPTH), spec, rare_band, state: None }
     }
 }
 
-/// Each row's next board rarity (`texture::rarity` under `w`), in quarter-nat steps: one turn
-/// simulated on a fork with the revealed opposing move. The fork counter is restored, so later
-/// fork keys are unchanged.
-fn next_board_rarity(sim: &mut Sim, seat: Seat, bk: chomp_rt::B256, rows: &[Mv], pm: Mv, w: &[f64; crate::texture::N_VIEWS], agency: bool) -> Vec<i64> {
-    use crate::sim::HypoMove;
-    use std::panic::{catch_unwind, AssertUnwindSafe};
+/// The rare-state band: within `band` of the search's best row, the row whose next board is rarest
+/// under the field (`texture::rarity` over `views`; `agency`: only the textures the persona's own
+/// play makes, `texture::Texture::agency`).
+#[derive(Clone, Copy, Debug)]
+pub struct StateBand {
+    pub band: f64,
+    pub views: [f64; N_VIEWS],
+    pub agency: bool,
+}
+
+impl StateBand {
+    /// A board's rarity in quarter-nat steps (the band's preference; ties fall to the next key).
+    fn score(&self, t: Texture, mode: BattleMode) -> i64 {
+        let t = if self.agency { t.agency() } else { t };
+        (4.0 * rarity(&t, mode, &self.views)).round() as i64
+    }
+}
+
+/// Each singles row's next board: one turn simulated on a fork with the revealed opposing move
+/// (`pm`), read as the seat's texture. A row whose turn panics reads as no rarity. The fork counter
+/// is restored, so later fork keys are unchanged.
+fn next_boards(sim: &mut Sim, seat: Seat, bk: B256, rows: &[Mv], pm: Mv, sb: &StateBand) -> Vec<i64> {
     let fc = sim.fork_counter();
     let theirs = HypoMove { move_index: pm.move_index, salt: 2, extra_data: pm.extra_data };
     let out = rows
@@ -363,11 +313,41 @@ fn next_board_rarity(sim: &mut Sim, seat: Seat, bk: chomp_rt::B256, rows: &[Mv],
             let (p0, p1) = if seat.cpu == 1 { (theirs, own) } else { (own, theirs) };
             match catch_unwind(AssertUnwindSafe(|| sim.apply_hypothetical_from(bk, Some(p0), Some(p1)))) {
                 Ok(fork) => {
-                    let view = crate::view::capture_view(sim, seat, fork);
+                    let view = capture_view(sim, seat, fork);
                     let t = crate::texture::singles(sim, seat, &view);
-                    let t = if agency { t.agency() } else { t };
                     sim.dispose_fork(fork);
-                    (4.0 * crate::texture::rarity(&t, BattleMode::Singles, w)).round() as i64
+                    sb.score(t, BattleMode::Singles)
+                }
+                Err(_) => {
+                    sim.world.reset_transient();
+                    0
+                }
+            }
+        })
+        .collect();
+    sim.set_fork_counter(fc);
+    out
+}
+
+/// Each doubles joint's next board, the opposing slots resting (the side has no peek); as
+/// [`next_boards`].
+fn next_boards_doubles(sim: &mut Sim, side: u8, rows: &[(Mv, Mv)], sb: &StateBand) -> Vec<i64> {
+    let bk = sim.battle_key;
+    let fc = sim.fork_counter();
+    let rest = pack_side(NO_OP_INDEX, 0, NO_OP_INDEX, 0, 2);
+    let out = rows
+        .iter()
+        .map(|&(a, c)| {
+            let own = pack_side(a.move_index, a.extra_data, c.move_index, c.extra_data, 1);
+            let (s0, s1) = if side == 0 { (own, rest) } else { (rest, own) };
+            match catch_unwind(AssertUnwindSafe(|| sim.apply_hypothetical_slot(bk, s0, s1))) {
+                Ok(fork) => {
+                    let ko = [side_ko_bitmap(sim, fork, 0), side_ko_bitmap(sim, fork, 1)];
+                    let teams = [0u8, 1].map(|s| read_team(sim, fork, U256::from(s), ko[s as usize], 0));
+                    let slots = active_slots(sim, fork);
+                    let t = crate::texture::doubles(sim, fork, side, &teams[side as usize], &teams[1 - side as usize], &slots);
+                    sim.dispose_fork(fork);
+                    sb.score(t, BattleMode::Doubles)
                 }
                 Err(_) => {
                     sim.world.reset_transient();
@@ -386,14 +366,15 @@ impl Bot for ValueBot {
         let depth = self.inner.depth;
         let view = ctx.singles_view();
         let leaf = Leaf::Value(&self.spec);
-        let mv = if self.state_band > 0.0 {
-            let (seat, bk, me, band, w, agency) = (ctx.seat, view.bk, view.cpu_active, self.state_band, self.sviews, self.agency);
+        let mv = if let Some(sb) = self.state {
+            // Rows by next-board rarity, then by the move's shipped share (switches and rests last).
+            let (seat, bk, me) = (ctx.seat, view.bk, view.cpu_active);
             let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
-                let rar = next_board_rarity(sim, seat, bk, &rv.rows, pm, &w, agency);
+                let rare = next_boards(sim, seat, bk, &rv.rows, pm, &sb);
                 let pref: Vec<(Reverse<i64>, u8)> = rv
                     .rows
                     .iter()
-                    .zip(&rar)
+                    .zip(&rare)
                     .map(|(m, &r)| {
                         let share = if m.move_index < 4 {
                             share_of(SHIPPED_SHARE, move_slot(sim, seat, bk, VCPU, me, m.move_index as usize).and_then(crate::roster::move_name_of))
@@ -403,9 +384,9 @@ impl Bot for ValueBot {
                         (Reverse(r), share)
                     })
                     .collect();
-                band_pick(sim, rv, &vec![false; pref.len()], &pref, band, 0.0)
+                band_pick(sim, rv, &vec![false; pref.len()], &pref, sb.band, 0.0)
             };
-            decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, band, &mut policy)
+            decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, sb.band, &mut policy)
         } else if self.rare_band > 0.0 {
             let (seat, bk, me, band) = (ctx.seat, view.bk, view.cpu_active, self.rare_band);
             let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
@@ -446,54 +427,16 @@ const EXTRA_JOINTS: usize = 4;
 pub struct DoublesValueBot {
     spec: &'static DoublesSpec,
     rare_band: f64,
-    /// The rare-state band (0 = off): within it, the joint whose next board (one simulated turn,
-    /// the opposing slots resting) is rarest under the doubles field, by `sviews`.
-    state_band: f64,
-    sviews: [f64; crate::texture::N_VIEWS],
-    agency: bool,
+    /// The rare-state band (None = off); when on, it replaces the rare joint.
+    state: Option<StateBand>,
     bitmap: u32,
     stall: crate::persona::StallGuard,
 }
 
 impl DoublesValueBot {
     pub fn new(spec: &'static DoublesSpec, rare_band: f64) -> Self {
-        DoublesValueBot { spec, rare_band, state_band: 0.0, sviews: [0.0; crate::texture::N_VIEWS], agency: false, bitmap: 0, stall: Default::default() }
+        DoublesValueBot { spec, rare_band, state: None, bitmap: 0, stall: Default::default() }
     }
-}
-
-/// Each joint's next board rarity in quarter-nat steps (the opposing slots resting); the fork
-/// counter is restored.
-fn next_board_rarity_doubles(sim: &mut Sim, side: u8, rows: &[(Mv, Mv)], w: &[f64; crate::texture::N_VIEWS], agency: bool) -> Vec<i64> {
-    use crate::sim::pack_side;
-    use crate::view::NO_OP_INDEX;
-    use std::panic::{catch_unwind, AssertUnwindSafe};
-    let bk = sim.battle_key;
-    let fc = sim.fork_counter();
-    let rest = pack_side(NO_OP_INDEX, 0, NO_OP_INDEX, 0, 2);
-    let out = rows
-        .iter()
-        .map(|&(a, c)| {
-            let own = pack_side(a.move_index, a.extra_data, c.move_index, c.extra_data, 1);
-            let (s0, s1) = if side == 0 { (own, rest) } else { (rest, own) };
-            match catch_unwind(AssertUnwindSafe(|| sim.apply_hypothetical_slot(bk, s0, s1))) {
-                Ok(fork) => {
-                    let ko = [crate::doubles::side_ko_bitmap(sim, fork, 0), crate::doubles::side_ko_bitmap(sim, fork, 1)];
-                    let teams = [0u8, 1].map(|s| crate::view::read_team(sim, fork, chomp_rt::U256::from(s), ko[s as usize], 0));
-                    let slots = active_slots(sim, fork);
-                    let t = crate::texture::doubles(sim, fork, side, &teams[side as usize], &teams[1 - side as usize], &slots);
-                    let t = if agency { t.agency() } else { t };
-                    sim.dispose_fork(fork);
-                    (4.0 * crate::texture::rarity(&t, BattleMode::Doubles, w)).round() as i64
-                }
-                Err(_) => {
-                    sim.world.reset_transient();
-                    0
-                }
-            }
-        })
-        .collect();
-    sim.set_fork_counter(fc);
-    out
 }
 
 /// A slot submission's shipped doubles share (switches, rests and empty lanes last).
@@ -509,13 +452,12 @@ impl Bot for DoublesValueBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let (sim, side) = (&mut *ctx.sim, ctx.seat.cpu);
         let bk = sim.battle_key;
-        let (band, bitmap, sband, w, agency) = (self.rare_band, self.bitmap, self.state_band, self.sviews, self.agency);
+        let (band, bitmap, state) = (self.rare_band, self.bitmap, self.state);
         let vetoed = self.stall.vetoes(sim);
         let mut policy = |sim: &mut Sim, jv: &mut JointValues| -> usize {
-            let pick = if sband > 0.0 {
-                let rar = next_board_rarity_doubles(sim, side, &jv.rows, &w, agency);
-                let pref: Vec<Reverse<i64>> = rar.into_iter().map(Reverse).collect();
-                band_pick(sim, jv, &vec![false; pref.len()], &pref, sband, 0.0)
+            let pick = if let Some(sb) = state {
+                let pref: Vec<Reverse<i64>> = next_boards_doubles(sim, side, &jv.rows, &sb).into_iter().map(Reverse).collect();
+                band_pick(sim, jv, &vec![false; pref.len()], &pref, sb.band, 0.0)
             } else if band > 0.0 {
                 rare_joint(sim, jv, side, bitmap, band)
             } else {
