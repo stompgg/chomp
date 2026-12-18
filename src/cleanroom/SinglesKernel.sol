@@ -686,10 +686,12 @@ library SinglesKernel {
     /// @dev Runs every live instance in `target`'s bucket that listens at `step`, in insertion order.
     ///      The bucket length is re-read after each dispatch, so an instance appended to the same
     ///      target during the pass also runs (the legacy dirty-count rule).
+    ///      The bucket must be loaded: the global bucket and the actives' always are, and a caller that
+    ///      can reach a bench mon loads its bucket before it tests the lane's step union
+    ///      (_ensureLoaded). An unloaded bucket has an empty step index, so nothing would run.
     function _runEffects(uint256 f, uint256 target, uint256 step, uint256 subject, uint256 prior) internal {
         unchecked {
             uint256 b = FrameLib.bucketOf(target);
-            ensureBucket(f, b);
             uint256 base = b * FrameLib.BUCKET_SLOTS;
             uint256 ip = f + FrameLib.IDX_OFFSET + (b << 5);
             uint256 sh = step << 4;
