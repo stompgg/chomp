@@ -1969,7 +1969,9 @@ library SinglesKernel {
                         fct := sub(100, pct)
                         if iszero(lt(pct, 100)) { fct := 1 }
                     }
-                    fct := exp(fct, and(shr(1, ln), 0x7F))
+                    // One stack (the common case) needs no power.
+                    let cnt := and(shr(1, ln), 0x7F)
+                    if gt(cnt, 1) { fct := exp(fct, cnt) }
                 }
                 let bw := add(f, BOOST_BYTE_OFFSET)
                 for { let j := 0 } lt(j, n) { j := add(j, 1) } {
@@ -2008,8 +2010,11 @@ library SinglesKernel {
                     }
                 }
                 function fin(num, t) -> v {
-                    let d := exp(100, t)
-                    if iszero(d) { d := 1 }
+                    let d := 100
+                    if gt(t, 1) {
+                        d := exp(100, t)
+                        if iszero(d) { d := 1 }
+                    }
                     v := div(num, d)
                     if gt(v, 0xFFFFFF) { v := 0xFFFFFF }
                     if iszero(v) { v := 1 }
