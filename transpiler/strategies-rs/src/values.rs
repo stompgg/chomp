@@ -34,7 +34,7 @@ use crate::doubles::{active_slots, side_ko_bitmap, side_slots, slot_options, Joi
 use crate::evaluator::{DoublesSpec, ValueSpec};
 use crate::persona::{band_pick, Pref};
 use crate::roster::RosterMon;
-use crate::search::{decide_leaf, decide_styled_leaf, Leaf, RootValues, MUNCH_SINGLES_DEPTH};
+use crate::search::{decide_leaf, decide_styled_leaf, Leaf, Reach, RootValues, MUNCH_SINGLES_DEPTH};
 use crate::sim::{pack_side, HypoMove, Sim};
 use crate::texture::{rarity, Texture, N_VIEWS};
 use crate::view::{capture_view, move_slot, read_team, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU};
@@ -300,15 +300,30 @@ impl StateBand {
     }
 }
 
+/// The rows whose next board can change the rare-state band's pick: the shipped pick and the rows
+/// `band_pick` walks (guidance within `band` of the best, its gate). The walk skips every other row
+/// whatever its preference, so their boards are never needed; None when no row but the shipped
+/// pick is within the band (the band then plays the shipped pick).
+fn band_rows(guide: &[f64], hell: usize, band: f64) -> Option<Vec<bool>> {
+    let g_best = guide.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let want: Vec<bool> = guide.iter().enumerate().map(|(i, &g)| i == hell || g >= g_best - band).collect();
+    (want.iter().filter(|&&w| w).count() > 1).then_some(want)
+}
+
 /// Each singles row's next board: one turn simulated on a fork with the revealed opposing move
-/// (`pm`), read as the seat's texture. A row whose turn panics reads as no rarity. The fork counter
-/// is restored, so later fork keys are unchanged.
-fn next_boards(sim: &mut Sim, seat: Seat, bk: B256, rows: &[Mv], pm: Mv, sb: &StateBand) -> Vec<i64> {
+/// (`pm`), read as the seat's texture. Only the rows in `want` are simulated (the others read 0).
+/// A row whose turn panics reads as no rarity. The fork counter is restored, so later fork keys
+/// are unchanged.
+fn next_boards(sim: &mut Sim, seat: Seat, bk: B256, rows: &[Mv], want: &[bool], pm: Mv, sb: &StateBand) -> Vec<i64> {
     let fc = sim.fork_counter();
     let theirs = HypoMove { move_index: pm.move_index, salt: 2, extra_data: pm.extra_data };
     let out = rows
         .iter()
-        .map(|m| {
+        .zip(want)
+        .map(|(m, &want)| {
+            if !want {
+                return 0;
+            }
             let own = HypoMove { move_index: m.move_index, salt: 1, extra_data: m.extra_data };
             let (p0, p1) = if seat.cpu == 1 { (theirs, own) } else { (own, theirs) };
             match catch_unwind(AssertUnwindSafe(|| sim.apply_hypothetical_from(bk, Some(p0), Some(p1)))) {
@@ -331,13 +346,17 @@ fn next_boards(sim: &mut Sim, seat: Seat, bk: B256, rows: &[Mv], pm: Mv, sb: &St
 
 /// Each doubles joint's next board, the opposing slots resting (the side has no peek); as
 /// [`next_boards`].
-fn next_boards_doubles(sim: &mut Sim, side: u8, rows: &[(Mv, Mv)], sb: &StateBand) -> Vec<i64> {
+fn next_boards_doubles(sim: &mut Sim, side: u8, rows: &[(Mv, Mv)], want: &[bool], sb: &StateBand) -> Vec<i64> {
     let bk = sim.battle_key;
     let fc = sim.fork_counter();
     let rest = pack_side(NO_OP_INDEX, 0, NO_OP_INDEX, 0, 2);
     let out = rows
         .iter()
-        .map(|&(a, c)| {
+        .zip(want)
+        .map(|(&(a, c), &want)| {
+            if !want {
+                return 0;
+            }
             let own = pack_side(a.move_index, a.extra_data, c.move_index, c.extra_data, 1);
             let (s0, s1) = if side == 0 { (own, rest) } else { (rest, own) };
             match catch_unwind(AssertUnwindSafe(|| sim.apply_hypothetical_slot(bk, s0, s1))) {
@@ -370,7 +389,8 @@ impl Bot for ValueBot {
             // Rows by next-board rarity, then by the move's shipped share (switches and rests last).
             let (seat, bk, me) = (ctx.seat, view.bk, view.cpu_active);
             let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
-                let rare = next_boards(sim, seat, bk, &rv.rows, pm, &sb);
+                let Some(want) = band_rows(&rv.guide, rv.hell, sb.band) else { return rv.hell };
+                let rare = next_boards(sim, seat, bk, &rv.rows, &want, pm, &sb);
                 let pref: Vec<(Reverse<i64>, u8)> = rv
                     .rows
                     .iter()
@@ -386,7 +406,8 @@ impl Bot for ValueBot {
                     .collect();
                 band_pick(sim, rv, &vec![false; pref.len()], &pref, sb.band, 0.0)
             };
-            decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, sb.band, &mut policy)
+            let reach = Reach { band: sb.band, of_best: true };
+            decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, reach, &mut policy)
         } else if self.rare_band > 0.0 {
             let (seat, bk, me, band) = (ctx.seat, view.bk, view.cpu_active, self.rare_band);
             let mut policy = |sim: &mut Sim, rv: &mut RootValues| -> usize {
@@ -409,7 +430,8 @@ impl Bot for ValueBot {
                 }
                 band_pick(sim, rv, &vec![false; pref.len()], &pref, band, 0.0)
             };
-            decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, band, &mut policy)
+            let reach = Reach { band, of_best: true };
+            decide_styled_leaf(ctx.sim, seat, view, pm, leaf, depth, peek, ctx.rng, &opts, reach, &mut policy)
         } else {
             decide_leaf(ctx.sim, ctx.seat, view, pm, leaf, depth, peek, ctx.rng, &opts)
         };
@@ -456,8 +478,13 @@ impl Bot for DoublesValueBot {
         let vetoed = self.stall.vetoes(sim);
         let mut policy = |sim: &mut Sim, jv: &mut JointValues| -> usize {
             let pick = if let Some(sb) = state {
-                let pref: Vec<Reverse<i64>> = next_boards_doubles(sim, side, &jv.rows, &sb).into_iter().map(Reverse).collect();
-                band_pick(sim, jv, &vec![false; pref.len()], &pref, sb.band, 0.0)
+                match band_rows(&jv.guide, jv.hell, sb.band) {
+                    Some(want) => {
+                        let pref: Vec<Reverse<i64>> = next_boards_doubles(sim, side, &jv.rows, &want, &sb).into_iter().map(Reverse).collect();
+                        band_pick(sim, jv, &vec![false; pref.len()], &pref, sb.band, 0.0)
+                    }
+                    None => jv.hell,
+                }
             } else if band > 0.0 {
                 rare_joint(sim, jv, side, bitmap, band)
             } else {

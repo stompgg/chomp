@@ -15,6 +15,7 @@
 //! switches and then the weakest moves by base power while always keeping rest. Root shaping:
 //! one row per valid team-slot target, the dominance veto, the stall veto and rest-first ties.
 
+use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use chomp_rt::B256;
@@ -79,11 +80,18 @@ fn move_base_powers(sim: &mut Sim, seat: Seat, key: B256, moves: &[Mv]) -> Vec<i
 /// Candidate actions for `seat` at `key`: all moves + all switches + rest, capped at
 /// `cap` (0 = [`MAX_ACTIONS`]). Rest is ALWAYS kept — banking stamina is a real line
 /// (and the opponent model needs it too: greedy/heuristic rest); the cap then trims
-/// trailing switches, and only after those the weakest moves.
-fn candidates(sim: &mut Sim, seat: Seat, key: B256, cap: usize) -> Vec<Mv> {
+/// trailing switches, and only after those the weakest moves. `lean` builds the same list without
+/// validating switches the cap drops anyway (the risk nodes' lists; the shipped nodes keep the
+/// full enumeration).
+fn candidates(sim: &mut Sim, seat: Seat, key: B256, cap: usize, lean: bool) -> Vec<Mv> {
     let cap = if cap == 0 { MAX_ACTIONS } else { cap.min(MAX_ACTIONS) };
     let mut local = JsRng::new(ENUM_SEED);
-    let v = calculate_valid_moves(sim, seat, key, &mut local);
+    // On a turn with moves the no-op takes one place, leaving `cap - 1` for moves then switches.
+    let v = if lean {
+        crate::view::valid_moves_within(sim, seat, key, &mut local, cap.saturating_sub(1).max(1))
+    } else {
+        calculate_valid_moves(sim, seat, key, &mut local)
+    };
     let room = cap.saturating_sub(v.no_op.len()).max(1);
     // Enumeration order is LOADOUT order, so an unranked truncate keeps slot 0 — a heal as
     // readily as the mon's only KO, and an opponent column that can't reach its damage move
@@ -118,15 +126,15 @@ fn step(sim: &mut Sim, seat: Seat, key: B256, my: Option<Mv>, opp: Option<Mv>) -
 
 /// The two sides' action lists at `key` given the (virtual) switch flag:
 /// 0 = opp-only acts, 1 = CPU-only acts, 2 = both. A non-acting side is `[None]`.
-fn action_lists(sim: &mut Sim, seat: Seat, key: B256, flag: u8, cap: usize) -> (Vec<Option<Mv>>, Vec<Option<Mv>>) {
+fn action_lists(sim: &mut Sim, seat: Seat, key: B256, flag: u8, cap: usize, lean: bool) -> (Vec<Option<Mv>>, Vec<Option<Mv>>) {
     let my = if flag != 0 {
-        candidates(sim, seat, key, cap).into_iter().map(Some).collect::<Vec<_>>()
+        candidates(sim, seat, key, cap, lean).into_iter().map(Some).collect::<Vec<_>>()
     } else {
         vec![None]
     };
     let opp = if flag != 1 {
         let opp_seat = Seat { cpu: 1 - seat.cpu };
-        candidates(sim, opp_seat, key, cap).into_iter().map(Some).collect::<Vec<_>>()
+        candidates(sim, opp_seat, key, cap, lean).into_iter().map(Some).collect::<Vec<_>>()
     } else {
         vec![None]
     };
@@ -180,8 +188,102 @@ struct Node<'a> {
     int_cap: usize,
     int_cap_deep: usize,
     /// 0: the opponent minimises (maximin). λ > 0: a row is worth (1-λ)·worst + λ·mean over the
-    /// opponent's replies, every reply searched exactly (no pruning).
+    /// opponent's replies, every reply valued exactly ([`risk_value`]).
     risk: f64,
+    keep: Keep<'a>,
+}
+
+/// The forks the guidance pass makes two plies below the root, kept for the deepened rows' risk
+/// nodes ([`risk_value`]). At depth 3 a risk node sits where the guidance node of the same root row
+/// and reply does, and its children are that node's children: the same moves forked from the same
+/// state, so a kept fork IS the risk node's child. Only searches with a risk node keep anything
+/// (the shipped searches never do). The forks of a row that leaves the beam are disposed at once
+/// (only a beam row is deepened unasked, and live forks slow every fork), the rest with the root
+/// values ([`RootValues::release`]).
+#[derive(Default)]
+struct Kept {
+    /// The root row and reply the node being searched hangs under.
+    path: Pair,
+    /// The current guidance node's children a risk node would ask for: its candidates on each side,
+    /// capped as there.
+    wanted: (Vec<Option<Mv>>, Vec<Option<Mv>>),
+    /// Per root row and reply, its guidance node's kept children by their own moves.
+    forks: Vec<(Pair, Vec<(Pair, B256)>)>,
+}
+
+/// A CPU move and an opponent move (either None for a side that does not act).
+type Pair = (Option<Mv>, Option<Mv>);
+
+impl Kept {
+    /// Dispose every fork kept under root row `a`.
+    fn release_row(&mut self, sim: &mut Sim, a: Option<Mv>) {
+        self.forks.retain(|(path, kids)| {
+            if path.0 != a {
+                return true;
+            }
+            for &(_, fork) in kids {
+                sim.dispose_fork(fork);
+            }
+            false
+        });
+    }
+}
+
+/// What a node does with its children's forks: dispose them (`Off`), keep them under the current
+/// root path (`Store`: the guidance node one ply below the root), or look its risk node's children
+/// up first (`Load`: a deepened row's node there).
+#[derive(Clone, Copy)]
+enum Keep<'a> {
+    Off,
+    Store(&'a RefCell<Kept>),
+    Load(&'a RefCell<Kept>),
+}
+
+impl Keep<'_> {
+    /// Mark the root row and reply the next node hangs under.
+    fn at(self, a: Option<Mv>, o: Option<Mv>) {
+        if let Keep::Store(kept) | Keep::Load(kept) = self {
+            kept.borrow_mut().path = (a, o);
+        }
+    }
+
+    /// Entering a node at `key`: a `Store` node notes which children to keep.
+    fn enter(self, sim: &mut Sim, seat: Seat, key: B256, flag: u8) {
+        if let Keep::Store(kept) = self {
+            kept.borrow_mut().wanted = action_lists(sim, seat, key, flag, INT_CAP, true);
+        }
+    }
+
+    /// Done with the current node's child `(a, o)`: kept if a risk node would ask for it, else
+    /// disposed.
+    fn done(self, sim: &mut Sim, a: Option<Mv>, o: Option<Mv>, child: B256) {
+        if let Keep::Store(kept) = self {
+            let kept = &mut *kept.borrow_mut();
+            if kept.wanted.0.contains(&a) && kept.wanted.1.contains(&o) {
+                match kept.forks.iter_mut().find(|(p, _)| *p == kept.path) {
+                    Some((_, kids)) => kids.push(((a, o), child)),
+                    None => kept.forks.push((kept.path, vec![((a, o), child)])),
+                }
+                return;
+            }
+        }
+        sim.dispose_fork(child);
+    }
+
+    /// The kept child `(a, o)` of the current node, if any.
+    fn find(self, a: Option<Mv>, o: Option<Mv>) -> Option<B256> {
+        let Keep::Load(kept) = self else { return None };
+        let kept = kept.borrow();
+        let (_, kids) = kept.forks.iter().find(|(p, _)| *p == kept.path)?;
+        kids.iter().find(|&&(p, _)| p == (a, o)).map(|&(_, fork)| fork)
+    }
+}
+
+impl Node<'_> {
+    /// The candidate cap of a node at `depth`: `int_cap`, or `int_cap_deep` at the last ply.
+    fn cap(&self, depth: u32) -> usize {
+        if depth >= 2 || self.int_cap_deep == 0 { self.int_cap } else { self.int_cap_deep }
+    }
 }
 
 /// Per-remaining-depth move-ordering hints shared by sibling nodes: the CPU row that last won a
@@ -198,38 +300,51 @@ fn hint_first(list: &mut [Option<Mv>], hint: Option<Mv>) {
     }
 }
 
-/// Recursive value of the position at `key`, CPU-perspective. `int_cap` bounds interior
-/// candidate lists (0 = full width). Fail-soft alpha-beta: a value outside `(alpha, beta)` is
-/// only a bound on the side it fell, which is all the caller reads.
-fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64, beta: f64, k: &mut Killers) -> f64 {
-    let view = capture_view(sim, seat, key);
-    let (cpu_alive, opp_alive) = alive(&view);
-    // Mate-distance discounting: more remaining depth = terminal reached sooner.
-    // Faster wins and later losses score strictly better — no dithering at the kill.
+/// A decided position's value (None while the battle is on): a win or a loss, discounted by mate
+/// distance (more remaining depth = terminal reached sooner, so faster wins and later losses
+/// score strictly better: no dithering at the kill).
+fn decided(sim: &mut Sim, seat: Seat, key: B256, view: &BattleView, depth: u32) -> Option<f64> {
+    let (cpu_alive, opp_alive) = alive(view);
     if opp_alive <= 0 {
-        return WIN + depth as f64;
+        return Some(WIN + depth as f64);
     }
     if cpu_alive <= 0 {
-        return LOSS - depth as f64;
+        return Some(LOSS - depth as f64);
     }
     // The KO counts can lag the engine's own verdict, and `_executeInternal` panics on a battle
     // it considers finished — so score a decided node here rather than forking one.
-    let winner = winner_index(sim, key, seat);
-    if winner != 2 {
-        return if winner == VCPU { WIN + depth as f64 } else { LOSS - depth as f64 };
+    match winner_index(sim, key, seat) {
+        2 => None,
+        w if w == VCPU => Some(WIN + depth as f64),
+        _ => Some(LOSS - depth as f64),
+    }
+}
+
+/// Recursive value of the position at `key`, CPU-perspective. `int_cap` bounds interior
+/// candidate lists (0 = full width). Fail-soft alpha-beta: a value outside `(alpha, beta)` is
+/// only a bound on the side it fell, which is all the caller reads.
+#[allow(clippy::too_many_arguments)]
+fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64, beta: f64, k: &mut Killers) -> f64 {
+    let view = capture_view(sim, seat, key);
+    if let Some(v) = decided(sim, seat, key, &view, depth) {
+        return v;
     }
     if depth == 0 {
         return n.w.score(sim, seat, &view);
     }
 
-    let cap = if depth >= 2 || n.int_cap_deep == 0 { n.int_cap } else { n.int_cap_deep };
-    let (mut my, mut opp) = action_lists(sim, seat, key, view.switch_flag, cap);
+    let cap = n.cap(depth);
+    // A risk node builds its lists lean (the same lists); every other node as it always has.
+    let (mut my, mut opp) = action_lists(sim, seat, key, view.switch_flag, cap, n.risk > 0.0);
     let d = depth as usize;
     hint_first(&mut my, k[d][0]);
     hint_first(&mut opp, k[d][1]);
     if n.risk > 0.0 {
-        return risk_value(sim, seat, key, n, depth, &my, &opp, k);
+        return risk_value(sim, seat, key, n, depth, &my, &opp, alpha, k);
     }
+    let (keep, below) = (n.keep, Node { keep: Keep::Off, ..*n });
+    let n = &below;
+    keep.enter(sim, seat, key, view.switch_flag);
     let mut best = f64::NEG_INFINITY;
     for a in &my {
         let mut worst = f64::INFINITY;
@@ -238,7 +353,7 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
             let lo = best.max(alpha);
             let child = step(sim, seat, key, *a, *o);
             let v = value(sim, seat, child, n, depth - 1, lo, worst.min(beta), k);
-            sim.dispose_fork(child);
+            keep.done(sim, *a, *o, child);
             if v < worst {
                 worst = v;
                 refute = j;
@@ -261,32 +376,161 @@ fn value(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, alpha: f64,
     best
 }
 
-/// [`value`]'s node under a risk attitude: each row is (1-λ)·worst + λ·mean over every reply,
-/// each reply searched exactly; the CPU takes the best row. Only this node mixes: the plies below
-/// it are plain maximin (pruned), so the attitude applies to the opponent's first reply.
+/// [`value`]'s node under a risk attitude: each row is (1-λ)·worst + λ·mean over every reply, each
+/// reply valued exactly; the CPU takes the best row. Only this node mixes: the plies below it are
+/// plain maximin, so the attitude applies to the opponent's first reply.
+///
+/// Fail-soft like [`value`]: exact above `alpha`, else an upper bound at or below `alpha`. The rows
+/// are bounded before they are valued ([`RiskKid`]), the most promising row is valued first, and a
+/// row whose bound cannot beat the best row (or `alpha`) is never finished. A finished row sums its
+/// replies in candidate order, so every exact value is bit-for-bit the unpruned node's.
 #[allow(clippy::too_many_arguments)]
 fn risk_value(
-    sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, my: &[Option<Mv>], opp: &[Option<Mv>], k: &mut Killers,
+    sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, my: &[Option<Mv>], opp: &[Option<Mv>], alpha: f64,
+    k: &mut Killers,
 ) -> f64 {
     let lam = n.risk;
-    let below = Node { risk: 0.0, ..*n };
+    let keep = n.keep;
+    let below = Node { risk: 0.0, keep: Keep::Off, ..*n };
     let n = &below;
-    let mut best = f64::NEG_INFINITY;
-    for a in my {
+    let width = opp.len() as f64;
+    // Phase 1: every reply's child (kept by the guidance pass, or forked), bounded from above.
+    let mut kids: Vec<Vec<RiskKid>> = my
+        .iter()
+        .map(|a| opp.iter().map(|o| RiskKid::bound(sim, seat, key, *a, *o, keep.find(*a, *o), n, depth - 1, k)).collect())
+        .collect();
+    let row_value = |row: &[RiskKid]| -> f64 {
         let (mut worst, mut sum) = (f64::INFINITY, 0.0f64);
-        for o in opp {
-            let child = step(sim, seat, key, *a, *o);
-            let v = value(sim, seat, child, n, depth - 1, f64::NEG_INFINITY, f64::INFINITY, k);
-            sim.dispose_fork(child);
+        for kid in row {
+            let v = kid.upper();
             worst = worst.min(v);
             sum += v;
         }
-        let v = (1.0 - lam) * worst + lam * sum / opp.len() as f64;
-        if v > best {
-            best = v;
+        (1.0 - lam) * worst + lam * sum / width
+    };
+    // Phase 2: rows by bound, best first; finish a row's replies only while it can still win.
+    let mut order: Vec<(usize, f64)> = kids.iter().enumerate().map(|(i, row)| (i, row_value(row))).collect();
+    order.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let (mut best, mut cut) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (i, ub) in order {
+        let bar = best.max(alpha);
+        let row = &mut kids[i];
+        let mut v = ub;
+        if v > bar {
+            for j in 0..row.len() {
+                row[j].finish(sim, seat, n, k);
+                v = row_value(row);
+                if v <= bar {
+                    break;
+                }
+            }
+        }
+        if v <= bar {
+            cut = cut.max(v);
+        } else {
+            best = v; // every reply exact: the row's exact value
         }
     }
-    best
+    for row in kids {
+        for kid in row {
+            kid.dispose(sim);
+        }
+    }
+    if best > alpha { best } else { best.max(cut) }
+}
+
+/// One reply's child under a risk node, at depth 1 or deeper: its exact value once finished, and
+/// before that an upper bound. At depth 1 the bound is each CPU row's value against the first
+/// opponent reply (the max over rows of a row's first reply bounds the maximin from above), and
+/// finishing reuses those leaves, so a finished child costs the leaves plain maximin visits.
+struct RiskKid {
+    key: B256,
+    /// The fork is this node's own (not a kept guidance fork).
+    owned: bool,
+    exact: Option<f64>,
+    my: Vec<Option<Mv>>,
+    opp: Vec<Option<Mv>>,
+    /// Each CPU row's value against `opp[0]` (depth 1).
+    first: Vec<f64>,
+}
+
+impl RiskKid {
+    #[allow(clippy::too_many_arguments)]
+    fn bound(
+        sim: &mut Sim, seat: Seat, key: B256, a: Option<Mv>, o: Option<Mv>, kept: Option<B256>, n: &Node, depth: u32,
+        k: &mut Killers,
+    ) -> RiskKid {
+        let (child, owned) = match kept {
+            Some(child) => (child, false),
+            None => (step(sim, seat, key, a, o), true),
+        };
+        let mut kid = RiskKid { key: child, owned, exact: None, my: Vec::new(), opp: Vec::new(), first: Vec::new() };
+        if depth != 1 {
+            let v = value(sim, seat, child, n, depth, f64::NEG_INFINITY, f64::INFINITY, k);
+            kid.exact = Some(v);
+            return kid;
+        }
+        // `value`'s depth-1 node.
+        let view = capture_view(sim, seat, child);
+        kid.exact = decided(sim, seat, child, &view, depth);
+        if kid.exact.is_some() {
+            return kid;
+        }
+        let (mut my, mut opp) = action_lists(sim, seat, child, view.switch_flag, n.cap(depth), true);
+        hint_first(&mut my, k[1][0]);
+        hint_first(&mut opp, k[1][1]);
+        kid.first = my.iter().map(|a| leaf(sim, seat, child, *a, opp[0], n, k)).collect();
+        if opp.len() == 1 {
+            kid.exact = Some(kid.first.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        }
+        (kid.my, kid.opp) = (my, opp);
+        kid
+    }
+
+    /// The exact value, or the bound while unfinished.
+    fn upper(&self) -> f64 {
+        self.exact.unwrap_or_else(|| self.first.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+    }
+
+    /// Value the child exactly: `value`'s depth-1 maximin over the leaves, the first replies reused.
+    fn finish(&mut self, sim: &mut Sim, seat: Seat, n: &Node, k: &mut Killers) {
+        if self.exact.is_some() {
+            return;
+        }
+        let mut best = f64::NEG_INFINITY;
+        for (i, a) in self.my.iter().enumerate() {
+            let mut worst = self.first[i];
+            for o in &self.opp[1..] {
+                if worst <= best {
+                    break;
+                }
+                let v = leaf(sim, seat, self.key, *a, *o, n, k);
+                if v < worst {
+                    worst = v;
+                    k[1][1] = *o;
+                }
+            }
+            if worst > best {
+                best = worst;
+                k[1][0] = *a;
+            }
+        }
+        self.exact = Some(best);
+    }
+
+    fn dispose(self, sim: &mut Sim) {
+        if self.owned {
+            sim.dispose_fork(self.key);
+        }
+    }
+}
+
+/// A leaf under `key`: one ply forked and scored.
+fn leaf(sim: &mut Sim, seat: Seat, key: B256, a: Option<Mv>, o: Option<Mv>, n: &Node, k: &mut Killers) -> f64 {
+    let child = step(sim, seat, key, a, o);
+    let v = value(sim, seat, child, n, 0, f64::NEG_INFINITY, f64::INFINITY, k);
+    sim.dispose_fork(child);
+    v
 }
 
 /// A safe legal move for the fallback path (first move → switch → rest).
@@ -455,9 +699,10 @@ pub fn decide_leaf(
 #[allow(clippy::too_many_arguments)]
 fn guide_row(
     sim: &mut Sim, seat: Seat, key: B256, w: Leaf, depth: u32, a: Option<Mv>, opp: &mut [Option<Mv>],
-    blind: Option<&Blind>, bound: f64, k: &mut Killers,
+    blind: Option<&Blind>, bound: f64, k: &mut Killers, kept: Option<&RefCell<Kept>>,
 ) -> f64 {
-    let node = Node { w, int_cap: 0, int_cap_deep: 0, risk: 0.0 };
+    let keep = kept.map_or(Keep::Off, Keep::Store);
+    let node = Node { w, int_cap: 0, int_cap_deep: 0, risk: 0.0, keep };
     if let Some(b) = blind {
         return b.value(sim, seat, key, a, &node, depth - 2, k);
     }
@@ -465,6 +710,7 @@ fn guide_row(
     let mut refute = 0usize;
     for (j, o) in opp.iter().enumerate() {
         let child = step(sim, seat, key, a, *o);
+        keep.at(a, *o);
         let v = value(sim, seat, child, &node, depth - 2, bound, worst, k);
         sim.dispose_fork(child);
         if v < worst {
@@ -485,9 +731,10 @@ fn guide_row(
 #[allow(clippy::too_many_arguments)]
 fn deep_row(
     sim: &mut Sim, seat: Seat, key: B256, w: Leaf, depth: u32, a: Option<Mv>, opp: &mut [Option<Mv>],
-    blind: Option<&Blind>, floor: f64, k: &mut Killers,
+    blind: Option<&Blind>, floor: f64, k: &mut Killers, kept: Option<&RefCell<Kept>>,
 ) -> f64 {
-    let node = Node { w, int_cap: INT_CAP, int_cap_deep: INT_CAP_DEEP, risk: w.risk() };
+    let keep = kept.map_or(Keep::Off, Keep::Load);
+    let node = Node { w, int_cap: INT_CAP, int_cap_deep: INT_CAP_DEEP, risk: w.risk(), keep };
     if let Some(b) = blind {
         return b.value(sim, seat, key, a, &node, depth - 1, k);
     }
@@ -495,6 +742,7 @@ fn deep_row(
     let mut refute = 0usize;
     for (j, o) in opp.iter().enumerate() {
         let child = step(sim, seat, key, a, *o);
+        keep.at(a, *o);
         let v = value(sim, seat, child, &node, depth - 1, floor, worst, k);
         sim.dispose_fork(child);
         if v < worst {
@@ -538,6 +786,7 @@ impl Blind {
         let mut acc = 0.0f64;
         for (o, wt) in self.opp.iter().zip(&self.wts) {
             let child = step(sim, seat, key, a, *o);
+            node.keep.at(a, *o);
             acc += wt * value(sim, seat, child, node, depth, f64::NEG_INFINITY, f64::INFINITY, k);
             sim.dispose_fork(child);
         }
@@ -570,7 +819,7 @@ impl Root {
 }
 
 fn root_rows(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, peek: bool, opts: &SearchOpts) -> Root {
-    let (my, opp_full) = action_lists(sim, seat, view.bk, view.switch_flag, 0);
+    let (my, opp_full) = action_lists(sim, seat, view.bk, view.switch_flag, 0, false);
     let blind_opp = if peek && view.switch_flag == 2 { Some(opp_full.clone()) } else { None };
     // Peek-at-root: the opponent's move IS revealed this turn (`pm`) → best-respond to it (a single
     // opponent action), maximin only deeper. Without peek, the full no-peek grid at the root too.
@@ -653,7 +902,8 @@ fn decide_inner(
     let mv = if root.my.len() == 1 {
         root.my[0].unwrap_or(REST_MV) // one legal row: the search can only return it
     } else {
-        let rv = beam_values(sim, seat, key, w, depth, root, 0.0);
+        let mut rv = beam_values(sim, seat, key, w, depth, root, Reach { band: 0.0, of_best: false });
+        rv.release(sim);
         rv.rows[rv.hell]
     };
     sim.set_fork_counter(saved_fc);
@@ -684,9 +934,22 @@ pub struct RootValues<'w> {
     pub hell: usize,
     /// Rows deepened beyond the shipped beam.
     pub extra: u32,
+    /// The guidance pass's kept forks (searches with a risk node only).
+    kept: Option<RefCell<Kept>>,
 }
 
 impl RootValues<'_> {
+    /// Dispose the forks kept for the deepened rows. Call once the policy has picked.
+    pub fn release(&mut self, sim: &mut Sim) {
+        if let Some(kept) = self.kept.take() {
+            for (_, kids) in kept.into_inner().forks {
+                for (_, fork) in kids {
+                    sim.dispose_fork(fork);
+                }
+            }
+        }
+    }
+
     /// Full-depth value of the shipped pick (always exact).
     pub fn hell_value(&self) -> f64 {
         self.deep[self.hell].map(|(v, _)| v).unwrap_or(f64::NEG_INFINITY)
@@ -702,19 +965,30 @@ impl RootValues<'_> {
             self.extra += 1;
         }
         let blind = self.blind.as_ref().filter(|_| self.blind_rows[i]);
-        let v = deep_row(sim, self.seat, self.key, self.w, self.depth, Some(self.rows[i]), &mut self.opp, blind, floor, &mut self.k);
+        let v = deep_row(sim, self.seat, self.key, self.w, self.depth, Some(self.rows[i]), &mut self.opp, blind, floor, &mut self.k, self.kept.as_ref());
         self.deep[i] = Some((v, floor));
         v
     }
 }
 
+/// How much of the root a styled policy reads exactly ([`decide_styled_leaf`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reach {
+    /// Rows within `band` of the best stay exact at both the guidance and the deepened pass.
+    pub band: f64,
+    /// Guidance values are exact only within `band` of the best guidance value (else within it of
+    /// the [`BEAM_K`]-th best, a wider set): enough for a `band_pick` gated at `band` itself (no
+    /// catastrophe margin), which reads no other row's guidance value.
+    pub of_best: bool,
+}
+
 /// Value the root like the shipped beam search, keeping every row's value instead of only the
-/// argmax. Rows within `band` of the best stay exact at both the guidance and the deepened pass;
-/// the shipped pick is unchanged. None when the position is not a free beam decision.
+/// argmax (exact as `reach` asks); the shipped pick is unchanged. None when the position is not a
+/// free beam decision.
 #[allow(clippy::too_many_arguments)]
 fn root_values<'w>(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: Leaf<'w>, depth: u32, peek: bool,
-    opts: &SearchOpts, band: f64,
+    opts: &SearchOpts, reach: Reach,
 ) -> Option<RootValues<'w>> {
     if view.switch_flag != 2 {
         return None;
@@ -723,16 +997,20 @@ fn root_values<'w>(
     if root.my.len() < 2 {
         return None; // one legal row: the shipped search returns it without valuing
     }
-    Some(beam_values(sim, seat, view.bk, w, depth.clamp(2, MAX_DEPTH), root, band))
+    Some(beam_values(sim, seat, view.bk, w, depth.clamp(2, MAX_DEPTH), root, reach))
 }
 
 /// The shipped beam over `root`: every row's guidance value (depth-1 shape; exact above the
-/// [`BEAM_K`]-th best minus `band`, else an upper bound), then the beam rows deepened to full depth
-/// (exact above the running best minus `band`). `hell` is the beam's pick; `band` 0 is exactly the
-/// shipped search.
-fn beam_values<'w>(sim: &mut Sim, seat: Seat, key: B256, w: Leaf<'w>, depth: u32, root: Root, band: f64) -> RootValues<'w> {
+/// [`BEAM_K`]-th best minus `band`, or with `of_best` within `band` of the best, else an upper
+/// bound), then the beam rows deepened to full depth (exact above the running best minus `band`).
+/// `hell` is the beam's pick; `band` 0 is exactly the shipped search.
+fn beam_values<'w>(sim: &mut Sim, seat: Seat, key: B256, w: Leaf<'w>, depth: u32, root: Root, reach: Reach) -> RootValues<'w> {
+    let band = reach.band;
     let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
     let my = &root.my;
+    // A risk node's children are the guidance node's children of the same root row and reply
+    // (depth 3: both sit two plies below the root), so the guidance pass keeps them.
+    let kept = (w.risk() > 0.0 && depth == MAX_DEPTH).then(RefCell::<Kept>::default);
     // The reply that refuted a row is tried first against the next (as interior nodes do), so the
     // argmax-invariant row prune fires sooner. Values are unchanged.
     let mut opp = root.opp.clone();
@@ -741,13 +1019,30 @@ fn beam_values<'w>(sim: &mut Sim, seat: Seat, key: B256, w: Leaf<'w>, depth: u32
     let beam_k = BEAM_K;
     let mut top_vals: Vec<f64> = Vec::with_capacity(beam_k + 1);
     let mut guide = Vec::with_capacity(my.len());
+    // The rows in the beam so far (by value, the earlier of equal rows first): only their kept
+    // forks can be revisited by the beam's deepened rows, so a row leaving it releases its forks.
+    let mut beam: Vec<(f64, usize)> = Vec::with_capacity(beam_k + 1);
     for (i, a) in my.iter().enumerate() {
-        let bound = if top_vals.len() >= beam_k { top_vals[beam_k - 1] - band } else { f64::NEG_INFINITY };
-        let v = guide_row(sim, seat, key, w, depth, *a, &mut opp, root.blind_for(i), bound, &mut k);
+        // With `of_best`, the bound rises to just under the running best minus `band` (a row at the
+        // final best minus `band` stays exact) where that is below the K-th best.
+        let bound = match top_vals.get(beam_k - 1) {
+            None => f64::NEG_INFINITY,
+            Some(&kth) if reach.of_best => kth.min((top_vals[0] - band).next_down()),
+            Some(&kth) => kth - band,
+        };
+        let v = guide_row(sim, seat, key, w, depth, *a, &mut opp, root.blind_for(i), bound, &mut k, kept.as_ref());
         if v > bound {
             top_vals.push(v);
             top_vals.sort_by(|a, b| b.total_cmp(a));
             top_vals.truncate(beam_k);
+        }
+        if let Some(kept) = &kept {
+            beam.push((v, i));
+            beam.sort_by(|a, b| b.0.total_cmp(&a.0));
+            if beam.len() > beam_k {
+                let (_, out) = beam.pop().expect("beam over capacity");
+                kept.borrow_mut().release_row(sim, my[out]);
+            }
         }
         guide.push(v);
     }
@@ -756,7 +1051,7 @@ fn beam_values<'w>(sim: &mut Sim, seat: Seat, key: B256, w: Leaf<'w>, depth: u32
     let (mut hell, mut best_val) = (guided[0].0, f64::NEG_INFINITY);
     for &(i, _) in &guided {
         let floor = best_val - band;
-        let v = deep_row(sim, seat, key, w, depth, my[i], &mut opp, root.blind_for(i), floor, &mut k);
+        let v = deep_row(sim, seat, key, w, depth, my[i], &mut opp, root.blind_for(i), floor, &mut k, kept.as_ref());
         deep[i] = Some((v, floor));
         if v > best_val {
             best_val = v;
@@ -765,7 +1060,7 @@ fn beam_values<'w>(sim: &mut Sim, seat: Seat, key: B256, w: Leaf<'w>, depth: u32
     }
     let rows = my.iter().map(|m| m.unwrap_or(REST_MV)).collect();
     let Root { blind, blind_rows, .. } = root;
-    RootValues { seat, key, w, depth, opp, blind, blind_rows, k, rows, guide, deep, hell, extra: 0 }
+    RootValues { seat, key, w, depth, opp, blind, blind_rows, k, rows, guide, deep, hell, extra: 0, kept }
 }
 
 /// [`decide_with`], except that on a free beam decision `policy` picks the row from the root
@@ -775,19 +1070,21 @@ pub fn decide_styled(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: &Weights, depth: u32, peek: bool, rng: &mut JsRng,
     opts: &SearchOpts, band: f64, policy: &mut dyn FnMut(&mut Sim, &mut RootValues) -> usize,
 ) -> Mv {
-    decide_styled_leaf(sim, seat, view, pm, Leaf::Linear(w), depth, peek, rng, opts, band, policy)
+    let reach = Reach { band, of_best: false };
+    decide_styled_leaf(sim, seat, view, pm, Leaf::Linear(w), depth, peek, rng, opts, reach, policy)
 }
 
-/// [`decide_styled`] over any leaf evaluator.
+/// [`decide_styled`] over any leaf evaluator, reading the root as far as `reach`.
 #[allow(clippy::too_many_arguments)]
 pub fn decide_styled_leaf(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: Leaf, depth: u32, peek: bool, rng: &mut JsRng,
-    opts: &SearchOpts, band: f64, policy: &mut dyn FnMut(&mut Sim, &mut RootValues) -> usize,
+    opts: &SearchOpts, reach: Reach, policy: &mut dyn FnMut(&mut Sim, &mut RootValues) -> usize,
 ) -> Mv {
     let saved_fc = sim.fork_counter();
-    let run = catch_unwind(AssertUnwindSafe(|| match root_values(sim, seat, view, pm, w, depth, peek, opts, band) {
+    let run = catch_unwind(AssertUnwindSafe(|| match root_values(sim, seat, view, pm, w, depth, peek, opts, reach) {
         Some(mut rv) => {
             let i = policy(sim, &mut rv);
+            rv.release(sim);
             sim.set_fork_counter(saved_fc);
             Some(rv.rows[i])
         }
@@ -810,6 +1107,132 @@ mod tests {
     use crate::game::{play, OnExecute, Turn};
     use crate::roster::{address_book, load_roster};
     use std::path::PathBuf;
+
+    /// Each acting side's position before every turn of a few shipped-search games: the live
+    /// battle, the seat, and the opposing move it would see revealed.
+    fn positions(games: usize, mut f: impl FnMut(&mut Sim, Seat, Mv)) {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
+        let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
+        let roster = load_roster(&root);
+        let book = address_book();
+        let ship = crate::config::Pilot::named("search-shipped");
+        let matches = crate::draft::basket(&roster, crate::bot::BattleMode::Singles, games, 0xbeefcafe, 10_000, &[[ship; 2]], false);
+        for spec in &matches {
+            play(spec, &book, &mut OnExecute(|sim: &mut Sim, turn: &Turn| {
+                let moves = [turn.mv(0), turn.mv(1)];
+                for side in 0..2usize {
+                    if let (Some(_), Some(pm)) = (moves[side], moves[1 - side]) {
+                        f(sim, Seat { cpu: side as u8 }, pm);
+                    }
+                }
+            }));
+        }
+    }
+
+    /// The risk node as first written: every row's every reply valued with a full window.
+    fn risk_reference(sim: &mut Sim, seat: Seat, key: B256, n: &Node, depth: u32, k: &mut Killers) -> f64 {
+        let view = capture_view(sim, seat, key);
+        if let Some(v) = decided(sim, seat, key, &view, depth) {
+            return v;
+        }
+        let (my, opp) = action_lists(sim, seat, key, view.switch_flag, n.cap(depth), false);
+        let below = Node { risk: 0.0, ..*n };
+        let mut best = f64::NEG_INFINITY;
+        for a in &my {
+            let (mut worst, mut sum) = (f64::INFINITY, 0.0f64);
+            for o in &opp {
+                let child = step(sim, seat, key, *a, *o);
+                let v = value(sim, seat, child, &below, depth - 1, f64::NEG_INFINITY, f64::INFINITY, k);
+                sim.dispose_fork(child);
+                worst = worst.min(v);
+                sum += v;
+            }
+            let v = (1.0 - n.risk) * worst + n.risk * sum / opp.len() as f64;
+            if v > best {
+                best = v;
+            }
+        }
+        best
+    }
+
+    /// The bounded risk node is fail-soft exact: bit-for-bit the unpruned node's value above
+    /// `alpha`, a value at or below `alpha` otherwise, at every node a deepened row searches.
+    #[test]
+    fn risk_node_is_the_unpruned_node() {
+        let spec = crate::values::MAVERICK;
+        let n = Node { w: Leaf::Value(&spec), int_cap: INT_CAP, int_cap_deep: INT_CAP_DEEP, risk: spec.risk, keep: Keep::Off };
+        let mut checked = 0;
+        positions(4, |sim, seat, pm| {
+            let view = capture_view(sim, seat, sim.battle_key);
+            if view.switch_flag != 2 {
+                return;
+            }
+            let (my, _) = action_lists(sim, seat, view.bk, 2, 0, false);
+            for a in my {
+                let child = step(sim, seat, view.bk, a, Some(pm));
+                let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
+                let want = risk_reference(sim, seat, child, &n, 2, &mut k);
+                for alpha in [f64::NEG_INFINITY, want - 10.0, want, want + 10.0] {
+                    let got = value(sim, seat, child, &n, 2, alpha, f64::INFINITY, &mut k);
+                    if want > alpha {
+                        assert_eq!(got.to_bits(), want.to_bits(), "alpha {alpha}");
+                    } else {
+                        assert!(got <= alpha, "{got} above alpha {alpha} (exact {want})");
+                    }
+                }
+                sim.dispose_fork(child);
+                checked += 1;
+            }
+        });
+        assert!(checked > 100, "too few nodes checked: {checked}");
+    }
+
+    /// A lean candidate list is the full enumeration's, at every cap.
+    #[test]
+    fn lean_candidates_are_the_candidates() {
+        let mut checked = 0;
+        positions(4, |sim, seat, _| {
+            let key = sim.battle_key;
+            for s in [seat, Seat { cpu: 1 - seat.cpu }] {
+                for cap in 0..=MAX_ACTIONS {
+                    assert_eq!(candidates(sim, s, key, cap, true), candidates(sim, s, key, cap, false), "cap {cap}");
+                }
+            }
+            checked += 1;
+        });
+        assert!(checked > 50, "too few positions checked: {checked}");
+    }
+
+    /// The deepened rows of a value system with a risk node value the same with the guidance
+    /// pass's kept forks as with their own.
+    #[test]
+    fn kept_forks_value_as_fresh_forks() {
+        let spec = crate::values::MAVERICK;
+        let w = Leaf::Value(&spec);
+        let mut checked = 0;
+        positions(4, |sim, seat, pm| {
+            let view = capture_view(sim, seat, sim.battle_key);
+            let reach = Reach { band: 10.0, of_best: true };
+            let Some(mut rv) = root_values(sim, seat, &view, pm, w, MUNCH_SINGLES_DEPTH, true, &SearchOpts::default(), reach) else {
+                return;
+            };
+            assert!(rv.kept.is_some());
+            for i in 0..rv.rows.len() {
+                let Some((v, floor)) = rv.deep[i] else { continue };
+                let blind = rv.blind.as_ref().filter(|_| rv.blind_rows[i]);
+                let mut k: Killers = [[None; 2]; MAX_DEPTH as usize + 1];
+                let fresh = deep_row(sim, seat, view.bk, w, MUNCH_SINGLES_DEPTH, Some(rv.rows[i]), &mut rv.opp.clone(), blind, floor, &mut k, None);
+                if fresh > floor {
+                    assert_eq!(v.to_bits(), fresh.to_bits());
+                } else {
+                    assert!(v <= floor);
+                }
+                checked += 1;
+            }
+            rv.release(sim);
+        });
+        assert!(checked > 100, "too few rows checked: {checked}");
+    }
 
     /// `decide_styled`'s root values name the shipped pick as `hell` at any band, so a persona that
     /// keeps `hell` plays exactly the shipped search.

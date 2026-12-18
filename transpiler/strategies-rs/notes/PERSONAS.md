@@ -453,6 +453,53 @@ Throughput (300 games against the three opponents, 4 threads, a shared machine, 
 search-shipped about 132 games/s; the personas 100-140 (Pivot the slowest at about 102, Field Lord
 about 108).
 
+**The value personas** (`values.rs`). Decision Ir per decision over the same 24 games per
+pilot as their own rows (singles against `greedy`, the candidate peeking; doubles against
+`doubles-hard`), the shipped search on the same drafts:
+
+| | Before | After |
+|---|---|---|
+| Shipped search, singles / doubles | 5.13M / 7.40M | 5.13M / 7.40M |
+| Maverick (singles) | 7.36M, 1.43x | 6.32M, 1.23x |
+| Explorer (singles) | 7.08M, 1.38x | 5.93M, 1.16x |
+| Maverick (doubles) | 8.11M, 1.10x | 8.11M, 1.10x |
+| Explorer (doubles) | 8.66M, 1.17x | 8.52M, 1.15x |
+
+Where it went (singles Maverick, per decision): the guidance pass 3.3M (the shipped search's is
+3.4M), the deepened rows 3.8M (the shipped search's 1.6M), of which the risk node was 3.7M. That
+node valued every one of its rows' replies (16 children, each a depth-1 maximin over 2x2 leaves)
+with a full window. The Explorer spent the same plus 0.17M on its rare-state forks. What changed,
+all in `search.rs` and `values.rs`, every pick and every exact value the same:
+
+- **The bounded risk node** (`risk_value`, `RiskKid`). Each child is first bounded from above:
+  its CPU rows' values against their first reply (the max over rows of one reply bounds the
+  maximin). Rows are then valued best bound first, and a row's children are finished only while
+  its bound still beats the best row (or the caller's floor): 2.2 leaves per child instead of
+  2.9. A finished row sums its replies in candidate order, so its value is bit-for-bit the
+  unpruned node's. The node is fail-soft at the caller's floor, which every caller reads as a
+  bound (a deepened row at or below its floor). Deepened rows -27% (3.8M to 2.8M).
+- **The guidance pass's forks** (`Kept`). At depth 3 a risk node sits where the guidance node of
+  the same root row and reply does, and its children are that node's children: the same moves
+  forked from the same state. The guidance pass keeps the ones a risk node would ask for (its
+  capped candidates) while their row is in the beam; 42% of the risk nodes' children are reused.
+  Keeping every guidance fork cost more than it saved: a live fork makes every other fork dearer
+  in the runtime's maps.
+- **Lean candidate lists** at risk nodes and their children: a cap of 2 keeps one move and rest,
+  so the switches are validated only when no move is (`view::valid_moves_within`, the same list).
+- **Guidance exact only where the band reads it** (`Reach::of_best`): the value personas'
+  `band_pick` has no catastrophe margin, so it reads guidance only within the band of the best row,
+  not of the K-th best. The orderings and plans keep the wider pass.
+- **The rare-state band's forks** (`band_rows`): only for the rows `band_pick` walks (within the
+  band of the best guidance value) and the shipped pick, none when the shipped pick is alone. Their
+  share of an Explorer decision fell from 2.4% to under 1%.
+
+The Explorer and Maverick event logs of the round-robins (both modes, 100 drafts per opponent) and
+the gate's outputs are byte-identical before and after. The singles Maverick stays above the
+Explorer: a pruned row still costs a fork and two leaves per child to bound, and below that the
+node would have to value fewer replies, which is a different value system. Reading the Explorer's
+next boards off the search's own children cannot be exact (the search forks with salt 0 on both
+sides, the band with 1 and 2) and would now save under 1%.
+
 The previous think-time measure (single thread, vs greedy; Hell 0.55-0.67 ms per decision): Sweeper
 +5%, Brawler +12%, archetypes +15-24%, Ramp +37% with two rollout salts; plan selections 0.7-1.4 ms
 with two salts, at plan boundaries only (one salt, the default since, halves the selection cost).
@@ -881,7 +928,7 @@ against the shipped search's round-robin there.
 | Action-mix distance: shipped / nearest | 0.144 / Fortress 0.121 | 0.223 / Hexer (doubles) 0.163 |
 | Distinct families | combos +0.190, combo breadth +3.32/game, payoff hits +1.23/game | boards +0.048, combos +0.151, payoff hits +1.05/game |
 | Other | leads differ +32pp, rest -4.8pp, support moves +12pp, games 3.6 turns longer, 6 turn caps of 1,800 (base 0) | support moves +10pp, pivots -2.1pp, focus fire -3.1pp |
-| Cost (decision Ir vs the shipped search) | 1.43x | 1.10x |
+| Cost (decision Ir vs the shipped search; "Cost") | 1.23x (was 1.43x) | 1.10x |
 
 - Its lines: Aurox's Big Bellow (6.3 per game it is drafted, often twice running), Xmon's Invoke
   Taboo (4.0) and Contagious Slumber, Sofabbi's All In, Iblivion's Loop and Renormalize; in doubles
@@ -889,7 +936,8 @@ against the shipped search's round-robin there.
   of which the shipped doubles search plays.
 - Cost was measured as decision Ir per decision against `greedy` (singles) / `doubles-hard`
   (doubles), 24 games each, on the same drafts as the shipped search. The singles risk node is
-  most of it: without risk the Maverick costs 0.98x, and risk at every deepened node 1.57x.
+  most of it: without risk the Maverick costs 0.98x, and risk at every deepened node 1.57x. The
+  bounded risk node ("Cost") brought the singles Maverick from 1.43x to 1.23x, same moves.
 
 ### What did not work
 
@@ -988,7 +1036,7 @@ effects views; within the band of its own search's best row it plays the rarest.
 | persona_metrics families | boards +0.040, combos +0.200, combo breadth +3.4/game, payoff hits +1.3/game | boards +0.153, combos +0.120, board breadth +0.49/game, payoff hits +0.39/game |
 | Turn caps | 2 of 1,800 (shipped 0); held-out 14 of 3,600 | 0 |
 | Other | games +3.2 turns; rest -4.7pp, support moves +10pp | double-KO turns +1.9pp, pivots -2.2pp |
-| Cost (decision Ir vs the shipped search; the Mavericks 1.43x / 1.10x) | 1.38x | 1.17x |
+| Cost (decision Ir vs the shipped search; the Mavericks 1.23x / 1.10x; "Cost") | 1.16x (was 1.38x) | 1.15x (was 1.17x) |
 
 - Singles boards: late wins played out slowly, four live mons against one to three past turn 15
   (23% of its decisions, shipped 14%), two own mons under a third of their HP while still four up, stamina run down to 0-1,
