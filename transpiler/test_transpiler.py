@@ -1869,6 +1869,47 @@ class TestNumberTyping(unittest.TestCase):
         self.assertEqual(out.count('this.k(x)'), 1)
 
 
+class TestThisEscapesThroughProxy(unittest.TestCase):
+    """Unobserved calls run on the raw instance (runtime/base.ts), so `this` must never escape as a
+    value: every escape is the msg.sender-propagating proxy, or the callee would run (and record
+    msg.sender) as if called from inside the contract."""
+
+    SOURCE = '''
+    interface IReg { function register(address a) external; function take(IReg r) external; }
+    contract Toy {
+        IReg reg;
+        function g() external view returns (uint256) { return 1; }
+        function f() external {
+            reg.register(address(this));
+            reg.take(IReg(address(this)));
+            reg.take(IReg(this));
+            Toy self = this;
+            uint256 x = this.g();
+        }
+    }
+    '''
+
+    def setUp(self):
+        out = _ts(self.SOURCE, keep='Toy')
+        self.body = out[out.index('  f(): void {'):]
+
+    def test_interface_cast_of_address_this_is_the_proxy(self):
+        self.assertIn('this.reg.take((this._proxy as any));', self.body)
+
+    def test_interface_cast_of_this_is_the_proxy(self):
+        self.assertIn('this.reg.take(Contract.at(this._proxy));', self.body)
+
+    def test_this_assigned_to_a_local_is_the_proxy(self):
+        self.assertIn('let self: Toy = this._proxy;', self.body)
+
+    def test_address_this_is_the_address_word(self):
+        self.assertIn('this.reg.register(this._contractAddress);', self.body)
+
+    def test_no_bare_this_value(self):
+        # `this` only ever appears as a member-access receiver (this.x / this._proxy).
+        self.assertIsNone(re.search(r'\bthis\b(?!\.)', self.body), self.body)
+
+
 if __name__ == '__main__':
     # Run tests with verbosity
     unittest.main(verbosity=2)
