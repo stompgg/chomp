@@ -82,8 +82,14 @@ pub fn side_ko_bitmap(sim: &mut Sim, bk: B256, side: u8) -> u32 {
 /// First legal switch-in for a slot: lowest non-KO'd roster mon held by neither of the side's slots
 /// (a "switch" to the slot's own mon burns the action for nothing). Matches munch's `legalBenches`.
 fn first_legal_bench(team_size: usize, cpu_ko: u32, slots: &[u32; 4], abs_slot: usize) -> i32 {
+    first_legal_bench_except(team_size, cpu_ko, slots, abs_slot, -1)
+}
+
+/// First legal switch-in for a slot other than `taken`, the mon its partner slot is switching in
+/// this turn (both slots sending in one mon wastes the second switch). -1 when none is left.
+fn first_legal_bench_except(team_size: usize, cpu_ko: u32, slots: &[u32; 4], abs_slot: usize, taken: i32) -> i32 {
     (0..team_size as u32)
-        .find(|&i| cpu_ko & (1 << i) == 0 && i != slots[abs_slot] && i != slots[abs_slot ^ 1])
+        .find(|&i| cpu_ko & (1 << i) == 0 && i != slots[abs_slot] && i != slots[abs_slot ^ 1] && i as i32 != taken)
         .map_or(-1, |i| i as i32)
 }
 
@@ -222,7 +228,8 @@ pub fn pick_side_moves(
         );
     }
 
-    // A forced-switch turn (flag != 2) sends the first legal bench into each masked slot.
+    // A forced-switch turn (flag != 2) sends the first legal bench into each masked slot (two
+    // different benches when both are masked).
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
     let slots = active_slots(sim, bk);
     if flag != 2 {
@@ -513,10 +520,23 @@ fn side_joint_capped(
     let c0 = slot_candidates_capped(sim, bk, side, a0, &slots, ts, max_dmg, max_status, move_used_bitmap);
     let c1 = slot_candidates_capped(sim, bk, side, a1, &slots, ts, max_dmg, max_status, move_used_bitmap);
     let cap = (max_dmg + max_status + 2).pow(2);
+    // Both slots' pivot is the side's first legal bench, so their two switches name one mon: the
+    // double switch sends slot 1 to the next legal bench instead, or is dropped when none is left.
+    let twin = |m0: SlotMove, m1: SlotMove| m0.move_index == SWITCH && m1.move_index == SWITCH && m0.extra_data == m1.extra_data;
+    let other_bench = match (c0.iter().find(|m| m.move_index == SWITCH), c1.iter().find(|m| m.move_index == SWITCH)) {
+        (Some(&m0), Some(&m1)) if twin(m0, m1) => {
+            first_legal_bench_except(ts, side_ko_bitmap(sim, bk, side), &slots, a1, m0.extra_data as i32)
+        }
+        _ => -1,
+    };
     let mut out = Vec::with_capacity(c0.len() * c1.len());
     for &m0 in &c0 {
         for &m1 in &c1 {
-            out.push((m0, m1));
+            if !twin(m0, m1) {
+                out.push((m0, m1));
+            } else if other_bench >= 0 {
+                out.push((m0, SlotMove { move_index: SWITCH, extra_data: other_bench as u16 }));
+            }
         }
     }
     out.truncate(cap.min(MAX_JOINTS));
@@ -531,20 +551,22 @@ fn fork_joint(sim: &mut Sim, bk: B256, cpu_side: u8, mine: (SlotMove, SlotMove),
     sim.apply_hypothetical_slot(bk, side0, side1)
 }
 
-/// A side's deterministic forced-switch resolution (first-legal bench per masked slot) — the
+/// A side's deterministic forced-switch resolution (first-legal bench per masked slot, distinct) — the
 /// interior-node opponent/self model for forced half-turns (matches the epsilon-greedy baseline).
 fn forced_joint_model(sim: &mut Sim, bk: B256, side: u8, mask: u32, slots: &[u32; 4]) -> (SlotMove, SlotMove) {
     let ts = team_size_of(sim, side);
     let ko = side_ko_bitmap(sim, bk, side);
     let [a0, a1] = side_slots(side);
-    let pick = |abs: usize| -> SlotMove {
+    let pick = |abs: usize, taken: i32| -> SlotMove {
         if mask & (1 << abs) == 0 {
             return NO_OP_MOVE;
         }
-        let b = first_legal_bench(ts, ko, slots, abs);
+        let b = first_legal_bench_except(ts, ko, slots, abs, taken);
         if b >= 0 { SlotMove { move_index: SWITCH, extra_data: b as u16 } } else { NO_OP_MOVE }
     };
-    (pick(a0), pick(a1))
+    // Two masked slots take two different benches: one mon cannot fill both.
+    let m0 = pick(a0, -1);
+    (m0, pick(a1, if m0.move_index == SWITCH { m0.extra_data as i32 } else { -1 }))
 }
 
 /// Recursive maximin value at `bk`, cpu_side-perspective. Forced half-turns are resolved
@@ -1190,6 +1212,9 @@ mod pilot_tests {
         assert_eq!(first_legal_bench(4, 0b0001, &slots, 3), 3, "skips the slot's own mon and the ally's");
         assert_eq!(first_legal_bench(4, 0b1101, &slots, 3), -1, "an exhausted bench rests");
         assert_eq!(first_legal_bench(4, 0, &[0, 1, 9, 9], 0), 2, "a lead slot never offers itself");
+        assert_eq!(first_legal_bench_except(4, 0b0001, &slots, 3, 0), 3, "a KO'd mon is never the fallback");
+        assert_eq!(first_legal_bench_except(4, 0, &slots, 3, 0), 3, "skips the partner's switch-in");
+        assert_eq!(first_legal_bench_except(4, 0b0001, &slots, 3, 3), -1, "no other bench: rest");
     }
 
     #[test]

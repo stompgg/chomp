@@ -166,5 +166,9 @@ Existing observers keep compiling unchanged.
 - Output is deterministic for a given seed at any `--threads`. Each bot and the salts draw from
   their own JS-exact `JsRng` stream.
 - The shipped CPUs (`search-shipped`, `doubles-sparse-shipped`) mirror munch. Change them only
-  together with munch's port.
+  together with munch's port. One known divergence, to port when munch's CPU is rewritten: a
+  doubles double switch here sends the two slots to two different bench mons, on normal turns
+  (`side_joint_capped`) and in the forced-switch model (`forced_joint_model`, also Hard's own
+  forced turns). munch's `sideJoints` (`slot-search-cpu.ts`) and `forcedSideMoves`
+  (`slot-core.ts`) still give both slots the first legal bench, so the second switch is wasted.
 - `rs-output/strategies` is a copy. Edit this crate, not the copy.
