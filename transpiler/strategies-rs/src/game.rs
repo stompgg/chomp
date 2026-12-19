@@ -99,6 +99,41 @@ pub trait Observer {
 /// No observation: the plain game.
 impl Observer for () {}
 
+/// An optional observer (None observes nothing).
+impl<O: Observer> Observer for Option<O> {
+    fn before_decide(&mut self, sim: &mut Sim, turn: &Turn) {
+        if let Some(o) = self {
+            o.before_decide(sim, turn);
+        }
+    }
+    fn before_execute(&mut self, sim: &mut Sim, turn: &Turn) {
+        if let Some(o) = self {
+            o.before_execute(sim, turn);
+        }
+    }
+    fn after_execute(&mut self, sim: &mut Sim, turn: &Turn) {
+        if let Some(o) = self {
+            o.after_execute(sim, turn);
+        }
+    }
+}
+
+/// Two observers, the first one's hooks first.
+impl<A: Observer, B: Observer> Observer for (A, B) {
+    fn before_decide(&mut self, sim: &mut Sim, turn: &Turn) {
+        self.0.before_decide(sim, turn);
+        self.1.before_decide(sim, turn);
+    }
+    fn before_execute(&mut self, sim: &mut Sim, turn: &Turn) {
+        self.0.before_execute(sim, turn);
+        self.1.before_execute(sim, turn);
+    }
+    fn after_execute(&mut self, sim: &mut Sim, turn: &Turn) {
+        self.0.after_execute(sim, turn);
+        self.1.after_execute(sim, turn);
+    }
+}
+
 /// A closure on [`Observer::before_execute`] — the common one-off instrumentation.
 pub struct OnExecute<F>(pub F);
 impl<F: FnMut(&mut Sim, &Turn)> Observer for OnExecute<F> {

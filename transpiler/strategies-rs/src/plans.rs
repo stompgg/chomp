@@ -435,7 +435,7 @@ fn status_chance(name: &str, class: Option<u8>) -> u32 {
 /// with lower payoff).
 const PRIMER_CHANCE: u32 = 100;
 
-fn is_primer(name: &str, class: Option<u8>) -> bool {
+pub(crate) fn is_primer(name: &str, class: Option<u8>) -> bool {
     status_chance(name, class) >= PRIMER_CHANCE
 }
 
@@ -984,7 +984,7 @@ fn big_hits(b: &Board) -> Vec<Act> {
 
 /// A set-up move that only boosts (a `Setup` role and nothing else: Hard Reset and Nine Nine Nine
 /// carry other roles too).
-fn boost_setup(name: &str) -> bool {
+pub(crate) fn boost_setup(name: &str) -> bool {
     roles_of(name).any(|r| r == Role::Setup) && roles_of(name).all(|r| r == Role::Setup)
 }
 
@@ -1151,6 +1151,16 @@ impl Persona {
             Persona::Stormcaller => &[OVERCLOCK, CHAIN],
             Persona::Clockwork => &[CHRONO],
             Persona::Ramp => &[SWEEP, PRIME1, PRIME_ANY, TABOO, OVERCLOCK, CHAIN, CHRONO],
+        }
+    }
+
+    /// The persona's lead rule (`solo_lead.rs`); the Stormcaller leads as the search does.
+    pub fn lead(self) -> Option<crate::solo_lead::Lead> {
+        match self {
+            Persona::Trickster => Some(crate::solo_lead::Lead::Trickster),
+            Persona::Stormcaller => None,
+            Persona::Clockwork => Some(crate::solo_lead::Lead::Clockwork),
+            Persona::Ramp => Some(crate::solo_lead::Lead::Ramp),
         }
     }
 
@@ -1420,7 +1430,7 @@ impl PlanBot {
             let late = !self.rollout && !running && b.turn >= RAMP_TURNS;
             match self.late.as_mut().filter(|_| late) {
                 Some(brawler) => brawler.decide(ctx).single(),
-                None => self.inner.decide(ctx).single(),
+                None => crate::persona::plain(&mut self.inner, ctx).single(),
             }
         };
         let mut blocked = false;
@@ -1448,20 +1458,26 @@ impl Bot for PlanBot {
         if self.usable.as_ref().is_some_and(|u| u.is_empty()) {
             // No plan on this team: plain Hell, no board.
             self.at = (view.cpu_active, view.opp_active, turn_id(ctx.sim, view.bk));
-            return self.inner.decide(ctx);
+            return crate::persona::plain(&mut self.inner, ctx);
         }
         let mut b = self.board(ctx.sim, ctx.seat, view, ctx.peek);
         if self.usable.is_none() {
             self.usable = Some(self.persona.support(&b.kit.lanes));
         }
         let free = view.switch_flag == 2 && b.turn > 0;
+        if let (2, 0, Some(lead)) = (view.switch_flag, b.turn, self.persona.lead()) {
+            if self.usable.as_ref().is_some_and(|u| !u.is_empty()) {
+                self.at = (b.me, b.opp, b.turn);
+                return Action::Single(crate::solo_lead::lead_decide(&mut self.inner, ctx, lead));
+            }
+        }
         let checked = self.run.as_mut().and_then(|r| (PLANS[r.def].check)(&b, &self.habits, r));
         if let Some(e) = checked {
             self.end(e);
         }
         self.at = (b.me, b.opp, b.turn);
         if !free || self.usable.as_ref().is_some_and(|u| u.is_empty()) {
-            return self.inner.decide(ctx); // forced replacement / lead pick / no plan: plain Hell
+            return crate::persona::plain(&mut self.inner, ctx); // forced replacement / lead pick / no plan: plain Hell
         }
         Action::Single(self.decide_free(ctx, &mut b))
     }

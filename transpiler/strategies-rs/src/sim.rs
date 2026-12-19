@@ -472,7 +472,12 @@ mod tests {
     fn decisions_leave_the_live_battle_alone() {
         let roster = crate::roster::load_roster(&crate::cli::chomp_root());
         let book = crate::roster::address_book();
-        for (name, mode) in [("search-shipped", BattleMode::Singles), ("doubles-sparse-shipped", BattleMode::Doubles)] {
+        for (name, mode) in [
+            ("search-shipped", BattleMode::Singles),
+            ("doubles-sparse-shipped", BattleMode::Doubles),
+            ("explorer", BattleMode::Singles),
+            ("explorer-doubles", BattleMode::Doubles),
+        ] {
             let pilot = Pilot::named(name);
             let mut obs = Isolation { pilot, checked: 0 };
             for mut m in crate::draft::basket(&roster, mode, 3, 0xbeefcafe, 10_000, &[[pilot; 2]], false) {

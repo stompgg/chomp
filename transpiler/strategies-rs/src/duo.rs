@@ -12,6 +12,10 @@
 //! * Tempo: plays the turn order: Time Flip when its side is slower, priority (or, under a flip,
 //!   anti-priority) moves, and KOs that land before the target acts.
 //! * Opener: mixes its lead pair among the near-best, then hits hardest on turns 1-3.
+//! * Stacker: one slot stacks stat boosts while its partner hits or debuffs that slot's biggest
+//!   threat, then the stacked slot sweeps.
+//! * Late Bloomer: attrition first (guard when hurt, status the unstatused, rest when spent), then
+//!   from its sixth turn a boost and a sweep.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -35,6 +39,8 @@ pub enum Duo {
     Rotation,
     Tempo,
     Opener,
+    Stacker,
+    LateBloomer,
 }
 
 impl Duo {
@@ -55,6 +61,10 @@ impl Duo {
             // Time Flip, plus as many priority moves as fit.
             Duo::Tempo => Some(Box::new(move |t| if count(t, &|n| n == "Time Flip") > 0 { 1 + count(t, &|n| PRIORITY_MOVES.contains(&n)) } else { 0 })),
             Duo::Bodyguard => Some(Box::new(move |t| count(t, &|n| ["Sanctify", "Gilded Recovery", "Big Bellow"].contains(&n)))),
+            // A repeatable stat boost, plus as many guards and debuffs as fit.
+            Duo::Stacker => Some(Box::new(move |t| {
+                if count(t, &|n| STACK_MOVES.contains(&n)) > 0 { 1 + count(t, &|n| roles_of(n).any(|r| matches!(r, Role::Guard | Role::Debuff))) } else { 0 }
+            })),
             _ => None,
         };
         score
@@ -74,7 +84,7 @@ type Rated = ((Mv, Mv), (bool, Pref));
 type SetScore = Box<dyn Fn(&[crate::plans::Lanes]) -> usize>;
 
 /// Moves above the default priority (`moves.csv` Priority > 0), for the Tempo team set.
-const PRIORITY_MOVES: [&str; 5] = ["Eternal Grudge", "Mega Star Blast", "Old Vengeance", "Sneak Attack", "Holy Molt"];
+pub(crate) const PRIORITY_MOVES: [&str; 5] = ["Eternal Grudge", "Mega Star Blast", "Old Vengeance", "Sneak Attack", "Holy Molt"];
 
 /// Lead pairs the Opener mixes among: within this of the best lead's maximin value.
 const OPENER_LEAD_BAND: f64 = 30.0;
@@ -88,6 +98,14 @@ const WARD_HP: f64 = 0.6;
 const DEFAULT_PRIORITY: u32 = 3;
 /// Joint rows added per decision for the rule's own joints.
 const EXTRA_JOINTS: usize = 4;
+/// Stat boosts a mon can stack (repeatable, or a level the mon keeps raising).
+pub(crate) const STACK_MOVES: [&str; 5] = ["Triple Think", "Deadlift", "Get Slippery", "Loop", "Initialize"];
+/// Below this HP share the Stacker stops stacking and sweeps.
+const STACK_HP: f64 = 0.5;
+/// Boosts the Stacker stacks before sweeping.
+const STACK_TARGET: u8 = 2;
+/// The Late Bloomer's first cash-out turn.
+const LATE_TURN: u64 = 6;
 const NEUTRAL: Pref = (9, Reverse(0));
 
 /// What a rule reads about one slot's submission.
@@ -104,6 +122,9 @@ struct Read {
     time_flip: bool,
     /// A self-mon payload naming this own mon (Sanctify, Gilded Recovery).
     names_own: Option<usize>,
+    status_chance: u32,
+    setup: bool,
+    stack: bool,
 }
 
 /// The decision's board, own-side view.
@@ -115,6 +136,7 @@ struct Board {
     mine: [Option<usize>; 2],
     /// Opposing absolute slot -> its mon, when standing.
     theirs: [Option<(usize, usize)>; 2],
+    opp_status: [u8; 2],
     time_flip: bool,
     turn: u64,
 }
@@ -130,7 +152,9 @@ impl Board {
         let sk = sim.storage_key(bk);
         let (effects, _) = chomp_engine::Engine::_getEffectsForTarget(&mut sim.world, sk, U256::from(2u64), U256::from(2u64));
         let tf = addr_of("TimeFlip");
-        Board { side, slots, teams, mine, theirs, time_flip: effects.iter().any(|e| e.effect == tf), turn: turn_id(sim, bk) }
+        let obs = Seat { cpu: 1 };
+        let opp_status = theirs.map(|t| t.map_or(0, |(_, m)| crate::view::mon_status_class(sim, obs, bk, 1 - side, m)));
+        Board { side, slots, teams, mine, theirs, opp_status, time_flip: effects.iter().any(|e| e.effect == tf), turn: turn_id(sim, bk) }
     }
 
     fn own(&self, mon: usize) -> &crate::view::MonSnap {
@@ -144,6 +168,10 @@ impl Board {
     /// The opposing slot index (0 / 1) holding absolute slot `abs`.
     fn opp_index(&self, abs: usize) -> Option<usize> {
         self.theirs.iter().position(|t| t.is_some_and(|(a, _)| a == abs))
+    }
+
+    fn opp_statused(&self, abs: usize) -> bool {
+        self.opp_index(abs).is_some_and(|i| crate::view::is_statused(self.opp_status[i]))
     }
 }
 
@@ -198,10 +226,13 @@ fn read_move(sim: &mut Sim, bk: B256, b: &Board, s: usize, m: Mv) -> Read {
                     Role::Guard => r.guard = true,
                     Role::Debuff => r.debuff = true,
                     Role::SelfPivot => r.pivot = true,
+                    Role::Status(_, c) => r.status_chance += c as u32,
+                    Role::Setup => r.setup = true,
                     _ => {}
                 }
             }
             r.time_flip = n == "Time Flip";
+            r.stack = STACK_MOVES.contains(&n);
         }
         if m.extra_data >> 12 == 0 && r.guard {
             let i = (m.extra_data & 0xfff) as usize;
@@ -229,10 +260,15 @@ struct Facts {
     best_gain: [f64; 2],
     /// Tempo: own actives slower than the opposing ones (summed speed).
     slower: bool,
+    /// Stacker: the stacking slot, its boosts this stint, and the opposing slot threatening it most.
+    stacker: Option<(usize, u8, Option<usize>)>,
 }
 
-fn facts(sim: &mut Sim, bk: B256, b: &Board, duo: Duo, opts: &[Vec<Mv>; 2]) -> Facts {
-    let mut f = Facts { ward: None, gains: [HashMap::new(), HashMap::new()], best_gain: [0.0; 2], slower: false };
+fn facts(sim: &mut Sim, bk: B256, b: &Board, duo: Duo, opts: &[Vec<Mv>; 2], mem: &Memory) -> Facts {
+    let mut f = Facts {
+        ward: None, gains: [HashMap::new(), HashMap::new()], best_gain: [0.0; 2], slower: false,
+        stacker: None,
+    };
     match duo {
         Duo::Bodyguard => {
             let hurt = (0..2).filter_map(|s| b.mine[s].map(|m| (s, frac(b.own(m).hp, b.own(m).max_hp)))).filter(|&(_, h)| h < WARD_HP);
@@ -258,6 +294,25 @@ fn facts(sim: &mut Sim, bk: B256, b: &Board, duo: Duo, opts: &[Vec<Mv>; 2]) -> F
             let opp: i64 = b.theirs.iter().flatten().map(|&(_, o)| b.opp(o).speed()).sum();
             f.slower = b.mine.iter().flatten().count() == 2 && b.theirs.iter().flatten().count() == 2 && own < opp;
         }
+        Duo::Stacker => {
+            // The slot whose mon can stack (an affordable boost among its options), the healthier
+            // one when both can.
+            let obs = Seat { cpu: 1 };
+            let can = |sim: &mut Sim, s: usize| {
+                let Some(me) = b.mine[s] else { return false };
+                opts[s].iter().filter(|m| m.move_index < 4).any(|m| {
+                    move_slot(sim, obs, bk, b.side, me, m.move_index as usize).and_then(crate::roster::move_name_of).is_some_and(|n| STACK_MOVES.contains(&n))
+                })
+            };
+            let hp = |s: usize| b.mine[s].map_or(0.0, |m| frac(b.own(m).hp, b.own(m).max_hp));
+            let pick = (0..2).filter(|&s| can(sim, s)).max_by(|&x, &y| hp(x).total_cmp(&hp(y)));
+            if let Some(s) = pick {
+                let me = b.mine[s].unwrap();
+                let threat = b.theirs.iter().flatten().map(|&(a, o)| (a, best_damage(sim, bk, 1 - b.side, o, me))).max_by_key(|&(_, d)| d).map(|(a, _)| a);
+                let stacks = if mem.stint[s].0 == me as u32 { mem.stint[s].1 } else { 0 };
+                f.stacker = Some((s, stacks, threat));
+            }
+        }
         _ => {}
     }
     f
@@ -276,6 +331,33 @@ fn slot_pref(duo: Duo, b: &Board, f: &Facts, s: usize, r: &Read) -> Pref {
                 (Some(dmg), Some(t)) if r.base.ko && acts_first(b, me, r, b.slots[t] as usize) => (0, Reverse(dmg)),
                 (Some(dmg), Some(_)) if edge => (1, Reverse(dmg)),
                 _ => NEUTRAL,
+            }
+        }
+        Duo::LateBloomer => {
+            let mine = b.own(me);
+            let hurt = frac(mine.hp, mine.max_hp) < 0.7;
+            if b.turn < LATE_TURN {
+                // Attrition: guard when hurt, status the unstatused, rest when spent; attack last.
+                let fresh_target = r.target.is_some_and(|t| !b.opp_statused(t));
+                if r.guard && hurt {
+                    (0, Reverse(0))
+                } else if r.status_chance > 0 && fresh_target && r.base.attack.is_none() {
+                    (0, Reverse(r.status_chance as i64))
+                } else if r.base.rest && mine.stamina() <= 1 {
+                    (0, Reverse(0))
+                } else if r.base.attack.is_some() {
+                    (2, Reverse(0))
+                } else {
+                    (1, Reverse(0))
+                }
+            } else {
+                // Cash-out: a boost first while unboosted, then KOs and damage.
+                match r.base {
+                    _ if (r.stack || r.setup) && mine.stat_sat_score() <= 0.05 => (0, Reverse(0)),
+                    RowBase { attack: Some(dmg), ko: true, .. } => (0, Reverse(dmg)),
+                    RowBase { attack: Some(dmg), .. } => (1, Reverse(dmg)),
+                    _ => (2, Reverse(0)),
+                }
             }
         }
         Duo::Opener => match r.base {
@@ -331,7 +413,27 @@ fn rate(duo: Duo, b: &Board, f: &Facts, a: &Read, c: &Read) -> (bool, Pref) {
                 _ => (false, NEUTRAL),
             }
         }
-        Duo::Tempo | Duo::Opener => (false, pair(slot_pref(duo, b, f, 0, a), slot_pref(duo, b, f, 1, c))),
+        Duo::Tempo | Duo::Opener | Duo::LateBloomer => (false, pair(slot_pref(duo, b, f, 0, a), slot_pref(duo, b, f, 1, c))),
+        Duo::Stacker => {
+            let Some((s, stacks, threat)) = f.stacker else { return (false, NEUTRAL) };
+            let (st, partner) = if s == 0 { (a, c) } else { (c, a) };
+            let hp = b.mine[s].map_or(0.0, |m| frac(b.own(m).hp, b.own(m).max_hp));
+            if stacks < STACK_TARGET && hp >= STACK_HP {
+                let shields = (partner.base.attack.is_some() || partner.debuff) && partner.target.is_some() && partner.target == threat
+                    || partner.guard && partner.names_own == b.mine[s];
+                match (st.stack, shields) {
+                    (true, true) => (false, (0, Reverse(partner.base.attack.unwrap_or(0)))),
+                    (true, false) => (false, (1, Reverse(partner.base.attack.unwrap_or(0)))),
+                    _ => (false, NEUTRAL),
+                }
+            } else {
+                match st.base {
+                    RowBase { attack: Some(dmg), ko: true, .. } => (false, (0, Reverse(dmg))),
+                    RowBase { attack: Some(dmg), .. } => (false, (1, Reverse(dmg))),
+                    _ => (false, NEUTRAL),
+                }
+            }
+        }
     }
 }
 
@@ -348,16 +450,54 @@ fn extend_joints(sim: &mut Sim, jv: &mut JointValues, rated: &[Rated], gate: f64
     }
 }
 
+/// What a duo rule remembers across turns: each own slot's stint's mon and boosts (Stacker).
+#[derive(Clone, Default)]
+struct Memory {
+    stint: [(u32, u8); 2],
+}
+
 /// A doubles-native persona over doubles-sparse-shipped.
 pub struct DuoBot {
     duo: Duo,
     bitmap: u32,
     stall: crate::persona::StallGuard,
+    mem: Memory,
+    /// The persona's lead rule (`duo_lead.rs`), if it leads its own way.
+    lead: Option<crate::duo_lead::LeadRule>,
 }
 
 impl DuoBot {
     pub fn new(duo: Duo) -> Self {
-        DuoBot { duo, bitmap: 0, stall: Default::default() }
+        use crate::duo_lead::LeadRule;
+        let lead = match duo {
+            Duo::Splitter => Some(LeadRule::Split),
+            Duo::Tempo => Some(LeadRule::Tempo),
+            Duo::Stacker => Some(LeadRule::Stack),
+            Duo::LateBloomer => Some(LeadRule::Bloom),
+            // Opener mixes its own leads; Bodyguard and Rotation lead as the search does.
+            Duo::Opener | Duo::Bodyguard | Duo::Rotation => None,
+        };
+        DuoBot { duo, bitmap: 0, stall: Default::default(), mem: Memory { stint: [(u32::MAX, 0); 2] }, lead }
+    }
+
+    /// Book a normal turn's picks: a boost into its slot's stint.
+    fn remember(&mut self, sim: &mut Sim, bk: B256, side: u8, picks: [Mv; 2]) {
+        let slots = active_slots(sim, bk);
+        let obs = Seat { cpu: 1 };
+        for (s, m) in picks.into_iter().enumerate() {
+            let mon = slots[side_slots(side)[s]];
+            if mon == EMPTY_LANE {
+                continue;
+            }
+            if self.mem.stint[s].0 != mon {
+                self.mem.stint[s] = (mon, 0);
+            }
+            let boost = m.move_index < 4
+                && move_slot(sim, obs, bk, side, mon as usize, m.move_index as usize).and_then(crate::roster::move_name_of).is_some_and(|n| STACK_MOVES.contains(&n));
+            if boost {
+                self.mem.stint[s].1 = self.mem.stint[s].1.saturating_add(1);
+            }
+        }
     }
 }
 
@@ -365,6 +505,12 @@ impl Bot for DuoBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let (sim, seat) = (&mut *ctx.sim, ctx.seat);
         let (bk, side, duo) = (sim.battle_key, seat.cpu, self.duo);
+        if let (Some(rule), 0) = (self.lead, turn_id(sim, bk)) {
+            if let Some(j) = crate::duo_lead::styled_lead(sim, bk, side, rule) {
+                self.bitmap = 0;
+                return Action::Slots([j.0, j.1]);
+            }
+        }
         if duo == Duo::Opener && turn_id(sim, bk) == 0 {
             let leads = crate::doubles::lead_values(sim, bk, side, OPENER_LEAD_BAND);
             let best = leads.iter().map(|(_, v)| *v).fold(f64::NEG_INFINITY, f64::max);
@@ -375,13 +521,15 @@ impl Bot for DuoBot {
         }
         let (delta, cat) = duo.band();
         let bitmap = self.bitmap;
+        let mem = self.mem.clone();
+        let normal = turn_id(sim, bk) > 0 && chomp_engine::Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag == 2;
         let rule = |sim: &mut Sim, jv: &mut JointValues| -> usize {
             let b = Board::read(sim, bk, side);
             if duo == Duo::Opener && b.turn > OPENER_TURNS {
                 return jv.hell;
             }
             let opts = [0, 1].map(|s| slot_options(sim, bk, side, side_slots(side)[s], bitmap));
-            let f = facts(sim, bk, &b, duo, &opts);
+            let f = facts(sim, bk, &b, duo, &opts, &mem);
             let mut reads: [HashMap<Mv, Read>; 2] = [HashMap::new(), HashMap::new()];
             let mut read = |sim: &mut Sim, s: usize, m: Mv| *reads[s].entry(m).or_insert_with(|| read_move(sim, bk, &b, s, m));
             let mut rated: Vec<Rated> = Vec::new();
@@ -419,6 +567,9 @@ impl Bot for DuoBot {
         };
         let (a, c) = sparse_styled(sim, bk, side, &mut self.bitmap, &mut guarded);
         self.stall.record((a, c));
+        if normal {
+            self.remember(sim, bk, side, [a, c]);
+        }
         Action::Slots([a, c])
     }
 }

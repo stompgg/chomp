@@ -64,7 +64,10 @@ impl Study {
             self.cand_teams = Some(match (Style::parse(name), crate::duo::Duo::parse(name)) {
                 (Some(Style::Plan(persona)), _) => persona_team_set(&self.roster, persona, self.games, self.seed),
                 (_, Some(duo)) if duo.set_score().is_some() => crate::draft::team_set(&self.roster, &duo.set_score().unwrap(), self.games, self.seed),
-                _ => panic!("--team set:{name}: not a plan persona or a doubles persona with a set"),
+                _ => match crate::solo::Solo::parse(name).and_then(|s| s.set_score()) {
+                    Some(score) => crate::draft::team_set(&self.roster, &score, self.games, self.seed),
+                    None => panic!("--team set:{name}: not a plan persona or a persona with a set"),
+                },
             });
         }
         self
@@ -79,6 +82,7 @@ impl Study {
     pub fn basket(&self, pairs: &[[Pilot; 2]]) -> Vec<Match> {
         let mut m = rotation(field(&self.roster, self.games, self.seed, self.rotate), self.seed_base, self.mode, pairs);
         m.iter_mut().for_each(|g| g.field = self.field);
+        m.iter_mut().for_each(|g| crate::draft::equip_pilot_loadouts(&self.roster, g));
         apply_info_mode(&mut m, pairs.len(), self.info);
         m
     }
@@ -125,21 +129,28 @@ impl BenchRow {
 /// Score `cand` against `opp` on the study's drafts, the candidate on p1 for even games and p0 for
 /// odd ones. An engine panic counts with the draws rather than crediting either side, and is listed
 /// in the row's `errors`. With `events` = (first game id, buffer), each game's event log
-/// ([`crate::events`]) is appended to the buffer.
-pub fn bench(st: &Study, cand: Pilot, opp: Pilot, events: Option<(usize, &mut String)>) -> BenchRow {
+/// ([`crate::events`]) is appended to the buffer; with `audit` = (first game id, buffer), each
+/// game's fizzle audit ([`crate::fizzle::Audit`]).
+pub fn bench(st: &Study, cand: Pilot, opp: Pilot, events: Option<(usize, &mut String)>, audit: Option<(usize, &mut String)>) -> BenchRow {
     let mut matches = st.basket(&[[opp, cand], [cand, opp]]);
     if let Some(teams) = &st.cand_teams {
         for (i, (m, t)) in matches.iter_mut().zip(teams).enumerate() {
             seat_fixed_team(m, if i % 2 == 0 { 1 } else { 0 }, t);
         }
     }
-    let outcomes = match events {
-        None => st.outcomes(&matches),
-        Some((first, buf)) => {
-            let (outcomes, text) = crate::events::play_logged(&matches, first, &st.book, st.threads);
+    let outcomes = if events.is_none() && audit.is_none() {
+        st.outcomes(&matches)
+    } else {
+        let first = events.as_ref().map(|e| e.0).or(audit.as_ref().map(|a| a.0)).unwrap_or(0);
+        let (outcomes, text, audited) =
+            crate::events::play_observed(&matches, first, &st.book, st.threads, events.is_some(), audit.is_some());
+        if let Some((_, buf)) = events {
             buf.push_str(&text);
-            outcomes
         }
+        if let Some((_, buf)) = audit {
+            buf.push_str(&audited);
+        }
+        outcomes
     };
     let mut row = BenchRow { opponent: opp.name, drafts: 0, wins: 0, losses: 0, draws: 0, errors: Vec::new() };
     for (i, o) in outcomes.iter().enumerate() {

@@ -170,7 +170,7 @@ pub fn ko_bitmap(sim: &mut Sim, seat: Seat, bk: B256, vp: u8) -> u32 {
 
 pub fn mon_stats(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> MonStats {
     let sk = sim.storage_key(bk);
-    Engine::_getTeamMon(sim.world.Engine.battleConfig.get_mut(&sk), seat.phys(vp), U256::from(mon as u64)).stats.clone()
+    Engine::_getTeamMon(sim.world.Engine.battleConfig.get_mut(&sk), seat.phys(vp), U256::from(mon as u64)).stats
 }
 
 pub fn mon_value(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, idx: MonStateIndexName) -> i64 {
@@ -381,15 +381,20 @@ impl MonSnap {
     /// [`crate::shared::build_damage_calc_context`] for this mon (slot `atk`) attacking `def` (slot
     /// `def_idx`), from the snapshots.
     pub fn damage_ctx(&self, atk: usize, def: &MonSnap, def_idx: usize) -> DamageCalcContext {
-        let mut ctx = DamageCalcContext::default();
-        ctx.attackerMonIndex = atk as u8;
-        ctx.defenderMonIndex = def_idx as u8;
-        (ctx.attackerAttack, ctx.attackerAttackDelta) = (self.base[3], self.delta[3]);
-        (ctx.attackerSpAtk, ctx.attackerSpAtkDelta) = (self.base[5], self.delta[5]);
-        (ctx.defenderDef, ctx.defenderDefDelta) = (def.base[4], def.delta[4]);
-        (ctx.defenderSpDef, ctx.defenderSpDefDelta) = (def.base[6], def.delta[6]);
-        (ctx.defenderType1, ctx.defenderType2) = def.types;
-        ctx
+        DamageCalcContext {
+            attackerMonIndex: atk as u8,
+            defenderMonIndex: def_idx as u8,
+            attackerAttack: self.base[3],
+            attackerAttackDelta: self.delta[3],
+            attackerSpAtk: self.base[5],
+            attackerSpAtkDelta: self.delta[5],
+            defenderDef: def.base[4],
+            defenderDefDelta: def.delta[4],
+            defenderSpDef: def.base[6],
+            defenderSpDefDelta: def.delta[6],
+            defenderType1: def.types.0,
+            defenderType2: def.types.1,
+        }
     }
 
     /// Σ clamp(ln(1 + delta/base), ±ln 4) over the five combat stats.
@@ -503,6 +508,14 @@ fn validate(sim: &mut Sim, seat: Seat, bk: B256, move_index: u8, extra_data: u16
 /// The three candidate buckets. `rng` draws the one team-slot target offered for a move whose
 /// off-chain InputType takes one (self-mon / opponent-mon); other moves draw nothing.
 pub fn calculate_valid_moves(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRng) -> ValidMoves {
+    valid_moves_within(sim, seat, bk, rng, usize::MAX)
+}
+
+/// [`calculate_valid_moves`] for a caller that keeps only the first `room` of the moves followed
+/// by the switches: on a turn with moves, the switches are validated only when fewer than `room`
+/// moves are valid (otherwise none would be kept, and `switches` comes back empty). Validating a
+/// switch draws nothing from `rng`, so the moves and their targets are unchanged.
+pub fn valid_moves_within(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRng, room: usize) -> ValidMoves {
     let t_id = turn_id(sim, bk);
     let p1_team_size = team_size(sim, seat, VCPU);
 
@@ -517,20 +530,16 @@ pub fn calculate_valid_moves(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRn
     let (_, active_mon_index) = active_mon_indices(sim, seat, bk);
 
     // Valid switch targets (i != active, validated).
-    let mut valid_switch_indices: Vec<usize> = Vec::new();
-    for i in 0..p1_team_size {
-        if i != active_mon_index && validate(sim, seat, bk, SWITCH_MOVE_INDEX, i as u16) {
-            valid_switch_indices.push(i);
-        }
-    }
-    let switches: Vec<Mv> = valid_switch_indices
-        .iter()
-        .map(|&i| Mv { move_index: SWITCH_MOVE_INDEX, extra_data: i as u16 })
-        .collect();
+    let valid_switches = |sim: &mut Sim| -> Vec<Mv> {
+        (0..p1_team_size)
+            .filter(|&i| i != active_mon_index && validate(sim, seat, bk, SWITCH_MOVE_INDEX, i as u16))
+            .map(|i| Mv { move_index: SWITCH_MOVE_INDEX, extra_data: i as u16 })
+            .collect()
+    };
 
     // A CPU forced-switch turn returns ONLY valid switches.
     if switch_flag(sim, seat, bk) == 1 {
-        return ValidMoves { no_op: vec![], moves: vec![], switches };
+        return ValidMoves { no_op: vec![], moves: vec![], switches: valid_switches(sim) };
     }
 
     // Enumerate valid moves; pick extraData targets like _calculateValidMoves.
@@ -564,6 +573,7 @@ pub fn calculate_valid_moves(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRn
         }
     }
 
+    let switches = if moves.len() < room { valid_switches(sim) } else { Vec::new() };
     // A single no-op is always offered on a non-forced-switch turn.
     let no_op = vec![Mv { move_index: NO_OP_INDEX, extra_data: 0 }];
     ValidMoves { no_op, moves, switches }

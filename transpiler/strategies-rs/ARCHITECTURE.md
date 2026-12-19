@@ -8,17 +8,25 @@ Native CPU strategies over the transpiled engine (`rs-output/engine`). There are
 Two binaries sit on top: `bench` and `replay`.
 
 ```
-bins     bench (ladder; --events turn log; --team persona sets)   replay (munch battle logs)
+bins     bench (ladder; --events turn log; --fizzle audit; --team persona sets)   replay (munch battle logs)
 study    study.rs (Study, bench reducer)  draft.rs (drafts, persona team sets)  events.rs  cli.rs
 runner   game.rs (Match, play, Observer, rollout, run_batch)  sim.rs (Sim: engine + forks)  replay.rs
 policy   config.rs (CONFIGS, Policy, Pilot)  bot.rs (Bot, DecisionCtx, BotConfig)  bots.rs
          search.rs greedy.rs heuristic.rs doubles.rs
 persona  persona.rs (Style, the tolerance band, the doubles stall guard)  archetypes.rs (orderings,
          singles and per-slot doubles)  plans.rs (plans)  duo.rs (doubles-native joint rules)
+         solo.rs (singles-native rules)  solo_lead.rs / duo_lead.rs (lead rules)
+         values.rs (value personas: own evaluator, loadouts, rare line, rare-state and pair bands)
+         texture.rs (the state-novelty board abstraction from the Engine, the field's rarity tables)
+         pairing.rs (the field's frozen 6x6 tables of familiar action-category lines, for the Remixers' pair band)
+         fizzle.rs (dead moves: the check every persona's pick goes through, and the audit)
 eval     evaluator.rs shared.rs view.rs (Seat, Mv, MonSnap/Side snapshots) audit.rs native.rs
          turn_order.rs (the Engine's own scheduler, for munch's CPU oracle)
 data     roster.rs (CSV/JSON -> mons, inline move packing)  jsrng.rs (JS-exact rng streams)
 scripts  persona_metrics.py (trajectory families over --events logs; standard library only)
+         fizzle_rates.py (dead-move rates per pilot over --fizzle audits)
+         state_novelty.py (board-state and move-combination rarity under the field; texture.rs and
+                           pairing.rs tables)
 ```
 
 ## Runner (`game.rs`)
@@ -63,7 +71,7 @@ the same at any thread count.
 pub struct Study { roster, book, mode, games, seed, seed_base, threads, rotate, field, info, cand_teams }
 impl Study {
     pub fn from_args(args: &[String], default_games: usize) -> Study;   // the shared flags
-    pub fn basket(&self, pairs: &[[Pilot; 2]]) -> Vec<Match>;           // drafts x pairs, info mode
+    pub fn basket(&self, pairs: &[[Pilot; 2]]) -> Vec<Match>;           // drafts x pairs, info mode, pilot loadouts
     pub fn outcomes(&self, ms: &[Match]) -> Vec<Result<Outcome, String>>;
 }
 pub fn bench(st: &Study, cand: Pilot, opp: Pilot, events: Option<(usize, &mut String)>) -> BenchRow;
@@ -81,7 +89,7 @@ pub trait Bot: Send {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
     fn observe(&mut self, _own: Option<Mv>, _opp: Option<Mv>, _flag: u8) {}
 }
-pub enum Policy { Random, Greedy, Heuristic, Search(Option<Style>),
+pub enum Policy { Random, Greedy, Heuristic, Search(Option<Style>), Solo(Solo), Value(Values),
                   DoublesGreedy(Difficulty), DoublesSearch, DoublesSparse(Option<Style>), DoublesDuo(Duo) }
 pub struct Pilot { pub name: &'static str, pub policy: Policy }
 pub const CONFIGS: &[(&str, Policy)];  // ("search-shipped", Search(None)),
@@ -103,6 +111,13 @@ pub fn parse(name: &str) -> Result<Pilot, String>;
   adds its preferred joints the candidate generator does not offer, and carries a loop breaker
   (`persona::StallGuard`). The root costs exactly the shipped search's; the rule pays only for the
   rows it asks about.
+- No persona plays a dead move (`fizzle.rs`: one that changes nothing against resting, the
+  opponent's action held fixed) while a live row is within reach. `band_pick` forbids a dead pick
+  and picks again; every final pick goes through `persona::settle` (the band's pick, the shipped
+  pick on a turn the rule leaves alone, `persona::plain` for the singles idle turns, and the doubles
+  stall guard's `avoid`). Checks are per decision and per row (`RootValues::dead`,
+  `JointValues::dead`); the shipped bots never call them. `bench --fizzle FILE` audits every action
+  of a game against the Engine (`fizzle::Audit`).
 
 ## Engine access (`sim.rs`, `view.rs`)
 
@@ -151,5 +166,9 @@ Existing observers keep compiling unchanged.
 - Output is deterministic for a given seed at any `--threads`. Each bot and the salts draw from
   their own JS-exact `JsRng` stream.
 - The shipped CPUs (`search-shipped`, `doubles-sparse-shipped`) mirror munch. Change them only
-  together with munch's port.
+  together with munch's port. One known divergence, to port when munch's CPU is rewritten: a
+  doubles double switch here sends the two slots to two different bench mons, on normal turns
+  (`side_joint_capped`) and in the forced-switch model (`forced_joint_model`, also Hard's own
+  forced turns). munch's `sideJoints` (`slot-search-cpu.ts`) and `forcedSideMoves`
+  (`slot-core.ts`) still give both slots the first legal bench, so the second switch is wasted.
 - `rs-output/strategies` is a copy. Edit this crate, not the copy.

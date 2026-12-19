@@ -17,6 +17,8 @@
 
 use std::cmp::Reverse;
 
+use chomp_engine::Enums::MoveClass;
+
 use crate::bot::{Action, Bot, DecisionCtx};
 use crate::bots::SearchBot;
 use crate::persona::{band_decide, row_bases, Pref, RowBase};
@@ -25,7 +27,7 @@ use crate::roster::move_name_of;
 use crate::search::RootValues;
 use crate::sim::Sim;
 use crate::view::{
-    front_of, is_statused, mon_status_class, move_slot, skips_turn, turn_id, Mv,
+    decode_meta, front_of, is_statused, mon_status_class, move_slot, skips_turn, turn_id, Mv,
     NO_OP_INDEX, STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, VCPU, VOPP,
 };
 
@@ -44,6 +46,21 @@ pub enum Arch {
 impl Arch {
     /// (delta, cat): the band below the best allowed value inside which preference decides, and the
     /// catastrophe margin that brings forbidden rows back (eval units).
+    /// The persona's lead rule (`solo_lead.rs`); Field Lord and the Ramp's late ordering lead as the
+    /// search does.
+    fn lead(self) -> Option<crate::solo_lead::Lead> {
+        use crate::solo_lead::Lead;
+        match self {
+            Arch::Sweeper => Some(Lead::Sweeper),
+            Arch::Brawler => Some(Lead::Brawler),
+            Arch::BrawlerOrder => None,
+            Arch::Hexer => Some(Lead::Hexer),
+            Arch::Fortress => Some(Lead::Fortress),
+            Arch::Countdown => Some(Lead::Countdown),
+            Arch::FieldLord => None,
+        }
+    }
+
     fn band(self) -> (f64, f64) {
         match self {
             Arch::Sweeper => (20.0, 120.0),
@@ -193,6 +210,31 @@ fn tooled(arch: Arch, rows: &[Row], f: &Facts) -> bool {
     }
 }
 
+/// Whether the ordering can move the pick off the shipped search's this decision, decided before
+/// the search over every action the active could submit (each equipped lane, a rest, a switch): a
+/// superset of the root rows, read as the rows are except for damage values, which only the
+/// Brawler's ordering reads. When it cannot (the tools are absent, or every candidate ties and none
+/// is forbidden), [`crate::persona::band_pick`] would return the shipped pick, so the plain search
+/// decides without the band's wider guidance pass: the same pick for less work.
+fn can_apply(arch: Arch, lanes: &[Option<bool>; 4], names: &Lanes, f: &Facts, used: u8) -> bool {
+    let mut cands: Vec<Row> = (0..4u8)
+        .filter_map(|i| {
+            let damaging = lanes[i as usize]?;
+            Some(Row::of(RowBase { lane: Some(i), name: names[i as usize], attack: damaging.then_some(0), ..Default::default() }))
+        })
+        .collect();
+    cands.push(Row::of(RowBase { rest: true, ..Default::default() }));
+    cands.push(Row::of(RowBase { switch_to: Some(0), ..Default::default() }));
+    if !tooled(arch, &cands, f) {
+        return false;
+    }
+    if matches!(arch, Arch::Brawler | Arch::BrawlerOrder) {
+        return true; // ranks attacks by their damage
+    }
+    let o: Vec<(bool, Pref)> = cands.iter().map(|r| order(arch, r, f, used)).collect();
+    o.iter().any(|(forbid, p)| *forbid || *p != o[0].1)
+}
+
 /// (forbid, preference) for one row. Rank 0 is most preferred; ties go to guidance value.
 fn order(arch: Arch, r: &Row, f: &Facts, used: u8) -> (bool, Pref) {
     let rank = |k: u8| (false, (k, Reverse(0)));
@@ -231,8 +273,13 @@ impl Bot for ArchBot {
             self.stint_mon = me;
             self.used = 0;
         }
+        if view.switch_flag == 2 && turn_id(ctx.sim, bk) == 0 {
+            if let Some(lead) = self.arch.lead() {
+                return Action::Single(crate::solo_lead::lead_decide(&mut self.inner, ctx, lead));
+            }
+        }
         if view.switch_flag != 2 || turn_id(ctx.sim, bk) == 0 {
-            return self.inner.decide(ctx); // forced replacement / lead pick: plain Hell
+            return crate::persona::plain(&mut self.inner, ctx); // forced replacement / lead pick: plain Hell
         }
         let front = front_of(view, ctx.peek);
         let opp = ctx.peek.unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
@@ -252,6 +299,18 @@ impl Bot for ArchBot {
             field,
         };
         let (arch, used) = (self.arch, self.used);
+        // Per lane: None = empty, else whether the move deals damage.
+        let kinds: [Option<bool>; 4] = std::array::from_fn(|i| {
+            move_slot(ctx.sim, seat, bk, VCPU, me, i)
+                .map(|w| matches!(decode_meta(ctx.sim, seat, bk, VCPU, me, w).moveClass, MoveClass::Physical | MoveClass::Special))
+        });
+        if !can_apply(arch, &kinds, &lanes, &facts, used) {
+            let mv = crate::persona::plain(&mut self.inner, ctx).single();
+            if mv.move_index < 4 {
+                self.used |= 1 << mv.move_index;
+            }
+            return Action::Single(mv);
+        }
         let mut rule = |sim: &mut Sim, rv: &RootValues| {
             let rows: Vec<Row> = row_bases(sim, seat, view, front, opp, &rv.rows).into_iter().map(Row::of).collect();
             tooled(arch, &rows, &facts).then(|| rows.iter().map(|r| order(arch, r, &facts, used)).unzip())
@@ -282,11 +341,22 @@ pub struct DoublesArchBot {
     stint: [(u32, u8); 2],
     base_fields: Option<usize>,
     stall: crate::persona::StallGuard,
+    /// The persona's lead rule (`duo_lead.rs`), if it leads its own way.
+    lead: Option<crate::duo_lead::LeadRule>,
 }
 
 impl DoublesArchBot {
     pub fn new(arch: Arch) -> Self {
-        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, stall: Default::default() }
+        use crate::duo_lead::LeadRule;
+        let lead = match arch {
+            Arch::Brawler => Some(LeadRule::Hitters),
+            Arch::Hexer => Some(LeadRule::Spread),
+            Arch::Fortress => Some(LeadRule::Tanks),
+            Arch::Countdown => Some(LeadRule::Timers),
+            Arch::FieldLord => Some(LeadRule::Field),
+            Arch::Sweeper | Arch::BrawlerOrder => None,
+        };
+        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], base_fields: None, stall: Default::default(), lead }
     }
 }
 
@@ -295,6 +365,12 @@ impl Bot for DoublesArchBot {
         use crate::doubles::{active_slots, side_ko_bitmap, side_slots, sparse_styled, EMPTY_LANE};
         let (sim, seat) = (&mut *ctx.sim, ctx.seat);
         let (bk, side) = (sim.battle_key, seat.cpu);
+        if let (Some(rule), 0) = (self.lead, turn_id(sim, bk)) {
+            if let Some(j) = crate::duo_lead::styled_lead(sim, bk, side, rule) {
+                self.bitmap = 0;
+                return Action::Slots([j.0, j.1]);
+            }
+        }
         let field = read_field(sim, seat, bk);
         let base_fields = *self.base_fields.get_or_insert(field.count);
         let slots = active_slots(sim, bk);

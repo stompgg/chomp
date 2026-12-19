@@ -82,8 +82,14 @@ pub fn side_ko_bitmap(sim: &mut Sim, bk: B256, side: u8) -> u32 {
 /// First legal switch-in for a slot: lowest non-KO'd roster mon held by neither of the side's slots
 /// (a "switch" to the slot's own mon burns the action for nothing). Matches munch's `legalBenches`.
 fn first_legal_bench(team_size: usize, cpu_ko: u32, slots: &[u32; 4], abs_slot: usize) -> i32 {
+    first_legal_bench_except(team_size, cpu_ko, slots, abs_slot, -1)
+}
+
+/// First legal switch-in for a slot other than `taken`, the mon its partner slot is switching in
+/// this turn (both slots sending in one mon wastes the second switch). -1 when none is left.
+fn first_legal_bench_except(team_size: usize, cpu_ko: u32, slots: &[u32; 4], abs_slot: usize, taken: i32) -> i32 {
     (0..team_size as u32)
-        .find(|&i| cpu_ko & (1 << i) == 0 && i != slots[abs_slot] && i != slots[abs_slot ^ 1])
+        .find(|&i| cpu_ko & (1 << i) == 0 && i != slots[abs_slot] && i != slots[abs_slot ^ 1] && i as i32 != taken)
         .map_or(-1, |i| i as i32)
 }
 
@@ -222,7 +228,8 @@ pub fn pick_side_moves(
         );
     }
 
-    // A forced-switch turn (flag != 2) sends the first legal bench into each masked slot.
+    // A forced-switch turn (flag != 2) sends the first legal bench into each masked slot (two
+    // different benches when both are masked).
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
     let slots = active_slots(sim, bk);
     if flag != 2 {
@@ -297,19 +304,36 @@ fn doubles_eval(sim: &mut Sim, bk: B256, cpu_side: u8) -> f64 {
     W_HP * hp + W_KO * ko + W_STAMINA * (my_stam - op_stam) + W_BOOST * (my_boost - op_boost)
 }
 
-/// Terminal value if a side is fully KO'd, else None. Mate-distance discounted:
+/// A doubles value persona's leaf evaluator (`values.rs`); None = the shipped [`doubles_eval`].
+pub type DEv = Option<&'static crate::evaluator::DoublesSpec>;
+
+fn leaf_eval(sim: &mut Sim, bk: B256, cpu_side: u8, ev: DEv) -> f64 {
+    match ev {
+        None => doubles_eval(sim, bk, cpu_side),
+        Some(spec) => {
+            let opp_side = 1 - cpu_side;
+            let my_ko = side_ko_bitmap(sim, bk, cpu_side);
+            let op_ko = side_ko_bitmap(sim, bk, opp_side);
+            let (mine, theirs) = (read_team(sim, bk, U256::from(cpu_side), my_ko, 8), read_team(sim, bk, U256::from(opp_side), op_ko, 8));
+            let slots = active_slots(sim, bk);
+            let status = |sim: &mut Sim| {
+                let sk = sim.storage_key(bk);
+                U256::from(sim.world.Engine.battleConfig.read(&sk, |c| c.monStatusLanes))
+            };
+            crate::evaluator::doubles_value(spec, cpu_side, &mine, &theirs, my_ko, op_ko, &slots, status(sim))
+        }
+    }
+}
+
+/// Terminal value once the battle is decided, else None. Mate-distance discounted:
 /// more remaining depth = reached sooner, so faster wins / later losses score better.
 fn terminal(sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32) -> Option<f64> {
-    let opp_side = 1 - cpu_side;
-    let cpu_ts = team_size_of(sim, cpu_side) as u32;
-    let opp_ts = team_size_of(sim, opp_side) as u32;
-    if side_ko_bitmap(sim, bk, opp_side).count_ones() >= opp_ts {
-        return Some(WIN + depth as f64);
+    // The Engine's winner, not a KO count: a revive can clear a KO after the win is locked.
+    match sim.world.Engine.battleData.get(&bk).winnerIndex {
+        2 => None,
+        w if w == cpu_side => Some(WIN + depth as f64),
+        _ => Some(LOSS - depth as f64),
     }
-    if side_ko_bitmap(sim, bk, cpu_side).count_ones() >= cpu_ts {
-        return Some(LOSS - depth as f64);
-    }
-    None
 }
 
 /// All legal bench targets for a slot: non-KO roster mons not held by either of the side's slots.
@@ -483,7 +507,7 @@ pub fn slot_options(sim: &mut Sim, bk: B256, side: u8, abs_slot: usize, move_use
 
 /// Joint (slot0, slot1) actions for a side on a normal turn, capped at MAX_JOINTS.
 /// `move_used_bitmap` gates the side's OWN configured setups (0 for opponent/interior models).
-fn side_joint(sim: &mut Sim, bk: B256, side: u8, move_used_bitmap: u32) -> Vec<(SlotMove, SlotMove)> {
+pub(crate) fn side_joint(sim: &mut Sim, bk: B256, side: u8, move_used_bitmap: u32) -> Vec<(SlotMove, SlotMove)> {
     side_joint_capped(sim, bk, side, MAX_DAMAGING, MAX_STATUS, move_used_bitmap)
 }
 
@@ -496,10 +520,23 @@ fn side_joint_capped(
     let c0 = slot_candidates_capped(sim, bk, side, a0, &slots, ts, max_dmg, max_status, move_used_bitmap);
     let c1 = slot_candidates_capped(sim, bk, side, a1, &slots, ts, max_dmg, max_status, move_used_bitmap);
     let cap = (max_dmg + max_status + 2).pow(2);
+    // Both slots' pivot is the side's first legal bench, so their two switches name one mon: the
+    // double switch sends slot 1 to the next legal bench instead, or is dropped when none is left.
+    let twin = |m0: SlotMove, m1: SlotMove| m0.move_index == SWITCH && m1.move_index == SWITCH && m0.extra_data == m1.extra_data;
+    let other_bench = match (c0.iter().find(|m| m.move_index == SWITCH), c1.iter().find(|m| m.move_index == SWITCH)) {
+        (Some(&m0), Some(&m1)) if twin(m0, m1) => {
+            first_legal_bench_except(ts, side_ko_bitmap(sim, bk, side), &slots, a1, m0.extra_data as i32)
+        }
+        _ => -1,
+    };
     let mut out = Vec::with_capacity(c0.len() * c1.len());
     for &m0 in &c0 {
         for &m1 in &c1 {
-            out.push((m0, m1));
+            if !twin(m0, m1) {
+                out.push((m0, m1));
+            } else if other_bench >= 0 {
+                out.push((m0, SlotMove { move_index: SWITCH, extra_data: other_bench as u16 }));
+            }
         }
     }
     out.truncate(cap.min(MAX_JOINTS));
@@ -514,30 +551,33 @@ fn fork_joint(sim: &mut Sim, bk: B256, cpu_side: u8, mine: (SlotMove, SlotMove),
     sim.apply_hypothetical_slot(bk, side0, side1)
 }
 
-/// A side's deterministic forced-switch resolution (first-legal bench per masked slot) — the
+/// A side's deterministic forced-switch resolution (first-legal bench per masked slot, distinct) — the
 /// interior-node opponent/self model for forced half-turns (matches the epsilon-greedy baseline).
 fn forced_joint_model(sim: &mut Sim, bk: B256, side: u8, mask: u32, slots: &[u32; 4]) -> (SlotMove, SlotMove) {
     let ts = team_size_of(sim, side);
     let ko = side_ko_bitmap(sim, bk, side);
     let [a0, a1] = side_slots(side);
-    let pick = |abs: usize| -> SlotMove {
+    let pick = |abs: usize, taken: i32| -> SlotMove {
         if mask & (1 << abs) == 0 {
             return NO_OP_MOVE;
         }
-        let b = first_legal_bench(ts, ko, slots, abs);
+        let b = first_legal_bench_except(ts, ko, slots, abs, taken);
         if b >= 0 { SlotMove { move_index: SWITCH, extra_data: b as u16 } } else { NO_OP_MOVE }
     };
-    (pick(a0), pick(a1))
+    // Two masked slots take two different benches: one mon cannot fill both.
+    let m0 = pick(a0, -1);
+    (m0, pick(a1, if m0.move_index == SWITCH { m0.extra_data as i32 } else { -1 }))
 }
 
 /// Recursive maximin value at `bk`, cpu_side-perspective. Forced half-turns are resolved
 /// deterministically and recursed WITHOUT consuming depth (they don't burn horizon; the chain is
 /// bounded by roster size / the terminal check).
 /// Fail-soft alpha-beta: a value outside `(alpha, beta)` is only a bound on the side it fell.
+#[allow(clippy::too_many_arguments)]
 fn search_value(
-    sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, alpha: f64, beta: f64, k: &mut Killers,
+    sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32, alpha: f64, beta: f64, k: &mut Killers, ev: DEv,
 ) -> f64 {
-    search_value_capped(sim, bk, cpu_side, depth, MAX_DAMAGING, MAX_STATUS, alpha, beta, k)
+    search_value_capped(sim, bk, cpu_side, depth, MAX_DAMAGING, MAX_STATUS, alpha, beta, k, ev)
 }
 
 pub type Joint = (SlotMove, SlotMove);
@@ -566,7 +606,7 @@ struct Guide {
     rows: Vec<f64>,
 }
 
-fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Joint], k_rows: usize) -> Guide {
+fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Joint], k_rows: usize, ev: DEv) -> Guide {
     let k_rows = k_rows.max(1);
     let mut k = NO_KILLERS;
     let mut cells = vec![vec![f64::INFINITY; opp.len()]; my.len()];
@@ -581,7 +621,7 @@ fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Join
         for &j in &col_order {
             if cells[i][j] == f64::INFINITY {
                 let child = fork_joint(sim, bk, cpu_side, my[i], opp[j]);
-                cells[i][j] = search_value(sim, child, cpu_side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut k);
+                cells[i][j] = search_value(sim, child, cpu_side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut k, ev);
                 sim.dispose_fork(child);
             }
             row_val = row_val.min(cells[i][j]);
@@ -600,7 +640,7 @@ fn guide_matrix(sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &[Join
             let c0 = col_order[0];
             for &i2 in &rows[1..] {
                 let child = fork_joint(sim, bk, cpu_side, my[i2], opp[c0]);
-                cells[i2][c0] = search_value(sim, child, cpu_side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut k);
+                cells[i2][c0] = search_value(sim, child, cpu_side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut k, ev);
                 sim.dispose_fork(child);
             }
             rows[1..].sort_by(|&a, &b| cells[b][c0].total_cmp(&cells[a][c0]));
@@ -626,12 +666,13 @@ fn search_value_capped(
     alpha: f64,
     beta: f64,
     k: &mut Killers,
+    ev: DEv,
 ) -> f64 {
     if let Some(v) = terminal(sim, bk, cpu_side, depth) {
         return v;
     }
     if depth == 0 {
-        return doubles_eval(sim, bk, cpu_side);
+        return leaf_eval(sim, bk, cpu_side, ev);
     }
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
     if flag != 2 {
@@ -640,10 +681,10 @@ fn search_value_capped(
         let mine = forced_joint_model(sim, bk, cpu_side, mask, &slots);
         let theirs = forced_joint_model(sim, bk, 1 - cpu_side, mask, &slots);
         if mine == (NO_OP_MOVE, NO_OP_MOVE) && theirs == (NO_OP_MOVE, NO_OP_MOVE) {
-            return doubles_eval(sim, bk, cpu_side); // no legal resolution — don't loop
+            return leaf_eval(sim, bk, cpu_side, ev); // no legal resolution — don't loop
         }
         let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-        let v = search_value_capped(sim, child, cpu_side, depth, max_dmg, max_status, alpha, beta, k);
+        let v = search_value_capped(sim, child, cpu_side, depth, max_dmg, max_status, alpha, beta, k, ev);
         sim.dispose_fork(child);
         return v;
     }
@@ -661,7 +702,7 @@ fn search_value_capped(
         for (j, &theirs) in opp.iter().enumerate() {
             let lo = best.max(alpha);
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value_capped(sim, child, cpu_side, depth - 1, max_dmg, max_status, lo, worst.min(beta), k);
+            let v = search_value_capped(sim, child, cpu_side, depth - 1, max_dmg, max_status, lo, worst.min(beta), k, ev);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
@@ -689,7 +730,7 @@ fn search_value_capped(
 /// switch: the best legal bench combo; a normal turn: the joint matrix). A reverting hypothetical
 /// mid-search is contained to this decision (fall back to resting both slots).
 pub fn search_side_moves(sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32) -> (SlotMove, SlotMove) {
-    guarded(sim, bk, cpu_side, bitmap, |sim, bm| search_side_moves_inner(sim, bk, cpu_side, bm))
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| search_side_moves_inner(sim, bk, cpu_side, bm, None))
 }
 
 /// Run one search decision with a reverting hypothetical contained to it (rest both slots), and
@@ -736,7 +777,7 @@ fn update_used_bitmap(sim: &mut Sim, bk: B256, cpu_side: u8, mut bitmap: u32, pi
     bitmap
 }
 
-fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) -> (SlotMove, SlotMove) {
+fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32, ev: DEv) -> (SlotMove, SlotMove) {
     let [a0, a1] = side_slots(cpu_side);
     let sw = |i: u16| SlotMove { move_index: SWITCH, extra_data: i };
 
@@ -745,7 +786,7 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
         let lead_pairs = |n: usize| switch_pairs(&(0..n as u16).collect::<Vec<_>>(), &(0..n as u16).collect::<Vec<_>>());
         let my = lead_pairs(team_size_of(sim, cpu_side));
         let mut opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
-        return maximin(sim, bk, cpu_side, &my, &mut opp, 0, (sw(0), sw(1)));
+        return maximin(sim, bk, cpu_side, &my, &mut opp, 0, (sw(0), sw(1)), ev);
     }
 
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
@@ -776,7 +817,7 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
         let mut best_val = f64::NEG_INFINITY;
         for &mine in &combos {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, 1, best_val, f64::INFINITY, &mut k);
+            let v = search_value(sim, child, cpu_side, 1, best_val, f64::INFINITY, &mut k, ev);
             sim.dispose_fork(child);
             if v > best_val {
                 best_val = v;
@@ -788,7 +829,7 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
     // Normal turn: the depth-1 joint matrix's argmax.
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
     let opp = side_joint(sim, bk, 1 - cpu_side, 0);
-    let top = guide_matrix(sim, bk, cpu_side, &my, &opp, 1).top;
+    let top = guide_matrix(sim, bk, cpu_side, &my, &opp, 1, ev).top;
     my[top[0].1]
 }
 
@@ -796,6 +837,7 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
 /// (the shipped lead search's matrix), exact within `band` of the best (a pair whose worst reply
 /// falls below that comes back as an upper bound), in the shipped search's order.
 pub fn lead_values(sim: &mut Sim, bk: B256, cpu_side: u8, band: f64) -> Vec<(Joint, f64)> {
+    let ev: DEv = None;
     let lead_pairs = |n: usize| switch_pairs(&(0..n as u16).collect::<Vec<_>>(), &(0..n as u16).collect::<Vec<_>>());
     let my = lead_pairs(team_size_of(sim, cpu_side));
     let opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
@@ -806,7 +848,7 @@ pub fn lead_values(sim: &mut Sim, bk: B256, cpu_side: u8, band: f64) -> Vec<(Joi
         let mut worst = f64::INFINITY;
         for &theirs in &opp {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, 0, best - band, worst, &mut k);
+            let v = search_value(sim, child, cpu_side, 0, best - band, worst, &mut k, ev);
             sim.dispose_fork(child);
             worst = worst.min(v);
             if worst < best - band {
@@ -829,8 +871,9 @@ fn switch_pairs(xs: &[u16], ys: &[u16]) -> Vec<Joint> {
 /// the earliest row (`fallback` when `my` is empty). A row stops once its running min cannot beat
 /// the best row (argmax-invariant prune), and the reply that refuted it is tried first against the
 /// next.
+#[allow(clippy::too_many_arguments)]
 fn maximin(
-    sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &mut [Joint], depth: u32, fallback: Joint,
+    sim: &mut Sim, bk: B256, cpu_side: u8, my: &[Joint], opp: &mut [Joint], depth: u32, fallback: Joint, ev: DEv,
 ) -> Joint {
     let mut k = NO_KILLERS;
     let (mut best, mut best_val) = (fallback, f64::NEG_INFINITY);
@@ -839,7 +882,7 @@ fn maximin(
         let mut refute = 0usize;
         for (j, &theirs) in opp.iter().enumerate() {
             let child = fork_joint(sim, bk, cpu_side, mine, theirs);
-            let v = search_value(sim, child, cpu_side, depth, best_val, worst, &mut k);
+            let v = search_value(sim, child, cpu_side, depth, best_val, worst, &mut k, ev);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
@@ -870,17 +913,25 @@ const SPARSE_ROWS: usize = 4;
 const SPARSE_REPLIES: usize = 2;
 
 pub fn search_side_moves_sparse(sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32) -> (SlotMove, SlotMove) {
-    guarded(sim, bk, cpu_side, bitmap, |sim, bm| sparse_inner(sim, bk, cpu_side, bm))
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| sparse_inner(sim, bk, cpu_side, bm, None))
 }
 
-fn sparse_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) -> (SlotMove, SlotMove) {
+/// [`search_side_moves_sparse`] under a value persona's leaf evaluator (leads and forced switches
+/// included).
+pub fn search_side_moves_sparse_valued(
+    sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32, ev: &'static crate::evaluator::DoublesSpec,
+) -> (SlotMove, SlotMove) {
+    guarded(sim, bk, cpu_side, bitmap, |sim, bm| sparse_inner(sim, bk, cpu_side, bm, Some(ev)))
+}
+
+fn sparse_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32, ev: DEv) -> (SlotMove, SlotMove) {
     // Leads and forced switches keep the shipped depth-1 paths — d2's edge is in normal turns.
     let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
     if turn_id(sim, bk) == 0 || flag != 2 {
-        return search_side_moves_inner(sim, bk, cpu_side, move_used_bitmap);
+        return search_side_moves_inner(sim, bk, cpu_side, move_used_bitmap, ev);
     }
 
-    let v = sparse_values(sim, bk, cpu_side, move_used_bitmap);
+    let v = sparse_values(sim, bk, cpu_side, move_used_bitmap, ev);
     v.rows[v.hell]
 }
 
@@ -890,12 +941,20 @@ pub fn sparse_styled(
     sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32,
     policy: &mut dyn FnMut(&mut Sim, &mut JointValues) -> usize,
 ) -> (SlotMove, SlotMove) {
+    sparse_styled_with(sim, bk, cpu_side, bitmap, None, policy)
+}
+
+/// [`sparse_styled`] under a leaf evaluator (None = the shipped one).
+pub fn sparse_styled_with(
+    sim: &mut Sim, bk: B256, cpu_side: u8, bitmap: &mut u32, ev: DEv,
+    policy: &mut dyn FnMut(&mut Sim, &mut JointValues) -> usize,
+) -> (SlotMove, SlotMove) {
     guarded(sim, bk, cpu_side, bitmap, |sim, bm| {
         let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
         if turn_id(sim, bk) == 0 || flag != 2 {
-            return search_side_moves_inner(sim, bk, cpu_side, bm);
+            return search_side_moves_inner(sim, bk, cpu_side, bm, ev);
         }
-        let mut v = sparse_values(sim, bk, cpu_side, bm);
+        let mut v = sparse_values(sim, bk, cpu_side, bm, ev);
         let i = policy(sim, &mut v);
         v.rows[i]
     })
@@ -908,6 +967,7 @@ pub fn sparse_styled(
 /// a row's missing guidance cells and deepens it on demand.
 pub struct JointValues {
     cpu_side: u8,
+    ev: DEv,
     key: B256,
     opp: Vec<Joint>,
     cells: Vec<Vec<f64>>,
@@ -923,16 +983,19 @@ pub struct JointValues {
     pub hell: usize,
     /// Rows deepened beyond the shipped beam.
     pub extra: u32,
+    /// Rows already checked by [`JointValues::dead`].
+    verdicts: crate::fizzle::Verdicts,
 }
 
 /// [`JointValues`] on a normal turn. The caller has ruled out leads and forced switches.
-pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32) -> JointValues {
+pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u32, ev: DEv) -> JointValues {
     let my = side_joint(sim, bk, cpu_side, move_used_bitmap);
     let opp = side_joint(sim, bk, 1 - cpu_side, 0);
-    let Guide { cells, top, rows: guide } = guide_matrix(sim, bk, cpu_side, &my, &opp, SPARSE_ROWS);
+    let Guide { cells, top, rows: guide } = guide_matrix(sim, bk, cpu_side, &my, &opp, SPARSE_ROWS, ev);
     let n = my.len();
     let mut v = JointValues {
-        cpu_side, key: bk, opp, cells, k: NO_KILLERS, rows: my, guide, deep: vec![None; n], hell: top[0].1, extra: 0,
+        cpu_side, ev, key: bk, opp, cells, k: NO_KILLERS, rows: my, guide, deep: vec![None; n], hell: top[0].1, extra: 0,
+        verdicts: Default::default(),
     };
     // The d1 argmax survives as the floor.
     let mut best_val = f64::NEG_INFINITY;
@@ -951,12 +1014,12 @@ pub fn sparse_values(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitmap: u3
 impl JointValues {
     /// Row `i` deepened against its `SPARSE_REPLIES` worst d1 replies: exact above `floor`.
     fn deep_row(&mut self, sim: &mut Sim, i: usize, floor: f64) -> f64 {
-        let (bk, side) = (self.key, self.cpu_side);
+        let (bk, side, ev) = (self.key, self.cpu_side, self.ev);
         // A row the guidance pass abandoned has unforked replies; fork them first.
         for j in 0..self.opp.len() {
             if self.cells[i][j] == f64::INFINITY {
                 let child = fork_joint(sim, bk, side, self.rows[i], self.opp[j]);
-                self.cells[i][j] = search_value(sim, child, side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut NO_KILLERS.clone());
+                self.cells[i][j] = search_value(sim, child, side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut NO_KILLERS.clone(), ev);
                 sim.dispose_fork(child);
             }
         }
@@ -967,7 +1030,7 @@ impl JointValues {
         let mut worst = f64::INFINITY;
         for &j in &cols {
             let child = fork_joint(sim, bk, side, self.rows[i], self.opp[j]);
-            let v = search_value_capped(sim, child, side, 1, 1, 0, floor, worst, &mut self.k);
+            let v = search_value_capped(sim, child, side, 1, 1, 0, floor, worst, &mut self.k, ev);
             sim.dispose_fork(child);
             if v < worst {
                 worst = v;
@@ -982,6 +1045,47 @@ impl JointValues {
     /// Deepened value of the shipped pick (always exact).
     pub fn hell_value(&self) -> f64 {
         self.deep[self.hell].map_or(f64::NEG_INFINITY, |(v, _)| v)
+    }
+
+    /// The opposing joints the dead check holds fixed for this decision (`fizzle.rs`).
+    fn replies(&self) -> Vec<Joint> {
+        let cells = &self.cells[self.hell];
+        let mut cols: Vec<usize> = (0..self.opp.len()).collect();
+        cols.sort_by(|&a, &b| cells[a].total_cmp(&cells[b]));
+        crate::fizzle::doubles_replies(cols.into_iter().map(|j| self.opp[j]))
+    }
+
+    /// Joint `i` with its dead slots resting, if that joint is a row.
+    pub(crate) fn rested(&mut self, sim: &mut Sim, i: usize) -> Option<usize> {
+        let (bk, side, joint) = (self.key, self.cpu_side, self.rows[i]);
+        let replies = self.replies();
+        let dead = crate::fizzle::joint_dead_slots(sim, bk, side, joint, &replies);
+        let rest = |s: usize, m: Mv| if dead.contains(&s) { NO_OP_MOVE } else { m };
+        let want = (rest(0, joint.0), rest(1, joint.1));
+        self.rows.iter().position(|r| *r == want)
+    }
+
+    /// Whether joint `i` plays a dead action in either slot (`fizzle.rs`): against the opposing
+    /// slots resting, then (for a slot dead there) the opposing joints that switch neither slot,
+    /// most threatening to the shipped pick first; a dead move outranks a dead rest. Each row is
+    /// checked once per decision.
+    pub(crate) fn dead(&mut self, sim: &mut Sim, i: usize) -> crate::fizzle::Dead {
+        use crate::fizzle::Dead;
+        let (bk, side, joint) = (self.key, self.cpu_side, self.rows[i]);
+        let switching = |m: Mv| m.move_index == SWITCH;
+        if switching(joint.0) && switching(joint.1) {
+            return Dead::Live;
+        }
+        let replies = self.replies();
+        self.verdicts.get_or(i, || {
+            let dead = crate::fizzle::joint_dead_slots(sim, bk, side, joint, &replies);
+            let slot = |s: usize| if s == 0 { joint.0 } else { joint.1 };
+            match dead.iter().map(|&s| slot(s).move_index == NO_OP).min() {
+                None => Dead::Live,
+                Some(true) => Dead::Rest,
+                Some(false) => Dead::Move,
+            }
+        })
     }
 
     /// Deepened value of row `i`, exact above `floor`. A row whose search makes the Engine revert
@@ -1014,7 +1118,7 @@ impl JointValues {
         if let Some(i) = self.rows.iter().position(|r| *r == joint) {
             return Some(i);
         }
-        let (bk, side) = (self.key, self.cpu_side);
+        let (bk, side, ev) = (self.key, self.cpu_side, self.ev);
         let hell = self.hell;
         let mut cols: Vec<usize> = (0..self.opp.len()).collect();
         cols.sort_by(|&a, &b| self.cells[hell][a].total_cmp(&self.cells[hell][b]));
@@ -1024,7 +1128,7 @@ impl JointValues {
             let mut val = f64::INFINITY;
             for &j in &cols {
                 let child = fork_joint(sim, bk, side, joint, self.opp[j]);
-                cells[j] = search_value(sim, child, side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut NO_KILLERS.clone());
+                cells[j] = search_value(sim, child, side, 0, f64::NEG_INFINITY, f64::INFINITY, &mut NO_KILLERS.clone(), ev);
                 sim.dispose_fork(child);
                 val = val.min(cells[j]);
                 if val <= floor {
@@ -1079,6 +1183,25 @@ mod pilot_tests {
         }
     }
 
+    /// The stall guard's fallback never plays a row whose deepened value is a revert (−∞): with
+    /// only reverting rows to probe it keeps the vetoed pick, and a finite row still wins.
+    #[test]
+    fn avoid_never_plays_a_reverted_row() {
+        let (_, matches) = field(1);
+        let m = &matches[0];
+        let mut sim = Sim::new(m.mode, m.teams.clone(), m.ids.clone(), &roster::address_book(), m.field);
+        let joint = |i: u8| (SlotMove { move_index: i, extra_data: 0 }, NO_OP_MOVE);
+        let revert = Some((f64::NEG_INFINITY, f64::NEG_INFINITY));
+        let mut jv = JointValues {
+            cpu_side: 0, ev: None, key: sim.battle_key, opp: Vec::new(), cells: vec![Vec::new(); 3], k: NO_KILLERS,
+            rows: vec![joint(0), joint(1), joint(2)], guide: vec![3.0, 2.0, 1.0], deep: vec![None, revert, revert], hell: 0, extra: 0, verdicts: Default::default(),
+        };
+        let vetoed = [jv.rows[0]];
+        assert_eq!(crate::persona::avoid_stall(&mut sim, &mut jv, 0, &vetoed), 0, "every probe reverts: keep the pick");
+        jv.deep[2] = Some((1.0, f64::NEG_INFINITY));
+        assert_eq!(crate::persona::avoid_stall(&mut sim, &mut jv, 0, &vetoed), 2, "a finite row beats a reverting one");
+    }
+
     /// Every mon must be able to take a real action in doubles. A move whose hand-written
     /// `getMeta()` quotes `basePower: 0` used to be dropped from the option set, which left a mon
     /// with an all-custom kit (Iblivion) with nothing to pick and resting every turn of every game.
@@ -1089,6 +1212,9 @@ mod pilot_tests {
         assert_eq!(first_legal_bench(4, 0b0001, &slots, 3), 3, "skips the slot's own mon and the ally's");
         assert_eq!(first_legal_bench(4, 0b1101, &slots, 3), -1, "an exhausted bench rests");
         assert_eq!(first_legal_bench(4, 0, &[0, 1, 9, 9], 0), 2, "a lead slot never offers itself");
+        assert_eq!(first_legal_bench_except(4, 0b0001, &slots, 3, 0), 3, "a KO'd mon is never the fallback");
+        assert_eq!(first_legal_bench_except(4, 0, &slots, 3, 0), 3, "skips the partner's switch-in");
+        assert_eq!(first_legal_bench_except(4, 0b0001, &slots, 3, 3), -1, "no other bench: rest");
     }
 
     #[test]
