@@ -127,12 +127,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     // side-0 wire word low 152 bits (19B) + side-1 word low 48 bits (6B; the CPU-side salt is
     // always 0 on the batched path, so it is dropped).
     event BattleCompleteWithBatchSlotTurns(bytes32 indexed battleKey, bytes payload);
-    // A self-play sub-game. `info` = [battles already won 8 | mode 8 | p0Size 8 | p1Size 8]. Each roster word
-    // has 32 bits per lane, [monId 8 | facet 4 | four catalog move lanes 4x4 | boon 4]: supplied by the
-    // caller for display, never read on-chain.
-    event SubGameStart(
-        bytes32 indexed battleKey, address p0, uint256 info, uint256 p0Roster, uint256 p1Roster
-    );
+    // A self-play sub-game. `id` = keccak256(battle key, Run.subGames), which its completion event carries too:
+    // the battle key itself is the same for all of a player's sub-games.
+    // `info` = [battles already won 16 | mode 8 | p0Size 8 | p1Size 8]. Each roster word has 32 bits per lane,
+    // [monId 8 | facet 4 | four catalog move lanes 4x4 | boon 4]: supplied by the caller for display, never
+    // read on-chain.
+    event SubGameStart(bytes32 indexed id, address p0, uint256 info, uint256 p0Roster, uint256 p1Roster);
     // Emitted by the built-in dual-signed buffer flow when a turn is staged (submitTurnMoves) or
     // submitted-and-executed (submitTurnMovesAndExecute). Both players' moves are known at submit, so
     // the full per-turn move data is published here in real time and the drain emits NO per-turn events.
@@ -1571,7 +1571,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         _resetBatchedTurnTransients();
         bytes32 battleKey = _startSubGame(header, rosters, patch);
-        bytes32 storageKey = storageKeyForWrite;
         uint8 mode = SubGameLib.modeOf(header);
 
         uint256 stride = mode == BATTLE_MODE_SINGLES ? MoveStreamLib.SINGLES_TURN_BYTES : MoveStreamLib.SLOT_TURN_BYTES;
@@ -1583,25 +1582,26 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
             if (mode == BATTLE_MODE_SINGLES) {
                 winner = _executeBatchedEntry(
-                    battleKey, storageKey, MoveStreamLib.singlesEntry(moves, executed), false
+                    battleKey, battleKey, MoveStreamLib.singlesEntry(moves, executed), false
                 );
             } else {
                 (uint256 side0, uint256 side1) = MoveStreamLib.slotEntry(moves, executed);
-                winner = _executeBatchedSlotEntry(battleKey, storageKey, side0, side1, false);
+                winner = _executeBatchedSlotEntry(battleKey, battleKey, side0, side1, false);
             }
             _resetBatchedTurnTransients();
             if (executed == 0 && winner == address(0)) {
                 uint256 lateStart = SubGameLib.lateStart(header, patch.length);
-                _applyPatch(battleConfig[storageKey], battleKey, patch, lateStart, patch.length);
+                _applyPatch(battleConfig[battleKey], battleKey, patch, lateStart, patch.length);
             }
             ++executed;
         }
 
+        bytes32 id = _subGameId(battleKey, runs[msg.sender].subGames);
         bytes memory payload = abi.encodePacked(winner, moves[:executed * stride]);
         if (mode == BATTLE_MODE_SINGLES) {
-            emit BattleCompleteWithBatchTurns(battleKey, payload);
+            emit BattleCompleteWithBatchTurns(id, payload);
         } else {
-            emit BattleCompleteWithBatchSlotTurns(battleKey, payload);
+            emit BattleCompleteWithBatchSlotTurns(id, payload);
         }
         _clearWriteContext();
 
@@ -1643,23 +1643,25 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             revert InvalidBattleConfig();
         }
 
+        Run storage run = runs[msg.sender];
         bool reset = SubGameLib.hasFlag(header, SubGameLib.FLAG_RESET);
         if (reset) {
-            if (runs[msg.sender].live) {
+            if (run.live) {
                 _settleRun(msg.sender);
             }
-            runs[msg.sender] = Run({rewards: IRunRewards(SubGameLib.rewardsOf(header)), battlesWon: 0, live: true});
-        } else if (!runs[msg.sender].live) {
+            (run.rewards, run.battlesWon, run.live) = (IRunRewards(SubGameLib.rewardsOf(header)), 0, true);
+        } else if (!run.live) {
             revert RunNotLive();
         }
+        uint256 number = ++run.subGames;
 
-        bytes32 storageKey = keccak256(abi.encode(RUN_STORAGE_DOMAIN, msg.sender));
-        battleKey = _nextSubGameKey(storageKey);
+        // The held key is outside the allocator's pool, so it serves as battle key and storage key alike.
+        battleKey = keccak256(abi.encode(RUN_STORAGE_DOMAIN, msg.sender));
         _initBattleData(battleKey, msg.sender, SELF_PLAY, 0, 0, false, mode);
-        storageKeyForWrite = storageKey;
+        storageKeyForWrite = battleKey;
         battleKeyForWrite = battleKey;
 
-        BattleConfig storage config = battleConfig[storageKey];
+        BattleConfig storage config = battleConfig[battleKey];
         _stampStart(config);
         config.globalKVCount = 0;
         config.globalEffectsLength = 0;
@@ -1679,24 +1681,16 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         battleData[battleKey].activeMonIndex = uint16(_firstNonKOed(config, 0) | (_firstNonKOed(config, 1) << 8));
 
         emit SubGameStart(
-            battleKey,
+            _subGameId(battleKey, number),
             msg.sender,
-            uint256(runs[msg.sender].battlesWon) | (uint256(mode) << 8) | (p0Size << 16) | (p1Size << 24),
+            uint256(run.battlesWon) | (uint256(mode) << 16) | (p0Size << 24) | (p1Size << 32),
             rosters[0],
             rosters[1]
         );
     }
 
-    /// @dev Binds a fresh battle key to the player's storage key and releases the previous one.
-    function _nextSubGameKey(bytes32 storageKey) private returns (bytes32 battleKey) {
-        bytes32 pairHash;
-        (battleKey, pairHash) = computeBattleKey(msg.sender, SELF_PLAY);
-        uint256 nonce = pairHashNonces[pairHash];
-        if (nonce != 0) {
-            _unbindStorageKey(keccak256(abi.encode(pairHash, nonce - 1)));
-        }
-        pairHashNonces[pairHash] = nonce + 1;
-        _bindStorageKey(battleKey, storageKey);
+    function _subGameId(bytes32 battleKey, uint256 number) private pure returns (bytes32) {
+        return keccak256(abi.encode(battleKey, number));
     }
 
     /// @dev The boundary between sub-games. Player mons keep their status and the boosts it owns; every
@@ -1792,6 +1786,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _applyPatchOp(config, battleKey, patch, from);
             from = next;
         }
+        if (from != to) {
+            revert SubGameLib.InvalidOp(); // The late boundary splits an op
+        }
     }
 
     function _applyPatchOp(BattleConfig storage config, bytes32 battleKey, uint256[] calldata patch, uint256 i)
@@ -1809,7 +1806,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (op == SubGameLib.OP_SET_MON) {
             _clearLane(config, side, lane);
             StoredMon storage mon = _getTeamMon(config, side, lane);
-            mon.stats = SubGameLib.decodeStats(patch[i + 1]);
+            MonStats storage stats = mon.stats;
+            uint256 statsWord = patch[i + 1];
+            assembly ("memory-safe") {
+                sstore(stats.slot, statsWord)
+            }
             mon.ability = patch[i + 2];
             mon.moves[0] = patch[i + 3];
             mon.moves[1] = patch[i + 4];

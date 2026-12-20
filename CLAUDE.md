@@ -269,12 +269,16 @@ against `SELF_PLAY` in a single transaction. A *run* is a sequence of them whose
 caller supplies both teams and both sides' moves, so nothing about the matchup is checked; what a run can
 earn is bounded by the registry's daily limit.
 
-- **Storage**: each player has one held storage key outside the `MappingAllocator` pool. A finished
-  sub-game stays readable by its battle key until the next one starts.
+- **Storage**: each player has one held key outside the `MappingAllocator` pool,
+  `keccak256(abi.encode(keccak256("chomp.run"), player))`, which is the battle key and the storage key of all
+  their sub-games. A finished sub-game stays readable there until the next one starts.
+- **Events**: `SubGameStart` and the completion event carry `keccak256(abi.encode(heldKey, Run.subGames))`, a
+  different id for every sub-game. Index by that id and read state by the held key.
 - **Boundary**: HP, stamina, KOs and statuses (with the boosts they own) carry. Every other effect and
   boost, the opponent side, global effects and the KV store are dropped, without hooks.
 - **Patch** (`SubGameLib`): ordered ops that set mons, HP/stamina, effects, statuses and boosts, or swap
-  lanes. The header counts trailing "late" words, applied after the send-in. Unknown ops revert.
+  lanes. The header counts trailing "late" words, applied after the send-in. Unknown ops revert, and so does
+  a late boundary inside an op.
 - **Reserve**: `teamSizes` holds the fielded counts; a player lane past it is the bench, untouched by the
   battle. Its KO is kept out of `koBitmaps`, which the wipe check compares for equality.
 - **Settling**: `IRunRewards.settleRun` is called once per run, on a loss, a `FLAG_FINAL` win,

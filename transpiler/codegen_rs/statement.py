@@ -598,7 +598,17 @@ class RustStatementGenerator:
                     # Skipped slots can surface as empty identifiers
                     # (`(, x) = f()`), not just None components.
                     pats.append(code if code.strip() else '_')
-            rhs = self._expr.emit(expr.right)
+            right = expr.right
+            if isinstance(right, TupleExpression) and len(right.components) == len(pats):
+                # Type each element by its target: a bare literal has no width of its own.
+                values = []
+                for comp, value in zip(expr.left.components, right.components):
+                    t = self._infer.infer(comp) if comp is not None else None
+                    code = self._expr.emit(value, t)
+                    values.append(self._clone_if_place(code, value, t) if t is not None else code)
+                rhs = f'({", ".join(values)})'
+            else:
+                rhs = self._expr.emit(right)
             # Rust has no tuple-assignment; destructure into temps then move.
             tmp_names = [f'__t{i}' for i in range(len(pats))]
             lines = [f'{self.ind()}let ({", ".join(tmp_names)}) = {rhs};']
@@ -743,8 +753,11 @@ class RustStatementGenerator:
         if stmt.error_call is not None:
             if isinstance(stmt.error_call, Identifier):
                 return f'{self.ind()}panic!("{stmt.error_call.name}");'
-            if isinstance(stmt.error_call, FunctionCall) and isinstance(stmt.error_call.function, Identifier):
-                return f'{self.ind()}panic!("{stmt.error_call.function.name}");'
+            if isinstance(stmt.error_call, FunctionCall):
+                error = stmt.error_call.function
+                if isinstance(error, (Identifier, MemberAccess)):
+                    error_name = error.member if isinstance(error, MemberAccess) else error.name
+                    return f'{self.ind()}panic!("{error_name}");'
             if isinstance(stmt.error_call, Literal) and stmt.error_call.kind == 'string':
                 return f'{self.ind()}panic!({_panic_message(stmt.error_call.value)});'
         return f'{self.ind()}panic!("Revert");'

@@ -405,8 +405,9 @@ struct MoveMeta {
 // A player's sequence of self-play sub-games (Engine.playSubGame).
 struct Run {
     IRunRewards rewards; // Fixed when the run starts; zero = unpaid
-    uint8 battlesWon;
+    uint16 battlesWon;
     bool live; // Cleared when the run settles
+    uint64 subGames; // Started so far, across runs; numbers their events
 }
 
 // Batched context for the registry's onBattleEnd hook — replaces the older split of

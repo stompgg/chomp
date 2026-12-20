@@ -2,14 +2,12 @@
 pragma solidity ^0.8.0;
 
 import {MOVE_LANES_PER_MON} from "../Constants.sol";
-import {Type} from "../Enums.sol";
-import {MonStats} from "../Structs.sol";
 
 /// @notice Calldata layouts of a self-play sub-game: the header word and the patch ops.
 /// @dev Header: [rewards 160 | mode 8 | flags 8 | p0Size 8 | p1Size 8 | lateWords 16], low bits first. The
 ///      patch's last `lateWords` words are ops applied after the send-in instead of before it.
 ///      Op head: [op 8 | side 8 | lane 8 | payload 232], low bits first, followed by the op's extra words:
-///        OP_SET_MON        + stats (MonStats' storage lanes), ability, 4 move words
+///        OP_SET_MON        + stats (MonStats' storage word, stored as is), ability, 4 move words
 ///        OP_SET_STATE      payload [fields 8 | hpDelta 32 | staminaDelta 32]; fields is a STATE_* mask
 ///        OP_ADD_EFFECT     payload [effect 160], + extra data; side 2 = global
 ///        OP_CLEAR_STATUS
@@ -66,20 +64,5 @@ library SubGameLib {
             revert InvalidOp();
         }
         return 1;
-    }
-
-    function decodeStats(uint256 word) internal pure returns (MonStats memory) {
-        return MonStats({
-            hp: uint32(word),
-            stamina: uint32(word >> 32),
-            speed: uint32(word >> 64),
-            attack: uint32(word >> 96),
-            defense: uint32(word >> 128),
-            specialAttack: uint32(word >> 160),
-            specialDefense: uint32(word >> 192),
-            type1: Type(uint8(word >> 224)),
-            type2: Type(uint8(word >> 232)),
-            critBonus: uint8(word >> 240)
-        });
     }
 }

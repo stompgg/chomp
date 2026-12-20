@@ -743,6 +743,36 @@ class TestRustValueArgsBeforeBorrow(unittest.TestCase):
         self.assertRegex(out, r'let __v\d+ = [^;]*sizes[^;]*; _wipe\(&mut [^;]*lanes, __v\d+\)')
 
 
+class TestTupleAssignmentTypes(unittest.TestCase):
+    """A literal tuple's elements take the types of the places they are assigned to."""
+
+    def test_rust_elements_are_typed_by_their_targets(self):
+        out = _rust("""
+        contract Toy {
+            struct Run { uint16 won; bool live; uint256 total; }
+            mapping(address => Run) runs;
+            function f(uint256 n) external {
+                Run storage run = runs[msg.sender];
+                (run.won, run.live, run.total) = (0, true, n);
+            }
+        }
+        """)
+        self.assertIn('= (0u16, true, n);', out)
+
+
+class TestLibraryErrors(unittest.TestCase):
+    """`revert Lib.Err()` carries the error's name, like `revert Err()`."""
+
+    SRC = """
+    library Lib { error Bad(); }
+    contract Toy { function f(uint256 a) external pure { if (a == 1) { revert Lib.Bad(); } } }
+    """
+
+    def test_both_targets(self):
+        self.assertIn('throw new Error("Bad");', _ts(self.SRC))
+        self.assertIn('panic!("Bad");', _rust(self.SRC))
+
+
 class TestRustAliasedEntries(unittest.TestCase):
     """Two entries of one mapping in a single statement never hold overlapping borrows."""
 
