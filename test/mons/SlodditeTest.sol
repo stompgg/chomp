@@ -800,6 +800,31 @@ contract SlodditeTest is DoublesHelper {
         assertLt(_hp(1, 0), 0);
     }
 
+    /// @dev Same battle and rng either way, so only the feed separates the two hits.
+    function _neuroHit(uint256 foodIndex) internal returns (int32 damage) {
+        Mon[] memory a = new Mon[](2);
+        a[0] = _slod();
+        a[1] = _noFood();
+        Mon[] memory b = new Mon[](1);
+        b[0] = _plain(50000, 10, _a(address(hit30)), 0);
+        _singles(a, b, _regen());
+        _t(FEED, uint16(foodIndex), NO_OP_MOVE_INDEX, 0);
+        uint256 quoted =
+            IMoveSet(address(neuro)).getMeta(IEngine(address(engine)), battleKey, 0, 0).basePower;
+        assertEq(quoted, foodIndex == 1 ? neuro.FED_BASE_POWER() : neuro.basePower(battleKey), "quote matches the cast");
+        int32 hp = _hp(1, 0);
+        _t(NEURO, 0, NO_OP_MOVE_INDEX, 0);
+        damage = hp - _hp(1, 0);
+    }
+
+    function test_neurotoxin_hitsHarderOnceFed() public {
+        int32 plain = _neuroHit(99); // invalid feed
+        int32 fed = _neuroHit(1);
+        assertApproxEqAbs(fed * 100, plain * int32(neuro.FED_BASE_POWER()), 200, "power is the only difference");
+        assertGt(fed, plain);
+        assertEq(_hp(0, 0), -117, "recoil is unchanged");
+    }
+
     function test_neurotoxin_thirdUseKosSloddite() public {
         _basicSingles(50000, 10, _regen());
         _t(NEURO, 0, NO_OP_MOVE_INDEX, 0);
