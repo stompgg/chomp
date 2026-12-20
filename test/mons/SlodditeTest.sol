@@ -10,6 +10,7 @@ import {IRuleset} from "../../src/IRuleset.sol";
 import {BlessedStatus} from "../../src/effects/status/BlessedStatus.sol";
 import {ZapStatus} from "../../src/effects/status/ZapStatus.sol";
 import {TargetLib} from "../../src/lib/TargetLib.sol";
+import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {EternalGrudge} from "../../src/mons/ghouliath/EternalGrudge.sol";
 import {ChosenOne} from "../../src/mons/glob/ChosenOne.sol";
 import {BeyondThePale} from "../../src/mons/sloddite/BeyondThePale.sol";
@@ -22,7 +23,7 @@ import {RoundTrip} from "../../src/mons/volthare/RoundTrip.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
 import {DoublesHelper} from "../abstract/DoublesHelper.sol";
-import {targetBits} from "../abstract/SlotWire.sol";
+import {defaultBattle, targetBits} from "../abstract/SlotWire.sol";
 import {MockMove} from "../mocks/MockMove.sol";
 import {RawDamageMove} from "../mocks/RawDamageMove.sol";
 
@@ -229,6 +230,28 @@ contract SlodditeTest is DoublesHelper {
         assertFalse(_ko(0, 1));
         engine.executeWithSlotMoves(battleKey, _side(FEED, 2, REST, 0), _side(REST, 0, REST, 0));
         assertTrue(_ko(0, 2));
+    }
+
+    /// @dev Multi seats both partners at four mons each: ALICE's are roster 0-3 and her partner's 4-7.
+    function test_feedInMultiOnlyEatsItsOwnPlayersMates() public {
+        Mon[] memory team = new Mon[](4);
+        (team[0], team[1], team[2], team[3]) = (_slod(), _mates()[0], _mates()[0], _mates()[0]);
+        address[4] memory seats = [ALICE, BOB, address(0x3), address(0x4)];
+        for (uint256 i; i < 4; ++i) {
+            registry.setTeam(seats[i], team);
+            _approveThisMatchmaker(seats[i]);
+        }
+        Battle memory battle = defaultBattle(ALICE, BOB, registry, address(this), IMatchmaker(address(this)));
+        (battle.p2, battle.p3) = (seats[2], seats[3]);
+        (battleKey,) = engine.computePartyKey(ALICE, BOB, battle.p2, battle.p3);
+        engine.startBattleWithMode(battle, BATTLE_MODE_MULTI);
+        uint256 sendIn = _side(SWAP, 0, SWAP, 4);
+        engine.executeWithSlotMoves(battleKey, sendIn, sendIn);
+
+        engine.executeWithSlotMoves(battleKey, _side(FEED, 5, FEED, 1), _side(REST, 0, REST, 0));
+        assertEq(engine.getKOBitmap(battleKey, 0), 0, "not the partner's mates");
+        engine.executeWithSlotMoves(battleKey, _side(FEED, 1, FEED, 5), _side(REST, 0, REST, 0));
+        assertEq(engine.getKOBitmap(battleKey, 0), (1 << 1) | (1 << 5), "each player's own");
     }
 
     // ---- Thorns And Shrapnel ----
