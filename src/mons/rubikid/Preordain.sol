@@ -90,26 +90,17 @@ contract Preordain is IMoveSet, BasicEffect {
                 _hit(engine, attackerPlayerIndex, attackerMonIndex, targetBits, rng);
             }
         } else {
-            int32 defStamina = int32(engine.getMonValueForBattle(battleKey, defSide, defMon, MonStateIndexName.Stamina))
-                + _delta(engine.getMonStateForBattle(battleKey, defSide, defMon, MonStateIndexName.Stamina));
-            if (defStamina <= 0) {
+            if (engine.getMonCurrentValue(battleKey, defSide, defMon, MonStateIndexName.Stamina) <= 0) {
                 return;
             }
             engine.updateMonState(defSide, defMon, MonStateIndexName.Stamina, -1);
             if (
-                _delta(
-                        engine.getMonStateForBattle(
-                            battleKey, attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina
-                        )
-                    ) < 0
+                engine.getMonStateForBattle(battleKey, attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina)
+                    < 0
             ) {
                 engine.updateMonState(attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina, 1);
             }
         }
-    }
-
-    function _delta(int32 raw) internal pure returns (int32) {
-        return raw == CLEARED_MON_STATE_SENTINEL ? int32(0) : raw;
     }
 
     function _hit(

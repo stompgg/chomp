@@ -5,11 +5,24 @@ import {IEngine} from "../IEngine.sol";
 import {RNGLib} from "./RNGLib.sol";
 
 library SwitchTargetLib {
-    /// Returns a non-KO'd replacement index legal for the given slot, chosen by walking the
-    /// slot's roster range from a random offset, or -1 if none exists. Excludes `currentMonIndex`
-    /// and `allyMonIndex` (the other lane's active — pass TargetLib.activeAt(activesPacked,
-    /// absSlot ^ 1); EMPTY_ACTIVE_LANE when vacant), since the engine rejects both as targets.
-    /// The range matters in Multi, where each slot may only switch within its seat's quarter.
+    /// The living benched mons a slot may switch to, as a bitmask over the roster, and the slot's roster
+    /// range (in Multi, its seat's quarter). `activeA` / `activeB` are the side's two lanes, in any order;
+    /// pass EMPTY_ACTIVE_LANE for a vacant one.
+    function benchMask(
+        IEngine engine,
+        bytes32 battleKey,
+        uint256 playerIndex,
+        uint256 slotIndex,
+        uint256 activeA,
+        uint256 activeB
+    ) internal view returns (uint256 mask, uint256 lo, uint256 hi) {
+        uint256 koBitmap;
+        (lo, hi, koBitmap) = engine.getSlotSwitchWindow(battleKey, playerIndex, slotIndex);
+        mask = ((1 << hi) - (1 << lo)) & ~(koBitmap | (1 << activeA) | (1 << activeB));
+    }
+
+    /// A random member of `benchMask` for the given slot, found by walking its roster range from a random
+    /// offset, or -1 if the bench is empty.
     function findRandomNonKOed(
         IEngine engine,
         bytes32 battleKey,
@@ -21,14 +34,13 @@ library SwitchTargetLib {
     ) internal view returns (int32) {
         // Mix in target player index to break symmetry on mirror matchups
         uint256 offset = RNGLib.mixForAttacker(rng, playerIndex);
-        (uint256 lo, uint256 hi, uint256 koBitmap) = engine.getSlotSwitchWindow(battleKey, playerIndex, slotIndex);
+        (uint256 mask, uint256 lo, uint256 hi) =
+            benchMask(engine, battleKey, playerIndex, slotIndex, currentMonIndex, allyMonIndex);
         uint256 span = hi - lo;
         for (uint256 i; i < span; ++i) {
             uint256 candidate = lo + ((i + offset) % span);
-            if (candidate != currentMonIndex && candidate != allyMonIndex) {
-                if ((koBitmap >> candidate) & 1 == 0) {
-                    return int32(int256(candidate));
-                }
+            if ((mask >> candidate) & 1 != 0) {
+                return int32(int256(candidate));
             }
         }
         return -1;

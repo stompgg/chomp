@@ -2,6 +2,8 @@
 
 pragma solidity ^0.8.0;
 
+// @inline-ability: singleton-local
+
 import "../../Constants.sol";
 import "../../Enums.sol";
 
@@ -9,6 +11,7 @@ import {IEngine} from "../../IEngine.sol";
 import {IAbility} from "../../abilities/IAbility.sol";
 import {BasicEffect} from "../../effects/BasicEffect.sol";
 import {IEffect} from "../../effects/IEffect.sol";
+import {SwitchTargetLib} from "../../lib/SwitchTargetLib.sol";
 import {TargetLib} from "../../lib/TargetLib.sol";
 import {MoveSlotLib} from "../../moves/MoveSlotLib.sol";
 
@@ -39,23 +42,36 @@ contract Alchemize is IAbility, BasicEffect {
         int32 damage,
         uint256 source
     ) external override returns (bytes32, bool) {
+        if (damage <= 0) {
+            return (extraData, false);
+        }
         uint256 turnTag = engine.getTurnIdForBattleState(battleKey) + 1;
         if (
-            damage <= 0 || uint256(extraData) >> 8 == turnTag
+            uint256(extraData) >> 8 == turnTag
                 || !_fromOpposingMove(engine, battleKey, targetIndex, activesPacked, source)
         ) {
             return (extraData, false);
         }
         uint256 misses = uint256(extraData) & 0xFF;
-        (uint256[8] memory eligible, uint256 count) = _eligible(engine, battleKey, targetIndex, monIndex, activesPacked);
-        if (count == 0) {
+        uint256 slot = TargetLib.slotOfMon(activesPacked, targetIndex, monIndex);
+        (uint256 bench,,) = SwitchTargetLib.benchMask(
+            engine,
+            battleKey,
+            targetIndex,
+            slot == NO_SLOT ? 0 : slot & 1,
+            TargetLib.activeAt(activesPacked, targetIndex << 1),
+            TargetLib.activeAt(activesPacked, (targetIndex << 1) | 1)
+        );
+        bench &= ~(1 << monIndex); // Rubikid can be hit on the bench too
+        if (bench == 0) {
             return (extraData, false);
         }
         uint256 roll = uint256(keccak256(abi.encode(rng, targetIndex, monIndex, "ALCHEMIZE")));
         // Thresholds out of 6: 2 (1/3), 3 (1/2), 6 (certain).
         uint256 threshold = misses == 0 ? 2 : misses == 1 ? 3 : 6;
         if (roll % 6 < threshold) {
-            engine.updateMonState(targetIndex, eligible[(roll >> 8) % count], MonStateIndexName.Stamina, 1);
+            uint256 mate = _pickMate(engine, battleKey, targetIndex, bench, roll >> 8);
+            engine.updateMonState(targetIndex, mate, MonStateIndexName.Stamina, 1);
             misses = 0;
         } else {
             misses += 1;
@@ -91,31 +107,25 @@ contract Alchemize is IAbility, BasicEffect {
         return false;
     }
 
-    function _eligible(IEngine engine, bytes32 battleKey, uint256 side, uint256 monIndex, uint256 activesPacked)
+    /// @dev A random benched mate below base stamina; with none, any benched mate (it may go above base).
+    function _pickMate(IEngine engine, bytes32 battleKey, uint256 side, uint256 bench, uint256 seed)
         internal
         view
-        returns (uint256[8] memory eligible, uint256 count)
+        returns (uint256)
     {
-        uint256 slot = TargetLib.slotOfMon(activesPacked, side, monIndex);
-        (uint256 lo, uint256 hi, uint256 koBitmap) =
-            engine.getSlotSwitchWindow(battleKey, side, slot == NO_SLOT ? 0 : slot & 1);
-        uint256 a0 = TargetLib.activeAt(activesPacked, side << 1);
-        uint256 a1 = TargetLib.activeAt(activesPacked, (side << 1) | 1);
-        uint256[8] memory benched;
-        uint256 benchedCount;
-        for (uint256 i = lo; i < hi; ++i) {
-            if (i == a0 || i == a1 || (koBitmap >> i) & 1 == 1) {
+        uint256[8] memory all;
+        uint256[8] memory tired;
+        uint256 allCount;
+        uint256 tiredCount;
+        for (uint256 i; i < 8; ++i) {
+            if ((bench >> i) & 1 == 0) {
                 continue;
             }
-            benched[benchedCount++] = i;
-            int32 delta = engine.getMonStateForBattle(battleKey, side, i, MonStateIndexName.Stamina);
-            if (delta != CLEARED_MON_STATE_SENTINEL && delta < 0) {
-                eligible[count++] = i;
+            all[allCount++] = i;
+            if (engine.getMonStateForBattle(battleKey, side, i, MonStateIndexName.Stamina) < 0) {
+                tired[tiredCount++] = i;
             }
         }
-        // With every benched mate at or above base, any of them may go above it.
-        if (count == 0) {
-            return (benched, benchedCount);
-        }
+        return tiredCount != 0 ? tired[seed % tiredCount] : all[seed % allCount];
     }
 }

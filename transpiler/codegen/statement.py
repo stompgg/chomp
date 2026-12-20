@@ -619,8 +619,9 @@ class StatementGenerator(BaseGenerator):
             if isinstance(stmt.error_call, Identifier):
                 return f'{self.indent()}throw new Error("{stmt.error_call.name}");'
             elif isinstance(stmt.error_call, FunctionCall):
-                if isinstance(stmt.error_call.function, Identifier):
-                    error_name = stmt.error_call.function.name
+                error = stmt.error_call.function
+                if isinstance(error, (Identifier, MemberAccess)):
+                    error_name = error.member if isinstance(error, MemberAccess) else error.name
                     return f'{self.indent()}throw new Error("{error_name}");'
             return f'{self.indent()}throw new Error({self._expr.generate(stmt.error_call)});'
         return f'{self.indent()}throw new Error("Revert");'

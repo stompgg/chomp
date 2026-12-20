@@ -14,6 +14,7 @@ import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 import {defaultBattle, sideWord} from "../abstract/SlotWire.sol";
+import {BenchHitMove} from "../mocks/BenchHitMove.sol";
 import {OrderLog, OrderProbeMove} from "../mocks/OrderProbeMove.sol";
 
 import {Alchemize} from "../../src/mons/rubikid/Alchemize.sol";
@@ -108,7 +109,7 @@ contract RubikidTest is SinglesHelper {
             uint256(uint160(address(probe))),
             uint256(uint160(address(preordain))),
             punch,
-            uint256(uint160(address(alchemize)))
+            (uint256(1) << 248) | uint256(uint160(address(alchemize))) // inline, as deployed
         );
     }
 
@@ -358,6 +359,21 @@ contract RubikidTest is SinglesHelper {
         }
         assertLt(_hpDelta(k, 0, 0), 0, "Rubikid took damage");
         assertEq(_staminaDelta(k, 0, 1), before, "self-damage never triggers Alchemize");
+    }
+
+    /// @dev Struck on the bench, Rubikid is not its own teammate.
+    function test_alchemizeNeverPicksRubikidItself() public {
+        mockOracle.setRNG(1); // passes 1/3
+        Mon[] memory a = new Mon[](2);
+        (a[0], a[1]) = (_rubikid(10), _opp(10));
+        Mon[] memory b = new Mon[](1);
+        b[0] = _opp(100);
+        b[0].moves[PUNCH] = uint256(uint160(address(new BenchHitMove(5))));
+        bytes32 k = _startAndSendIn(a, b);
+        _play(k, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 1, 0);
+        _play(k, NO_OP_MOVE_INDEX, PUNCH, 0, 0);
+        assertEq(_hpDelta(k, 0, 0), -5);
+        assertEq(_staminaDelta(k, 0, 0), -1, "only the hit's own drain");
     }
 
     // ---- Time Flip in doubles ----

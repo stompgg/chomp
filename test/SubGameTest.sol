@@ -18,8 +18,8 @@ import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
 import {StandardAttack} from "../src/moves/StandardAttack.sol";
 import {ATTACK_PARAMS} from "../src/moves/StandardAttackStructs.sol";
 
-import {SubGameEngine, SubGameHelper} from "./abstract/SubGameHelper.sol";
 import {defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {SubGameEngine, SubGameHelper} from "./abstract/SubGameHelper.sol";
 import {DummyStatus} from "./mocks/DummyStatus.sol";
 import {EffectAbility} from "./mocks/EffectAbility.sol";
 import {RawDamageMove} from "./mocks/RawDamageMove.sol";
@@ -107,9 +107,19 @@ contract SubGameTest is SubGameHelper {
     }
 
     function _play(uint8 mode, uint256 flags, uint256 p0Size, uint256 p1Size) internal returns (bytes32 key) {
-        (key,) = engine.computeBattleKey(PLAYER, SELF_PLAY);
+        key = _heldKey(PLAYER);
         engine.playSubGame(_header(address(rewards), mode, flags, p0Size, p1Size), rosters, patch, stream);
         _clear();
+    }
+
+    /// @dev The one battle key all of a player's sub-games are played on.
+    function _heldKey(address player) internal pure returns (bytes32) {
+        return keccak256(abi.encode(keccak256("chomp.run"), player));
+    }
+
+    /// @dev The id events give PLAYER's `number`th sub-game.
+    function _eventId(uint256 number) internal pure returns (bytes32) {
+        return keccak256(abi.encode(_heldKey(PLAYER), number));
     }
 
     function _partial(uint256 flags, uint256 p0Size, uint256 p1Size) internal returns (bytes32 key) {
@@ -143,7 +153,7 @@ contract SubGameTest is SubGameHelper {
     }
 
     function _battlesWon() internal view returns (uint256 won) {
-        (, won,) = engine.runs(PLAYER);
+        (, won,,) = engine.runs(PLAYER);
     }
 
     // --- starting and playing -----------------------------------------------
@@ -159,16 +169,44 @@ contract SubGameTest is SubGameHelper {
         }
     }
 
+    /// @dev Events number every sub-game, across runs, though they share a battle key.
     function test_startAndCompletionEvents() public {
-        _setTeams(2, 1);
+        for (uint256 i; i < 3; ++i) {
+            bool fresh = i != 1;
+            if (fresh) {
+                _setTeams(2, 1);
+            } else {
+                _setFoes(1);
+            }
+            _sweep(0, 1);
+            bytes32 id = _eventId(i + 1);
+            vm.expectEmit(address(engine));
+            emit Engine.SubGameStart(id, PLAYER, (fresh ? 0 : 1) | (2 << 24) | (1 << 32), 0xA, 0xB);
+            vm.expectEmit(address(engine));
+            emit Engine.BattleCompleteWithBatchTurns(id, abi.encodePacked(PLAYER, stream));
+            _play(SINGLES, fresh ? RESET : 0, 2, 1);
+        }
+    }
+
+    function test_aRunOutlasts255Wins() public {
+        _setTeams(1, 1);
         _sweep(0, 1);
-        bytes memory moves = stream;
-        (bytes32 key,) = engine.computeBattleKey(PLAYER, SELF_PLAY);
-        vm.expectEmit(address(engine));
-        emit Engine.SubGameStart(key, PLAYER, (2 << 16) | (1 << 24), 0xA, 0xB);
-        vm.expectEmit(address(engine));
-        emit Engine.BattleCompleteWithBatchTurns(key, abi.encodePacked(PLAYER, moves));
-        _play(SINGLES, RESET, 2, 1);
+        _play(SINGLES, RESET, 1, 1);
+        for (uint256 i; i < 255; ++i) {
+            _setFoes(1);
+            _sweep(0, 1);
+            _play(SINGLES, 0, 1, 1);
+        }
+        assertEq(_battlesWon(), 256);
+    }
+
+    /// @dev The late boundary has to fall between two ops.
+    function test_lateOpsMustNotSplitAnOp() public {
+        _setTeams(1, 1);
+        uint256 header = _header(address(0), SINGLES, RESET, 1, 1) | (uint256(3) << 192);
+        _sweep(0, 1);
+        vm.expectRevert(SubGameLib.InvalidOp.selector);
+        engine.playSubGame(header, rosters, patch, stream);
     }
 
     function test_turnsPastTheWinAreNotReported() public {
@@ -176,9 +214,8 @@ contract SubGameTest is SubGameHelper {
         _sweep(0, 1);
         bytes memory played = stream;
         _singlesTurn(NOOP, 0, NOOP, 0);
-        (bytes32 key,) = engine.computeBattleKey(PLAYER, SELF_PLAY);
         vm.expectEmit(address(engine));
-        emit Engine.BattleCompleteWithBatchTurns(key, abi.encodePacked(PLAYER, played));
+        emit Engine.BattleCompleteWithBatchTurns(_eventId(1), abi.encodePacked(PLAYER, played));
         _play(SINGLES, RESET, 1, 1);
     }
 
@@ -194,25 +231,37 @@ contract SubGameTest is SubGameHelper {
     }
 
     function test_finishedSubGameStaysReadableUntilTheNext() public {
-        bytes32 first = _winFirst();
-        (BattleConfigView memory view_,) = engine.getBattle(first);
+        bytes32 key = _winFirst();
+        (BattleConfigView memory view_,) = engine.getBattle(key);
         assertEq(view_.teams[0][1].stats.speed, 20);
+        assertEq(engine.getWinner(key), PLAYER);
         _setFoes(1);
-        bytes32 held = engine.getStorageKey(first);
-        bytes32 second = _partial(0, 2, 1);
-        assertEq(engine.getStorageKey(second), held);
-        assertEq(engine.getStorageKey(first), first); // Released: reads as an empty battle
+        assertEq(_partial(0, 2, 1), key);
+        assertEq(engine.getWinner(key), address(0));
+        assertEq(engine.getTurnIdForBattleState(key), 0);
     }
 
-    function test_heldKeyIsPerPlayerAndReused() public {
-        bytes32 key = engine.getStorageKey(_winFirst());
-        assertEq(engine.getStorageKey(_winFirst()), key);
+    function test_heldKeyIsPerPlayer() public {
+        bytes32 key = _winFirst();
         vm.startPrank(address(0xB0B));
         _setTeams(1, 1);
         _sweep(0, 1);
-        (bytes32 other,) = engine.computeBattleKey(address(0xB0B), SELF_PLAY);
         engine.playSubGame(_header(address(0), SINGLES, RESET, 1, 1), rosters, patch, stream);
-        assertNotEq(engine.getStorageKey(other), key);
+        assertEq(engine.getWinner(_heldKey(address(0xB0B))), address(0xB0B));
+        assertEq(engine.getWinner(key), PLAYER);
+    }
+
+    /// @dev Nobody can hand the held key to the pool ordinary battles draw from.
+    function test_heldKeyCannotBeEnded() public {
+        bytes32 key = _heldKey(PLAYER);
+        vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 2);
+        for (uint256 i; i < 2; ++i) {
+            vm.expectRevert(Engine.GameAlreadyOver.selector);
+            engine.end(key);
+            vm.expectRevert(Engine.GameAlreadyOver.selector);
+            engine.forfeit(key);
+            _winFirst();
+        }
     }
 
     function test_noOtherEntrypointCanDriveASubGame() public {
