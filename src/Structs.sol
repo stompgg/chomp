@@ -6,6 +6,7 @@ import {MonStateIndexName, MoveClass, StatBoostType, Type} from "./Enums.sol";
 import {IEngineHook} from "./IEngineHook.sol";
 import {IRuleset} from "./IRuleset.sol";
 import {IEffect} from "./effects/IEffect.sol";
+import {IRunRewards} from "./game-layer/IRunRewards.sol";
 import {ITeamRegistry} from "./game-layer/ITeamRegistry.sol";
 import {IMatchmaker} from "./matchmaker/IMatchmaker.sol";
 import {IRandomnessOracle} from "./rng/IRandomnessOracle.sol";
@@ -399,6 +400,13 @@ struct MoveMeta {
     uint32 priority;
     uint32 stamina;
     uint32 basePower; // 0 for moves that don't deal damage
+}
+
+// A player's sequence of self-play sub-games (Engine.playSubGame).
+struct Run {
+    IRunRewards rewards; // Fixed when the run starts; zero = unpaid
+    uint8 battlesWon;
+    bool live; // Cleared when the run settles
 }
 
 // Batched context for the registry's onBattleEnd hook — replaces the older split of

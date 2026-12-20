@@ -5,6 +5,7 @@ import "../Constants.sol";
 import "../Structs.sol";
 
 import {IEngine} from "../IEngine.sol";
+import {MoveStreamLib} from "../lib/MoveStreamLib.sol";
 
 abstract contract CPUMoveManager {
     IEngine internal immutable ENGINE;
@@ -89,21 +90,10 @@ abstract contract CPUMoveManager {
             return address(0);
         }
 
-        uint256 numTurns = moves.length / 19;
+        uint256 numTurns = moves.length / MoveStreamLib.SINGLES_TURN_BYTES;
         uint256[] memory entries = new uint256[](numTurns);
         for (uint256 i; i < numTurns; ++i) {
-            uint256 off = i * 19;
-            // One chunk load per turn (calldata slice -> bytes19; byte 0 lands in the high byte
-            // of the 152-bit word) replaces 19 bounds-checked per-byte reads including a
-            // 13-iteration salt loop. Layout: [p0Move 1 | p0Extra 2 | p0Salt 13 | p1Move 1 | p1Extra 2]
-            uint256 word = uint256(uint152(bytes19(moves[off:off + 19])));
-            uint256 p0Move = (word >> 144) & 0xFF;
-            uint256 p0Extra = (word >> 128) & 0xFFFF;
-            uint256 p0Salt = (word >> 24) & ((uint256(1) << 104) - 1);
-            uint256 p1Move = (word >> 16) & 0xFF;
-            uint256 p1Extra = word & 0xFFFF;
-            // entry: p0Move 8 | p0Extra 16 | p0Salt 104 | p1Move 8 | p1Extra 16 | p1Salt 104 (= 0).
-            entries[i] = p0Move | (p0Extra << 8) | (p0Salt << 24) | (p1Move << 128) | (p1Extra << 136);
+            entries[i] = MoveStreamLib.singlesEntry(moves, i);
         }
         (, winner) = ENGINE.executeBatchedTurns(battleKey, entries);
         _afterTurn(battleKey, rctx.p0, winner);
@@ -155,12 +145,10 @@ abstract contract CPUMoveManager {
             return address(0);
         }
 
-        uint256 numTurns = moves.length / 25;
+        uint256 numTurns = moves.length / MoveStreamLib.SLOT_TURN_BYTES;
         uint256[] memory entries = new uint256[](numTurns * 2);
         for (uint256 i; i < numTurns; ++i) {
-            uint256 off = i * 25;
-            entries[i * 2] = uint256(uint152(bytes19(moves[off:off + 19])));
-            entries[i * 2 + 1] = uint256(uint48(bytes6(moves[off + 19:off + 25])));
+            (entries[i * 2], entries[i * 2 + 1]) = MoveStreamLib.slotEntry(moves, i);
         }
         (, winner) = ENGINE.executeBatchedSlotTurns(battleKey, entries);
         _afterTurn(battleKey, rctx.p0, winner);

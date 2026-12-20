@@ -96,15 +96,22 @@ library StatBoostLib {
         return raw == 0 ? 1 : uint32(raw);
     }
 
+    /// @dev A source word from its 80 bits of stat data.
+    function packWord(uint168 key, bool perm, uint256 statData) internal pure returns (bytes32) {
+        return bytes32(
+            (perm ? (uint256(1) << PERM_FLAG_OFFSET) : 0) | (uint256(key) << KEY_OFFSET) | uint256(uint80(statData))
+        );
+    }
+
     /// @dev Packs a fresh source word (count 1 per boosted lane) straight from calldata.
     function packFreshWord(uint168 key, bool perm, StatBoostToApply[] calldata boosts) internal pure returns (bytes32) {
-        uint256 packed = (perm ? (uint256(1) << PERM_FLAG_OFFSET) : 0) | (uint256(key) << KEY_OFFSET);
+        uint256 packed;
         for (uint256 i; i < boosts.length; ++i) {
             uint256 boostInstance = (uint256(boosts[i].boostPercent) << 8) | 2
                 | (boosts[i].boostType == StatBoostType.Multiply ? 1 : 0);
             packed |= boostInstance << (monStateIndexToStatBoostIndex(boosts[i].stat) * 16);
         }
-        return bytes32(packed);
+        return packWord(key, perm, packed);
     }
 
     /// @dev Merges boosts into an existing source word in place: a boosted lane gains a stack, up to
