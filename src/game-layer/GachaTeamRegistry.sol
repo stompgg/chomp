@@ -215,66 +215,6 @@ contract GachaTeamRegistry is
     // Team management
     // =====================================================================
 
-    /// @notice Admin: write `monIndices` into `user`'s `slot` and apply parallel
-    /// `facetIds` for those mons in one tx. Does NOT add the mons to `monsOwned` — the user
-    /// still can't swap mons they don't own via `updateTeam`.
-    function setTeamForUser(address user, uint256 slot, uint256[] memory monIndices, uint8[] memory facetIds)
-        external
-        onlyOwner
-    {
-        if (slot >= MAX_TEAMS_PER_PLAYER) {
-            revert InvalidTeamIndex();
-        }
-        if (facetIds.length != monIndices.length) {
-            revert FacetArgsLengthMismatch();
-        }
-
-        // Team write. _packTeam validates length + dedup.
-        uint256 packedTeam = _packTeam(monIndices);
-        _writeTeamLane(user, slot, packedTeam);
-        uint256 packed = teamOrderPacked[user];
-        uint256 liveBit = uint256(1) << (LIVE_BITMAP_SHIFT + slot);
-        if ((packed & liveBit) == 0) {
-            uint256 liveBitmap = (packed >> LIVE_BITMAP_SHIFT) & LIVE_BITMAP_MASK;
-            packed |= (slot << (_popcount(liveBitmap) * ORDER_ENTRY_BITS)) | liveBit;
-            teamOrderPacked[user] = packed;
-        }
-
-        // Facet write — bucket-coalesced, mirrors assignFacets but skips both checks.
-        uint256 lastBucket = type(uint256).max;
-        uint256 currentSlot;
-        bool dirty;
-        for (uint256 i; i < monIndices.length;) {
-            uint8 facetId = facetIds[i];
-            if (facetId > TOTAL_FACETS) {
-                revert InvalidFacetId();
-            }
-            uint256 monId = monIndices[i];
-            uint256 bucket = monId / MONS_PER_FACET_BUCKET;
-            uint256 lane = monId % MONS_PER_FACET_BUCKET;
-            if (bucket != lastBucket) {
-                if (lastBucket != type(uint256).max && dirty) {
-                    facetData[user][lastBucket] = currentSlot;
-                }
-                currentSlot = facetData[user][bucket];
-                lastBucket = bucket;
-                dirty = false;
-            }
-            (uint16 unlockedBitmap,) = _readFacetSlotForMon(currentSlot, lane);
-            if (facetId != 0) {
-                unlockedBitmap |= uint16(1 << (facetId - 1));
-            }
-            currentSlot = _writeFacetSlotForMon(currentSlot, lane, unlockedBitmap, facetId);
-            dirty = true;
-            unchecked {
-                ++i;
-            }
-        }
-        if (lastBucket != type(uint256).max && dirty) {
-            facetData[user][lastBucket] = currentSlot;
-        }
-    }
-
     // Phantom teams: duplicate mon ids allowed; phantom key truncated to uint16 to match
     // BattleData.pXTeamIndex storage width. ~2^16 collision space — acceptable since exp accrual
     // is winner/human-only and uses the player's own (small) teamIndex, not the phantom key.

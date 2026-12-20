@@ -2057,7 +2057,7 @@ contract GachaTeamRegistryTest is Test {
     }
 
     // =====================================================================
-    // 11. Day-offset admin (advanceDays) + setTeamForUser
+    // 11. Day-offset admin (advanceDays)
     // =====================================================================
 
     function test_advanceDays_shiftsActiveQuest() public {
@@ -2109,112 +2109,5 @@ contract GachaTeamRegistryTest is Test {
         vm.prank(ALICE);
         vm.expectRevert(); // Ownable.Unauthorized
         gachaTeamRegistry.advanceDays(1);
-    }
-
-    function test_setTeamForUser_overwritesAndMarksLive() public {
-        // Slot 0 starts empty for Bob. Admin writes it with facets 0 (no-op).
-        uint256[] memory firstIds = new uint256[](MONS_PER_TEAM);
-        firstIds[0] = 0;
-        firstIds[1] = 3;
-        gachaTeamRegistry.setTeamForUser(BOB, 0, firstIds, new uint8[](MONS_PER_TEAM));
-
-        assertEq(gachaTeamRegistry.getTeamCount(BOB), 1, "slot marked live");
-        uint256[] memory slots = gachaTeamRegistry.getOrderedLiveTeams(BOB);
-        assertEq(slots.length, 1);
-        assertEq(slots[0], 0);
-        uint256[] memory readIds = gachaTeamRegistry.getMonRegistryIndicesForTeam(BOB, 0);
-        assertEq(readIds[0], 0);
-        assertEq(readIds[1], 3);
-
-        // Overwriting the same live slot replaces ids without changing live count.
-        uint256[] memory secondIds = new uint256[](MONS_PER_TEAM);
-        secondIds[0] = 4;
-        secondIds[1] = 5;
-        gachaTeamRegistry.setTeamForUser(BOB, 0, secondIds, new uint8[](MONS_PER_TEAM));
-        assertEq(gachaTeamRegistry.getTeamCount(BOB), 1, "live count unchanged");
-        readIds = gachaTeamRegistry.getMonRegistryIndicesForTeam(BOB, 0);
-        assertEq(readIds[0], 4);
-        assertEq(readIds[1], 5);
-
-        // No ownership grant: Bob is not recorded as owning these mons.
-        uint256[] memory ownership = new uint256[](MONS_PER_TEAM);
-        ownership[0] = 4;
-        ownership[1] = 5;
-        assertFalse(gachaTeamRegistry.isOwnerBatch(BOB, ownership), "no monsOwned grant");
-    }
-
-    function test_setTeamForUser_writesFacetsInSameTx() public {
-        // Admin sets team + facets together. Bob owns neither mon and has nothing
-        // unlocked — must bypass both checks.
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 4;
-        ids[1] = 5;
-        uint8[] memory facetIds = new uint8[](MONS_PER_TEAM);
-        facetIds[0] = 1;
-        facetIds[1] = 7;
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, facetIds);
-
-        (uint16 unlocked4, uint8 assigned4) = gachaTeamRegistry.getFacetData(BOB, 4);
-        (uint16 unlocked5, uint8 assigned5) = gachaTeamRegistry.getFacetData(BOB, 5);
-        assertEq(assigned4, 1);
-        assertEq(assigned5, 7);
-        assertEq(unlocked4 & uint16(1 << 0), uint16(1 << 0), "facet 1 marked unlocked");
-        assertEq(unlocked5 & uint16(1 << 6), uint16(1 << 6), "facet 7 marked unlocked");
-    }
-
-    function test_setTeamForUser_zeroFacetIdClearsAssignment() public {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 0;
-        ids[1] = 3;
-        uint8[] memory facetIds = new uint8[](MONS_PER_TEAM);
-        facetIds[0] = 4;
-        facetIds[1] = 2;
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, facetIds);
-
-        // Resubmit with all-zero facets — assignment clears, unlock bits persist.
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, new uint8[](MONS_PER_TEAM));
-        (uint16 unlocked0, uint8 assigned0) = gachaTeamRegistry.getFacetData(BOB, 0);
-        (uint16 unlocked3, uint8 assigned3) = gachaTeamRegistry.getFacetData(BOB, 3);
-        assertEq(assigned0, 0);
-        assertEq(assigned3, 0);
-        assertEq(unlocked0 & uint16(1 << 3), uint16(1 << 3), "facet 4 unlock bit retained");
-        assertEq(unlocked3 & uint16(1 << 1), uint16(1 << 1), "facet 2 unlock bit retained");
-    }
-
-    function test_setTeamForUser_onlyOwner_reverts() public {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 0;
-        ids[1] = 3;
-        vm.prank(ALICE);
-        vm.expectRevert(); // Ownable.Unauthorized
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, new uint8[](MONS_PER_TEAM));
-    }
-
-    function test_setTeamForUser_revertsOnOutOfRangeSlot() public {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 0;
-        ids[1] = 3;
-        vm.expectRevert(PackedTeamStore.InvalidTeamIndex.selector);
-        gachaTeamRegistry.setTeamForUser(BOB, 16, ids, new uint8[](MONS_PER_TEAM));
-    }
-
-    function test_setTeamForUser_revertsOnFacetLengthMismatch() public {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 0;
-        ids[1] = 3;
-        uint8[] memory facets = new uint8[](1);
-        facets[0] = 1;
-        vm.expectRevert(Facets.FacetArgsLengthMismatch.selector);
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, facets);
-    }
-
-    function test_setTeamForUser_revertsOnFacetIdOutOfRange() public {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 0;
-        ids[1] = 3;
-        uint8[] memory facets = new uint8[](MONS_PER_TEAM);
-        facets[1] = 13;
-        vm.expectRevert(Facets.InvalidFacetId.selector);
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, facets);
     }
 }
