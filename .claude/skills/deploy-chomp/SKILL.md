@@ -10,8 +10,7 @@ processing/check.sh                         # Run both validators below non-inte
 python processing/validateMoves.py          # Validate contracts vs CSV (prompts to patch; --check never prompts)
 python processing/validateEffectBitmaps.py  # Validate ALWAYS_APPLIES_BIT usage on IEffect contracts
 python processing/generateSolidity.py       # Generate script/mons/Setup<Mon>.s.sol (one per mon)
-python processing/generateSetupCPU.py       # Generate SetupCPU.s.sol from cpu-teams.json
-python processing/editData.py               # Visual editor: mon stats / move rows / CPU teams (saves + reruns the above)
+python processing/editData.py               # Visual editor: mon stats / move rows (saves + reruns the above)
 python processing/deploy.py --testnet       # Full deployment (forge scripts + codegen)
 python processing/deploy.py --mainnet       # Production deployment
 ```
@@ -69,7 +68,6 @@ it; strategies that ship are hand-ported into munch and gated there against
    ascending mon-id order because `createMon` rejects non-sequential ids. `deploy.py` derives the
    list from `mons.csv`, so a failed deploy resumes by rerunning from the mon that failed rather
    than redeploying the whole roster.
-3. `SetupCPU.s.sol` - CPU players
 
 ### CI/CD
 

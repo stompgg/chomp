@@ -2,7 +2,7 @@
 """
 Meta-script to orchestrate the full deployment pipeline:
 1. Validate move contracts against CSV data
-2. Generate Solidity deploy scripts (script/mons/Setup<Mon>.s.sol, SetupCPU.s.sol)
+2. Generate Solidity deploy scripts (script/mons/Setup<Mon>.s.sol)
 3. Run the forge scripts -> parse output -> update .env (raw addresses)
 4. Run the TypeScript generators (addresses/ABIs -> deployments.json + munch/belch
    address.ts; mon data, event layouts, EIP-712 meta)
@@ -37,7 +37,7 @@ DEFAULT_RPC_MAINNET = "https://mainnet.megaeth.com/rpc"
 DEFAULT_RPC_TESTNET = "https://carrot.megaeth.com/rpc"
 
 def build_script_list(chomp_dir: Path) -> list[str]:
-    """forge targets to broadcast, in order: periphery, then one script per mon, then CPU teams.
+    """forge targets to broadcast, in order: periphery, then one script per mon.
 
     Mon order comes from mons.csv (ascending id) because createMon rejects non-sequential ids.
     """
@@ -46,7 +46,6 @@ def build_script_list(chomp_dir: Path) -> list[str]:
     return [
         "script/EngineAndPeriphery.s.sol",
         *mon_script_targets(str(chomp_dir)),
-        "script/SetupCPU.s.sol",
     ]
 
 
@@ -355,11 +354,6 @@ def run_deploy(args, network, rpc_url, password, chomp_dir, env_path):
         if not run_solidity():
             raise RuntimeError("Solidity generation failed.")
 
-        print_banner("Generating SetupCPU.s.sol + munch cpu-teams.ts from cpu-teams.json")
-        from generateSetupCPU import run as run_setup_cpu
-        if not run_setup_cpu():
-            raise RuntimeError("SetupCPU generation failed.")
-
     # Collect all addresses across forge scripts.
     all_addresses: list[tuple[str, str]] = []
 
@@ -389,17 +383,16 @@ def run_deploy(args, network, rpc_url, password, chomp_dir, env_path):
                 extra_env=extra_env,
             )
 
-            # Parse and update .env (skip for SetupCPU which doesn't deploy new contracts).
-            if "SetupCPU" not in script_path:
-                matches = parse_deploy_data(output)
-                if matches:
-                    print(f"\nParsed {len(matches)} contract addresses")
-                    all_addresses.extend(matches)
-                    if not args.dry_run:
-                        update_env_file(matches, env_path)
-                        print(f"Updated .env with {len(matches)} addresses")
-                else:
-                    print("No DeployData found in output")
+            # Parse and update .env.
+            matches = parse_deploy_data(output)
+            if matches:
+                print(f"\nParsed {len(matches)} contract addresses")
+                all_addresses.extend(matches)
+                if not args.dry_run:
+                    update_env_file(matches, env_path)
+                    print(f"Updated .env with {len(matches)} addresses")
+            else:
+                print("No DeployData found in output")
     elif not args.dry_run:
         # No fresh broadcast this run: regenerate consumers from .env, the durable record of
         # the latest broadcast's RAW addresses. Without this, a --skip-forge regen feeds
