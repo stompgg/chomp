@@ -1073,11 +1073,6 @@ impl JointValues {
         crate::fizzle::doubles_replies(cols.into_iter().map(|j| self.opp[j]))
     }
 
-    /// Add `joint` (a submission the candidate generator does not offer) as a row valued like the
-    /// guidance pass's: its d1 cell against each reply, most threatening first (by the shipped
-    /// pick's row), until the running minimum falls to `floor` or below or `replies` cells are
-    /// forked (its guidance is then an upper bound; [`JointValues::deepen`] forks the rest).
-    /// Returns the row's index, or None when the joint makes the Engine revert.
     /// The best guidance value.
     pub fn best_guide(&self) -> f64 {
         self.guide.iter().copied().fold(f64::NEG_INFINITY, f64::max)
@@ -1093,6 +1088,11 @@ impl JointValues {
         }
     }
 
+    /// Add `joint` (a submission the candidate generator does not offer) as a row valued like the
+    /// guidance pass's: its d1 cell against each reply, most threatening first (by the shipped
+    /// pick's row), until the running minimum falls to `floor` or below or `replies` cells are
+    /// forked (its guidance is then an upper bound; [`JointValues::deepen`] forks the rest).
+    /// Returns the row's index, or None when the joint makes the Engine revert.
     pub fn add_row(&mut self, sim: &mut Sim, joint: Joint, floor: f64, replies: usize) -> Option<usize> {
         if let Some(i) = self.rows.iter().position(|r| *r == joint) {
             return Some(i);

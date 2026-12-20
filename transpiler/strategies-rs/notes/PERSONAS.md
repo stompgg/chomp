@@ -51,6 +51,9 @@ the Brawler 68.2%); it stays for its boards and lines, and against Hell it is wi
 
 ### Doubles
 
+These tables predate two Engine fixes: replacements for knocked-out mons enter together and act by speed,
+and `Temp` boosts end on switch-out. Re-measure before relying on the exact numbers.
+
 | Persona | What it does | Pool | Signature lines and joints vs Hell (% of games with the mon(s): persona / Hell) |
 |---|---|---|---|
 | Maverick | Its own values (a KO worth 60, not 150; 20 per healthy benched mon), its unlocked moves, and within 10 of its best joint the move Hell plays least with that mon, plus the rarest joints Hell never offers. | over its pins: Inutia Sanctify; Volthare Round Trip + Quickstorm; Aurox Bull Rush + Big Bellow; Xmon Contagious Slumber + Somniphobia; Nirvamma Hard Reset + Equilibrium | Sofabbi All In > All In 52 / 0; Embursa Honey Bribe > rest 29 / 0; joint Sofabbi All In + Xmon Contagious Slumber 38 / 0, Aurox Big Bellow + Embursa Honey Bribe 33 / 0 |
