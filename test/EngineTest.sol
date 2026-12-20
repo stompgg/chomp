@@ -41,6 +41,7 @@ import {StaminaGainKOEffect} from "./mocks/StaminaGainKOEffect.sol";
 import {TempStatBoostEffect} from "./mocks/TempStatBoostEffect.sol";
 
 import {SinglesHelper} from "./abstract/SinglesHelper.sol";
+import {battleResult, defaultBattle} from "./abstract/SlotWire.sol";
 import {DummyStatus} from "./mocks/DummyStatus.sol";
 import {EditEffectAttack} from "./mocks/EditEffectAttack.sol";
 import {
@@ -151,6 +152,47 @@ contract EngineTest is SinglesHelper {
         assertEq(
             observer.observedStatusClass(), TEST_CONTEXT_STATUS_CLASS, "context must reflect prior hook status mutation"
         );
+    }
+
+    /// @dev The start event says how the battle is set up: ruleset, mode, team slots and both rosters.
+    function test_battleStartDescribesTheBattle() public {
+        address[] memory makers = new address[](1);
+        makers[0] = address(this);
+        vm.prank(ALICE);
+        engine.updateMatchmakers(makers, new address[](0));
+        vm.prank(BOB);
+        engine.updateMatchmakers(makers, new address[](0));
+        defaultRegistry.setTeam(ALICE, _team(dummyMon));
+        defaultRegistry.setTeam(BOB, _team(dummyMon));
+        defaultRegistry.setRoster(ALICE, 0xFFF0A07);
+        defaultRegistry.setRoster(BOB, 0xFFF0B08);
+        Battle memory battle =
+            defaultBattle(ALICE, BOB, defaultRegistry, address(commitManager), IMatchmaker(address(this)));
+        (battle.p0TeamIndex, battle.p1TeamIndex) = (3, 0x1234);
+        battle.ruleset = IRuleset(INLINE_STAMINA_REGEN_RULESET);
+        (bytes32 key,) = engine.computeBattleKey(ALICE, BOB);
+
+        vm.expectEmit(address(engine));
+        emit Engine.BattleStart(
+            key,
+            ALICE,
+            BOB,
+            uint256(uint160(INLINE_STAMINA_REGEN_RULESET)) | (uint256(3) << 168) | (uint256(0x1234) << 184),
+            0xFFF0A07,
+            0xFFF0B08
+        );
+        engine.startBattle(battle);
+    }
+
+    /// @dev A redeployed Engine starts its nonces over; its battles still get new keys.
+    function test_battleKeysDifferPerEngine() public {
+        Engine other = new Engine(GAME_MOVES_PER_MON);
+        (bytes32 here,) = engine.computeBattleKey(ALICE, BOB);
+        (bytes32 there,) = other.computeBattleKey(ALICE, BOB);
+        assertNotEq(here, there);
+        (here,) = engine.computePartyKey(ALICE, BOB, CARL, address(this));
+        (there,) = other.computePartyKey(ALICE, BOB, CARL, address(this));
+        assertNotEq(here, there);
     }
 
     function test_fasterSpeedKOsGameOver() public {
@@ -741,6 +783,8 @@ contract EngineTest is SinglesHelper {
         vm.warp(block.timestamp + MAX_BATTLE_DURATION + 1);
 
         // End the battle
+        vm.expectEmit(address(engine));
+        emit Engine.BattleComplete(battleKey, battleResult(ALICE, 0, END_TIMEOUT, 1, 0));
         engine.end(battleKey);
 
         // Check that ALICE wins (p0 wins the force-end)
@@ -763,7 +807,7 @@ contract EngineTest is SinglesHelper {
             engine.forfeit(battleKey);
 
             vm.expectEmit();
-            emit Engine.BattleComplete(battleKey, winner);
+            emit Engine.BattleComplete(battleKey, battleResult(winner, side ^ 1, END_FORFEIT, 0, 0));
             vm.prank(loser);
             engine.forfeit(battleKey);
             assertEq(engine.getWinner(battleKey), winner);

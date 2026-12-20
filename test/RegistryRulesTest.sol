@@ -258,7 +258,7 @@ contract RegistryRulesTest is Test {
             assertEq(d.spDef, 5 * pct[2]);
             assertEq(d.speed, 6 * pct[3]);
 
-            (Mon[] memory team,) = registry.getTeams(ALICE, 0, ALICE, 0);
+            (Mon[] memory team,,,) = registry.getTeams(ALICE, 0, ALICE, 0);
             MonStats memory s = team[0].stats;
             assertEq(int256(uint256(s.hp)), 1000 + 10 * pct[0]);
             assertEq(int256(uint256(s.attack)), 200 + 2 * pct[1]);
@@ -299,6 +299,42 @@ contract RegistryRulesTest is Test {
             }
         }
         return 0;
+    }
+
+    /// @dev The roster word names each mon's id, facet and equipped catalog lanes, for players and CPUs alike.
+    function test_rosterWordDescribesTheTeam() public {
+        _levelUp();
+        uint8[] memory facets = new uint8[](4);
+        uint8[] memory bitmaps = new uint8[](4);
+        (facets[0], bitmaps[0]) = (12, 0x1D); // mon 33: lanes 0, 2, 3, 4
+        bitmaps[1] = 0x06; // mon 2: lanes 1, 2 and two empty
+        (bitmaps[2], bitmaps[3]) = (0x0F, 0x0F);
+        vm.startPrank(ALICE);
+        registry.assignFacets(ids, facets);
+        registry.assignMoves(ids, bitmaps);
+        vm.stopPrank();
+
+        address[] memory cpus = new address[](1);
+        cpus[0] = BOB;
+        registry.setWhitelistedOpponents(cpus, new address[](0));
+        uint256[] memory cpuMons = new uint256[](4);
+        (cpuMons[0], cpuMons[1], cpuMons[2], cpuMons[3]) = (7, 8, 9, 39);
+        uint8[] memory cpuFacets = new uint8[](4);
+        cpuFacets[3] = 5;
+        vm.prank(ALICE);
+        registry.setOpponentTeam(BOB, cpuMons, cpuFacets, new uint8[](4));
+
+        (,, uint256 mine, uint256 theirs) = registry.getTeams(ALICE, 0, BOB, uint16(uint160(ALICE)));
+        assertEq(
+            mine, _lane(33, 12, 0x4320, 0) | _lane(2, 0, 0xFF21, 1) | _lane(17, 0, 0x3210, 2) | _lane(5, 0, 0x3210, 3)
+        );
+        assertEq(
+            theirs, _lane(7, 0, 0x3210, 0) | _lane(8, 0, 0x3210, 1) | _lane(9, 0, 0x3210, 2) | _lane(39, 5, 0x3210, 3)
+        );
+    }
+
+    function _lane(uint256 mon, uint256 facet, uint256 moves, uint256 slot) internal pure returns (uint256) {
+        return (mon | (facet << 8) | (moves << 12)) << (slot * 32);
     }
 
     // --- catalog ------------------------------------------------------------

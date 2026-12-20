@@ -113,13 +113,15 @@ contract DoublesFlowsTest is BatchHelper, DoublesHelper {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
         registry.setTeam(p0, aTeam);
         registry.setTeam(p1, bTeam);
+        registry.setRoster(p0, 0xA);
+        registry.setRoster(p1, 0xB);
         BattleOffer memory offer = _offer(BATTLE_MODE_DOUBLES);
         bytes[4] memory seatSigs;
         seatSigs[0] = signOffer(signedMatchmaker, P0_PK, offer, 0);
         (bytes32 expectedKey,) = engine.computeBattleKey(p0, p1);
 
         vm.expectEmit(true, false, false, true);
-        emit Engine.SlotBattleStart(expectedKey, p0, p1, BATTLE_MODE_DOUBLES, address(0), address(0));
+        emit Engine.BattleStart(expectedKey, p0, p1, uint256(BATTLE_MODE_DOUBLES) << 160, 0xA, 0xB);
         vm.prank(p1);
         signedMatchmaker.startGame(offer, 0, seatSigs);
 

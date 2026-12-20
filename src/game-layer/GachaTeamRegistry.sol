@@ -367,7 +367,7 @@ contract GachaTeamRegistry is
     function getTeams(address p0, uint256 p0TeamIndex, address p1, uint256 p1TeamIndex)
         external
         view
-        returns (Mon[] memory, Mon[] memory)
+        returns (Mon[] memory p0Team, Mon[] memory p1Team, uint256 p0Roster, uint256 p1Roster)
     {
         // Read each side's CPU flag ONCE (playerData SLOAD) and thread it into both the liveness
         // check and the facet-source selection below (was: two reads per side).
@@ -375,8 +375,8 @@ contract GachaTeamRegistry is
         bool p1IsCpu = isWhitelistedOpponent(p1);
         _assertTeamLive(p0, p0TeamIndex, p0IsCpu);
         _assertTeamLive(p1, p1TeamIndex, p1IsCpu);
-        Mon[] memory p0Team = new Mon[](MONS_PER_TEAM);
-        Mon[] memory p1Team = new Mon[](MONS_PER_TEAM);
+        p0Team = new Mon[](MONS_PER_TEAM);
+        p1Team = new Mon[](MONS_PER_TEAM);
 
         uint256 p0Packed = _readTeamLane(p0, p0TeamIndex);
         uint256 p1Packed = _readTeamLane(p1, p1TeamIndex);
@@ -431,20 +431,36 @@ contract GachaTeamRegistry is
                 ? uint8((p1CpuMoves >> (i * OPP_MOVE_BITS_PER_SLOT)) & OPP_MOVE_SLOT_MASK)
                 : _moveSelectionForMonCached(p1, ids[i + MONS_PER_TEAM], p1MoveBucket);
 
-            p0Team[i] = Mon({
-                stats: stats[i], ability: abilities[i], moves: _resolveCatalogMoves(ids[i], p0MoveSel, MOVES_PER_MON)
-            });
-            p1Team[i] = Mon({
-                stats: stats[i + MONS_PER_TEAM],
-                ability: abilities[i + MONS_PER_TEAM],
-                moves: _resolveCatalogMoves(ids[i + MONS_PER_TEAM], p1MoveSel, MOVES_PER_MON)
-            });
+            p0Roster |= _battleMon(p0Team[i], ids[i], stats[i], abilities[i], p0FacetId, p0MoveSel) << (i * 32);
+            p1Roster |= _battleMon(
+                p1Team[i],
+                ids[i + MONS_PER_TEAM],
+                stats[i + MONS_PER_TEAM],
+                abilities[i + MONS_PER_TEAM],
+                p1FacetId,
+                p1MoveSel
+            ) << (i * 32);
             unchecked {
                 ++i;
             }
         }
+    }
 
-        return (p0Team, p1Team);
+    /// @dev Fills in `mon` as the Engine stores it; returns its roster lane (layout in ITeamRegistry.getTeams).
+    /// @custom:solar-inline always
+    function _battleMon(
+        Mon memory mon,
+        uint256 monId,
+        MonStats memory stats,
+        uint256 ability,
+        uint8 facetId,
+        uint8 moveSelection
+    ) private view returns (uint256) {
+        (uint256[] memory moves, uint256 lanes) = _resolveCatalogMoves(monId, moveSelection, MOVES_PER_MON);
+        mon.stats = stats;
+        mon.ability = ability;
+        mon.moves = moves;
+        return monId | (uint256(facetId) << 8) | (lanes << 12);
     }
 
     struct MoveBucketCache {

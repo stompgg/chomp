@@ -9,6 +9,7 @@ import {ITeamRegistry} from "../../src/game-layer/ITeamRegistry.sol";
 contract TestTeamRegistry is ITeamRegistry {
     // Legacy: single team per player (for backwards compatibility)
     mapping(address => Mon[]) public teams;
+    mapping(address => uint256) internal rosters;
     // New: multiple teams per player indexed by teamIndex
     mapping(address => mapping(uint256 => Mon[])) public indexedTeams;
     mapping(address => mapping(uint256 => bool)) public hasIndexedTeam;
@@ -76,14 +77,19 @@ contract TestTeamRegistry is ITeamRegistry {
         return teams[player];
     }
 
+    /// @dev Sets the roster word getTeams reports for a player.
+    function setRoster(address player, uint256 roster) external {
+        rosters[player] = roster;
+    }
+
     function getTeams(address p0, uint256 p0TeamIndex, address p1, uint256 p1TeamIndex)
         external
         view
-        returns (Mon[] memory, Mon[] memory)
+        returns (Mon[] memory, Mon[] memory, uint256, uint256)
     {
         Mon[] memory team0 = hasIndexedTeam[p0][p0TeamIndex] ? indexedTeams[p0][p0TeamIndex] : teams[p0];
         Mon[] memory team1 = hasIndexedTeam[p1][p1TeamIndex] ? indexedTeams[p1][p1TeamIndex] : teams[p1];
-        return (team0, team1);
+        return (team0, team1, rosters[p0], rosters[p1]);
     }
 
     function getTeamCount(address player) external view returns (uint256) {

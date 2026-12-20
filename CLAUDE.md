@@ -272,8 +272,8 @@ earn is bounded by the registry's daily limit.
 - **Storage**: each player has one held key outside the `MappingAllocator` pool, their address as a `bytes32`,
   which is the battle key and the storage key of all their sub-games. A finished sub-game stays readable there
   until the next one starts.
-- **Events**: `SubGameStart` and the completion event carry `[Run.subGames 96 | player 160]`, a different id for
-  every sub-game. Index by that id and read state by the held key.
+- **Event**: one `SubGameComplete` per sub-game, whose id `[Run.subGames 96 | player 160]` differs every time.
+  Index by that id and read state by the held key.
 - **Boundary**: HP, stamina, KOs and statuses (with the boosts they own) carry. Every other effect and
   boost, the opponent side, global effects and the KV store are dropped, without hooks.
 - **Patch** (`SubGameLib`): ordered ops that set mons, HP/stamina, effects, statuses and boosts, or swap
@@ -285,6 +285,23 @@ earn is bounded by the registry's daily limit.
   `finishRun()`, or a reset over a live run.
 - **Clients** preview with the generated engine: `_startSubGame`, then step turns and apply the late ops
   with `_applyPatch` after turn 0. `playSubGame` itself is stubbed in both simulations.
+
+### Events
+
+The Engine's events are meant to be enough for a third party to tell what was played without reading storage.
+Layouts are documented at the event declarations in `Engine.sol`.
+
+| Event | Says |
+|-------|------|
+| `BattleStart` / `MultiBattleStart` | Players, ruleset, mode, team slots and a roster word per side |
+| `BattleComplete` | Winner and side, how it ended (`END_KO` / `END_FORFEIT` / `END_TIMEOUT`), turns played, KO bitmaps |
+| `BattleCompleteWithBatchTurns` / `...SlotTurns` | Winner and every turn of a one-tx CPU game (always ends by KO) |
+| `SubGameComplete` | A whole campaign sub-game: player, run position, rosters, winner and every turn |
+
+A roster word has one 32-bit lane per roster index, `[monId 8 | facet 4 | catalog move lanes 4x4 | boon 4]`. Ordinary
+battles get it from `ITeamRegistry.getTeams`, so it is what was played; in a sub-game the caller supplies it, and the
+patch in the calldata is authoritative. Battle keys hash the Engine's address, so a redeploy doesn't repeat them;
+sub-game ids do repeat, so pair them with the emitting address.
 
 ### Key Interfaces
 

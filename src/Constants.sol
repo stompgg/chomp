@@ -148,6 +148,11 @@ uint256 constant MAX_PREDICATES_PER_QUEST = 6;
 
 // --- 2v2 slots & targeting ---
 
+// How a battle ended (reason byte of the Engine's BattleComplete).
+uint8 constant END_KO = 0;
+uint8 constant END_FORFEIT = 1;
+uint8 constant END_TIMEOUT = 2;
+
 // Battle modes (stored in BattleConfig; 0 keeps recycled-storage singles battles valid).
 uint8 constant BATTLE_MODE_SINGLES = 0;
 uint8 constant BATTLE_MODE_DOUBLES = 1;

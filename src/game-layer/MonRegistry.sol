@@ -333,11 +333,12 @@ abstract contract MonRegistry is ITeamRegistry, Ownable {
 
     /// @dev A mon's battle moves from its catalog row and an 8-bit selection bitmap: bitmap == 0
     ///      takes the first `maxMoves` non-zero lanes, else the set non-zero lanes in ascending
-    ///      order. Reads only the lanes it takes and stops once full; trailing slots stay 0.
+    ///      order. Reads only the lanes it takes and stops once full; trailing slots stay 0. `lanes` names
+    ///      the first four moves' catalog lanes, 4 bits each, 0xF = empty.
     function _resolveCatalogMoves(uint256 monId, uint8 bitmap, uint256 maxMoves)
         internal
         view
-        returns (uint256[] memory out)
+        returns (uint256[] memory out, uint256 lanes)
     {
         uint256[CATALOG_MOVE_LANES] storage row = monMoveRows[monId];
         out = new uint256[](maxMoves);
@@ -348,6 +349,7 @@ abstract contract MonRegistry is ITeamRegistry, Ownable {
                 if (word != 0) {
                     out[w] = word;
                     unchecked {
+                        lanes |= lane << (w << 2);
                         ++w;
                     }
                 }
@@ -356,6 +358,7 @@ abstract contract MonRegistry is ITeamRegistry, Ownable {
                 ++lane;
             }
         }
+        lanes = uint16(lanes | (0xFFFF << (w << 2)));
     }
 
     function _abilityValues(uint256 monId) internal view returns (uint256[] memory vals) {
