@@ -4,22 +4,23 @@
 //! looks like a pure loss (a dead teammate) to an evaluator that can't see what it unlocks.
 
 use chomp_engine::moves::MoveSlotLib;
-use chomp_engine::mons::sloddite::SlodditeLib;
+use chomp_engine::mons::sloddite::{BeyondThePale, CreepingVines, SlodditeLib, ThornsAndShrapnel};
 use chomp_engine::Engine;
 use chomp_engine::Enums::{MoveClass, Type};
-use chomp_engine::Structs::DamageCalcContext;
+use chomp_engine::Structs::{DamageCalcContext, Mon};
 use chomp_rt::{B256, U256};
 
 use crate::shared::{build_damage_calc_context, deterministic_damage};
 use crate::sim::Sim;
 use crate::view::{decode_meta, move_slot, BattleView, MonSnap, Seat, VCPU, VOPP};
 
-/// Beyond The Pale's own hit (`BeyondThePale.BASE_POWER`).
-const PALE_POWER: u32 = 30;
-/// Creeping Vines' power before and after the side has fed.
-const VINES_POWER: [u32; 2] = [100, 125];
+/// Beyond The Pale's own hit.
+const PALE_POWER: u32 = BeyondThePale::BASE_POWER;
+/// Creeping Vines' power before (its constructor's, no constant to read) and after the side has fed.
+const VINES_POWER: [u32; 2] = [100, CreepingVines::FED_BASE_POWER];
 /// Hazard damage in percent of max HP, before and after the side has fed.
-const HAZARD_PCT: [f64; 2] = [100.0 / 12.0, 100.0 / 6.0];
+const HAZARD_PCT: [f64; 2] =
+    [100.0 / ThornsAndShrapnel::HAZARD_DENOM as f64, 100.0 / ThornsAndShrapnel::FED_HAZARD_DENOM as f64];
 
 /// The copied move and Creeping Vines' extra power each count as one future cast, and each benched
 /// opponent as one future entry. Forcing more feeds, by weight or by rule, never scored better
@@ -29,6 +30,13 @@ const ENTRIES_PER_BENCHED: f64 = 1.0;
 
 pub fn is_pale(slot: U256) -> bool {
     !MoveSlotLib::isInline(slot) && MoveSlotLib::toIMoveSet(slot) == crate::roster::addr_of("BeyondThePale")
+}
+
+/// Whether any mon holds a move that [`kit_value`] scores, so every other battle can skip it.
+pub fn in_teams(teams: &[Vec<Mon>; 2]) -> bool {
+    let kit = ["FeedTheMachine", "ThornsAndShrapnel"].map(crate::roster::addr_of);
+    let scored = |&slot: &U256| !MoveSlotLib::isInline(slot) && kit.contains(&MoveSlotLib::toIMoveSet(slot));
+    teams.iter().flatten().any(|m| m.moves.iter().any(scored))
 }
 
 /// Slot 0 of the mon `vp`'s side fed last.
@@ -101,5 +109,8 @@ fn side_value(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) -> f64 {
 
 /// The kit's outstanding value, CPU minus opponent. 0 whenever neither side has Sloddite's marks.
 pub fn kit_value(sim: &mut Sim, seat: Seat, view: &BattleView) -> f64 {
+    if !sim.has_sloddite {
+        return 0.0;
+    }
     side_value(sim, seat, view, VCPU) - side_value(sim, seat, view, VOPP)
 }
