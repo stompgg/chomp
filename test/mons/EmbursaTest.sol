@@ -100,6 +100,25 @@ contract EmbursaTest is MonTestHelper {
         }
     }
 
+    // ---- Honey Bribe ----
+
+    function test_honeyBribeHealsEachByItsOwnMaxHpLessEachTime() public {
+        Mon memory embursa = _mon(400, 100, _moves(address(new HoneyBribe()), _attack(600)));
+        embursa.stats.stamina = 20;
+        _begin(_team(embursa), _team(_mon(1000, 100, _moves(_attack(390)))));
+        _turn(1, 0);
+        int32[5] memory own = [int32(-190), -90, -40, -15, 0];
+        int32[5] memory foe = [int32(-350), -225, -163, -132, -101];
+        for (uint256 i; i < 5; ++i) {
+            _turn(0, REST);
+            assertEq(_hp(0, 0), own[i], "1/2, 1/4, 1/8, then 1/16 of 400");
+            assertEq(_hp(1, 0), foe[i], "half those fractions, of 1000");
+            if (i == 0) {
+                assertEq(_state(1, 0, MonStateIndexName.SpecialDefense), -50);
+            }
+        }
+    }
+
     // ---- Tinderclaws ----
 
     function test_tinderclawsBurnsItselfForSpAtkUntilItRests() public {

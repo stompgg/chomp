@@ -60,10 +60,9 @@ contract HoneyBribe is IMoveSet {
         }
         engine.updateMonState(attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Hp, healAmount);
 
-        // Heal opposing active mon by max HP / 2**(bribeLevel + 1)
+        // Heal opposing active mon by its own max HP / 2**(bribeLevel + 1)
+        (maxHp, currentDamage) = engine.getMonHpState(battleKey, defenderPlayerIndex, defenderMonIndex);
         healAmount = int32(uint32(maxHp / (DEFAULT_HEAL_DENOM * (2 ** (bribeLevel + 1)))));
-        currentDamage =
-            engine.getMonStateForBattle(battleKey, defenderPlayerIndex, defenderMonIndex, MonStateIndexName.Hp);
         if (currentDamage + healAmount > 0) {
             healAmount = -1 * currentDamage;
         }
