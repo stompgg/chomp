@@ -497,7 +497,7 @@ The CSV files in `drool/` are the source of truth for mon stats, move parameters
   - `_start(aliceTeam, bobTeam)`: start a battle; `_team(...)` and `_moves(...)` build the inputs
   - `_sendIn(battleKey)`: turn 0 with both leads; `_turn(battleKey, m0, m1, x0, x1)`: one commit-reveal turn
   - `ALICE` = `address(0x1)`, `BOB` = `address(0x2)`
-- 2-slot tests extend `DoublesHelper`; sub-game tests extend `SubGameHelper`
+- Sub-game tests extend `SubGameHelper`
 - Mock moves extend `MockMove`, which supplies the metadata; a mock only writes `move()`
 - Per-mon tests in `test/mons/` test specific move interactions
 - Mock contracts in `test/mocks/` for isolated testing
