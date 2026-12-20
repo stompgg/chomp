@@ -63,6 +63,8 @@ contract EngineAndPeriphery is Script {
             GachaTeamRegistry(previousGachaRegistry)
         );
         deployedContracts.push(DeployData({name: "GACHA TEAM REGISTRY", contractAddress: address(gachaTeamRegistry)}));
+        // Finished runs: points and global exp by battles won, one paid run per day.
+        gachaTeamRegistry.setRunRewards([1, 2, 3, 4, 5, 6, 6, 6], [uint16(2), 4, 6, 8, 10, 12, 12, 12], 1);
 
         SignedMatchmaker signedMatchmaker = new SignedMatchmaker(engine);
         deployedContracts.push(DeployData({name: "SIGNED MATCHMAKER", contractAddress: address(signedMatchmaker)}));

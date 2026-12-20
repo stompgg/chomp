@@ -13,6 +13,7 @@ import "./MonRegistry.sol";
 import "./PackedTeamStore.sol";
 import "./PlayerProfile.sol";
 import "./Quests.sol";
+import {RunRewards} from "./RunRewards.sol";
 
 import {
     CLEARED_MON_STATE_SENTINEL,
@@ -41,7 +42,8 @@ contract GachaTeamRegistry is
     MonRegistry,
     PlayerProfile,
     MonExp,
-    Quests
+    Quests,
+    RunRewards
 {
     /// @dev Disambiguates the PlayerProfile implementation against the ITeamRegistry surface.
     function isWhitelistedOpponent(address addr) public view override(PlayerProfile, ITeamRegistry) returns (bool) {
@@ -673,6 +675,11 @@ contract GachaTeamRegistry is
         // Profile slot — verbatim whole word.
         playerData[player] = prev.playerData(player);
 
+        // Run progress postdates earlier registries: one without the getter has none to copy.
+        try prev.runData(player) returns (uint256 data) {
+            runData[player] = data;
+        } catch {}
+
         // Ownership — monsOwned is an EnumerableSet, so re-add each id (no slot copy).
         uint256[] memory owned = prev.getOwned(player);
         for (uint256 i; i < owned.length;) {
@@ -737,10 +744,22 @@ contract GachaTeamRegistry is
 
     function onRoundEnd(bytes32) external override {}
 
-    function onBattleEnd(bytes32 battleKey) external override {
+    function _assertEngine() internal view override {
         if (msg.sender != address(ENGINE)) {
             revert NotEngine();
         }
+    }
+
+    function _creditPoints(address player, uint256 points) internal override {
+        _addPoints(player, points);
+    }
+
+    function _creditExp(address player, uint256[] calldata monIds_, uint256[] calldata amounts) internal override {
+        _addExp(player, monIds_, amounts, true);
+    }
+
+    function onBattleEnd(bytes32 battleKey) external override {
+        _assertEngine();
 
         BattleEndContext memory ctx = ENGINE.getBattleEndContext(battleKey);
 

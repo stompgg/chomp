@@ -103,6 +103,10 @@ abstract contract PlayerProfile is IGachaPointsAssigner, Ownable {
         if (!isAssigner[msg.sender]) {
             revert NotAssigner();
         }
+        _addPoints(player, amount);
+    }
+
+    function _addPoints(address player, uint256 amount) internal {
         uint256 data = playerData[player];
         uint256 newPoints = (data & POINTS_MASK_128) + amount;
         if (newPoints > POINTS_MASK_128) {

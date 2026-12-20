@@ -12,6 +12,7 @@ import {PackedTeamStore} from "./PackedTeamStore.sol";
 abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
     error LengthMismatch();
     error InvalidMonId();
+    error ExpCapExceeded();
 
     // ----- Move-loadout errors -----
     error NotMoveOwner();
@@ -140,6 +141,12 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
     /// @dev Unsorted monIds work but pay extra SLOAD/SSTORE per bucket revisit.
     function assignExp(address player, uint256[] calldata monIds_, uint256[] calldata amounts) external override {
         _assertExpAssigner();
+        _addExp(player, monIds_, amounts, false);
+    }
+
+    /// @dev Adds exp per mon, drawing facets for each level crossed. Exp past a mon's cap is dropped, or
+    ///      reverts when `exact`.
+    function _addExp(address player, uint256[] calldata monIds_, uint256[] calldata amounts, bool exact) internal {
         if (monIds_.length != amounts.length) {
             revert LengthMismatch();
         }
@@ -175,6 +182,9 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
             uint256 oldExp = (expSlot >> (lane * EXP_BITS_PER_MON)) & EXP_PER_MON_MASK;
             uint256 newExp = oldExp + amounts[i];
             if (newExp > EXP_PER_MON_CAP) {
+                if (exact) {
+                    revert ExpCapExceeded();
+                }
                 newExp = EXP_PER_MON_CAP;
             }
             expSlot =
