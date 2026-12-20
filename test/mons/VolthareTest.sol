@@ -1,460 +1,141 @@
 // SPDX-License-Identifier: AGPL-3.0
-
 pragma solidity ^0.8.0;
 
-import "../../src/Constants.sol";
-import "../../src/Structs.sol";
-import {Test} from "forge-std/Test.sol";
-
-import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-
-import {SinglesHelper} from "../abstract/SinglesHelper.sol";
-
-import {IEffect} from "../../src/effects/IEffect.sol";
+import {MonStateIndexName, Type} from "../../src/Enums.sol";
+import {Mon} from "../../src/Structs.sol";
 import {Overclock} from "../../src/effects/battlefield/Overclock.sol";
 import {ZapStatus} from "../../src/effects/status/ZapStatus.sol";
-
 import {DualShock} from "../../src/mons/volthare/DualShock.sol";
 import {MegaStarBlast} from "../../src/mons/volthare/MegaStarBlast.sol";
 import {PreemptiveShock} from "../../src/mons/volthare/PreemptiveShock.sol";
 import {Quickstorm} from "../../src/mons/volthare/Quickstorm.sol";
+import {RoundTrip} from "../../src/mons/volthare/RoundTrip.sol";
 
-import {DummyStatus} from "../mocks/DummyStatus.sol";
+import {MonTestHelper} from "../abstract/MonTestHelper.sol";
 import {GlobalEffectAttack} from "../mocks/GlobalEffectAttack.sol";
 
-import {StandardAttack} from "../../src/moves/StandardAttack.sol";
-import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
+contract VolthareTest is MonTestHelper {
+    uint8 constant DUAL_SHOCK = 0;
+    uint8 constant STAR_BLAST = 1;
+    uint8 constant QUICKSTORM = 2;
+    uint8 constant ROUND_TRIP = 3;
+    uint8 constant HIT = 0; // the foe's only move
 
-contract VolthareTest is SinglesHelper {
-    PreemptiveShock preemptiveShock;
+    // Alice's Mega Star Blast rolls
+    uint256 constant ZAPS_IF_IT_HITS = 39; // and misses at 60 accuracy
+    uint256 constant NEVER_ZAPS = 1; // and hits at 60 accuracy
+
     Overclock overclock;
-    ZapStatus qsZap;
+    uint256[] kit;
 
     function setUp() public {
         _setUpSingles();
         overclock = new Overclock();
-        preemptiveShock = new PreemptiveShock(ITypeCalculator(address(typeCalc)));
-    }
-
-    /**
-     * Test: PreemptiveShock deals damage when switching in
-     * - When a mon with PreemptiveShock ability switches in, it should deal BASE_POWER (10)
-     *   Lightning Special damage to the opponent's active mon
-     */
-    function test_preemptiveShockDealsDamage() public {
-        uint256[] memory moves = new uint256[](0);
-
-        // Create a mon with PreemptiveShock ability
-        Mon memory preemptiveShockMon = Mon({
-            stats: MonStats({
-                hp: 100,
-                stamina: 10,
-                speed: 100,
-                attack: 50, // Wrong stat: a Physical hit would deal 50
-                defense: 10,
-                specialAttack: 100,
-                specialDefense: 100,
-                type1: Type.Lightning,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: uint160(address(preemptiveShock))
-        });
-
-        // Create a regular mon with no ability
-        Mon memory regularMon = Mon({
-            stats: MonStats({
-                hp: 100,
-                stamina: 10,
-                speed: 100,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 100,
-                type1: Type.Fire, // Not Lightning, so no same-type resistance
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        // Create teams for Alice and Bob
-        Mon[] memory aliceTeam = _team(preemptiveShockMon, regularMon);
-
-        Mon[] memory bobTeam = _team(regularMon, regularMon);
-
-        // Start a battle
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-
-        // First move: Both players select their first mon (index 0)
-        _sendIn(battleKey);
-
-        // Verify that Bob's mon took damage from PreemptiveShock
-        // 100 SpAtk into 100 SpDef deals BASE_POWER, give or take DEFAULT_VOL percent
-        int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        int32 basePower = int32(preemptiveShock.BASE_POWER());
-        int32 volatility = int32(preemptiveShock.DEFAULT_VOL());
-        assertTrue(bobHpDelta <= -basePower * (100 - volatility) / 100, "Bob's mon should take at least min PreemptiveShock damage");
-        assertTrue(bobHpDelta >= -basePower * (100 + volatility) / 100, "Bob's mon should take at most max PreemptiveShock damage");
-    }
-
-    /**
-     * Test: MegaStarBlast with Overclock active
-     * - Uses a mock move to apply Overclock, then tests that MegaStarBlast has increased accuracy
-     *   and can apply Zap status when Overclock is active
-     */
-    function test_megaStarBlast() public {
-        // Create moves: one to apply Overclock, one is MegaStarBlast
-        DummyStatus zapStatus = new DummyStatus();
-        MegaStarBlast msb = new MegaStarBlast(typeCalc, zapStatus, overclock);
-        GlobalEffectAttack overclockMove = new GlobalEffectAttack(
-            overclock, GlobalEffectAttack.Args({TYPE: Type.Lightning, STAMINA_COST: 0, PRIORITY: 0})
-        );
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(overclockMove)));
-        moves[1] = uint256(uint160(address(msb)));
-
-        // Create a mon with no ability
-        Mon memory aliceMon = Mon({
-            stats: MonStats({
-                hp: 100,
-                stamina: 10,
-                speed: 100,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Lightning,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        // Create a regular mon with lots of HP
-        Mon memory regularMon = Mon({
-            stats: MonStats({
-                hp: 1000,
-                stamina: 10,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Lightning,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        // Create teams for Alice and Bob
-        Mon[] memory aliceTeam = _team(aliceMon);
-
-        Mon[] memory bobTeam = _team(regularMon);
-
-        // Start a battle
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-
-        // First move: Both players select their first mon (index 0)
-        _sendIn(battleKey);
-
-        // Alice uses the Overclock move (move index 0), Bob does nothing
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Verify that Overclock is applied
-        (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 2, 0);
-        assertEq(effects.length, 1, "Overclock should be applied");
-        assertEq(address(effects[0].effect), address(overclock), "Overclock should be applied");
-
-        // Precomputed seed: MegaStarBlast hits for full damage and Zap procs (Alice = player 0)
-        mockOracle.setRNG(39);
-
-        // Alice uses Mega Star Blast (move index 1), Bob does nothing
-        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Verify that Bob's mon is zapped
-        (effects,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(effects.length, 1, "Bob's mon should be zapped");
-        assertEq(address(effects[0].effect), address(zapStatus), "Bob's mon should be zapped");
-
-        // Verify that Bob has taken damage
-        int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        assertEq(bobHpDelta, -1 * int32(msb.BASE_POWER()), "Bob's mon should take 150 damage");
-
-        // Now that Overclock has cleared, precomputed seed makes MSB miss at base accuracy (Alice)
-        mockOracle.setRNG(2);
-
-        // Alice uses Mega Star Blast, Bob does nothing
-        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Verify that Bob's mon is not zapped (again)
-        (effects,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(effects.length, 1, "Bob's mon should not be zapped (again)");
-
-        // Verify that Bob's mon did not take more damage
-        int32 bobHpDelta2 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        assertEq(bobHpDelta2, bobHpDelta, "Bob's mon should not take more damage");
-    }
-
-    /**
-     * Test: MegaStarBlast should not clear Overclock set by the opposing team
-     * - Bob applies Overclock (stored with player index 1)
-     * - Alice (player 0) uses MegaStarBlast
-     * - Overclock should remain active (since Alice didn't set it)
-     * - Alice's accuracy should be BASE_ACCURACY (not upgraded to 100)
-     */
-    function test_megaStarBlastDoesNotClearOpponentOverclock() public {
-        DummyStatus zapStatus = new DummyStatus();
-        MegaStarBlast msb = new MegaStarBlast(typeCalc, zapStatus, overclock);
-        GlobalEffectAttack overclockMove = new GlobalEffectAttack(
-            overclock, GlobalEffectAttack.Args({TYPE: Type.Lightning, STAMINA_COST: 0, PRIORITY: 0})
-        );
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(overclockMove)));
-        moves[1] = uint256(uint160(address(msb)));
-
-        Mon memory aliceMon = Mon({
-            stats: MonStats({
-                hp: 100,
-                stamina: 10,
-                speed: 100,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Lightning,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon memory bobMon = Mon({
-            stats: MonStats({
-                hp: 1000,
-                stamina: 10,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Lightning,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory aliceTeam = _team(aliceMon);
-        Mon[] memory bobTeam = _team(bobMon);
-
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-
-        // Both players send in their mons
-        _sendIn(battleKey);
-
-        // Bob applies Overclock (stored with player index 1). Alice does nothing.
-        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
-
-        // Verify Overclock is applied and tagged with Bob's player index
-        (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 2, 0);
-        assertEq(effects.length, 1, "Overclock should be applied");
-        assertEq(address(effects[0].effect), address(overclock), "Overclock should be applied");
-        // Overclock packs [duration << 8 | playerIndex] into extraData — check the player byte.
-        assertEq(uint256(effects[0].data) & 0xFF, 1, "Overclock should be tagged with Bob's index");
-        assertGt(uint256(effects[0].data) >> 8, 0, "Overclock countdown should be running");
-
-        // Precomputed seed makes Alice's MSB miss at base accuracy (60), confirming Overclock did
-        // NOT upgrade accuracy to 100.
-        mockOracle.setRNG(2);
-
-        // Alice uses MegaStarBlast. Bob does nothing.
-        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Overclock should still be present (Alice cannot clear Bob's Overclock)
-        (effects,) = engine.getEffects(battleKey, 2, 0);
-        assertEq(effects.length, 1, "Overclock should still be active");
-        assertEq(address(effects[0].effect), address(overclock), "Overclock should still be Bob's");
-        assertEq(uint256(effects[0].data) & 0xFF, 1, "Overclock should still be tagged with Bob's index");
-
-        // Alice's MSB should have missed (accuracy stayed at BASE_ACCURACY, RNG was above it)
-        int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        assertEq(bobHpDelta, 0, "Bob's mon should take no damage (MSB missed at base accuracy)");
-    }
-
-    function test_dualShock() public {
-        // Create a team with a mon that knows Dual Shock
-        uint256[] memory moves = new uint256[](1);
-        ZapStatus zapStatus = new ZapStatus();
-        DualShock dualShock = new DualShock(typeCalc, zapStatus, overclock);
-        moves[0] = uint256(uint160(address(dualShock)));
-
-        // Create a mon with nice round stats
-        Mon memory fastMon = Mon({
-            stats: MonStats({
-                hp: 100,
-                stamina: 10,
-                speed: 100,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 100,
-                type1: Type.Lightning,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon memory slowMon = Mon({
-            stats: MonStats({
-                hp: 100,
-                stamina: 10,
-                speed: 1,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 100,
-                type1: Type.Lightning,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        // Create teams for Alice and Bob
-        Mon[] memory aliceTeam = _team(fastMon);
-
-        Mon[] memory bobTeam = _team(slowMon);
-
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-
-        // First move: Both players select their first mon (index 0)
-        _sendIn(battleKey);
-
-        // Alice uses Dual Shock; the self-zap lands after she has already acted, so no
-        // immediate skip flag — the skip is armed at next RoundStart.
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.ShouldSkipTurn), 0);
-        int32 bobHpAfterFirstShock = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        assertTrue(bobHpAfterFirstShock < 0, "first Dual Shock landed");
-
-        // Next turn: Alice's committed Dual Shock is skipped by the zap (no new damage).
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
-            bobHpAfterFirstShock,
-            "zap skipped Alice's next move"
+        ZapStatus zap = new ZapStatus();
+        kit = _moves(
+            address(new DualShock(typeCalc, zap, overclock)),
+            address(new MegaStarBlast(typeCalc, zap, overclock)),
+            address(new Quickstorm(typeCalc, zap)),
+            address(new RoundTrip(typeCalc))
         );
     }
 
-    // Deploys a Volthare (Quickstorm + filler, PreemptiveShock ability) vs a plain Bob, starts the
-    // battle, and completes the send-in. Quickstorm's Zap is deployed into `qsZap`.
-    function _quickstormBattle() internal returns (bytes32) {
-        qsZap = new ZapStatus();
-        Quickstorm quickstorm = new Quickstorm(ITypeCalculator(address(typeCalc)), IEffect(address(qsZap)));
-        StandardAttack filler = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 10,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Lightning,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Special,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Filler",
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(quickstorm)));
-        moves[1] = uint256(uint160(address(filler)));
-
-        Mon memory aliceMon = Mon({
-            stats: MonStats({
-                hp: 1000,
-                stamina: 10,
-                speed: 100,
-                attack: 100,
-                defense: 100,
-                specialAttack: 100,
-                specialDefense: 100,
-                type1: Type.Lightning,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: uint160(address(preemptiveShock))
-        });
-        Mon memory bobMon = Mon({
-            stats: MonStats({
-                hp: 1000,
-                stamina: 10,
-                speed: 50,
-                attack: 100,
-                defense: 100,
-                specialAttack: 100,
-                specialDefense: 100,
-                type1: Type.Fire,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory aliceTeam = _team(aliceMon);
-        Mon[] memory bobTeam = _team(bobMon);
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-        _sendIn(battleKey);
-        return battleKey;
+    /// @dev No ability, so a move's damage can be read alone.
+    function _volthare() internal view returns (Mon memory mon) {
+        mon = _mon(1000, 100, kit);
+        mon.stats.speed = 200;
+        mon.stats.attack = 50; // the whole kit is Special
     }
 
-    // Quickstorm lands on Volthare's first acting turn: damages and Zaps the opponent. Volthare
-    // (speed 100) outspeeds Bob (50), so the Zap arrives before Bob acts and eats this turn's
-    // action — his committed attack never lands.
-    function test_quickstormLandsOnFirstTurn() public {
-        bytes32 battleKey = _quickstormBattle();
-        _turn(battleKey, 0, 1, 0, 0);
-        assertLt(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0, "Quickstorm should damage Bob");
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp),
-            0,
-            "Zap consumed Bob's action on the turn it landed"
-        );
-        (bool bobZapped,,) = engine.getEffectData(battleKey, 1, 0, address(qsZap));
-        assertFalse(bobZapped, "a same-turn Zap is spent immediately, not carried to the next turn");
+    function _foe() internal returns (Mon memory) {
+        return _mon(1000, 100, _moves(_attack(5)));
     }
 
-    // Once Volthare acts with anything else, its first-turn window closes and Quickstorm fizzles.
-    function test_quickstormFizzlesAfterFirstTurn() public {
-        bytes32 battleKey = _quickstormBattle();
-        // Turn 1: act with the filler (move 1), spending the first-turn window.
-        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
-        int32 bobHpAfterT1 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
+    function _withShock() internal returns (Mon memory mon) {
+        mon = _volthare();
+        mon.ability = _word(address(new PreemptiveShock(typeCalc)));
+    }
 
-        // Turn 2: Quickstorm now does nothing.
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
-            bobHpAfterT1,
-            "Quickstorm should do nothing after the first turn"
-        );
-        (bool bobZapped,,) = engine.getEffectData(battleKey, 1, 0, address(qsZap));
-        assertFalse(bobZapped, "Quickstorm should not Zap after the first turn");
+    function test_preemptiveShockHitsOnEveryEntry() public {
+        _begin(_team(_withShock(), _foe()), _team(_foe(), _foe()));
+        int32 first = _hp(1, 0);
+        assertApproxEqAbs(first, -10, 1, "Special Attack");
+        _turn(SWAP, 1, REST, 0);
+        _turn(SWAP, 0, REST, 0);
+        assertApproxEqAbs(_hp(1, 0) - first, -10, 1);
+    }
+
+    function test_quickstormOnlyWorksOnTheFirstTurnAfterEntering() public {
+        _begin(_team(_withShock(), _foe()), _team(_foe(), _foe()));
+        int32 before = _hp(1, 0);
+        _turn(QUICKSTORM, HIT);
+        int32 landed = _hp(1, 0);
+        assertApproxEqAbs(landed - before, -30, 3);
+        assertEq(_hp(0, 0), 0, "Zapped before it could hit");
+
+        _turn(QUICKSTORM, HIT);
+        assertEq(_hp(1, 0), landed);
+        assertEq(_hp(0, 0), -5, "no Zap");
+
+        _turn(SWAP, 1, REST, 0);
+        _turn(SWAP, 0, REST, 0);
+        before = _hp(1, 0);
+        _turn(QUICKSTORM, REST);
+        assertLt(_hp(1, 0), before, "usable again");
+    }
+
+    function test_dualShockOverclocksButSkipsItsNextTurn() public {
+        _begin(_team(_volthare()), _team(_foe()));
+        _turn(DUAL_SHOCK, REST);
+        int32 landed = _hp(1, 0);
+        assertApproxEqAbs(landed, -60, 6);
+        assertEq(_state(0, 0, MonStateIndexName.Speed), 50, "Overclocked");
+        _turn(DUAL_SHOCK, REST);
+        assertEq(_hp(1, 0), landed, "Zapped");
+    }
+
+    function test_megaStarBlastSpendsOverclockToAlwaysHit() public {
+        Mon memory volthare = _volthare();
+        // Overclock without Dual Shock's Zap, which would use up most of its duration
+        volthare.moves[0] = _word(address(new GlobalEffectAttack(overclock, GlobalEffectAttack.Args(Type.None, 0, 0))));
+        _begin(_team(volthare), _team(_foe()));
+        _turn(0, REST);
+        assertTrue(_has(2, 0, address(overclock)));
+        mockOracle.setRNG(ZAPS_IF_IT_HITS);
+        _turn(STAR_BLAST, HIT);
+        int32 landed = _hp(1, 0);
+        assertApproxEqAbs(landed, -150, 15);
+        assertEq(_hp(0, 0), 0, "Zapped before it could hit");
+        assertFalse(_has(2, 0, address(overclock)));
+
+        _turn(STAR_BLAST, HIT);
+        assertEq(_hp(1, 0), landed, "back to 60 accuracy");
+        assertEq(_hp(0, 0), -5, "a miss never Zaps");
+
+        mockOracle.setRNG(NEVER_ZAPS);
+        _turn(STAR_BLAST, HIT);
+        assertLt(_hp(1, 0), landed);
+        assertEq(_hp(0, 0), -10);
+    }
+
+    function test_megaStarBlastIgnoresTheFoesOverclock() public {
+        _begin(_team(_volthare()), _team(_volthare()));
+        _turn(REST, DUAL_SHOCK);
+        mockOracle.setRNG(ZAPS_IF_IT_HITS);
+        _turn(STAR_BLAST, REST);
+        assertEq(_hp(1, 0), 0);
+        assertTrue(_has(2, 0, address(overclock)));
+    }
+
+    function test_roundTripSwitchesOutOnlyIfItHits() public {
+        Mon memory immune = _foe();
+        immune.stats.type1 = Type.Earth;
+        _begin(_team(_volthare(), _volthare()), _team(_foe(), immune));
+        _turn(ROUND_TRIP, 1, REST, 0);
+        assertApproxEqAbs(_hp(1, 0), -30, 3);
+        assertEq(_active(0), 1);
+        _turn(ROUND_TRIP, 0, SWAP, 1);
+        assertEq(_hp(1, 1), 0);
+        assertEq(_active(0), 1);
     }
 }

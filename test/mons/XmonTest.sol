@@ -1,1046 +1,225 @@
 // SPDX-License-Identifier: AGPL-3.0
-
 pragma solidity ^0.8.0;
 
-import "../../src/Constants.sol";
-import "../../src/Structs.sol";
-
-import {DefaultRuleset} from "../../src/DefaultRuleset.sol";
-import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {IEngine} from "../../src/IEngine.sol";
+import {DEFAULT_PRIORITY, INLINE_STAMINA_REGEN_RULESET, MOVE_LANES_PER_MON} from "../../src/Constants.sol";
+import {Type} from "../../src/Enums.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
-import {IEffect} from "../../src/effects/IEffect.sol";
-import {StaminaRegen} from "../../src/effects/StaminaRegen.sol";
+import {Mon} from "../../src/Structs.sol";
 import {SleepStatus} from "../../src/effects/status/SleepStatus.sol";
-import {StandardAttack} from "../../src/moves/StandardAttack.sol";
-import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {SinglesHelper} from "../abstract/SinglesHelper.sol";
-import {ForceSwitchMove} from "../mocks/ForceSwitchMove.sol";
-
-// Xmon moves and abilities
 import {ContagiousSlumber} from "../../src/mons/xmon/ContagiousSlumber.sol";
 import {Dreamcatcher} from "../../src/mons/xmon/Dreamcatcher.sol";
 import {InvokeTaboo} from "../../src/mons/xmon/InvokeTaboo.sol";
 import {OldVengeance} from "../../src/mons/xmon/OldVengeance.sol";
 import {Somniphobia} from "../../src/mons/xmon/Somniphobia.sol";
 import {VitalSiphon} from "../../src/mons/xmon/VitalSiphon.sol";
+import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 
-/**
- *     - Contagious Slumber adds Sleep effect to both mons [x]
- *     - Vital Siphon drains stamina only when opponent has at least 1 stamina [x]
- *     - Somniphobia damages a mon on any stamina gain (round-end regen + resting) [x]
- *     - Somniphobia does NOT damage a resting mon that gains no stamina (already full) [x]
- *     - Dreamcatcher heals on stamina gain (external StaminaRegen path) [x]
- *     - Dreamcatcher heals on inline stamina regen (INLINE_STAMINA_REGEN_RULESET) [x]
- *     - Invoke Taboo brands the opponent's move; repeating it puts them to sleep [x]
- *     - Invoke Taboo brand clears when the opponent switches out [x]
- *     - Somniphobia punishes opponents only, never the caster's own team [x]
- *     - Somniphobia per-side instances: each cast punishes only the caster's opponents [x]
- *     - Somniphobia per-side instances expire on independent schedules [x]
- *     - Old Vengeance hits once immediately, then again per stamina the opponent spent [x]
- */
+import {MonTestHelper} from "../abstract/MonTestHelper.sol";
+import {ForceSwitchMove} from "../mocks/ForceSwitchMove.sol";
 
-contract XmonTest is SinglesHelper {
+contract XmonTest is MonTestHelper {
+    uint8 constant CAST = 0;
+    uint8 constant BURN = 1; // spends stamina and does nothing else
+
+    SleepStatus sleep;
+
     function setUp() public {
         _setUpSingles();
+        sleep = new SleepStatus();
     }
 
-    function test_contagiousSlumberAppliesSleepToBothMons() public {
-        SleepStatus sleepStatus = new SleepStatus();
-        ContagiousSlumber contagiousSlumber = new ContagiousSlumber(IEffect(address(sleepStatus)));
-
-        uint256[] memory moves = _moves(contagiousSlumber);
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        Mon[] memory team = _team(mon);
-
-        bytes32 battleKey = _start(team, team);
-
-        // Both players select their first mon
-        _sendIn(battleKey);
-
-        // Alice uses Contagious Slumber, Bob does nothing
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Verify that both Alice and Bob have Sleep status
-        (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
-        (EffectInstance[] memory bobEffects,) = engine.getEffects(battleKey, 1, 0);
-
-        bool aliceHasSleep = false;
-        bool bobHasSleep = false;
-
-        for (uint256 i = 0; i < aliceEffects.length; i++) {
-            if (address(aliceEffects[i].effect) == address(sleepStatus)) {
-                aliceHasSleep = true;
-                break;
-            }
-        }
-
-        for (uint256 i = 0; i < bobEffects.length; i++) {
-            if (address(bobEffects[i].effect) == address(sleepStatus)) {
-                bobHasSleep = true;
-                break;
-            }
-        }
-
-        assertTrue(aliceHasSleep, "Alice should have Sleep status");
-        assertTrue(bobHasSleep, "Bob should have Sleep status");
-    }
-
-    function test_vitalSiphonDrainsStaminaOnlyWhenOpponentHasStamina() public {
-        VitalSiphon vitalSiphon = new VitalSiphon(ITypeCalculator(address(typeCalc)));
-
-        // Create a stamina-draining attack to reduce Bob's stamina to 0
-        StandardAttack nullMove = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 4,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Cosmic,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Special,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Stamina Drain",
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(vitalSiphon)));
-        moves[1] = uint256(uint160(address(nullMove)));
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.stats.hp = vitalSiphon.basePower("") * 4;
-        mon.stats.stamina = 5; // Enough stamina for multiple moves
-        Mon[] memory team = _team(mon);
-
-        bytes32 battleKey = _start(team, team);
-
-        // Both players select their first mon
-        _sendIn(battleKey);
-
-        // Precomputed: rng 1 -> accuracy roll 29 (hit), steal roll 40 (< 50, steal procs)
-        mockOracle.setRNG(1);
-
-        // Alice uses Vital Siphon, Bob does nothing
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Verify that Bob's stamina was drained by 1 and Alice gained 1
-        int32 bobStaminaDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina);
-        int32 aliceStaminaDelta = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina);
-
-        // Alice spent 2 stamina for the move, gained 1 back = -1
-        // Bob gained 1 from rest, lost 1 from drain = 0
-        assertEq(
-            aliceStaminaDelta,
-            1 - int32(vitalSiphon.stamina(IEngine(address(0)), 0, 0, 0)),
-            "Alice should have -1 stamina delta (spent 2, gained 1)"
-        );
-        assertEq(bobStaminaDelta, -1, "Bob should have -1 stamina delta from the drain");
-
-        // Alice does nothing, Bob uses null move, no more stamina
-        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
-
-        // Check that Bob has stamina delta of -5
-        bobStaminaDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina);
-        assertEq(bobStaminaDelta, -5, "Bob should have -5 stamina delta");
-
-        // Alice does stamina drain, Bob does nothing
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Bob has 0 stamina, so no change so Alice doesn't get the drain
-        bobStaminaDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina);
-        aliceStaminaDelta = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina);
-        assertEq(bobStaminaDelta, -5, "Bob should still have -5 stamina delta");
-        assertEq(
-            aliceStaminaDelta,
-            1 - 2 * int32(vitalSiphon.stamina(IEngine(address(0)), 0, 0, 0)),
-            "Alice should have -3 stamina delta (after using the move)"
-        );
-    }
-
-    // Stamina-burn filler: costs stamina, deals no damage, so a mon can drop below full and regen.
-    function _staminaBurn(uint32 cost) internal returns (StandardAttack) {
-        return attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: cost,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Cosmic,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Stamina Burn",
-                EFFECT: IEffect(address(0))
-            })
-        );
-    }
-
-    // Somniphobia triggers on any stamina gain (not just resting): the round-end regen tick deals
-    // damage, while a mon resting at full stamina gains nothing and is untouched.
-    function test_somniphobiaDamagesOnAnyStaminaGain() public {
-        Somniphobia somniphobia = new Somniphobia();
-        StaminaRegen staminaRegen = new StaminaRegen();
-
-        uint32 maxHp = uint32(somniphobia.DAMAGE_DENOM()) * 50; // 400 HP -> 50 damage per tick at 1 stack
-        int32 tick = -int32(maxHp) / somniphobia.DAMAGE_DENOM(); // -50
-
-        StandardAttack staminaBurn = _staminaBurn(2);
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(somniphobia)));
-        moves[1] = uint256(uint160(address(staminaBurn)));
-
-        // Alice is faster so move order is deterministic.
-        Mon memory aliceMon = _createMon();
-        aliceMon.moves = moves;
-        aliceMon.stats.hp = maxHp;
-        aliceMon.stats.stamina = 5;
-        aliceMon.stats.speed = 2;
-
-        Mon memory bobMon = _createMon();
-        bobMon.moves = moves;
-        bobMon.stats.hp = maxHp;
-        bobMon.stats.stamina = 5;
-        bobMon.stats.speed = 1;
-
-        Mon[] memory aliceTeam = _team(aliceMon);
-        Mon[] memory bobTeam = _team(bobMon);
-
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        // Battle with the StaminaRegen global effect so resting / round-end actually regen stamina.
-        IEffect[] memory effects = new IEffect[](1);
-        effects[0] = staminaRegen;
-        DefaultRuleset ruleset = new DefaultRuleset(IEngine(address(engine)), effects);
-
-        bytes32 battleKey = _startBattle(
+    /// @dev `_begin` with the production stamina regen.
+    function _beginRegen(Mon[] memory alice, Mon[] memory bob) internal {
+        defaultRegistry.setTeam(ALICE, alice);
+        defaultRegistry.setTeam(BOB, bob);
+        battleKey = _startBattle(
             engine,
             mockOracle,
             defaultRegistry,
             matchmaker,
             new IEngineHook[](0),
-            IRuleset(address(ruleset)),
-            address(commitManager)
+            IRuleset(INLINE_STAMINA_REGEN_RULESET)
         );
-
-        // Both players select their first mon
         _sendIn(battleKey);
-
-        // Turn 1: Alice casts Somniphobia, Bob burns 2 stamina. Neither rests. At round-end
-        // StaminaRegen tops each mon back up by 1, and that gain triggers Somniphobia on both.
-        _turn(battleKey, 0, 1, 0, 0);
-
-        // The global coordinator exists; only the opponent (not the caster) carries the per-mon effect.
-        (bool coordinatorExists,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        (bool aliceHas,,) = engine.getEffectData(battleKey, 0, 0, address(somniphobia));
-        (bool bobHas,,) = engine.getEffectData(battleKey, 1, 0, address(somniphobia));
-        assertTrue(coordinatorExists, "Somniphobia coordinator should exist");
-        assertFalse(aliceHas, "Caster's own mon should NOT get Somniphobia");
-        assertTrue(bobHas, "Opponent should have Somniphobia effect");
-
-        // Round-end regen (a non-rest stamina gain) dealt one tick to the opponent only.
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0, "Caster takes no damage");
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), tick, "Bob tick from round-end regen"
-        );
-        // Alice regen'd from -1 -> 0; Bob from -2 -> -1.
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), 0, "Alice stamina back to full"
-        );
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), -1, "Bob stamina still -1");
-
-        // Turn 2: both rest. The caster is untouched throughout; Bob at -1 regens +1 -> one more tick.
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0, "Caster still takes no damage");
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
-            tick * 2,
-            "Bob took another tick: resting regen'd stamina"
-        );
     }
 
-    // Re-casting Somniphobia raises the stack, scaling the per-gain damage (1/8 max HP per stack).
-    function test_somniphobiaStacks() public {
-        Somniphobia somniphobia = new Somniphobia();
-        StaminaRegen staminaRegen = new StaminaRegen();
-
-        uint32 maxHp = uint32(somniphobia.DAMAGE_DENOM()) * 100; // 800 HP -> 100 per stack
-        int32 stack1 = -int32(maxHp) / somniphobia.DAMAGE_DENOM(); // -100
-
-        StandardAttack staminaBurn = _staminaBurn(2);
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(somniphobia)));
-        moves[1] = uint256(uint160(address(staminaBurn)));
-
-        Mon memory aliceMon = _createMon();
-        aliceMon.moves = moves;
-        aliceMon.stats.hp = maxHp;
-        aliceMon.stats.stamina = 5;
-        aliceMon.stats.speed = 2;
-
-        Mon memory bobMon = _createMon();
-        bobMon.moves = moves;
-        bobMon.stats.hp = maxHp;
-        bobMon.stats.stamina = 5;
-        bobMon.stats.speed = 1;
-
-        Mon[] memory aliceTeam = _team(aliceMon);
-        Mon[] memory bobTeam = _team(bobMon);
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        IEffect[] memory effects = new IEffect[](1);
-        effects[0] = staminaRegen;
-        DefaultRuleset ruleset = new DefaultRuleset(IEngine(address(engine)), effects);
-        bytes32 battleKey = _startBattle(
-            engine,
-            mockOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(address(ruleset)),
-            address(commitManager)
-        );
-
-        _sendIn(battleKey);
-
-        // Turn 1: Alice casts Somniphobia (stack 1), Bob burns stamina. Round-end regen deals 1 stack
-        // to the opponent only.
-        _turn(battleKey, 0, 1, 0, 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0, "Caster takes no damage");
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), stack1, "Bob 1-stack tick");
-
-        // Turn 2: Alice casts again (stack 2), Bob burns stamina. Round-end regen now deals 2 stacks.
-        _turn(battleKey, 0, 1, 0, 0);
-
-        (,, bytes32 data) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        assertEq((uint256(data) >> 8) & 0xFF, 2, "Coordinator should be at stack 2");
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0, "Caster still takes no damage");
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), stack1 * 3, "Bob: 1 stack + 2 stacks"
-        );
+    function _attack(uint32 power, uint32 stamina) internal returns (address) {
+        ATTACK_PARAMS memory params = _params(power);
+        params.STAMINA_COST = stamina;
+        return _attack(params);
     }
 
-    // Each side's cast is its own instance: independent stacks, each punishing only the other side.
-    function test_somniphobiaPerSideInstancesWhenBothCast() public {
-        Somniphobia somniphobia = new Somniphobia();
-        StaminaRegen staminaRegen = new StaminaRegen();
-
-        uint32 maxHp = uint32(somniphobia.DAMAGE_DENOM()) * 100; // 800 HP -> 100 per stack
-        int32 tick = -int32(maxHp) / somniphobia.DAMAGE_DENOM(); // -100
-
-        uint256[] memory moves = _moves(somniphobia);
-
-        Mon memory aliceMon = _createMon();
-        aliceMon.moves = moves;
-        aliceMon.stats.hp = maxHp;
-        aliceMon.stats.stamina = 5;
-        aliceMon.stats.speed = 2;
-
-        Mon memory bobMon = _createMon();
-        bobMon.moves = moves;
-        bobMon.stats.hp = maxHp;
-        bobMon.stats.stamina = 5;
-        bobMon.stats.speed = 1;
-
-        Mon[] memory aliceTeam = _team(aliceMon);
-        Mon[] memory bobTeam = _team(bobMon);
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        IEffect[] memory effects = new IEffect[](1);
-        effects[0] = staminaRegen;
-        DefaultRuleset ruleset = new DefaultRuleset(IEngine(address(engine)), effects);
-        bytes32 battleKey = _startBattle(
-            engine,
-            mockOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(address(ruleset)),
-            address(commitManager)
-        );
-
-        _sendIn(battleKey);
-
-        // Both cast on the same turn. Each cast costs 1 stamina, so round-end regen gives both
-        // mons a stamina gain: each side takes ONE 1-stack tick from the enemy instance, not two.
-        _turn(battleKey, 0, 0, 0, 0);
-
-        (bool exists,, bytes32 data) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        assertTrue(exists, "Coordinator should exist");
-        assertEq((uint256(data) >> 8) & 0xFF, 1, "Side 0's instance should be at stack 1");
-        assertEq((uint256(data) >> 24) & 0xFF, 1, "Side 1's instance should be at stack 1");
-        (bool aliceHas,,) = engine.getEffectData(battleKey, 0, 0, address(somniphobia));
-        (bool bobHas,,) = engine.getEffectData(battleKey, 1, 0, address(somniphobia));
-        assertTrue(aliceHas, "Alice's mon is punished by Bob's instance");
-        assertTrue(bobHas, "Bob's mon is punished by Alice's instance");
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), tick, "Alice: one 1-stack tick");
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), tick, "Bob: one 1-stack tick");
+    function test_contagiousSlumberSleepsBothMons() public {
+        Mon[] memory team = _team(_mon(1000, 10, _moves(address(new ContagiousSlumber(sleep)))));
+        _begin(team, team);
+        _turn(CAST, REST);
+        assertTrue(_has(0, 0, address(sleep)));
+        assertTrue(_has(1, 0, address(sleep)));
     }
 
-    // The two sides' instances count down on their own schedules: when the earlier cast expires,
-    // its punishers stop, while the later cast keeps ticking its own targets.
-    function test_somniphobiaPerSideIndependentDurations() public {
-        Somniphobia somniphobia = new Somniphobia();
-        StaminaRegen staminaRegen = new StaminaRegen();
+    // ---- Vital Siphon ----
 
-        uint32 maxHp = uint32(somniphobia.DAMAGE_DENOM()) * 100; // 800 HP -> 100 per stack
-        int32 tick = -int32(maxHp) / somniphobia.DAMAGE_DENOM(); // -100
+    // Precomputed (accuracy roll, steal roll): it needs under 90 to hit and under 50 to steal.
+    uint256 constant HIT_NO_STEAL = 0; // 77, 50
+    uint256 constant HIT_STEAL = 1; // 29, 40
+    uint256 constant MISS_STEAL = 22; // 99, 44
 
-        StandardAttack staminaBurn = _staminaBurn(2);
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(somniphobia)));
-        moves[1] = uint256(uint160(address(staminaBurn)));
+    function test_vitalSiphonStealsStaminaOnlyOnAHitAndIfAnyIsLeft() public {
+        Mon memory mon = _mon(1000, 10, _moves(address(new VitalSiphon(typeCalc))));
+        Mon memory foe = _mon(1000, 10, _moves(_attack(5)));
+        foe.stats.stamina = 1;
+        _begin(_team(mon), _team(foe));
+        mockOracle.setRNG(MISS_STEAL);
+        _turn(CAST, REST);
+        assertEq(_hp(1, 0), 0);
+        mockOracle.setRNG(HIT_NO_STEAL);
+        _turn(CAST, REST);
+        assertLt(_hp(1, 0), 0);
+        assertEq(_stamina(1, 0), 0);
+        assertEq(_stamina(0, 0), -4);
 
-        Mon memory aliceMon = _createMon();
-        aliceMon.moves = moves;
-        aliceMon.stats.hp = maxHp;
-        aliceMon.stats.stamina = 5;
-        aliceMon.stats.speed = 2;
-
-        Mon memory bobMon = _createMon();
-        bobMon.moves = moves;
-        bobMon.stats.hp = maxHp;
-        bobMon.stats.stamina = 5;
-        bobMon.stats.speed = 1;
-
-        Mon[] memory aliceTeam = _team(aliceMon);
-        Mon[] memory bobTeam = _team(bobMon);
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        IEffect[] memory effects = new IEffect[](1);
-        effects[0] = staminaRegen;
-        DefaultRuleset ruleset = new DefaultRuleset(IEngine(address(engine)), effects);
-        bytes32 battleKey = _startBattle(
-            engine,
-            mockOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(address(ruleset)),
-            address(commitManager)
-        );
-
-        _sendIn(battleKey);
-
-        // Turn 1: Alice casts (active turns 1-4). Bob burns 2 -> regen tick: Bob -100.
-        _turn(battleKey, 0, 1, 0, 0);
-        // Turn 2: both rest. Alice is full (no gain); Bob's rest gain (-1 -> 0) ticks: Bob -200.
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        // Turn 3: Bob casts (active turns 3-6); Alice burns 2. Regen ticks both: Alice -100, Bob -300.
-        _turn(battleKey, 1, 0, 0, 0);
-        // Turn 4: Alice rests back to full (one gain, -100 more); Bob rests at full (no gain).
-        // Alice's cast expires at this round end, clearing Bob's punisher while Alice's stays.
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-
-        (bool coordinatorAlive,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        (bool bobPunished,,) = engine.getEffectData(battleKey, 1, 0, address(somniphobia));
-        (bool alicePunished,,) = engine.getEffectData(battleKey, 0, 0, address(somniphobia));
-        assertTrue(coordinatorAlive, "Bob's instance keeps the coordinator alive");
-        assertFalse(bobPunished, "Bob's punisher clears when Alice's instance expires");
-        assertTrue(alicePunished, "Alice stays punished by Bob's still-active instance");
-
-        // Turn 5: both burn 2 and regen. Bob's gain deals NO damage (Alice's instance is gone);
-        // Alice's gain still takes Bob's tick: Alice -300, Bob still -300.
-        _turn(battleKey, 1, 1, 0, 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), tick * 3, "Alice keeps ticking");
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), tick * 3, "Bob stopped ticking");
-
-        // Turn 6: Bob's instance's last round (one more Alice tick from resting), then all clears.
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        (bool coordinatorGone,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        (bool alicePunisherGone,,) = engine.getEffectData(battleKey, 0, 0, address(somniphobia));
-        assertFalse(coordinatorGone, "Coordinator drops once both instances expire");
-        assertFalse(alicePunisherGone, "Alice's punisher clears with Bob's instance");
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), tick * 4, "Alice: final tick");
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), tick * 3, "Bob: unchanged");
+        mockOracle.setRNG(HIT_STEAL);
+        _turn(CAST, REST);
+        assertEq(_stamina(1, 0), -1);
+        assertEq(_stamina(0, 0), -5, "2 spent, 1 stolen");
+        _turn(CAST, REST);
+        assertEq(_stamina(1, 0), -1);
+        assertEq(_stamina(0, 0), -7, "nothing left to steal");
     }
 
-    // A mon switched in while Somniphobia is active picks up the effect; the one switched out loses it.
-    function test_somniphobiaFollowsSwitchIns() public {
-        Somniphobia somniphobia = new Somniphobia();
-        StaminaRegen staminaRegen = new StaminaRegen();
+    // ---- Somniphobia: each stamina gain costs 100 of 800 HP per stack ----
 
-        uint32 maxHp = uint32(somniphobia.DAMAGE_DENOM()) * 100; // 800 HP -> 100 per stack
-        int32 stack1 = -int32(maxHp) / somniphobia.DAMAGE_DENOM(); // -100
-
-        StandardAttack staminaBurn = _staminaBurn(2);
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(somniphobia)));
-        moves[1] = uint256(uint160(address(staminaBurn)));
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.stats.hp = maxHp;
-        mon.stats.stamina = 5;
-        Mon[] memory team = _team(mon, mon);
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        IEffect[] memory effects = new IEffect[](1);
-        effects[0] = staminaRegen;
-        DefaultRuleset ruleset = new DefaultRuleset(IEngine(address(engine)), effects);
-        bytes32 battleKey = _startBattle(
-            engine,
-            mockOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(address(ruleset)),
-            address(commitManager)
-        );
-
-        _sendIn(battleKey);
-
-        // Turn 1: Alice casts Somniphobia, Bob burns stamina -> Bob's mon 0 picks up the effect.
-        _turn(battleKey, 0, 1, 0, 0);
-        (bool bob0Has,,) = engine.getEffectData(battleKey, 1, 0, address(somniphobia));
-        assertTrue(bob0Has, "Bob mon 0 should have the effect");
-
-        // Turn 2: Bob switches to mon 1. Mon 0 loses the effect; mon 1 gains it on switch-in.
-        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
-        (bool bob0Still,,) = engine.getEffectData(battleKey, 1, 0, address(somniphobia));
-        (bool bob1Has,,) = engine.getEffectData(battleKey, 1, 1, address(somniphobia));
-        (bool coordinatorAlive,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        assertFalse(bob0Still, "Switched-out mon 0 should lose the effect");
-        assertTrue(bob1Has, "Switched-in mon 1 should pick up the effect");
-        assertTrue(coordinatorAlive, "Coordinator persists across switches");
-
-        // Turn 3: Bob's mon 1 burns stamina; the round-end regen gain damages it, proving coverage.
-        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp), stack1, "Switched-in mon takes a tick"
-        );
+    function _somniphobia() internal returns (Somniphobia somniphobia, Mon memory mon) {
+        somniphobia = new Somniphobia();
+        mon = _mon(800, 10, _moves(address(somniphobia), _attack(0, 2)));
     }
 
-    // The effect (coordinator + per-mon copies) is gone after DURATION turns.
-    function test_somniphobiaExpiresAfterDuration() public {
-        Somniphobia somniphobia = new Somniphobia();
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(somniphobia)));
-        moves[1] = uint256(uint160(address(_staminaBurn(2))));
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.stats.hp = 1000;
-        mon.stats.stamina = 10;
-        Mon[] memory team = _team(mon);
-        bytes32 battleKey = _start(team, team);
-        _sendIn(battleKey);
-
-        // Turn 1 casts it (DURATION = 4). It then counts down one per round end.
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        // Turns 2-3: still active.
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        (bool aliveAtTurn3,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        assertTrue(aliveAtTurn3, "Coordinator still active before duration elapses");
-
-        // Turn 4: the 4th round end expires it; the per-mon copy self-clears the same round.
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        (bool coordinatorGone,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        // The punisher lives on the opponent (Bob, side 1); the caster never gets one.
-        (bool punisherGone,,) = engine.getEffectData(battleKey, 1, 0, address(somniphobia));
-        assertFalse(coordinatorGone, "Coordinator should expire after DURATION turns");
-        assertFalse(punisherGone, "Per-mon copy should clear once the coordinator is gone");
+    function test_somniphobiaStacksButARecastKeepsTheTimer() public {
+        (, Mon memory mon) = _somniphobia();
+        _beginRegen(_team(mon), _team(mon));
+        _turn(CAST, BURN);
+        assertEq(_hp(1, 0), -100);
+        _turn(CAST, REST);
+        assertEq(_hp(1, 0), -300, "two stacks");
+        _turn(REST, BURN);
+        _turn(REST, BURN);
+        assertEq(_hp(1, 0), -700, "the fourth round counts in full");
+        _turn(REST, BURN);
+        assertEq(_hp(1, 0), -700, "over four rounds after the first cast");
+        assertEq(_hp(0, 0), 0, "never its own side");
     }
 
-    // Re-casting bumps the stack but does NOT refresh the timer: it still expires on the original
-    // schedule (4 rounds after the first cast), and only a fresh cast after that resets it.
-    function test_somniphobiaRecastDoesNotRefreshDuration() public {
-        Somniphobia somniphobia = new Somniphobia();
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(somniphobia)));
-        moves[1] = uint256(uint160(address(_staminaBurn(2))));
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.stats.hp = 1000;
-        mon.stats.stamina = 10;
-        Mon[] memory team = _team(mon);
-        bytes32 battleKey = _start(team, team);
-        _sendIn(battleKey);
-
-        // Turn 1: first cast (DURATION = 4).
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        // Turn 2: re-cast -> stack 2, but the timer keeps ticking from the first cast.
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        (,, bytes32 data) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        assertEq((uint256(data) >> 8) & 0xFF, 2, "Re-cast should raise the stack to 2");
-
-        // Turn 3: still ticking from the original cast.
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        (bool aliveAtTurn3,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        assertTrue(aliveAtTurn3, "Still active before the original duration elapses");
-
-        // Turn 4: expires on the original schedule despite the turn-2 re-cast.
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        (bool gone,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
-        assertFalse(gone, "Re-cast must not extend the duration; it expires on the original schedule");
+    function test_somniphobiaRunsSeparatelyForEachSide() public {
+        (Somniphobia somniphobia, Mon memory mon) = _somniphobia();
+        _beginRegen(_team(mon), _team(mon));
+        _turn(CAST, BURN);
+        _turn(REST, REST);
+        _turn(BURN, CAST);
+        assertEq(_hp(0, 0), -100);
+        assertEq(_hp(1, 0), -300);
+        _turn(REST, REST);
+        _turn(BURN, BURN);
+        assertFalse(_has(1, 0, address(somniphobia)), "Alice's cast is over");
+        assertEq(_hp(0, 0), -300, "Bob's is not");
+        assertEq(_hp(1, 0), -300);
+        _turn(REST, REST);
+        _turn(REST, REST);
+        assertFalse(_has(0, 0, address(somniphobia)));
+        assertFalse(_has(2, 2, address(somniphobia)));
     }
 
-    /// @notice Invoke Taboo (-1 priority) reads the move the opponent used this turn and brands it.
-    ///         If the opponent uses that same move again before switching out, they fall asleep.
-    function test_invokeTabooSleepsOnRepeatedMove() public {
-        SleepStatus sleepStatus = new SleepStatus();
-        InvokeTaboo invokeTaboo = new InvokeTaboo(IEffect(address(sleepStatus)));
-
-        // A cheap, low-power attack that Bob will repeat.
-        StandardAttack jab = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 10,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Cosmic,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Jab",
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(invokeTaboo)));
-        moves[1] = uint256(uint160(address(jab)));
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.stats.hp = 1000; // high HP so jabs never KO
-        mon.stats.stamina = 10;
-
-        Mon[] memory team = _team(mon);
-
-        bytes32 battleKey = _start(team, team);
-        _sendIn(battleKey);
-
-        // Turn 1: Alice uses Invoke Taboo (priority 2), Bob jabs (priority 3 -> moves first).
-        // Invoke Taboo resolves after Bob and brands Bob's jab (slot 1).
-        _turn(battleKey, 0, 1, 0, 0);
-
-        (bool bobBranded,, bytes32 brandData) = engine.getEffectData(battleKey, 1, 0, address(invokeTaboo));
-        assertTrue(bobBranded, "Bob should be branded with the Invoke Taboo effect");
-        // Regular move slots are stored +1 in the packed move index (slot 1 -> 2). The brand records
-        // that same packed form, and the trigger compares against it, so both stay consistent.
-        assertEq(uint256(brandData), 1 + uint256(MOVE_INDEX_OFFSET), "Branded move should be Bob's jab (slot 1)");
-
-        // Bob is not asleep yet (the branding turn does not trigger).
-        (bool asleepAfterBrand,,) = engine.getEffectData(battleKey, 1, 0, address(sleepStatus));
-        assertFalse(asleepAfterBrand, "Bob should not be asleep on the branding turn");
-
-        // Turn 2: Bob repeats the tabooed jab. Alice rests. After Bob's move, the taboo triggers sleep.
-        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
-
-        (bool asleepAfterRepeat,,) = engine.getEffectData(battleKey, 1, 0, address(sleepStatus));
-        assertTrue(asleepAfterRepeat, "Bob should fall asleep after repeating the tabooed move");
+    function test_somniphobiaFollowsOpposingSwitches() public {
+        (Somniphobia somniphobia, Mon memory mon) = _somniphobia();
+        _beginRegen(_team(mon, mon), _team(mon, mon));
+        _turn(CAST, REST);
+        _turn(SWAP, 1, SWAP, 1);
+        assertFalse(_has(1, 0, address(somniphobia)));
+        assertFalse(_has(0, 1, address(somniphobia)), "not the caster's side");
+        _turn(REST, BURN);
+        assertEq(_hp(1, 1), -100);
     }
 
-    /// @notice The Invoke Taboo brand is scoped to the branded mon and is cleared when it switches out.
-    function test_invokeTabooClearsOnSwitchOut() public {
-        SleepStatus sleepStatus = new SleepStatus();
-        InvokeTaboo invokeTaboo = new InvokeTaboo(IEffect(address(sleepStatus)));
+    // ---- Invoke Taboo ----
 
-        StandardAttack jab = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 10,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Cosmic,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Jab",
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(invokeTaboo)));
-        moves[1] = uint256(uint160(address(jab)));
-
-        // Both sides field two mons (Bob needs a second mon to switch into).
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.stats.hp = 1000;
-        mon.stats.stamina = 10;
-        Mon[] memory team = _team(mon, mon);
-
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        // One validator governs both sides;
-
-        bytes32 battleKey = _start();
-
-        // Alice sends mon 0, Bob sends mon 0
-        _sendIn(battleKey);
-
-        // Turn 1: Alice uses Invoke Taboo, Bob jabs -> Bob mon 0 branded with slot 1.
-        _turn(battleKey, 0, 1, 0, 0);
-
-        (bool branded,,) = engine.getEffectData(battleKey, 1, 0, address(invokeTaboo));
-        assertTrue(branded, "Bob mon 0 should be branded before switching out");
-
-        // Turn 2: Bob switches to mon 1, clearing the brand on mon 0. Alice rests.
-        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
-
-        (bool stillBranded,,) = engine.getEffectData(battleKey, 1, 0, address(invokeTaboo));
-        assertFalse(stillBranded, "Brand should be cleared after the branded mon switches out");
+    function test_invokeTabooSleepsOnRepeatingTheLastBrandedMove() public {
+        Mon memory mon = _mon(1000, 10, _moves(address(new InvokeTaboo(sleep))));
+        Mon memory foe = _mon(1000, 10, _moves(_attack(1), _attack(1)));
+        _begin(_team(mon), _team(foe));
+        _turn(CAST, REST);
+        _turn(REST, REST);
+        _turn(CAST, 0);
+        _turn(CAST, 1);
+        _turn(REST, 0);
+        assertFalse(_has(1, 0, address(sleep)), "resting is never taboo, and the second brand replaced the first");
+        _turn(REST, 1);
+        assertTrue(_has(1, 0, address(sleep)));
     }
 
-    function test_dreamcatcherHealsOnStaminaGain() public {
-        Dreamcatcher dreamcatcher = new Dreamcatcher();
-        StaminaRegen staminaRegen = new StaminaRegen();
-
-        uint32 BASE_HP = 10;
-        uint32 maxHp = uint32(dreamcatcher.HEAL_DENOM()) * BASE_HP; // 160 HP
-
-        // Create an attack that deals damage
-        StandardAttack attack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 3 * BASE_HP,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Cosmic,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Attack",
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        // Create a move that costs 3 stamina and does nothing
-        StandardAttack staminaBurn = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 3,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Cosmic,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Stamina Burn",
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(attack)));
-        moves[1] = uint256(uint160(address(staminaBurn)));
-
-        Mon memory fastMon = _createMon();
-        fastMon.moves = moves;
-        fastMon.ability = uint160(address(dreamcatcher));
-        fastMon.stats.hp = maxHp;
-        fastMon.stats.stamina = 10;
-        fastMon.stats.speed = 2;
-
-        Mon memory slowMon = _createMon();
-        slowMon.moves = moves;
-        slowMon.ability = uint160(address(dreamcatcher));
-        slowMon.stats.hp = maxHp;
-        slowMon.stats.stamina = 10;
-        slowMon.stats.speed = 1;
-
-        Mon[] memory team = _team(fastMon, slowMon);
-
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        // Create ruleset with StaminaRegen
-        IEffect[] memory effects = new IEffect[](1);
-        effects[0] = staminaRegen;
-        DefaultRuleset ruleset = new DefaultRuleset(IEngine(address(engine)), effects);
-
-        bytes32 battleKey = _startBattle(
-            engine,
-            mockOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(address(ruleset)),
-            address(commitManager)
-        );
-
-        // Alice sends in fast mon, Bob sends in slow mon
-        _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
-
-        // Verify that Alice has the Dreamcatcher effect
-        (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
-        bool hasDreamcatcher = false;
-        for (uint256 i = 0; i < aliceEffects.length; i++) {
-            if (address(aliceEffects[i].effect) == address(dreamcatcher)) {
-                hasDreamcatcher = true;
-                break;
-            }
-        }
-        assertTrue(hasDreamcatcher, "Alice should have Dreamcatcher effect");
-
-        // Turn 1: Alice uses stamina burn (loses 3 stamina), Bob attacks Alice
-        // At end of turn: Alice regains 1 stamina (from StaminaRegen), heals by 10 (from Dreamcatcher)
-        _turn(battleKey, 1, 0, 0, 0);
-
-        int32 aliceHpAfterTurn1 = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
-        assertEq(aliceHpAfterTurn1, -20);
-
-        // Turn 2: Both players rest (NO_OP)
-        // Alice heals from resting, then heals again at end of turn from stamina regen
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Verify Alice is back to full HP
-        int32 aliceHpAfterTurn2 = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
-        assertEq(aliceHpAfterTurn2, 0, "Alice should be back to full HP");
+    function test_invokeTabooEndsOnSwitchOut() public {
+        Mon memory mon = _mon(1000, 10, _moves(address(new InvokeTaboo(sleep))));
+        Mon memory foe = _mon(1000, 10, _moves(_attack(1)));
+        _begin(_team(mon), _team(foe, foe));
+        _turn(CAST, 0);
+        _turn(REST, 0, SWAP, 1);
+        _turn(REST, 0, SWAP, 0);
+        _turn(REST, 0);
+        assertFalse(_has(1, 0, address(sleep)));
     }
 
-    /// @notice Regression for a desync where Dreamcatcher silently no-op'd under the
-    /// inline stamina-regen ruleset. The inline path used to mutate `monState.staminaDelta`
-    /// directly in StaminaRegenLogic, skipping `engine.updateMonState` and so never firing
-    /// the OnUpdateMonState fan-out that Dreamcatcher subscribes to. Same setup as
-    /// `test_dreamcatcherHealsOnStaminaGain` but driven by `INLINE_STAMINA_REGEN_RULESET`
-    /// instead of a DefaultRuleset-wired StaminaRegen effect.
-    function test_dreamcatcherHealsOnInlineStaminaRegen() public {
-        Dreamcatcher dreamcatcher = new Dreamcatcher();
+    // ---- Dreamcatcher ----
 
-        uint32 BASE_HP = 10;
-        uint32 maxHp = uint32(dreamcatcher.HEAL_DENOM()) * BASE_HP; // 160 HP
-
-        StandardAttack attack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 3 * BASE_HP,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Cosmic,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Attack",
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        StandardAttack staminaBurn = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 3,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Cosmic,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Stamina Burn",
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(attack)));
-        moves[1] = uint256(uint160(address(staminaBurn)));
-
-        Mon memory fastMon = _createMon();
-        fastMon.moves = moves;
-        fastMon.ability = uint160(address(dreamcatcher));
-        fastMon.stats.hp = maxHp;
-        fastMon.stats.stamina = 10;
-        fastMon.stats.speed = 2;
-
-        Mon memory slowMon = _createMon();
-        slowMon.moves = moves;
-        slowMon.ability = uint160(address(dreamcatcher));
-        slowMon.stats.hp = maxHp;
-        slowMon.stats.stamina = 10;
-        slowMon.stats.speed = 1;
-
-        Mon[] memory team = _team(fastMon, slowMon);
-
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        // Use the sentinel address that flips Engine into full inline-regen mode.
-        bytes32 battleKey = _startBattle(
-            engine,
-            mockOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(INLINE_STAMINA_REGEN_RULESET),
-            address(commitManager)
-        );
-
-        // Alice sends in fast mon, Bob sends in slow mon
-        _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
-
-        // Sanity: Alice has Dreamcatcher registered via activateOnSwitch
-        (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
-        bool hasDreamcatcher = false;
-        for (uint256 i = 0; i < aliceEffects.length; i++) {
-            if (address(aliceEffects[i].effect) == address(dreamcatcher)) {
-                hasDreamcatcher = true;
-                break;
-            }
-        }
-        assertTrue(hasDreamcatcher, "Alice should have Dreamcatcher effect");
-
-        // Turn 1: Alice burns 3 stamina, Bob attacks Alice for 30 damage.
-        // Alice ends turn at -3 stamina, +1 regen from inline-after-move = -2.
-        // Dreamcatcher heals 10 HP, leaving Alice at -20.
-        _turn(battleKey, 1, 0, 0, 0);
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp),
-            -20,
-            "Alice should be at -20 HP after turn 1 (one inline-regen heal)"
-        );
-
-        // Turn 2: Both rest (NO_OP). Alice gets two regen ticks (post-move + round-end),
-        // each one firing OnUpdateMonState. Dreamcatcher heals 10 HP per tick → back to full.
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp),
-            0,
-            "Alice should be back to full HP after inline regen heals fire"
-        );
+    /// @dev Regression: the Engine's inline regen once skipped the hook Dreamcatcher listens to.
+    function test_dreamcatcherHealsOnEveryStaminaGain() public {
+        Mon memory xmon = _mon(160, 10, _moves(_attack(25), _attack(0, 3)));
+        xmon.ability = _word(address(new Dreamcatcher()));
+        _beginRegen(_team(xmon), _team(xmon));
+        _turn(BURN, 0);
+        assertEq(_hp(0, 0), -15, "25 taken, a sixteenth healed");
+        _turn(REST, REST);
+        assertEq(_hp(0, 0), 0, "two gains, capped at full HP");
     }
 
-    // Old Vengeance hits once on cast, then again at end of turn for each stamina the opponent spent.
-    function test_oldVengeanceFollowUpScalesWithOpponentStamina() public {
-        OldVengeance oldVengeance = new OldVengeance(ITypeCalculator(address(typeCalc)));
-        StandardAttack staminaBurn = _staminaBurn(3);
+    // ---- Old Vengeance ----
 
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(oldVengeance)));
-        moves[1] = uint256(uint160(address(staminaBurn)));
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.stats.hp = 100000; // large so nobody is KO'd across many hits
-        mon.stats.stamina = 10;
-
-        Mon[] memory team = _team(mon);
-        bytes32 battleKey = _start(team, team);
-        _sendIn(battleKey);
-
-        // Turn 1: Alice uses Old Vengeance, Bob rests (0 stamina) -> only the immediate hit.
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        int32 bobAfterT1 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        int32 immediateOnly = -bobAfterT1;
-        assertTrue(immediateOnly > 0, "Immediate hit should deal damage");
-
-        // The follow-up is one-shot: it fired at round end and removed itself.
-        (bool stillArmed,,) = engine.getEffectData(battleKey, 2, 0, address(oldVengeance));
-        assertFalse(stillArmed, "Old Vengeance effect should not persist past its turn");
-
-        // Turn 2: Alice uses Old Vengeance, Bob spends 3 stamina -> immediate hit + 3 follow-ups.
-        _turn(battleKey, 0, 1, 0, 0);
-        int32 bobAfterT2 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        int32 turn2Damage = bobAfterT1 - bobAfterT2; // this turn's HP loss (immediate + 3 hits)
-
-        assertTrue(turn2Damage > immediateOnly, "More opponent stamina spent -> more Old Vengeance hits");
+    /// @dev Damage to Bob from a cast he rests through, then from one he answers with `answer`.
+    function _vengeance(address answer, uint16 answerExtra) internal returns (int32 single, int32 answered) {
+        Mon memory xmon = _mon(500, 100, _moves(address(new OldVengeance(typeCalc))));
+        xmon.stats.stamina = 12; // three casts
+        Mon memory foe = _mon(5000, 100, _moves(answer));
+        _begin(_team(xmon, xmon), _team(foe));
+        _turn(CAST, REST);
+        single = -_hp(1, 0);
+        assertApproxEqRel(single, 30, 0.1e18);
+        _turn(CAST, 0, 0, answerExtra);
+        answered = -_hp(1, 0) - single;
     }
 
-    // A move index past the mon's lanes is skipped, so it spends nothing and the turn still runs.
+    function test_oldVengeanceHitsAgainPerStaminaTheFoeSpent() public {
+        (int32 single, int32 answered) = _vengeance(_attack(0, 3), 0);
+        assertApproxEqRel(answered, 4 * single, 0.1e18);
+        int32 before = _hp(1, 0);
+        _turn(REST, 0);
+        assertEq(_hp(1, 0), before, "only on the turn it is cast");
+    }
+
+    /// @dev A move index past the mon's lanes spends nothing; it used to revert the turn.
     function test_oldVengeanceIgnoresOutOfRangeMove() public {
-        OldVengeance oldVengeance = new OldVengeance(ITypeCalculator(address(typeCalc)));
-        Mon memory mon = _createMon();
-        mon.moves = _moves(oldVengeance);
-        mon.stats.hp = 100000;
-        mon.stats.stamina = 10;
-        Mon[] memory team = _team(mon);
-        bytes32 battleKey = _start(team, team);
-        _sendIn(battleKey);
-
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        int32 rested = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _turn(battleKey, 0, uint8(MOVE_LANES_PER_MON), 0, 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 2 * rested, "immediate hit only");
+        (int32 single,) = _vengeance(_attack(0, 0), 0);
+        _turn(CAST, uint8(MOVE_LANES_PER_MON));
+        assertEq(_hp(1, 0), -3 * single, "immediate hit only");
     }
 
-    /// @dev Two-mon Alice (Old Vengeance first) against Bob, whose move 1 is `bobMove`. Turn 1:
-    ///      Alice casts, Bob rests. Turn 2: Alice casts, Bob answers with `bobMove`. Returns Bob's
-    ///      HP loss in each turn.
-    function _oldVengeanceTwoTurns(uint256 bobMove, uint32 aliceHp, uint16 bobExtra)
-        internal
-        returns (int32 turn1Damage, int32 turn2Damage)
-    {
-        OldVengeance oldVengeance = new OldVengeance(ITypeCalculator(address(typeCalc)));
-        uint256[] memory aliceMoves = _moves(oldVengeance);
-        uint256[] memory bobMoves = new uint256[](2);
-        bobMoves[0] = uint256(uint160(address(oldVengeance)));
-        bobMoves[1] = bobMove;
-
-        Mon memory aliceMon = _createMon();
-        aliceMon.moves = aliceMoves;
-        aliceMon.stats.hp = aliceHp;
-        aliceMon.stats.stamina = 10;
-        Mon[] memory aliceTeam = _team(aliceMon, aliceMon);
-
-        Mon memory bobMon = _createMon();
-        bobMon.moves = bobMoves;
-        bobMon.stats.hp = 100000;
-        bobMon.stats.stamina = 10;
-        Mon[] memory bobTeam = _team(bobMon, bobMon);
-
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-        _sendIn(battleKey);
-
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        int32 bobAfterT1 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _turn(battleKey, 0, 1, 0, bobExtra);
-        int32 bobAfterT2 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        turn1Damage = -bobAfterT1;
-        turn2Damage = bobAfterT1 - bobAfterT2;
-    }
-
-    // The follow-up still lands when the opponent's answer forces Xmon out.
-    function test_oldVengeanceFollowUpSurvivesCasterForcedOut() public {
-        ForceSwitchMove forceOut = new ForceSwitchMove(
-            ForceSwitchMove.Args({TYPE: Type.Cosmic, STAMINA_COST: 3, PRIORITY: DEFAULT_PRIORITY})
+    function test_oldVengeanceOutlivesItsCaster() public {
+        address forceOut = address(
+            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Cosmic, STAMINA_COST: 3, PRIORITY: DEFAULT_PRIORITY}))
         );
-        // extraData payload: bit 0 = side to switch (Alice = 0), bits 1+ = mon index 1.
-        (int32 single, int32 withFollowUp) = _oldVengeanceTwoTurns(uint256(uint160(address(forceOut))), 1000, 2);
-        assertGt(withFollowUp, single * 2, "3 follow-up hits must land after Xmon is forced out");
-    }
+        (int32 single, int32 answered) = _vengeance(forceOut, 1 << 1);
+        assertEq(_active(0), 1);
+        assertApproxEqRel(answered, 4 * single, 0.1e18, "forced out");
 
-    // The follow-up still lands when the opponent's answer KOs Xmon.
-    function test_oldVengeanceFollowUpSurvivesCasterKO() public {
-        StandardAttack ko = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 255,
-                STAMINA_COST: 3,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Cosmic,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "KO",
-                EFFECT: IEffect(address(0))
-            })
-        );
-        (int32 single, int32 withFollowUp) = _oldVengeanceTwoTurns(uint256(uint160(address(ko))), 1, 0);
-        assertGt(withFollowUp, single * 2, "3 follow-up hits must land after Xmon is KO'd");
+        (single, answered) = _vengeance(_attack(500, 3), 0);
+        assertTrue(_ko(0, 0));
+        assertApproxEqRel(answered, 4 * single, 0.1e18, "KO'd");
     }
 }

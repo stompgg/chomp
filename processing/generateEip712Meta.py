@@ -15,11 +15,11 @@ import sys
 from pathlib import Path
 
 # Files to scan for `keccak256("StructName(...)")` typehash string literals.
-TYPEHASH_SOURCES = ["src/commit-manager/SignedCommitLib.sol"]
+TYPEHASH_SOURCES = ["src/lib/SignedCommitLib.sol"]
 # Typehashes whose canonical EIP-712 string lives in a comment because the constant itself is a
 # precomputed hex value (the keccak256("...") regex can't reach it). Struct name → source file.
 COMMENT_TYPEHASHES = {
-    "DualSignedSlotReveal": "src/commit-manager/SignedCommitLib.sol",
+    "DualSignedSlotReveal": "src/lib/SignedCommitLib.sol",
     "SeatFill": "src/matchmaker/BattleOfferLib.sol",
     "BattleOffer": "src/matchmaker/BattleOfferLib.sol",
     "Battle": "src/matchmaker/BattleOfferLib.sol",
@@ -28,7 +28,6 @@ COMMENT_TYPEHASHES = {
 DOMAIN_SOURCES = [
     "src/Engine.sol",
     "src/matchmaker/SignedMatchmaker.sol",
-    "src/commit-manager/SignedCommitManager.sol",
 ]
 TARGETS = [("munch", "src/app/generated"), ("belch", "src/generated")]
 

@@ -4,8 +4,6 @@ pragma solidity ^0.8.0;
 import "../lib/forge-std/src/Test.sol";
 import "../src/Engine.sol";
 
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
-
 import {DefaultRandomnessOracle} from "../src/rng/DefaultRandomnessOracle.sol";
 
 import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
@@ -23,7 +21,6 @@ import "src/Constants.sol";
 contract GachaTest is Test, BattleHelper {
     DefaultRandomnessOracle defaultOracle;
     Engine engine;
-    DefaultCommitManager commitManager;
     TestTeamRegistry defaultRegistry;
     MockGachaRNG mockRNG;
     DefaultMatchmaker matchmaker;
@@ -31,7 +28,6 @@ contract GachaTest is Test, BattleHelper {
     function setUp() public {
         defaultOracle = new DefaultRandomnessOracle();
         engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(engine);
         defaultRegistry = new TestTeamRegistry();
         mockRNG = new MockGachaRNG();
         matchmaker = new DefaultMatchmaker(engine);
@@ -185,12 +181,7 @@ contract GachaTest is Test, BattleHelper {
         defaultRegistry.setTeam(BOB, team);
         IEngineHook[] memory hooks = new IEngineHook[](1);
         hooks[0] = gachaRegistry;
-        bytes32 battleKey =
-            _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks, address(commitManager));
-
-        // Alice commits switching to mon index 0
-        vm.startPrank(ALICE);
-        commitManager.commitMove(battleKey, keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, bytes32(""), uint16(0))));
+        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks);
 
         // Alice wins the battle (inactivity for Bob), we skip ahead
         mockRNG.setRNG(1); // No extra bonus for points
@@ -222,8 +213,7 @@ contract GachaTest is Test, BattleHelper {
         defaultRegistry.setTeam(BOB, team);
         IEngineHook[] memory hooks = new IEngineHook[](1);
         hooks[0] = gachaRegistry;
-        bytes32 battleKey =
-            _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks, address(commitManager));
+        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks);
 
         vm.warp(vm.getBlockTimestamp() + 1);
         vm.recordLogs();
@@ -254,14 +244,9 @@ contract GachaTest is Test, BattleHelper {
         defaultRegistry.setTeam(BOB, team);
         IEngineHook[] memory hooks = new IEngineHook[](1);
         hooks[0] = gachaRegistry;
-        bytes32 battleKey =
-            _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks, address(commitManager));
+        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks);
 
         vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
-
-        // Alice commits switching to mon index 0
-        vm.startPrank(ALICE);
-        commitManager.commitMove(battleKey, keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, bytes32(""), uint16(0))));
 
         // Alice wins the battle
         engine.end(battleKey);
@@ -297,12 +282,8 @@ contract GachaTest is Test, BattleHelper {
         hooks[0] = gachaRegistry;
 
         // ---- First battle ----
-        bytes32 battleKey =
-            _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks, address(commitManager));
+        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks);
         vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
-        vm.startPrank(ALICE);
-        commitManager.commitMove(battleKey, keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, bytes32(""), uint16(0))));
-        vm.stopPrank();
         mockRNG.setRNG(1);
         engine.end(battleKey);
         assertEq(engine.getWinner(battleKey), ALICE);
@@ -323,11 +304,8 @@ contract GachaTest is Test, BattleHelper {
         assertEq(alicePointsAfterRoll, alicePointsAfterFirstBattle - gachaRegistry.ROLL_COST());
 
         // ---- Second battle ----
-        battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks, address(commitManager));
+        battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks);
         vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
-        vm.startPrank(ALICE);
-        commitManager.commitMove(battleKey, keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, bytes32(""), uint16(0))));
-        vm.stopPrank();
         mockRNG.setRNG(1);
         engine.end(battleKey);
         assertEq(engine.getWinner(battleKey), ALICE);

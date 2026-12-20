@@ -9,7 +9,6 @@ import "./moves/IMoveSet.sol";
 
 import {IEngine} from "./IEngine.sol";
 import {IAbility} from "./abilities/IAbility.sol";
-import {SignedCommitLib} from "./commit-manager/SignedCommitLib.sol";
 import {EffectCommandLib} from "./effects/EffectCommandLib.sol";
 import {IEffectResolver} from "./effects/IEffectResolver.sol";
 import {IStatusEffect} from "./effects/status/IStatusEffect.sol";
@@ -18,6 +17,7 @@ import {ECDSA} from "./lib/ECDSA.sol";
 import {EIP712} from "./lib/EIP712.sol";
 import {MappingAllocator} from "./lib/MappingAllocator.sol";
 import {MoveStreamLib} from "./lib/MoveStreamLib.sol";
+import {SignedCommitLib} from "./lib/SignedCommitLib.sol";
 import {StaminaRegenLogic} from "./lib/StaminaRegenLogic.sol";
 import {StatBoostLib} from "./lib/StatBoostLib.sol";
 import {SubGameLib} from "./lib/SubGameLib.sol";
@@ -76,7 +76,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     error WrongCaller();
     error StatRequiresStatBoost();
     error MatchmakerNotAuthorized();
-    error MovesNotSet();
     error InvalidBattleConfig();
     error GameAlreadyOver();
     error NotPlayerInBattle();
@@ -176,9 +175,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     /// @inheritdoc EIP712
-    /// @dev Domain for the built-in dual-signed buffer flow. NOTE: this differs from
-    ///      SignedCommitManager's domain, so signatures for the built-in flow must target the Engine
-    ///      address (off-chain signers in belch/munch re-target here).
+    /// @dev Domain for the built-in dual-signed buffer flow; off-chain signers target the Engine address.
     function _domainNameAndVersion() internal pure override returns (string memory name, string memory version) {
         name = "ChompEngine";
         version = "1";
@@ -499,12 +496,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             address(battle.rngOracle) == address(0) ? newRegenFlags : newRegenFlags | RNG_ORACLE_FLAG;
         config.globalEffectsLength = newGlobalEffectsLength;
         config.engineHooksLength = uint8(numHooks);
-        // --- Salts, hook step union and mode ---
-        // Salts are only written by the legacy setMove storage path and never cleared at game
-        // over; reset them so a recycled key cannot leak the previous battle's salts in.
-        // battleMode must likewise be rewritten every battle (recycled storage).
-        config.p0Salt = 0;
-        config.p1Salt = 0;
+        // battleMode must be rewritten every battle (recycled storage).
         config.engineHookStepsUnion = hookStepsUnion;
         config.battleMode = battleMode;
         config.monStatusLanes = 0;
@@ -536,36 +528,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    // THE IMPORTANT FUNCTION
-    function execute(bytes32 battleKey) external returns (address winner) {
-        // Cache storage key in transient storage for the duration of the call
-        bytes32 storageKey = _getStorageKey(battleKey);
-        storageKeyForWrite = storageKey;
-        battleKeyForWrite = battleKey;
-
-        BattleConfig storage config = battleConfig[storageKey];
-
-        // Check that at least one move has been set (isRealTurn is stored in bit 7 of packedMoveIndex)
-        if (
-            (config.p0Move.packedMoveIndex & IS_REAL_TURN_BIT) == 0
-                && (config.p1Move.packedMoveIndex & IS_REAL_TURN_BIT) == 0
-        ) {
-            revert MovesNotSet();
-        }
-
-        // EngineExecute is a per-tx "a turn executed" ping (legacy = one turn per tx). The batched
-        // drain runs many turns in one tx, so it emits MonMoves per turn but not this — hence it lives
-        // here at the entrypoint, not inside the per-turn _executeInternal body.
-        winner = _executeInternal(battleKey, storageKey, true, true, false);
-        emit EngineExecute(battleKey);
-        _clearWriteContext();
-    }
-
-    /// @notice Combined setMove + setMove + execute for gas optimization
-    /// @dev Only callable by moveManager. Sets both moves and executes in one call.
-    /// Writes move/salt data to transient storage instead of the per-battle storage slots.
-    /// _executeInternal reads from transient when populated and skips the mirror, and
-    /// `setMove` during execute also targets transient.
+    /// @notice Plays one full singles turn.
+    /// @dev Only callable by moveManager. The moves and salts live in transient storage for the call.
     function executeWithMoves(
         bytes32 battleKey,
         uint8 p0MoveIndex,
@@ -585,17 +549,17 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         battleKeyForWrite = battleKey;
 
-        // Populate transient directly. _executeInternal sees non-zero _turnP0Packed and skips the
-        // mirror-from-storage step. No SSTORE happens; transient auto-clears at tx end in prod.
         _turnP0Packed = _packRawTurn(uint256(p0MoveIndex) | (uint256(p0ExtraData) << 8) | (uint256(p0Salt) << 24));
         _turnP1Packed = _packRawTurn(uint256(p1MoveIndex) | (uint256(p1ExtraData) << 8) | (uint256(p1Salt) << 24));
 
+        // EngineExecute is a per-tx "a turn executed" ping, so it lives at the entrypoints: the batched
+        // flows run many turns in one tx and don't emit it.
         winner = _executeInternal(battleKey, storageKey, true, true, false);
         emit EngineExecute(battleKey);
         _clearWriteContext();
     }
 
-    /// @notice Combined single-player setMove + execute for forced switch turns
+    /// @notice Plays one forced-switch turn.
     /// @dev Only callable by moveManager. The acting player is inferred from battle.playerSwitchForTurnFlag.
     function executeWithSingleMove(bytes32 battleKey, uint8 moveIndex, uint104 salt, uint16 extraData)
         external
@@ -1146,41 +1110,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         m.extraData = uint16(encoded >> 8);
     }
 
-    /// @dev Returns the current turn's MoveDecision for `playerIndex`. During an active
-    /// execute, reads from transient storage (populated at the start of _executeInternal).
-    function _getCurrentTurnMove(BattleConfig storage config, uint256 playerIndex)
-        internal
-        view
-        returns (MoveDecision memory)
-    {
-        uint256 encoded = (playerIndex == 0 ? _turnP0Packed : _turnP1Packed) >> 104;
-        if (encoded != 0) {
-            return _decodeMove(encoded);
-        }
-        return playerIndex == 0 ? config.p0Move : config.p1Move;
-    }
-
-    /// @dev Allocation-free current-turn lane with the same transient/storage fallback as
-    ///      _getCurrentTurnMove. Used to build fresh external hook context.
-    /// @custom:solar-inline always
-    function _currentTurnMoveWord(BattleConfig storage config, uint256 playerIndex) private view returns (uint256) {
-        uint256 encoded = (playerIndex == 0 ? _turnP0Packed : _turnP1Packed) >> 104;
-        if (encoded != 0) {
-            return encoded & 0xFFFFFF;
-        }
-        return _storedMoveWord(playerIndex == 0 ? config.p0Move : config.p1Move);
-    }
-
-    function _storedMoveWord(MoveDecision storage move) private view returns (uint256) {
-        return uint256(move.packedMoveIndex) | (uint256(move.extraData) << 8);
-    }
-
-    /// @notice Internal execution logic shared by execute() and executeWithMoves()
-    /// @dev Two independent event controls. `emitMonMoves`: per-turn MonMoves at the top (legacy
-    ///      per-turn execute only — the batched/buffer paths announce moves elsewhere). `emitBattleComplete`:
-    ///      the normal BattleComplete on game over (legacy + the PvP buffer drain; the CPU one-tx path
+    /// @notice Internal execution logic behind every turn entrypoint
+    /// @dev Two independent event controls. `emitMonMoves`: per-turn MonMoves at the top
+    ///      (one-turn entrypoints only — the batched/buffer paths announce moves elsewhere). `emitBattleComplete`:
+    ///      the normal BattleComplete on game over (one-turn + the PvP buffer drain; the CPU one-tx path
     ///      passes false and emits BattleCompleteWithBatchTurns instead). Combinations in use:
-    ///      legacy (true,true), CPU one-tx (false,false), PvP drain (false,true).
+    ///      one-turn (true,true), CPU one-tx (false,false), PvP drain (false,true).
     /// @return winner address(0) if the battle is still in progress, otherwise the winning player's address.
     function _executeInternal(
         bytes32 battleKey,
@@ -1248,32 +1183,29 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // inside _handleMove. Per-lane packedMoveIndex == 0 means that player did not
         // submit (e.g. non-acting side on a switch-only follow-up turn); if both lanes
         // are zero the emit is skipped entirely.
-        // Only the legacy per-turn execute path emits MonMoves here. The CPU one-tx path and the PvP
+        // Only the one-turn entrypoints emit MonMoves here. The CPU one-tx path and the PvP
         // buffer drain both pass emitMonMoves=false: CPU carries the replay in BattleCompleteWithBatchTurns,
         // and the PvP path already announced each move via MovesSubmitted at submit time — so re-emitting
         // per-turn MonMoves in the drain would be pure overhead (~1.6k gas/turn).
         // Each player's packed turn word (move + salt + populated flag) is read ONCE here and
-        // reused for the populated-detection, the MonMoves emit, and the RNG salts below — this
-        // point is after the engine-hook loop, so a hook-driven setMove is still observed, and
-        // nothing between here and the salt consumption can rewrite the transient (the flag 0/1
-        // branch is mutually exclusive with the RNG block). Execution-time consumers
+        // reused for the MonMoves emit and the RNG salts below — nothing between here and the salt
+        // consumption can rewrite the transient (the flag 0/1 branch is mutually exclusive with
+        // the RNG block). Execution-time consumers
         // (_handleMove, the AfterMove regen gate) deliberately RE-READ fresh — effects can
         // rewrite the move mid-turn (SleepStatus -> NO_OP).
         uint256 p0Packed = _turnP0Packed;
         uint256 p1Packed = _turnP1Packed;
-        // Pre-populated transient (executeWithMoves / buffer paths) vs plain execute() (storage fallback)
-        bool cameFromDirectMoveInput = p0Packed != 0 || p1Packed != 0;
         // Allocation-free 24-bit move words: [packedMoveIndex 8 | extraData 16].
-        uint256 p0TurnMove = p0Packed != 0 ? (p0Packed >> 104) & 0xFFFFFF : _storedMoveWord(config.p0Move);
-        uint256 p1TurnMove = p1Packed != 0 ? (p1Packed >> 104) & 0xFFFFFF : _storedMoveWord(config.p1Move);
+        uint256 p0TurnMove = (p0Packed >> 104) & 0xFFFFFF;
+        uint256 p1TurnMove = (p1Packed >> 104) & 0xFFFFFF;
         if (emitMonMoves) {
             _emitMonMoves(
                 battleKey,
                 battle,
                 p0TurnMove,
                 p1TurnMove,
-                p0Packed != 0 ? uint104(p0Packed) : config.p0Salt,
-                p1Packed != 0 ? uint104(p1Packed) : config.p1Salt
+                uint104(p0Packed),
+                uint104(p1Packed)
             );
         }
 
@@ -1319,8 +1251,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // Update the temporary RNG to the newest value
             // Inline RNG computation when oracle is address(0) to avoid external call
             uint256 rng;
-            uint104 p0TurnSalt = p0Packed != 0 ? uint104(p0Packed) : config.p0Salt;
-            uint104 p1TurnSalt = p1Packed != 0 ? uint104(p1Packed) : config.p1Salt;
+            uint104 p0TurnSalt = uint104(p0Packed);
+            uint104 p1TurnSalt = uint104(p1Packed);
             if (inlineRegenFlags & RNG_ORACLE_FLAG == 0) {
                 rng = uint256(keccak256(abi.encode(p0TurnSalt, p1TurnSalt)));
             } else {
@@ -1434,32 +1366,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // If a winner has been set, handle the game over
         if (battle.winnerIndex != 2) {
             winner = (battle.winnerIndex == 0) ? battle.p0 : battle.p1;
-            // Clear storage move slots before _handleGameOver frees the storage key for reuse: a
-            // recycled config would otherwise keep this battle's final setMove-written
-            // IS_REAL_TURN_BIT, letting anyone drive the next battle's turn 0 via the
-            // permissionless execute() with stale moves. Conditional for the same reason as the
-            // end-of-turn clear below — transient-path battles never write these slots.
-            if (!cameFromDirectMoveInput) {
-                config.p0Move.packedMoveIndex = 0;
-                config.p1Move.packedMoveIndex = 0;
-            }
             // CPU one-tx path (emitBattleComplete=false) suppresses BattleComplete here —
             // executeBatchedTurns emits BattleCompleteWithBatchTurns after the loop with the full turn
-            // list. Legacy + the PvP buffer drain (emitBattleComplete=true) emit the normal BattleComplete.
+            // list. The one-turn entrypoints and the PvP drain (emitBattleComplete=true) emit the normal BattleComplete.
             _handleGameOver(battleKey, winner, emitBattleComplete, END_KO);
             return winner;
         }
 
-        // End of turn cleanup: advance the turn, store the switch flag and timestamp, and clear
-        // the storage move flags for next turn (clear isRealTurn bit by zeroing packedMoveIndex).
         _advanceTurn(battle, playerSwitchForTurnFlag);
-        // Clear storage move slots only when they were actually written via setMove (execute() path).
-        // executeWithMoves never writes, so the slots stay zero and a clear here would burn ~4.4k on
-        // a cold-access SSTORE 0→0.
-        if (!cameFromDirectMoveInput) {
-            config.p0Move.packedMoveIndex = 0;
-            config.p1Move.packedMoveIndex = 0;
-        }
     }
 
     /// @dev Ends write access when an execute entrypoint returns: later calls in the same
@@ -1505,14 +1419,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (block.timestamp > uint256(config.startTimestamp) + MAX_BATTLE_DURATION) {
             // Award p0, matching the BattleComplete(p0) event _handleGameOver emits. Setting
             // winnerIndex is required: _handleGameOver itself never writes it, so without this the
-            // battle would stay winnerIndex==2 (commit manager would never see it as complete).
+            // battle would stay winnerIndex==2 (a move manager would never see it as complete).
             data.winnerIndex = 0;
-            // Clear any storage-written move slots (e.g. a lone revealed move on a stalled
-            // commit-reveal battle) so the freed key cannot be recycled with a live
-            // IS_REAL_TURN_BIT — same hygiene as the game-over path in _executeInternal. Rare
-            // cold path; the writes are cheap no-ops when the slots are already clear.
-            config.p0Move.packedMoveIndex = 0;
-            config.p1Move.packedMoveIndex = 0;
             _handleGameOver(battleKey, data.p0, true, END_TIMEOUT);
         }
     }
@@ -1539,11 +1447,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         bytes32 storageKey = _getStorageKey(battleKey);
         storageKeyForWrite = storageKey;
-        BattleConfig storage config = battleConfig[storageKey];
         data.winnerIndex = uint8((forfeiterSide + 1) % 2);
-        // Same freed-key hygiene as end(): no live IS_REAL_TURN_BIT on a recycled config.
-        config.p0Move.packedMoveIndex = 0;
-        config.p1Move.packedMoveIndex = 0;
         _handleGameOver(battleKey, (forfeiterSide == 0) ? data.p1 : data.p0, true, END_FORFEIT);
     }
 
@@ -3553,39 +3457,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // If the switch is invalid, we simply do nothing and continue execution
     }
 
-    /// @notice Internal helper to set a player's move
-    /// @dev Shared by setMove() and executeWithMoves() to avoid duplication
-    function _setMoveInternal(
-        BattleConfig storage config,
-        uint256 playerIndex,
-        uint8 moveIndex,
-        uint104 salt,
-        uint16 extraData
-    ) internal {
-        // Pack moveIndex with isRealTurn bit and apply +1 offset for regular moves
-        // Regular moves (< SWITCH_MOVE_INDEX) are stored as moveIndex + 1 to avoid zero ambiguity
-        uint8 storedMoveIndex = moveIndex < SWITCH_MOVE_INDEX ? moveIndex + MOVE_INDEX_OFFSET : moveIndex;
-        MoveDecision memory newMove =
-            MoveDecision({packedMoveIndex: storedMoveIndex | IS_REAL_TURN_BIT, extraData: extraData});
-
-        if (playerIndex == 0) {
-            config.p0Move = newMove;
-            config.p0Salt = salt;
-        } else {
-            config.p1Move = newMove;
-            config.p1Salt = salt;
-        }
-    }
-
-    function setMove(bytes32 battleKey, uint256 playerIndex, uint8 moveIndex, uint104 salt, uint16 extraData) external {
-        bool isForCurrentBattle = battleKeyForWrite == battleKey;
-        bytes32 storageKey = isForCurrentBattle ? storageKeyForWrite : _getStorageKey(battleKey);
-        if (msg.sender != address(battleConfig[storageKey].moveManager) && !isForCurrentBattle) {
-            revert NoWriteAllowed();
-        }
-        _setMoveViaFlow(battleKey, playerIndex, moveIndex, salt, extraData);
-    }
-
     function _concatTeams(Mon[] memory a, Mon[] memory b) private pure returns (Mon[] memory out) {
         out = new Mon[](a.length + b.length);
         for (uint256 i; i < a.length; ++i) {
@@ -3759,7 +3630,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _runEffects(battleKey, tempRNG, 2, playerIndex, EffectStep.OnMonSwitchIn, "", type(uint256).max);
         }
 
-        // Run ability for the newly switched in mon as long as it's not KO'ed and as long as it's not turn 0, (execute() has a special case to run activateOnSwitch after both moves are handled)
+        // Run ability for the newly switched in mon as long as it's not KO'ed and as long as it's not turn 0, (_executeInternal has a special case to run activateOnSwitch after both moves are handled)
         if (battle.turnId != 0 && !_getMonState(config, playerIndex, monToSwitchIndex).isKnockedOut) {
             _activateAbility(
                 config,
@@ -3782,10 +3653,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return 0;
     }
 
-    /// @dev Reads the current-turn move FRESH via _getCurrentTurnMove (rather than reusing the
-    ///      _executeInternal top-of-turn p0TurnMove/p1TurnMove snapshot): effects like SleepStatus call
-    ///      engine.setMove(...NO_OP...) to overwrite a victim's move mid-turn, so the move can change
-    ///      after the snapshot and must be re-read here.
+    /// @dev Reads the current-turn move fresh rather than taking the top-of-turn snapshot: effects like
+    ///      SleepStatus rewrite a victim's move mid-turn through setMoveForSlot.
     function _handleMove(
         bytes32 battleKey,
         BattleConfig storage config,
@@ -3794,7 +3663,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 rng,
         uint256 prevPlayerSwitchForTurnFlag
     ) internal returns (uint256 playerSwitchForTurnFlag) {
-        uint256 moveWord = _currentTurnMoveWord(config, playerIndex);
+        uint256 moveWord = _currentTurnMoveWord(playerIndex, 0);
         uint16 extraData = uint16(moveWord >> 8);
         int32 staminaCost;
         playerSwitchForTurnFlag = prevPlayerSwitchForTurnFlag;
@@ -3844,7 +3713,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
 
         // Handle a switch, no-op, or regular move.
-        // Note: MonMoves emission moved to the top of execute() so clients always learn
+        // Note: MonMoves emission moved to the top of the turn so clients always learn
         // each player's submitted move + salt, regardless of any early return below.
         if (moveIndex == SWITCH_MOVE_INDEX) {
             // Validate switch target before mutating state. Each gate silently no-ops — an invalid
@@ -3893,7 +3762,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     return playerSwitchForTurnFlag;
                 }
 
-                // Deduct stamina and execute (MonMoves already emitted upfront in execute())
+                // Deduct stamina and execute (MonMoves already emitted upfront)
                 _deductStamina(currentMonState, staminaCost);
 
                 uint256 defenderMonIndex = _unpackActiveMonIndex(activesWord, 1 - playerIndex);
@@ -4166,15 +4035,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         activesPacked &= ~FRESH_HOOK_CONTEXT_REQUEST;
         if (round == EffectStep.AfterMove) {
-            if (config.battleMode != BATTLE_MODE_SINGLES) {
-                activesPacked |= _currentTurnMoveWordForSlot(0, 0) << 32;
-                activesPacked |= _currentTurnMoveWordForSlot(0, 1) << 56;
-                activesPacked |= _currentTurnMoveWordForSlot(1, 0) << 80;
-                activesPacked |= _currentTurnMoveWordForSlot(1, 1) << 104;
-            } else {
-                activesPacked |= _currentTurnMoveWord(config, 0) << 32;
-                activesPacked |= _currentTurnMoveWord(config, 1) << 80;
-            }
+            // Each side's two 24-bit lanes are adjacent; singles leaves slot 1's empty.
+            activesPacked |= ((_turnP0Packed >> 104) & 0xFFFFFFFFFFFF) << 32;
+            activesPacked |= ((_turnP1Packed >> 104) & 0xFFFFFFFFFFFF) << 80;
             activesPacked |= actedSlotsThisTurnMask << 128;
         }
         return activesPacked;
@@ -4474,8 +4337,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     /// @dev Internal priority computation that accepts already-resolved storage pointers and
     ///      already-decoded current-turn moves. _executeInternal calls this to avoid re-resolving
-    ///      the storage key, re-materializing storage refs, and re-reading both moves from
-    ///      transient/storage via _getCurrentTurnMove.
+    ///      the storage key, re-materializing storage refs, and re-reading both moves.
     function _computePriorityPlayerIndex(
         BattleConfig storage config,
         BattleData storage battle,
@@ -4791,8 +4653,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    /// @notice Mid-execute per-slot move rewrite (e.g. sleep -> NO_OP), mode-agnostic: 2-slot
-    ///         battles hit the slot's transient lane; singles routes through the setMove flow.
+    /// @notice Mid-execute move rewrite (e.g. sleep -> NO_OP). Singles uses slot 0's lane.
     function setMoveForSlot(
         bytes32 battleKey,
         uint256 playerIndex,
@@ -4803,10 +4664,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (battleKeyForWrite != battleKey) {
             revert NoWriteAllowed();
         }
-        if (!battleData[battleKey].isTwoSlotMode) {
-            _setMoveViaFlow(battleKey, playerIndex, moveIndex, 0, extraData);
-            return;
-        }
         uint256 encoded = _encodeRawMove(uint256(moveIndex) | (uint256(extraData) << 8));
         uint256 shift = 104 + slotIndex * 24;
         if (playerIndex == 0) {
@@ -4816,35 +4673,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    /// @dev The mid-execute half of setMove (transient when populated, storage otherwise).
-    /// @dev The one transient-vs-storage routing for move writes: mid-execute the transient is
-    ///      the source of truth (and needn't persist); across txs it auto-clears, so the write
-    ///      must land in storage for execute() to mirror on entry.
-    function _setMoveViaFlow(bytes32 battleKey, uint256 playerIndex, uint8 moveIndex, uint104 salt, uint16 extraData)
-        private
-    {
-        bool isInsideExecute = _turnP0Packed != 0 || _turnP1Packed != 0;
-        if (isInsideExecute) {
-            uint256 packed = _packRawTurn(uint256(moveIndex) | (uint256(extraData) << 8) | (uint256(salt) << 24));
-            if (playerIndex == 0) {
-                _turnP0Packed = packed;
-            } else {
-                _turnP1Packed = packed;
-            }
-        } else {
-            _setMoveInternal(battleConfig[_resolveStorageKey(battleKey)], playerIndex, moveIndex, salt, extraData);
-        }
-    }
-
-    /// @dev Current-turn move for (side, slotIndex). 2-slot flows are transient-only, so there
-    ///      is no storage fallback; an unpopulated lane decodes to packedMoveIndex == 0.
-    function _getCurrentTurnMoveForSlot(uint256 side, uint256 slotIndex) private view returns (MoveDecision memory) {
-        return _decodeMove(_currentTurnMoveWordForSlot(side, slotIndex));
-    }
-
-    /// @dev Raw 24-bit move lane [extraData 16 | packedMoveIndex 8] — the allocation-free form
-    ///      of _getCurrentTurnMoveForSlot for the per-turn hot paths.
-    function _currentTurnMoveWordForSlot(uint256 side, uint256 slotIndex) private view returns (uint256) {
+    /// @dev Raw 24-bit current-turn move lane [extraData 16 | packedMoveIndex 8]. Read it fresh: effects
+    ///      can rewrite a move mid-turn. An unpopulated lane is 0.
+    /// @custom:solar-inline always
+    function _currentTurnMoveWord(uint256 side, uint256 slotIndex) private view returns (uint256) {
         uint256 packed = side == 0 ? _turnP0Packed : _turnP1Packed;
         return (packed >> (104 + slotIndex * 24)) & 0xFFFFFF;
     }
@@ -5083,7 +4915,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 return 2;
             }
             if (inlineRegenFlags & INLINE_REGEN_REST != 0 && actorAlive) {
-                if (StaminaRegenLogic._isRestingMove(uint8(_currentTurnMoveWordForSlot(side, slot & 1)))) {
+                if (StaminaRegenLogic._isRestingMove(uint8(_currentTurnMoveWord(side, slot & 1)))) {
                     // Re-read the lane: an AfterMove effect may have swapped the rester out, and
                     // the regen follows the lane (matching the singles regen's fresh read).
                     _inlineRegenStaminaForMon(config, side, _slotActive(battle, slot));
@@ -5159,7 +4991,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             if (mon == EMPTY_ACTIVE_LANE) {
                 prio = SWITCH_PRIORITY;
             } else {
-                uint8 stored = uint8(_currentTurnMoveWordForSlot(side, s & 1)) & MOVE_INDEX_MASK;
+                uint8 stored = uint8(_currentTurnMoveWord(side, s & 1)) & MOVE_INDEX_MASK;
                 uint8 moveIndex = stored == 0
                     ? NO_OP_MOVE_INDEX
                     : (stored >= SWITCH_MOVE_INDEX ? stored : stored - MOVE_INDEX_OFFSET);
@@ -5341,7 +5173,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         bool isForcedSwitchTurn
     ) private {
         uint256 side = absSlot >> 1;
-        uint256 moveWord = _currentTurnMoveWordForSlot(side, absSlot & 1);
+        uint256 moveWord = _currentTurnMoveWord(side, absSlot & 1);
         uint256 moveExtra = moveWord >> 8;
         uint8 stored = uint8(moveWord) & MOVE_INDEX_MASK;
         if (stored == 0) {
@@ -5934,7 +5766,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _inlineRegenStaminaForMon(config, 1, p1ActiveMonIndex);
         } else if (round == EffectStep.AfterMove) {
             // Fetch packedMoveIndex via helper - resolves to transient during executeWithMoves, storage otherwise.
-            uint8 packedMoveIndex = uint8(_currentTurnMoveWord(config, playerIndex));
+            uint8 packedMoveIndex = uint8(_currentTurnMoveWord(playerIndex, 0));
             if (!StaminaRegenLogic._isRestingMove(packedMoveIndex)) {
                 return playerSwitchForTurnFlag;
             }
@@ -6259,14 +6091,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             packedP1EffectsCount: config.packedP1EffectsCount,
             teamSizes: config.teamSizes,
             startTimestamp: config.startTimestamp,
-            p0Salt: config.p0Salt,
-            p1Salt: config.p1Salt,
             p0TeamIndex: data.p0TeamIndex,
             p1TeamIndex: data.p1TeamIndex,
             monStatusLanes: config.monStatusLanes,
             playerEffectStepsByMon: config.playerEffectStepsByMon & ~EFFECT_STEPS_KEEPER,
-            p0Move: config.p0Move,
-            p1Move: config.p1Move,
             globalEffects: globalEffects,
             p0StatBoosts: _boostWordsView(config, 0),
             p1StatBoosts: _boostWordsView(config, 1),
@@ -6485,18 +6313,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return _getTeamMon(config, playerIndex, monIndex).moves[moveIndex];
     }
 
-    /// @notice Per-slot current-turn move. Effects resolve their mon's slot via
-    ///         TargetLib.slotOfMon and read through this — mode-agnostic (singles slot 0
-    ///         falls back to the flow-aware singles read).
-    function getMoveDecisionForSlot(bytes32 battleKey, uint256 playerIndex, uint256 slotIndex)
+    /// @notice Per-slot current-turn move, empty outside a turn. Effects resolve their mon's slot via
+    ///         TargetLib.slotOfMon and read through this. Singles has only slot 0.
+    function getMoveDecisionForSlot(bytes32, uint256 playerIndex, uint256 slotIndex)
         external
         view
         returns (MoveDecision memory)
     {
-        if (battleData[battleKey].isTwoSlotMode) {
-            return _getCurrentTurnMoveForSlot(playerIndex, slotIndex & 1);
-        }
-        return _getCurrentTurnMove(battleConfig[_resolveStorageKey(battleKey)], playerIndex);
+        return _decodeMove(_currentTurnMoveWord(playerIndex, slotIndex & 1));
     }
 
     function getMonStatsForBattle(bytes32 battleKey, uint256 playerIndex, uint256 monIndex)

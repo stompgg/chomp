@@ -8,7 +8,6 @@ import "../src/Enums.sol";
 import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../src/effects/IEffect.sol"; // Used by EffectAbility
 import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
@@ -22,7 +21,6 @@ import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 /// @notice Verifies that inline packed abilities produce identical results to external dispatch
 contract InlineAbilityParityTest is Test, BattleHelper {
     Engine engine;
-    DefaultCommitManager commitManager;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
     DefaultMatchmaker matchmaker;
@@ -35,7 +33,6 @@ contract InlineAbilityParityTest is Test, BattleHelper {
     function setUp() public {
         mockOracle = new MockRandomnessOracle();
         engine = new Engine(4);
-        commitManager = new DefaultCommitManager(engine);
         defaultRegistry = new TestTeamRegistry();
         matchmaker = new DefaultMatchmaker(engine);
 
@@ -62,7 +59,7 @@ contract InlineAbilityParityTest is Test, BattleHelper {
         uint256 teamSize = aliceTeam.length > bobTeam.length ? aliceTeam.length : bobTeam.length;
         defaultRegistry.setTeam(ALICE, aliceTeam);
         defaultRegistry.setTeam(BOB, bobTeam);
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
     }
 
     function _monWithAbility(uint256 ability) internal pure returns (Mon memory mon) {
@@ -119,9 +116,7 @@ contract InlineAbilityParityTest is Test, BattleHelper {
         bytes32 battleKey = _setupBattle(team, team);
 
         // Turn 0: both switch in
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
 
         assertTrue(_hasEffect(battleKey, 0, 0, address(singletonAbility)), "p0 should have effect");
         assertTrue(_hasEffect(battleKey, 1, 0, address(singletonAbility)), "p1 should have effect");
@@ -140,18 +135,12 @@ contract InlineAbilityParityTest is Test, BattleHelper {
         bytes32 battleKey = _setupBattle(team, team);
 
         // Turn 0: switch in mon 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
         assertEq(_countEffect(battleKey, 0, 0, address(singletonAbility)), 1, "should have 1 effect");
 
         // Switch to mon 1 then back to mon 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0
-        );
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), 0
-        );
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), 0);
 
         assertEq(_countEffect(battleKey, 0, 0, address(singletonAbility)), 1, "should still have exactly 1 effect");
     }
@@ -168,13 +157,11 @@ contract InlineAbilityParityTest is Test, BattleHelper {
         bytes32 battleKey = _setupBattle(team, team);
 
         // Turn 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
 
         // Execute 2 attack turns — AfterDamage should increment counter each time
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _playTurn(engine, battleKey, 0, 0, 0, 0);
+        _playTurn(engine, battleKey, 0, 0, 0, 0);
 
         // Check that the effect's extraData was updated (counter > 0)
         (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 0, 0);
@@ -202,9 +189,7 @@ contract InlineAbilityParityTest is Test, BattleHelper {
         bytes32 battleKey = _setupBattle(team, team);
 
         // Turn 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
 
         // EffectAbility adds dummyEffect — verify it's registered
         assertTrue(_hasEffect(battleKey, 0, 0, address(dummyEffect)), "external ability should register its effect");
@@ -229,20 +214,15 @@ contract InlineAbilityParityTest is Test, BattleHelper {
         bytes32 battleKey = _setupBattle(aliceTeam, bobTeam);
 
         // Turn 0: switch in mon 0 (inline)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
         assertTrue(_hasEffect(battleKey, 0, 0, address(singletonAbility)), "alice mon 0 should have inline effect");
 
         // Alice switches to mon 1 (external)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0
-        );
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
         assertTrue(_hasEffect(battleKey, 0, 1, address(dummyEffect)), "alice mon 1 should have external effect");
     }
 
     // =========================================================================
     // f. Both players have inline abilities on turn 0 — both activate
     // =========================================================================
-
 }

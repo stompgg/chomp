@@ -13,6 +13,7 @@ import {Q5} from "../../src/mons/embursa/Q5.sol";
 import {Angery} from "../../src/mons/gorillax/Angery.sol";
 import {RockPull} from "../../src/mons/gorillax/RockPull.sol";
 import {HitAndDip} from "../../src/mons/inutia/HitAndDip.sol";
+import {Initialize} from "../../src/mons/inutia/Initialize.sol";
 import {Interweaving} from "../../src/mons/inutia/Interweaving.sol";
 import {CarrotHarvest} from "../../src/mons/sofabbi/CarrotHarvest.sol";
 import {Somniphobia} from "../../src/mons/xmon/Somniphobia.sol";
@@ -24,249 +25,142 @@ import {CustomAttack} from "../mocks/CustomAttack.sol";
 /// @notice Doubles rulings on real kits (see docs/DOUBLES_KIT_RULINGS.md): Q5's slot-bound
 ///         detonation, pivot moves vacating the caster's slot, and mirror-slot ability debuffs.
 contract DoublesKitTest is DoublesHelper {
+    uint8 constant REST = NO_OP_MOVE_INDEX;
+
     function setUp() public {
         _setUpDoubles();
-    }
-
-    /// @dev 1000 HP, speed 10, one move.
-    function _mkMon(IMoveSet move0, uint256 ability) internal pure returns (Mon memory) {
-        return _mon(_stats(1000, 10), _moves(move0), ability);
     }
 
     function _sideSalt() internal pure override returns (uint104) {
         return uint104(0xC0FFEE);
     }
 
-    function _noOpTurn() internal {
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
-        );
-    }
-
-    /// @dev Q5 armed at B1's slot detonates on that slot's CURRENT occupant even after the
-    ///      original target switches out; the untargeted opposing slot is untouched.
-    function test_q5_detonationIsSlotBound() public {
-        Q5 q5 = new Q5(typeCalc);
-        Mon[] memory aTeam = new Mon[](2);
-        aTeam[0] = _mkMon(IMoveSet(address(q5)), 0);
-        aTeam[1] = _mkMon(IMoveSet(address(q5)), 0);
-        Mon[] memory bTeam = new Mon[](3);
-        bTeam[0] = _mkMon(IMoveSet(address(q5)), 0);
-        bTeam[1] = _mkMon(IMoveSet(address(q5)), 0);
-        bTeam[2] = _mkMon(IMoveSet(address(q5)), 0);
-        _startDoubles(aTeam, bTeam);
-        _turn0Leads();
-
-        // A0 arms Q5 at absolute slot 3 (B slot 1, occupied by B mon 1).
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(3), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
-        );
-
-        // B1 pivots out: mon 2 takes the doomed slot.
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 2)
-        );
-
-        // Remaining countdown round starts, then the blast.
-        for (uint256 i; i < 4; ++i) {
-            _noOpTurn();
+    /// @dev Three copies of a 1000 HP mon with `move0`.
+    function _three(IMoveSet move0) internal pure returns (Mon[] memory team) {
+        team = new Mon[](3);
+        for (uint256 i; i < 3; ++i) {
+            team[i] = _mon(_stats(1000, 10), _moves(move0), 0);
         }
-
-        assertLt(engine.getMonStateForBattle(battleKey, 1, 2, MonStateIndexName.Hp), 0, "slot occupant took the blast");
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp), 0, "the mon that fled is safe");
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0, "untargeted slot untouched");
     }
 
-    /// @dev Hit And Dip vacates the CASTER's slot (A slot 1), not slot 0.
-    function test_hitAndDip_pivotsCasterSlot() public {
+    function _begin(Mon[] memory a, Mon[] memory b) internal {
+        _startDoubles(a, b);
+        _turn0Leads();
+    }
+
+    function _turn(uint256 a, uint256 b) internal {
+        engine.executeWithSlotMoves(battleKey, a, b);
+    }
+
+    function _rest() internal pure returns (uint256) {
+        return _side(REST, 0, REST, 0);
+    }
+
+    function _atk(uint256 side, uint256 mon) internal view returns (int32) {
+        return engine.getMonStateForBattle(battleKey, side, mon, MonStateIndexName.Attack);
+    }
+
+    /// @dev The marked slot's occupant takes the blast, at the caster's SpAtk, after both have switched.
+    function test_q5_isBoundToTheSlotAndItsCastersStats() public {
+        Q5 q5 = new Q5(typeCalc);
+        Mon[] memory a = _three(q5);
+        a[1].stats.specialAttack = 50;
+        _begin(a, _three(q5));
+        _turn(_side(REST, 0, 0, targetBits(B1)), _rest());
+        _turn(_side(REST, 0, SWITCH_MOVE_INDEX, 2), _side(REST, 0, SWITCH_MOVE_INDEX, 2));
+        for (uint256 i; i < 4; ++i) {
+            _turn(_rest(), _rest());
+        }
+        assertApproxEqAbs(_hp(1, 2), -750, 75, "150 power at 50 SpAtk into 10 SpDef");
+        assertEq(_hp(1, 1), 0, "left in time");
+        assertEq(_hp(1, 0), 0, "not targeted");
+    }
+
+    function test_hitAndDip_pivotsTheCastersSlot() public {
         HitAndDip hitAndDip = new HitAndDip(typeCalc);
-        Mon[] memory aTeam = new Mon[](3);
-        aTeam[0] = _mkMon(IMoveSet(address(hitAndDip)), 0);
-        aTeam[1] = _mkMon(IMoveSet(address(hitAndDip)), 0);
-        aTeam[1].moves[0] |= MOVE_META_TAG | MOVE_RESOLVER_TAG | (uint256(2) << 236) | (DEFAULT_PRIORITY << 244);
-        aTeam[2] = _mkMon(IMoveSet(address(hitAndDip)), 0);
-        Mon[] memory bTeam = new Mon[](2);
-        bTeam[0] = _mkMon(IMoveSet(address(hitAndDip)), 0);
-        bTeam[1] = _mkMon(IMoveSet(address(hitAndDip)), 0);
-        _startDoubles(aTeam, bTeam);
-        _turn0Leads();
-
-        // A1 hits B0 and dips to bench mon 2.
-        engine.executeWithSlotMoves(
-            battleKey,
-            _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(2) | uint16(2)),
-            _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
-        );
-
+        Mon[] memory a = _three(hitAndDip);
+        a[1].moves[0] |= MOVE_META_TAG | MOVE_RESOLVER_TAG | (uint256(2) << 236) | (DEFAULT_PRIORITY << 244);
+        _begin(a, _three(hitAndDip));
+        _turn(_side(REST, 0, 0, targetBits(B0) | 2), _rest());
         uint256[4] memory slots = engine.getActiveSlots(battleKey);
-        assertEq(slots[0], 0, "A slot 0 untouched");
-        assertEq(slots[1], 2, "caster's slot pivoted to the bench mon");
-        assertLt(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0, "target took the hit");
+        assertEq(slots[0], 0);
+        assertEq(slots[1], 2);
+        assertLt(_hp(1, 0), 0);
     }
 
-    /// @dev Stats-variant mon (def/spDef stay 10 like _mkMon).
-    function _mkMonEx(IMoveSet move0, uint256 ability, uint32 hp, uint32 attack, uint32 specialAttack)
-        internal
-        pure
-        returns (Mon memory mon)
-    {
-        mon = _mkMon(move0, ability);
-        mon.stats.hp = hp;
-        mon.stats.attack = attack;
-        mon.stats.specialAttack = specialAttack;
-    }
-
-    /// @dev Rock Pull's self-hit (target didn't switch) computes from the CASTER's own stats
-    ///      via the damage-calc view path: a slot-1 Gorillax with Atk 120 self-hits for 324+,
-    ///      not the slot-0 ally's Atk-10 ~30.
-    function test_rockPull_slot1SelfHitUsesOwnStats() public {
+    function test_rockPull_selfHitUsesTheCastersStats() public {
         RockPull rockPull = new RockPull(typeCalc);
-        Mon[] memory aTeam = new Mon[](2);
-        aTeam[0] = _mkMon(IMoveSet(address(rockPull)), 0);
-        aTeam[1] = _mkMonEx(IMoveSet(address(rockPull)), 0, 1000, 120, 10);
-        Mon[] memory bTeam = new Mon[](2);
-        bTeam[0] = _mkMon(IMoveSet(address(rockPull)), 0);
-        bTeam[1] = _mkMon(IMoveSet(address(rockPull)), 0);
-        _startDoubles(aTeam, bTeam);
-        _turn0Leads();
-
-        // A1 pulls at B0, which did NOT commit a switch -> the self-hit branch.
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(2)), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
-        );
-        assertLe(_hp(0, 1), -300, "self-hit uses the caster's own Atk");
-        assertEq(_hp(0, 0), 0, "ally untouched");
-        assertEq(_hp(1, 0), 0, "target untouched when it didn't switch");
+        Mon[] memory a = _three(rockPull);
+        a[1].stats.attack = 120;
+        _begin(a, _three(rockPull));
+        _turn(_side(REST, 0, 0, targetBits(B0)), _rest());
+        assertLe(_hp(0, 1), -300, "the slot-0 ally's 10 Atk would deal about 30");
+        assertEq(_hp(0, 0), 0);
+        assertEq(_hp(1, 0), 0, "it didn't switch");
     }
 
-    /// @dev Somniphobia tags EVERY on-field opposing mon at cast, not just the chosen target;
-    ///      the caster's own side is never tagged.
-    function test_somniphobia_tagsBothOpposingLanesAtCast() public {
+    function test_somniphobia_tagsBothOpponentsWhateverItsTarget() public {
         Somniphobia somni = new Somniphobia();
-        Mon[] memory aTeam = new Mon[](2);
-        aTeam[0] = _mkMon(IMoveSet(address(somni)), 0);
-        aTeam[1] = _mkMon(IMoveSet(address(somni)), 0);
-        Mon[] memory bTeam = new Mon[](2);
-        bTeam[0] = _mkMon(IMoveSet(address(somni)), 0);
-        bTeam[1] = _mkMon(IMoveSet(address(somni)), 0);
-        _startDoubles(aTeam, bTeam);
-        _turn0Leads();
-
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(2), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
-        );
-        (bool onTarget,,) = engine.getEffectData(battleKey, 1, 0, address(somni));
-        (bool onAlly,,) = engine.getEffectData(battleKey, 1, 1, address(somni));
-        (bool onOwnSide,,) = engine.getEffectData(battleKey, 0, 1, address(somni));
-        assertTrue(onTarget, "chosen target tagged");
-        assertTrue(onAlly, "non-targeted opposing lane tagged at cast");
-        assertFalse(onOwnSide, "caster's side never tagged");
+        _begin(_three(somni), _three(somni));
+        _turn(_side(0, targetBits(B0), REST, 0), _rest());
+        (bool target,,) = engine.getEffectData(battleKey, 1, 0, address(somni));
+        (bool other,,) = engine.getEffectData(battleKey, 1, 1, address(somni));
+        (bool ally,,) = engine.getEffectData(battleKey, 0, 1, address(somni));
+        assertTrue(target && other);
+        assertFalse(ally);
     }
 
-    /// @dev Q5's blast is computed from the ORIGINAL caster's stats even after it leaves the
-    ///      field: caster SpAtk 150 vs replacement/ally SpAtk 10 (~2250 vs ~150 damage).
-    function test_q5_detonatesWithOriginalCasterStats() public {
-        Q5 q5 = new Q5(typeCalc);
-        Mon[] memory aTeam = new Mon[](3);
-        aTeam[0] = _mkMon(IMoveSet(address(q5)), 0);
-        aTeam[1] = _mkMonEx(IMoveSet(address(q5)), 0, 1000, 10, 150); // the caster
-        aTeam[2] = _mkMonEx(IMoveSet(address(q5)), 0, 1000, 10, 10); // its replacement
-        Mon[] memory bTeam = new Mon[](2);
-        bTeam[0] = _mkMonEx(IMoveSet(address(q5)), 0, 5000, 10, 10);
-        bTeam[1] = _mkMon(IMoveSet(address(q5)), 0);
-        _startDoubles(aTeam, bTeam);
-        _turn0Leads();
-
-        // A1 arms Q5 at B0, then pivots out before D-day.
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(2)), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
-        );
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 2), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
-        );
-        for (uint256 i; i < 4; ++i) {
-            _noOpTurn();
-        }
-
-        // Special BP 150 off the caster's SpAtk 150 into SpDef 10 = ~2025..2475.
-        assertLe(_hp(1, 0), -1000, "blast uses the original caster's SpAtk");
-        assertEq(_hp(1, 1), 0, "untargeted slot untouched");
-    }
-
-    /// @dev Two hits in one round (routine in doubles) overshoot Angery's charge trigger; the
-    ///      heal must still fire (>=) and consume all charges.
-    function test_angery_doubleHitRoundHealsAndResets() public {
-        Angery angery = new Angery();
+    /// @dev Four hits in two rounds jump past Angery's three-charge trigger, which must still fire.
+    function test_angery_healsWhenHitsOvershootItsTrigger() public {
         CustomAttack atk100 = new CustomAttack(
             typeCalc,
             CustomAttack.Args({
                 TYPE: Type.Fire, BASE_POWER: 100, ACCURACY: 100, STAMINA_COST: 2, PRIORITY: DEFAULT_PRIORITY
             })
         );
-        Mon[] memory aTeam = new Mon[](2);
-        aTeam[0] = _mkMonEx(IMoveSet(address(atk100)), uint256(uint160(address(angery))), 600, 10, 10); // heal 100
-        aTeam[1] = _mkMon(IMoveSet(address(atk100)), 0);
-        Mon[] memory bTeam = new Mon[](2);
-        bTeam[0] = _mkMon(IMoveSet(address(atk100)), 0);
-        bTeam[1] = _mkMon(IMoveSet(address(atk100)), 0);
-        _startDoubles(aTeam, bTeam);
-        _turn0Leads();
-
-        // Round 1: both B mons hit A0 for 100 each — 2 charges, below the trigger.
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0), _side(0, targetBits(0), 0, targetBits(0))
-        );
-        assertEq(_hp(0, 0), -200, "no heal below the trigger");
-
-        // Round 2: two more hits overshoot to 4 charges — the heal (maxHp/6 = 100) still fires.
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0), _side(0, targetBits(0), 0, targetBits(0))
-        );
-        assertEq(_hp(0, 0), -300, "overshoot heal fired and charges consumed");
+        Mon[] memory a = _three(atk100);
+        a[0].ability = uint256(uint160(address(new Angery())));
+        a[0].stats.hp = 600;
+        _begin(a, _three(atk100));
+        uint256 bothHitA0 = _side(0, targetBits(A0), 0, targetBits(A0));
+        _turn(_rest(), bothHitA0);
+        assertEq(_hp(0, 0), -200);
+        _turn(_rest(), bothHitA0);
+        assertEq(_hp(0, 0), -300, "healed 600 / 6");
     }
 
-    /// @dev Two same-side Carrot Harvests roll independent coins. Salts precomputed offline:
-    ///      turn 0 (0xC0FFEE) procs mon 0 only; turn 1 (side-0 salt 12) again procs mon 0 only.
-    function test_carrotHarvest_sameSideInstancesRollIndependently() public {
-        CarrotHarvest carrot = new CarrotHarvest();
-        uint256 carrotAbility = uint256(uint160(address(carrot)));
-        Mon[] memory aTeam = new Mon[](2);
-        aTeam[0] = _mkMon(IMoveSet(address(0)), carrotAbility);
-        aTeam[1] = _mkMon(IMoveSet(address(0)), carrotAbility);
-        Mon[] memory bTeam = new Mon[](2);
-        bTeam[0] = _mkMon(IMoveSet(address(0)), 0);
-        bTeam[1] = _mkMon(IMoveSet(address(0)), 0);
-        _startDoubles(aTeam, bTeam);
-        _turn0Leads();
-
-        engine.executeWithSlotMoves(
-            battleKey,
-            sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, uint104(12)),
-            sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, uint104(0xC0FFEE))
-        );
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), 2, "mon 0 procced both rounds"
-        );
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Stamina), 0, "mon 1 procced neither"
-        );
+    /// @dev Precomputed salts: turn 0 (0xC0FFEE) and turn 1 (side-0 salt 12) both proc mon 0 only.
+    function test_carrotHarvest_alliesRollIndependently() public {
+        Mon[] memory a = _three(IMoveSet(address(0)));
+        a[0].ability = a[1].ability = uint256(uint160(address(new CarrotHarvest())));
+        _begin(a, _three(IMoveSet(address(0))));
+        _turn(sideWord(REST, 0, REST, 0, 12), _rest());
+        assertEq(_stamina(0, 0), 2);
+        assertEq(_stamina(0, 1), 0);
     }
 
-    /// @dev Interweaving's swap-in debuff lands on the MIRROR of Inutia's slot (A slot 1 ->
-    ///      B slot 1), leaving the other opposing slot untouched.
-    function test_interweaving_debuffsMirrorSlot() public {
-        Interweaving interweaving = new Interweaving();
-        HitAndDip filler = new HitAndDip(typeCalc);
-        Mon[] memory aTeam = new Mon[](2);
-        aTeam[0] = _mkMon(IMoveSet(address(filler)), 0);
-        aTeam[1] = _mkMon(IMoveSet(address(filler)), uint256(uint160(address(interweaving))));
-        Mon[] memory bTeam = new Mon[](2);
-        bTeam[0] = _mkMon(IMoveSet(address(filler)), 0);
-        bTeam[1] = _mkMon(IMoveSet(address(filler)), 0);
-        _startDoubles(aTeam, bTeam);
-        _turn0Leads();
+    function test_interweaving_debuffsTheMirrorSlot() public {
+        Mon[] memory a = _three(IMoveSet(address(0)));
+        a[1].ability = uint256(uint160(address(new Interweaving())));
+        _begin(a, _three(IMoveSet(address(0))));
+        assertLt(_atk(1, 1), 0);
+        assertEq(_atk(1, 0), 0);
+    }
 
-        assertLt(engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Attack), 0, "mirror slot debuffed");
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Attack), 0, "other slot untouched");
+    // ---- Initialize ----
+
+    function test_initializePassesToTheMonThatReplacesTheCaster() public {
+        Initialize initialize = new Initialize();
+        Mon[] memory team = new Mon[](4);
+        for (uint256 i; i < 4; ++i) {
+            team[i] = _mon(_stats(1000, 10), _moves(initialize), 0);
+        }
+        _begin(team, team);
+        _turn(_side(0, 0, REST, 0), _rest());
+        assertEq(_atk(0, 0), 5);
+        _turn(_side(REST, 0, SWITCH_MOVE_INDEX, 2), _rest());
+        assertEq(_atk(0, 2), 0, "its mate's replacement gets nothing");
+        _turn(_side(SWITCH_MOVE_INDEX, 3, REST, 0), _rest());
+        assertEq(_atk(0, 3), 5);
     }
 }

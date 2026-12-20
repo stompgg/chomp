@@ -1,859 +1,173 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import "../../lib/forge-std/src/Test.sol";
-
-import "../../src/Constants.sol";
-import "../../src/Enums.sol";
-import "../../src/Structs.sol";
-
-import {Engine} from "../../src/Engine.sol";
-import {IEffect} from "../../src/effects/IEffect.sol";
-
-import {IEngineHook} from "../../src/IEngineHook.sol";
-import {IMoveSet} from "../../src/moves/IMoveSet.sol";
-
-import {SinglesHelper} from "../abstract/SinglesHelper.sol";
-
-// Import effects
+import {SWITCH_PRIORITY} from "../../src/Constants.sol";
 import {DefaultRuleset} from "../../src/DefaultRuleset.sol";
+import {Engine} from "../../src/Engine.sol";
+import {MonStateIndexName} from "../../src/Enums.sol";
+import {IEngineHook} from "../../src/IEngineHook.sol";
+import {Mon} from "../../src/Structs.sol";
+import {IEffect} from "../../src/effects/IEffect.sol";
 import {StaminaRegen} from "../../src/effects/StaminaRegen.sol";
 import {BurnStatus} from "../../src/effects/status/BurnStatus.sol";
 import {FrostbiteStatus} from "../../src/effects/status/FrostbiteStatus.sol";
 import {PanicStatus} from "../../src/effects/status/PanicStatus.sol";
 import {SleepStatus} from "../../src/effects/status/SleepStatus.sol";
 import {ZapStatus} from "../../src/effects/status/ZapStatus.sol";
-
-// Import standard attack factory and template
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 
-// Import mocks for OnUpdateMonState test
+import {MonTestHelper} from "../abstract/MonTestHelper.sol";
 import {DirectStatWriteMove} from "../mocks/DirectStatWriteMove.sol";
 import {EffectAbility} from "../mocks/EffectAbility.sol";
 import {OnUpdateMonStateHealEffect} from "../mocks/OnUpdateMonStateHealEffect.sol";
 import {ReduceSpAtkMove} from "../mocks/ReduceSpAtkMove.sol";
 
-contract EffectTest is SinglesHelper {
-    FrostbiteStatus frostbiteStatus;
-    SleepStatus sleepStatus;
-    PanicStatus panicStatus;
-    BurnStatus burnStatus;
-    ZapStatus zapStatus;
+contract EffectTest is MonTestHelper {
+    uint256 constant STAY = 1; // Oracle rolls for Bob's mon 0: the status holds, or ends early
+    uint256 constant WAKE = 2;
 
-    uint256 constant TIMEOUT_DURATION = 100;
-
-    Mon dummyMon;
-    IMoveSet dummyAttack;
-
-    /**
-     * - ensure only 1 effect can be applied at a time
-     *  - ensure that the effects actually do what they should do:
-     *   - frostbite does damage at eot
-     *   - frostbit reduces sp atk
-     *   - sleep prevents moves
-     *   - fright reduces stamina
-     *   - sleep and fright end after 3 turns
-     *   - burn reduces attack and deals damage at eot
-     *   - burn degree increases over time, increasing damage
-     */
     function setUp() public {
         _setUpSingles();
-        // Deploy StandardAttackFactory
-
-        // Deploy all effects
-        frostbiteStatus = new FrostbiteStatus();
-        sleepStatus = new SleepStatus();
-        panicStatus = new PanicStatus();
-        burnStatus = new BurnStatus();
-        zapStatus = new ZapStatus();
     }
 
-    function test_frostbite() public {
-        // Deploy an attack with frostbite
-        IMoveSet frostbiteAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 0,
-                ACCURACY: 100,
-                PRIORITY: 1,
-                MOVE_TYPE: Type.Ice,
-                EFFECT_ACCURACY: 100,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "FrostbiteHit",
-                EFFECT: frostbiteStatus
-            })
-        );
-
-        uint256[] memory moves = _moves(frostbiteAttack);
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 20,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 20,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory team = _team(mon);
-
-        // Register both teams
-        bytes32 battleKey = _start(team, team);
-        _sendIn(battleKey);
-
-        // Alice and Bob both select attacks, both of them are move index 0 (do frostbite damage)
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Both mons carry the frostbite status; its SpAtk debuff lives in the boost store, not
-        // the effect list (boost sources are no longer effect entries).
-        (EffectInstance[] memory effects0,) = engine.getEffects(battleKey, 0, 0);
-        (EffectInstance[] memory effects1,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(effects0.length, 1);
-        assertEq(effects1.length, 1);
-
-        // Check that both mons took 1 damage (we should round down)
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -1);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -1);
-
-        // Check that the special attack of both mons was reduced by 50%
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.SpecialAttack), -10);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.SpecialAttack), -10);
-
-        // Alice and Bob both select attacks, both of them are move index 0 (do frostbite damage)
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Check that both mons still carry exactly the status entry
-        (effects0,) = engine.getEffects(battleKey, 0, 0);
-        (effects1,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(effects0.length, 1);
-        assertEq(effects1.length, 1);
-
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -2);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -2);
-
-        // Alice and Bob both select to do a no op
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Check that health was reduced
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -3);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -3);
+    /// @dev Two-mon teams carrying [inflict `status`, KO]; Alice is faster.
+    function _beginWith(IEffect status) internal returns (address) {
+        Mon memory bob = _mon(1600, 100, _moves(_inflict(status), _attack(1600)));
+        Mon memory alice = _mon(1600, 100, bob.moves);
+        alice.stats.speed = 101;
+        _begin(_team(alice, alice), _team(bob, bob));
+        mockOracle.setRNG(STAY);
+        return address(status);
     }
 
-    function test_sleep() public {
-        // Deploy an attack with sleep
-        IMoveSet sleepAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: 1,
-                MOVE_TYPE: Type.Ice,
-                EFFECT_ACCURACY: 100,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "SleepHit",
-                EFFECT: sleepStatus
-            })
-        );
-
-        uint256[] memory moves = _moves(sleepAttack);
-
-        Mon memory fastMon = _createMon();
-        fastMon.moves = moves;
-        fastMon.stats.speed = 2;
-        fastMon.stats.stamina = 3;
-        Mon memory slowMon = _createMon();
-        slowMon.moves = moves;
-        slowMon.stats.stamina = 3;
-        Mon[] memory team = _team(fastMon, slowMon);
-
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        /*
-        - Alice sends in fast mon, Bob sends in slow mon
-        - Alice and Bob both use their move index 0
-        - Alice moves first, overwrites Bob's move
-        - Check that Alice has -1 stamina delta, Bob should have 0
-        - Do not exit sleep early
-        - Alice does NO_OP, Bob uses their move index 0
-        - Check that Alice has -1 stamina delta, Bob should have 0 (the move doesn't go off)
-        - Exit sleep early
-        - Alice does NO_OP, Bob uses their move index 0
-        - Check that Alice has -1 stamina delta, Bob should have -1 (the move goes off)
-        - Alice is asleep, Bob does nothing, Alice switches to mon index 1, should be successful
-        */
-
-        bytes32 battleKey = _start();
-        _sendIn(battleKey);
-        _turn(battleKey, 0, 0, 0, 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -1);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), 0);
-        mockOracle.setRNG(1);
-        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -1);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), 0);
-        mockOracle.setRNG(2);
-        // Bob wakes up, inflicts on Alice
-        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -1);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), -1);
-        // Alice is asleep, Bob does nothing, Alice switches to mon index 1, should be successful
-        mockOracle.setRNG(1);
-        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
-        assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1);
+    function _assertBoth(MonStateIndexName what, int32 value) internal view {
+        assertEq(_state(0, 0, what), value);
+        assertEq(_state(1, 0, what), value);
     }
 
-    /**
-     * - Alice and Bob both have mons that induce panic
-     *  - Alice outspeeds Bob, and Bob should not have enough stamina after the effect's onApply trigger
-     *  - So Bob's effect should fizzle
-     *  - Wait 3 turns, Bob just does nothing, Alice does nothing
-     *  - Wait for effect to end by itself
-     *  - Check that Bob's mon has no more targeted effects
-     */
-    function test_panic() public {
-        // Deploy an attack with panic
-        IMoveSet panicAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 1,
-                STAMINA_COST: 1, // Does 1 damage, costs 1 stamina
-                ACCURACY: 100,
-                PRIORITY: 1,
-                MOVE_TYPE: Type.Cosmic,
-                EFFECT_ACCURACY: 100,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "PanicHit",
-                EFFECT: panicStatus
-            })
-        );
-        uint256[] memory moves = _moves(panicAttack);
-
-        Mon memory fastMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 5,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon memory slowMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1, // Only 1 stamina
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory fastTeam = _team(fastMon);
-        Mon[] memory slowTeam = _team(slowMon);
-
-        // Register both teams
-        bytes32 battleKey = _start(fastTeam, slowTeam);
-        _sendIn(battleKey);
-
-        // Alice and Bob both select attacks, both of them are move index 0 (inflict panic)
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Both mons have inflicted panic
-        (EffectInstance[] memory panicEffects0,) = engine.getEffects(battleKey, 0, 0);
-        (EffectInstance[] memory panicEffects1,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(panicEffects0.length, 1);
-        assertEq(panicEffects1.length, 1);
-
-        // Assert that both mons took 1 damage
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -1);
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -1);
-
-        // Assert that Alice's mon has a stamina delta of -2 (max stamina of 5)
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -2);
-
-        // Assert that Bob's mon has a stamina delta of -1 (max stamina of 1)
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), -1);
-
-        // Set the oracle to report back 1 for the next turn (we do not exit panic early)
-        mockOracle.setRNG(1);
-
-        // Alice and Bob both select attacks, both of them are no ops (we wait a turn)
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Alice and Bob both select attacks, both of them are no ops (we wait another turn)
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-
-        // The panic effect should be over now
-        (EffectInstance[] memory panicEffectsAfter,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(panicEffectsAfter.length, 0);
-    }
-
-    function test_burn() public {
-        // Deploy an attack with burn status
-        IMoveSet burnAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 0,
-                ACCURACY: 100,
-                PRIORITY: 1,
-                MOVE_TYPE: Type.Fire,
-                EFFECT_ACCURACY: 100,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "BurnHit",
-                EFFECT: burnStatus
-            })
-        );
-
-        uint256[] memory moves = _moves(burnAttack);
-
-        // Create mons with HP = 256 for easy division by 16 (burn damage denominator)
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 256,
-                stamina: 10,
-                speed: 5,
-                attack: 32, // Use 32 for easy division by 2 (attack reduction denominator)
-                defense: 5,
-                specialAttack: 5,
-                specialDefense: 5,
-                type1: Type.Fire,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory team = _team(mon);
-
-        // Register both teams
-        bytes32 battleKey = _start(team, team);
-        _sendIn(battleKey);
-
-        // Alice and Bob both select attacks, both of them are move index 0 (apply burn status)
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Both mons carry the burn status; its attack debuff lives in the boost store, not the
-        // effect list (boost sources are no longer effect entries).
-        (EffectInstance[] memory burnEffects0,) = engine.getEffects(battleKey, 0, 0);
-        (EffectInstance[] memory burnEffects1,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(burnEffects0.length, 1);
-        assertEq(burnEffects1.length, 1);
-
-        // Check that the attack of both mons was reduced by 50% (32/2 = 16)
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack), -16);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Attack), -16);
-
-        // Check that both mons took 1/16 damage at end of round (256/16 = 16)
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -16);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -16);
-
-        // Alice and Bob both select attacks again to increase burn degree
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Check that both mons still carry exactly the status entry (debuff is store-side)
-        (EffectInstance[] memory effects0,) = engine.getEffects(battleKey, 0, 0);
-        (EffectInstance[] memory effects1,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(effects0.length, 1);
-        assertEq(effects1.length, 1);
-
-        // Check that both mons took additional 1/8 damage (256/8 = 32)
-        // Total damage should be 16 (first round) + 32 (second round) = 48
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -48);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -48);
-
-        // Alice and Bob both select attacks again to increase burn degree to maximum
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Check that both mons still carry exactly the status entry
-        (effects0,) = engine.getEffects(battleKey, 0, 0);
-        (effects1,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(effects0.length, 1);
-        assertEq(effects1.length, 1);
-
-        // Check that both mons took additional 1/4 damage (256/4 = 64)
-        // Total damage should be 16 (first round) + 32 (second round) + 64 (third round) = 112
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -112);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -112);
-
-        // Alice and Bob both select attacks again to increase burn degree to maximum
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Check that both mons still carry exactly the status entry
-        (effects0,) = engine.getEffects(battleKey, 0, 0);
-        (effects1,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(effects0.length, 1);
-        assertEq(effects1.length, 1);
-
-        // Check that both mons took another 1/4 damage (max burn degree)
-        // Total damage should be 16 (first round) + 32 (second round) + 64 (third round) + 64 (fourth round) = 176
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -176);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -176);
-    }
-
-    function test_zap() public {
-        // Deploy an attack with burn status
-        IMoveSet fasterThanSwapZap = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: uint32(SWITCH_PRIORITY) + 1, // Make it faster than switching
-                MOVE_TYPE: Type.Fire,
-                EFFECT_ACCURACY: 100,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "ZapHitFast",
-                EFFECT: zapStatus
-            })
-        );
-        IMoveSet normalZap = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: 1,
-                MOVE_TYPE: Type.Fire,
-                EFFECT_ACCURACY: 100,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "ZapHit",
-                EFFECT: zapStatus
-            })
-        );
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(fasterThanSwapZap)));
-        moves[1] = uint256(uint160(address(normalZap)));
-
-        // Create mons with HP = 256 for easy division by 16 (burn damage denominator)
-        Mon memory fastMon = Mon({
-            stats: MonStats({
-                hp: 256,
-                stamina: 10,
-                speed: 5,
-                attack: 32, // Use 32 for easy division by 2 (attack reduction denominator)
-                defense: 5,
-                specialAttack: 5,
-                specialDefense: 5,
-                type1: Type.Fire,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon memory slowMon = Mon({
-            stats: MonStats({
-                hp: 256,
-                stamina: 10,
-                speed: 1,
-                attack: 32, // Use 32 for easy division by 2 (attack reduction denominator)
-                defense: 5,
-                specialAttack: 5,
-                specialDefense: 5,
-                type1: Type.Fire,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory fastTeam = _team(fastMon, fastMon);
-
-        Mon[] memory slowTeam = _team(slowMon, slowMon);
-
-        // Register both teams
-        bytes32 battleKey = _start(fastTeam, slowTeam);
-        _sendIn(battleKey);
-
-        // Alice and Bob both select attacks, both of them are move index 0 (apply zap status)
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // But Alice should outspeed Bob, so Bob should have zero stamina delta
-        // Whereas Alice should have -1 stamina delta
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -1);
-
-        // Alice uses Zap, Bob switches to mon index 1
-        _turn(battleKey, 0, SWITCH_MOVE_INDEX, 0, uint16(1));
-
-        // The move should outspeed the swap, so the swap doesn't happen
-        // So Bob's active mon index should still be 0
-        assertEq(engine.getBattleContext(battleKey).p1ActiveMonIndex, 0);
-
-        // Alice uses slower Zap, Bob switches to mon index 1
-        _turn(battleKey, 1, SWITCH_MOVE_INDEX, 0, uint16(1));
-
-        // Bob's active mon index should be 1 (swap goes before getting Zapped)
-        assertEq(engine.getBattleContext(battleKey).p1ActiveMonIndex, 1);
-
-        // Bob's active mon should have the Zap effect
-        (EffectInstance[] memory zapEffects,) = engine.getEffects(battleKey, 1, 1);
-        assertEq(zapEffects.length, 1);
-
-        // Alice does nothing, Bob attempts to switch to mon index 1, which should succeed because Zap allows switches
-        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
-
-        // Check that Bob's active mon index is now 0, and the effect is still there
-        assertEq(engine.getBattleContext(battleKey).p1ActiveMonIndex, 0);
-        (EffectInstance[] memory zapEffectsAfter,) = engine.getEffects(battleKey, 1, 1);
-        assertEq(zapEffectsAfter.length, 1);
-
-        // Bob switches back to mon index 1, Alice does nothing
-        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
-
-        // Bob tries to make a move, Alice does nothing, Zap should skip his turn
-        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
-
-        // Check that zap is now gone
-        (EffectInstance[] memory zapEffectsAfterRoundEnd,) = engine.getEffects(battleKey, 1, 1);
-        assertEq(zapEffectsAfterRoundEnd.length, 0);
-    }
-
-    function test_staminaRegen() public {
-        StaminaRegen regen = new StaminaRegen();
-        IEffect[] memory effects = new IEffect[](1);
-        effects[0] = regen;
-        DefaultRuleset rules = new DefaultRuleset(engine, effects);
-
-        // Deploy an attack that does 0 damage but consumes 5 stamina
-        IMoveSet noDamageAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 5,
-                ACCURACY: 100,
-                PRIORITY: 1,
-                MOVE_TYPE: Type.Fire,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "NoDamage",
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        uint256[] memory moves = _moves(noDamageAttack);
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 20,
-                stamina: 10,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 20,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory team = _team(mon);
-
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(
-            engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), rules, address(commitManager)
-        );
-
-        _sendIn(battleKey);
-
-        // Alice uses NoDamage, Bob does as well
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Both should have -4 stamina delta because of end of turn regen
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -4);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), -4);
-
-        // Both players No Op, and this should heal them by an extra 1 stamina
-        // So at end of turn, both players should have -2 stamina delta
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -2);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), -2);
-    }
-
-    function test_onUpdateMonStateHook() public {
-        // Import the mock effect and move
-        OnUpdateMonStateHealEffect healEffect = new OnUpdateMonStateHealEffect();
-        EffectAbility healAbility = new EffectAbility(healEffect);
-        ReduceSpAtkMove reduceSpAtkMove = new ReduceSpAtkMove();
-
-        // Create a mon with the ReduceSpAtkMove for Alice
-        uint256[] memory aliceMoves = _moves(reduceSpAtkMove);
-        Mon memory aliceMon = Mon({
-            stats: MonStats({
-                hp: 20,
-                stamina: 10,
-                speed: 5,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 10,
-                type1: Type.Math,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: aliceMoves,
-            ability: 0
-        });
-
-        // Create a mon with the heal effect ability for Bob
-        // This mon should heal when its SpecialAttack is reduced
-        uint256[] memory bobMoves = _moves(IMoveSet(address(0))); // Bob won't attack
-        Mon memory bobMon = Mon({
-            stats: MonStats({
-                hp: 20,
-                stamina: 10,
-                speed: 3,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 10,
-                type1: Type.Fire,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: bobMoves,
-            ability: uint160(address(healAbility)) // Bob has the heal effect
-        });
-
-        Mon[] memory aliceTeam = _team(aliceMon);
-        Mon[] memory bobTeam = _team(bobMon);
-
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-
-        // First move: both switch in their mons
-        _sendIn(battleKey);
-
-        // Verify Bob's mon has the heal effect applied (from ability on switch in)
-        (EffectInstance[] memory bobEffects,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(bobEffects.length, 1, "Bob should have 1 effect");
-
-        // Get Bob's initial HP (should be 0 delta since no damage dealt yet)
-        int32 bobHpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        assertEq(bobHpBefore, 0, "Bob should have 0 HP delta initially");
-
-        // Get Bob's initial SpATK (should be 0 delta)
-        int32 bobSpAtkBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.SpecialAttack);
-        assertEq(bobSpAtkBefore, 0, "Bob should have 0 SpATK delta initially");
-
-        // Alice uses ReduceSpAtkMove to reduce Bob's SpecialAttack
-        // Bob does nothing
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Get Bob's state after the move
-        int32 bobHpAfter = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        int32 bobSpAtkAfter = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.SpecialAttack);
-
-        // Verify that Bob's SpecialAttack was reduced by 1
-        assertEq(bobSpAtkAfter, -1, "Bob's SpATK should be reduced by 1");
-
-        // Verify that the OnUpdateMonState effect triggered and healed Bob by 5 HP
-        assertEq(bobHpAfter, 5, "Bob should be healed by 5 HP when SpATK is reduced");
-    }
-
-    // Stats are owned by the inlined stat-boost system: a direct updateMonState on a stat delta
-    // (here Attack, via a move) must revert so it can't silently clobber the boost aggregation.
-    function test_directStatWriteIsRejected() public {
-        DirectStatWriteMove badMove = new DirectStatWriteMove();
-        uint256[] memory moves = _moves(badMove);
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 20,
-                stamina: 10,
-                speed: 5,
-                attack: 10,
-                defense: 10,
-                specialAttack: 10,
-                specialDefense: 10,
-                type1: Type.Math,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory team = _team(mon);
-        bytes32 battleKey = _start(team, team);
-
-        // Switch both mons in (turnId 0 -> 1).
-        _sendIn(battleKey);
-
-        // Move turn (turnId 1, odd): BOB commits, ALICE reveals, then BOB's reveal auto-executes —
-        // the move's direct stat write makes execute revert with StatRequiresStatBoost.
-        uint8 mv = 0;
-        uint104 salt = 0;
-        uint16 ed = 0;
-        vm.startPrank(BOB);
-        commitManager.commitMove(battleKey, keccak256(abi.encodePacked(mv, salt, ed)));
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, mv, salt, ed, true);
-        vm.startPrank(BOB);
-        vm.expectRevert(Engine.StatRequiresStatBoost.selector);
-        commitManager.revealMove(battleKey, mv, salt, ed, true);
-        vm.stopPrank();
-        engine.resetCallContext();
-    }
-
-    // ------------------------------------------------------------------
-    // One-sleeper-per-player gate
-    // ------------------------------------------------------------------
-
-    /// @dev Finds an oracle rng value whose SleepStatus.onRoundStart wake roll for
-    ///      (targetIndex, monIndex) matches `wantWake`.
-    function _sleepRngFor(bool wantWake, uint256 targetIndex, uint256 monIndex) internal pure returns (uint256) {
-        for (uint256 r = 1; r < 100; r++) {
-            bool wakes = uint256(keccak256(abi.encode(r, targetIndex, monIndex))) % 3 == 0;
-            if (wakes == wantWake) {
-                return r;
-            }
+    function test_frostbiteChipsAndHalvesSpAtkWithoutStacking() public {
+        _beginWith(new FrostbiteStatus());
+        for (int32 turn = 1; turn < 4; ++turn) {
+            turn < 3 ? _turn(0, 0) : _turn(REST, REST);
+            _assertBoth(MonStateIndexName.Hp, -100 * turn);
+            _assertBoth(MonStateIndexName.SpecialAttack, -50);
         }
-        revert("no rng found");
     }
 
-    function _makeSleepAttack() internal returns (IMoveSet) {
-        return attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 0,
-                ACCURACY: 100,
-                PRIORITY: 1,
-                MOVE_TYPE: Type.Ice,
-                EFFECT_ACCURACY: 100,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "SleepHit",
-                EFFECT: sleepStatus
-            })
-        );
+    function test_burnHalvesAttackAndEscalatesTwice() public {
+        _beginWith(new BurnStatus());
+        int32[4] memory hp = [int32(-100), -300, -700, -1100];
+        for (uint256 i; i < 4; ++i) {
+            _turn(0, 0);
+            _assertBoth(MonStateIndexName.Hp, hp[i]);
+            _assertBoth(MonStateIndexName.Attack, -50);
+        }
     }
 
-    /// @dev Two 2-mon teams; Alice's mons are faster so her sleep lands before Bob acts.
-    ///      Every mon carries [sleepAttack, koAttack] so tests can also KO (validator allows 2 moves).
-    function _setupSleepGateBattle() internal returns (bytes32 battleKey) {
-        IMoveSet sleepAttack = _makeSleepAttack();
-        IMoveSet koAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 100,
-                STAMINA_COST: 0,
-                ACCURACY: 100,
-                PRIORITY: 1,
-                MOVE_TYPE: Type.Ice,
-                EFFECT_ACCURACY: 0,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "KOHit",
-                EFFECT: IEffect(address(0))
-            })
+    function test_panicDrainsStaminaToZeroForThreeTurns() public {
+        address panic = address(new PanicStatus());
+        Mon memory bob = _mon(1600, 100, _moves(_inflict(IEffect(panic))));
+        bob.stats.stamina = 2;
+        _begin(_team(bob), _team(bob));
+        mockOracle.setRNG(STAY);
+        _turn(0, REST);
+        assertEq(_stamina(1, 0), -1);
+        _turn(REST, REST);
+        assertTrue(_has(1, 0, panic));
+        _turn(REST, REST);
+        assertEq(_stamina(1, 0), -2, "never below zero");
+        assertFalse(_has(1, 0, panic));
+    }
+
+    function test_sleepCancelsMovesButNotSwitches() public {
+        _beginWith(new SleepStatus());
+        _turn(0, 0);
+        assertEq(_stamina(1, 0), 0, "asleep before it acts");
+        _turn(REST, 0);
+        assertEq(_stamina(1, 0), 0);
+        mockOracle.setRNG(WAKE);
+        _turn(REST, 0);
+        assertEq(_stamina(1, 0), -1, "awake");
+        mockOracle.setRNG(STAY);
+        _turn(SWAP, 1, REST, 0);
+        assertEq(_active(0), 1);
+    }
+
+    function test_oneSleeperPerSideUnlessItWakesOrFalls() public {
+        address sleep = _beginWith(new SleepStatus());
+        _turn(0, REST);
+        _turn(REST, 0, SWAP, 1);
+        _turn(0, REST);
+        assertFalse(_has(1, 1, sleep), "mon 0 still sleeps on the bench");
+
+        sleep = _beginWith(new SleepStatus());
+        _turn(0, REST);
+        mockOracle.setRNG(WAKE);
+        _turn(REST, REST);
+        assertFalse(_has(1, 0, sleep));
+        _turn(0, REST);
+        assertTrue(_has(1, 0, sleep), "awake again, so it can be put back to sleep");
+
+        sleep = _beginWith(new SleepStatus());
+        _turn(0, REST);
+        _turn(1, REST);
+        _replace(1, 1);
+        _turn(0, REST);
+        assertTrue(_has(1, 1, sleep), "a fallen sleeper doesn't count");
+    }
+
+    function test_zapSkipsOneMoveAndWaitsOutASwitch() public {
+        address zap = address(new ZapStatus());
+        ATTACK_PARAMS memory params = _params(0);
+        (params.EFFECT, params.EFFECT_ACCURACY, params.PRIORITY) = (IEffect(zap), 100, uint32(SWITCH_PRIORITY) + 1);
+        Mon memory bob = _mon(1600, 100, _moves(_attack(params), _inflict(IEffect(zap))));
+        Mon memory alice = _mon(1600, 101, bob.moves);
+        _begin(_team(alice), _team(bob, bob));
+        _turn(0, 0);
+        assertEq(_stamina(1, 0), 0, "skipped");
+        _turn(0, 0, SWAP, 1);
+        assertEq(_active(1), 0, "even a switch, if hit before it");
+        _turn(1, 0, SWAP, 1);
+        _turn(REST, 0, SWAP, 0);
+        assertEq(_active(1), 0, "a later switch goes through");
+        assertTrue(_has(1, 1, zap), "and keeps the zap");
+        _turn(REST, 0, SWAP, 1);
+        _turn(REST, 0);
+        assertEq(_stamina(1, 1), 0);
+        assertFalse(_has(1, 1, zap));
+    }
+
+    function test_staminaRegenEffect() public {
+        IEffect[] memory effects = new IEffect[](1);
+        effects[0] = new StaminaRegen();
+        ATTACK_PARAMS memory params = _params(0);
+        params.STAMINA_COST = 5;
+        Mon[] memory team = _team(_mon(20, 1, _moves(_attack(params))));
+        defaultRegistry.setTeam(ALICE, team);
+        defaultRegistry.setTeam(BOB, team);
+        battleKey = _startBattle(
+            engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), new DefaultRuleset(engine, effects)
         );
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(sleepAttack)));
-        moves[1] = uint256(uint160(address(koAttack)));
-
-        Mon memory fastMon = _createMon();
-        fastMon.moves = moves;
-        fastMon.stats.speed = 2;
-        fastMon.stats.stamina = 5;
-        Mon memory slowMon = _createMon();
-        slowMon.moves = moves;
-        slowMon.stats.stamina = 5;
-
-        Mon[] memory fastTeam = _team(fastMon, fastMon);
-        Mon[] memory slowTeam = _team(slowMon, slowMon);
-        battleKey = _start(fastTeam, slowTeam);
         _sendIn(battleKey);
+        _turn(0, 0);
+        _assertBoth(MonStateIndexName.Stamina, -4);
+        _turn(REST, REST);
+        _assertBoth(MonStateIndexName.Stamina, -2);
     }
 
-    function test_sleepOnePerPlayer_blocksSecondSleeper() public {
-        bytes32 battleKey = _setupSleepGateBattle();
-
-        // Turn 1: Alice sleeps Bob's mon 0
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        (EffectInstance[] memory bobMon0Effects,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(bobMon0Effects.length, 1, "Bob's mon 0 should be asleep");
-
-        // Turn 2: Bob switches to mon 1 (mon 0 stays asleep on the bench)
-        mockOracle.setRNG(_sleepRngFor(false, 1, 0));
-        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 1);
-
-        // Turn 3: Alice tries to sleep Bob's mon 1 — blocked, only one sleeper per player
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        (EffectInstance[] memory bobMon1Effects,) = engine.getEffects(battleKey, 1, 1);
-        assertEq(bobMon1Effects.length, 0, "second sleeper on the same player should be blocked");
+    function test_statChangeFiresOnUpdateMonState() public {
+        Mon memory bob = _mon(20, 10, new uint256[](0));
+        bob.ability = _word(address(new EffectAbility(new OnUpdateMonStateHealEffect())));
+        _begin(_team(_mon(20, 10, _moves(address(new ReduceSpAtkMove())))), _team(bob));
+        _turn(0, REST);
+        assertEq(_state(1, 0, MonStateIndexName.SpecialAttack), -1);
+        assertEq(_hp(1, 0), 5);
     }
 
-    function test_sleepOnePerPlayer_allowsNewSleeperAfterWake() public {
-        bytes32 battleKey = _setupSleepGateBattle();
-
-        // Turn 1: Alice sleeps Bob's mon 0
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Turn 2: Bob's mon wakes early (rng chosen to trigger the wake roll)
-        mockOracle.setRNG(_sleepRngFor(true, 1, 0));
-        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(effects.length, 0, "mon 0 should have woken");
-
-        // Turn 3: Alice sleeps Bob's mon 0 again — allowed now that the previous sleep ended
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        (effects,) = engine.getEffects(battleKey, 1, 0);
-        assertEq(effects.length, 1, "re-sleep after wake should apply");
-    }
-
-    function test_sleepOnePerPlayer_koReleasesGate() public {
-        bytes32 battleKey = _setupSleepGateBattle();
-
-        // Turn 1: Alice sleeps Bob's mon 0
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Turn 2: Alice KOs the sleeping mon 0 (no early wake)
-        mockOracle.setRNG(_sleepRngFor(false, 1, 0));
-        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.IsKnockedOut), 1);
-
-        // Turn 3 (single-player): Bob switches in mon 1
-        vm.startPrank(BOB);
-        _revealMoveAndReset(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, 1);
-
-        // Turn 4: Alice sleeps mon 1 — allowed because the registered sleeper (mon 0) is KO'd
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        (EffectInstance[] memory bobMon1Effects,) = engine.getEffects(battleKey, 1, 1);
-        assertEq(bobMon1Effects.length, 1, "gate should release when the registered sleeper is KO'd");
+    function test_directStatWriteReverts() public {
+        Mon[] memory team = _team(_mon(20, 10, _moves(address(new DirectStatWriteMove()))));
+        _begin(team, team);
+        vm.expectRevert(Engine.StatRequiresStatBoost.selector);
+        engine.executeWithMoves(battleKey, 0, 0, 0, 0, 0, 0);
     }
 }

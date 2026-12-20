@@ -8,6 +8,7 @@ import {MoveMeta, StatBoostToApply} from "../../Structs.sol";
 
 import {IEngine} from "../../IEngine.sol";
 import {BasicEffect} from "../../effects/BasicEffect.sol";
+import {TargetLib} from "../../lib/TargetLib.sol";
 import {IMoveSet} from "../../moves/IMoveSet.sol";
 
 contract Initialize is IMoveSet, BasicEffect {
@@ -23,7 +24,7 @@ contract Initialize is IMoveSet, BasicEffect {
         bytes32 battleKey,
         uint256 attackerPlayerIndex,
         uint256 attackerMonIndex,
-        uint256 targetBits,
+        uint256,
         uint256 activesPacked,
         uint16,
         uint256
@@ -35,7 +36,8 @@ contract Initialize is IMoveSet, BasicEffect {
             _applyBuff(engine, attackerPlayerIndex, attackerMonIndex);
 
             // Apply effect globally
-            engine.addEffect(2, attackerPlayerIndex, this, _encodeState(attackerPlayerIndex, attackerMonIndex));
+            uint256 casterSlot = TargetLib.slotOfMon(activesPacked, attackerPlayerIndex, attackerMonIndex);
+            engine.addEffect(2, attackerPlayerIndex, this, _encodeState(casterSlot, attackerMonIndex));
             // Set global KV to prevent this move doing anything until Inutia swaps out
             engine.setGlobalKV(_initializeKey(attackerPlayerIndex, attackerMonIndex), 1);
         }
@@ -79,12 +81,12 @@ contract Initialize is IMoveSet, BasicEffect {
         return 0x8030;
     }
 
-    function _encodeState(uint256 playerIndex, uint256 monIndex) internal pure returns (bytes32) {
-        return bytes32((playerIndex << 128) | monIndex);
+    function _encodeState(uint256 casterSlot, uint256 monIndex) internal pure returns (bytes32) {
+        return bytes32((casterSlot << 128) | monIndex);
     }
 
-    function _decodeState(bytes32 data) internal pure returns (uint256 playerIndex, uint256 monIndex) {
-        playerIndex = uint256(data) >> 128;
+    function _decodeState(bytes32 data) internal pure returns (uint256 casterSlot, uint256 monIndex) {
+        casterSlot = uint256(data) >> 128;
         monIndex = uint256(data) & type(uint128).max;
     }
 
@@ -98,9 +100,9 @@ contract Initialize is IMoveSet, BasicEffect {
         uint256
     ) external override returns (bytes32 updatedExtraData, bool removeAfterRun) {
         // Clear the initialize lock, but do not remove effect
-        (uint256 attackerPlayerIndex, uint256 attackingMonIndex) = _decodeState(extraData);
-        if ((attackerPlayerIndex == targetIndex) && (attackingMonIndex == monIndex)) {
-            engine.setGlobalKV(_initializeKey(attackerPlayerIndex, attackingMonIndex), 0);
+        (uint256 casterSlot, uint256 casterMonIndex) = _decodeState(extraData);
+        if (TargetLib.sideOf(casterSlot) == targetIndex && casterMonIndex == monIndex) {
+            engine.setGlobalKV(_initializeKey(targetIndex, monIndex), 0);
         }
         return (extraData, false);
     }
@@ -112,12 +114,12 @@ contract Initialize is IMoveSet, BasicEffect {
         bytes32 extraData,
         uint256 targetIndex,
         uint256 monIndex,
-        uint256
+        uint256 activesPacked
     ) external override returns (bytes32 updatedExtraData, bool removeAfterRun) {
-        (uint256 attackerPlayerIndex,) = _decodeState(extraData);
-        if (attackerPlayerIndex == targetIndex) {
-            // Give the buff to the next mon
-            _applyBuff(engine, attackerPlayerIndex, monIndex);
+        (uint256 casterSlot,) = _decodeState(extraData);
+        if (TargetLib.slotOfMon(activesPacked, targetIndex, monIndex) == casterSlot) {
+            // Give the buff to the mon that takes the caster's slot
+            _applyBuff(engine, targetIndex, monIndex);
 
             // We remove the effect from global tracking
             return (extraData, true);

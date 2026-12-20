@@ -9,14 +9,10 @@ import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
 import {IEngine} from "../src/IEngine.sol";
-import {IEngineHook} from "../src/IEngineHook.sol";
 import {IAbility} from "../src/abilities/IAbility.sol";
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
-import {SignedCommitManager} from "../src/commit-manager/SignedCommitManager.sol";
 import {IEffect} from "../src/effects/IEffect.sol";
 import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
-import {IRandomnessOracle} from "../src/rng/IRandomnessOracle.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
 import {AlwaysRejectsEffect} from "./mocks/AlwaysRejectsEffect.sol";
 import {EffectAttack} from "./mocks/EffectAttack.sol";
@@ -35,7 +31,6 @@ contract KOOpponentOnSwitchAbility is IAbility {
 }
 
 contract EngineOptimizationTest is Test, BattleHelper {
-    DefaultCommitManager commitManager;
     Engine engine;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
@@ -44,7 +39,6 @@ contract EngineOptimizationTest is Test, BattleHelper {
     function setUp() public {
         mockOracle = new MockRandomnessOracle();
         engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(engine);
         defaultRegistry = new TestTeamRegistry();
         matchmaker = new DefaultMatchmaker(engine);
     }
@@ -59,157 +53,39 @@ contract EngineOptimizationTest is Test, BattleHelper {
             team[0] = _switchBattleMon(move, 10, 0);
             defaultRegistry.setTeam(ALICE, team);
             defaultRegistry.setTeam(BOB, team);
-            bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-            _commitRevealExecuteForAliceAndBob(
-                engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0
-            );
-            _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+            bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+            _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+            _playTurn(engine, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
             (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 1, 0);
             assertEq(effects.length, 1 - i);
         }
     }
 
-    // --- SignedCommitManager's single-player forced switch ---
+    /// @dev A replacement's ability can KO the other side's active, so forced switches can come back to back.
+    function test_backToBackForcedSwitches() public {
+        IMoveSet koMove = new TestMoveFactory().createMove(MoveClass.Physical, Type.Fire, 0, 1000);
+        Mon[] memory alice = new Mon[](2);
+        alice[0] = alice[1] = _switchBattleMon(koMove, 10, 0);
+        Mon[] memory bob = new Mon[](2);
+        bob[0] = _switchBattleMon(koMove, 1, 0);
+        bob[1] = _switchBattleMon(koMove, 1, uint160(address(new KOOpponentOnSwitchAbility())));
+        defaultRegistry.setTeam(ALICE, alice);
+        defaultRegistry.setTeam(BOB, bob);
+        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
 
-    function test_executeSinglePlayerMove_revertsWhenNotForcedSwitcher() public {
-        (Engine testEngine, SignedCommitManager signedManager, bytes32 battleKey) =
-            _startSignedInlineSwitchBattle(false);
+        vm.expectRevert(Engine.NotSinglePlayerTurn.selector);
+        engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, 0, 1);
+        engine.resetCallContext();
 
-        _forceP1Switch(testEngine, signedManager, battleKey);
-
-        vm.startPrank(ALICE);
-        vm.expectRevert(DefaultCommitManager.PlayerNotAllowed.selector);
-        signedManager.executeSinglePlayerMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(1));
-        vm.stopPrank();
-    }
-
-    function test_executeSinglePlayerMove_revertsOnTwoPlayerTurn() public {
-        (Engine testEngine, SignedCommitManager signedManager, bytes32 battleKey) =
-            _startSignedInlineSwitchBattle(false);
-
-        _commitRevealExecuteForAliceAndBob(
-            testEngine, signedManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        vm.startPrank(BOB);
-        vm.expectRevert(SignedCommitManager.NotSinglePlayerTurn.selector);
-        signedManager.executeSinglePlayerMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(1));
-        vm.stopPrank();
-    }
-
-    function test_revealMove_stillHandlesSinglePlayerForcedSwitch() public {
-        (Engine testEngine, SignedCommitManager signedManager, bytes32 battleKey) =
-            _startSignedInlineSwitchBattle(false);
-
-        _forceP1Switch(testEngine, signedManager, battleKey);
-
-        vm.prank(BOB);
-        signedManager.revealMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(1), true);
-        testEngine.resetCallContext();
-
-        BattleContext memory activeMons = testEngine.getBattleContext(battleKey);
-        assertEq(activeMons.p1ActiveMonIndex, 1, "P1 should switch through normal reveal fallback");
-        assertEq(
-            uint256(testEngine.getBattleContext(battleKey).playerSwitchForTurnFlag),
-            2,
-            "Battle should return to two-player turns"
-        );
-    }
-
-    function test_executeSinglePlayerMove_allowsNormalCommitRevealAfterBackToBackFastSwitches() public {
-        (Engine testEngine, SignedCommitManager signedManager, bytes32 battleKey) = _startSignedInlineSwitchBattle(true);
-
-        _forceP1Switch(testEngine, signedManager, battleKey);
-        _executeSinglePlayerMoveAndReset(testEngine, signedManager, battleKey, BOB, uint16(1));
-
-        assertEq(
-            uint256(testEngine.getBattleContext(battleKey).playerSwitchForTurnFlag), 0, "P0 should be forced to switch"
-        );
-
-        _executeSinglePlayerMoveAndReset(testEngine, signedManager, battleKey, ALICE, uint16(1));
-        assertEq(
-            uint256(testEngine.getBattleContext(battleKey).playerSwitchForTurnFlag),
-            2,
-            "Battle should return to two-player turns"
-        );
-
-        uint256 turnBefore = testEngine.getTurnIdForBattleState(battleKey);
-        _commitRevealExecuteForAliceAndBob(
-            testEngine, signedManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        assertEq(
-            testEngine.getTurnIdForBattleState(battleKey),
-            turnBefore + 1,
-            "Normal fallback should execute after consecutive fast switches"
-        );
-    }
-
-    function _forceP1Switch(Engine testEngine, SignedCommitManager signedManager, bytes32 battleKey) internal {
-        _commitRevealExecuteForAliceAndBob(
-            testEngine, signedManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-        _commitRevealExecuteForAliceAndBob(
-            testEngine, signedManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        assertEq(
-            uint256(testEngine.getBattleContext(battleKey).playerSwitchForTurnFlag), 1, "P1 should be forced to switch"
-        );
-    }
-
-    function _executeSinglePlayerMoveAndReset(
-        Engine testEngine,
-        SignedCommitManager signedManager,
-        bytes32 battleKey,
-        address player,
-        uint16 monIndex
-    ) internal {
-        vm.prank(player);
-        signedManager.executeSinglePlayerMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), monIndex);
-        testEngine.resetCallContext();
-    }
-
-    function _startSignedInlineSwitchBattle(bool bobSwitchAbility)
-        internal
-        returns (Engine testEngine, SignedCommitManager signedManager, bytes32 battleKey)
-    {
-        testEngine = new Engine(1);
-        signedManager = new SignedCommitManager(testEngine);
-        DefaultMatchmaker localMatchmaker = new DefaultMatchmaker(testEngine);
-        TestTeamRegistry registry = new TestTeamRegistry();
-        TestMoveFactory moveFactory = new TestMoveFactory();
-        IMoveSet koMove = moveFactory.createMove(MoveClass.Physical, Type.Fire, 0, 1000);
-
-        uint256 bobMon1Ability;
-        if (bobSwitchAbility) {
-            bobMon1Ability = uint256(uint160(address(new KOOpponentOnSwitchAbility())));
-        }
-
-        Mon[] memory aliceTeam = new Mon[](3);
-        aliceTeam[0] = _switchBattleMon(koMove, 10, 0);
-        aliceTeam[1] = _switchBattleMon(koMove, 10, 0);
-        aliceTeam[2] = _switchBattleMon(koMove, 10, 0);
-
-        Mon[] memory bobTeam = new Mon[](3);
-        bobTeam[0] = _switchBattleMon(koMove, 1, 0);
-        bobTeam[1] = _switchBattleMon(koMove, 1, bobMon1Ability);
-        bobTeam[2] = _switchBattleMon(koMove, 1, 0);
-
-        registry.setTeam(ALICE, aliceTeam);
-        registry.setTeam(BOB, bobTeam);
-
-        battleKey = _startBattle(
-            testEngine,
-            IRandomnessOracle(address(0)),
-            registry,
-            localMatchmaker,
-            new IEngineHook[](0),
-            IRuleset(address(0)),
-            address(signedManager)
-        );
-        vm.stopPrank();
-        testEngine.resetCallContext();
+        _playTurn(engine, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 1);
+        _playForcedSwitch(engine, battleKey, 1);
+        assertEq(engine.getBattleContext(battleKey).p1ActiveMonIndex, 1);
+        assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 0);
+        _playForcedSwitch(engine, battleKey, 1);
+        assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1);
+        assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 2);
     }
 
     function _switchBattleMon(IMoveSet move, uint32 speed, uint256 ability) internal pure returns (Mon memory mon) {

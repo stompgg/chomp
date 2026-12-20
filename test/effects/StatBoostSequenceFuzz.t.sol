@@ -8,8 +8,6 @@ import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
 import {Engine} from "../../src/Engine.sol";
-import {IEngine} from "../../src/IEngine.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {BasicEffect} from "../../src/effects/BasicEffect.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {StatBoostLib} from "../../src/lib/StatBoostLib.sol";
@@ -33,7 +31,6 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
     uint256 constant MAX_OPS = 24;
 
     Engine engine;
-    DefaultCommitManager commitManager;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry registry;
     DefaultMatchmaker matchmaker;
@@ -47,7 +44,6 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
         mockOracle = new MockRandomnessOracle();
         registry = new TestTeamRegistry();
         engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
         matchmaker = new DefaultMatchmaker(engine);
         script = new BoostScriptMove();
         listener = new UpdateMonStateListener();
@@ -162,11 +158,9 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
         registry.setTeam(ALICE, team);
         registry.setTeam(BOB, team);
 
-        bytes32 battleKey = _startBattle(engine, mockOracle, registry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        bytes32 battleKey = _startBattle(engine, mockOracle, registry, matchmaker);
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
+        _playTurn(engine, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         assertEq(script.recordedLength(), ops.length, "every step ran");
         for (uint256 i; i < ops.length; ++i) {
@@ -174,9 +168,7 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
             _assertDeltas(script.recordedAt(i), _expected(base), "delta after step");
         }
 
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0
-        );
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
         for (uint256 i = sources.length; i > 0; --i) {
             if (!StatBoostLib.isPerm(sources[i - 1])) {
                 sources[i - 1] = sources[sources.length - 1];
