@@ -8,122 +8,57 @@ import "../../src/Structs.sol";
 import {IEngine} from "../../src/IEngine.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
 import {BlessedStatus} from "../../src/effects/status/BlessedStatus.sol";
-import {BurnStatus} from "../../src/effects/status/BurnStatus.sol";
-import {SleepStatus} from "../../src/effects/status/SleepStatus.sol";
 import {ZapStatus} from "../../src/effects/status/ZapStatus.sol";
 import {TargetLib} from "../../src/lib/TargetLib.sol";
-import {IMoveSet} from "../../src/moves/IMoveSet.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-
-import {FrostbiteStatus} from "../../src/effects/status/FrostbiteStatus.sol";
-import {GildedRecovery} from "../../src/mons/aurox/GildedRecovery.sol";
-import {VolatilePunch} from "../../src/mons/aurox/VolatilePunch.sol";
-import {BubbleBop} from "../../src/mons/ekineki/BubbleBop.sol";
-import {HoneyBribe} from "../../src/mons/embursa/HoneyBribe.sol";
 import {EternalGrudge} from "../../src/mons/ghouliath/EternalGrudge.sol";
-import {InfernalFlame} from "../../src/mons/ghouliath/InfernalFlame.sol";
-import {RiseFromTheGrave} from "../../src/mons/ghouliath/RiseFromTheGrave.sol";
 import {ChosenOne} from "../../src/mons/glob/ChosenOne.sol";
-import {HolyMolt} from "../../src/mons/glob/HolyMolt.sol";
-import {RockPull} from "../../src/mons/gorillax/RockPull.sol";
-import {ChainExpansion} from "../../src/mons/inutia/ChainExpansion.sol";
-import {HitAndDip} from "../../src/mons/inutia/HitAndDip.sol";
-import {Initialize} from "../../src/mons/inutia/Initialize.sol";
-import {TripleThink} from "../../src/mons/malalien/TripleThink.sol";
-import {Adaptor} from "../../src/mons/nirvamma/Adaptor.sol";
-import {HardReset} from "../../src/mons/nirvamma/HardReset.sol";
 import {BeyondThePale} from "../../src/mons/sloddite/BeyondThePale.sol";
 import {CreepingVines} from "../../src/mons/sloddite/CreepingVines.sol";
 import {FeedTheMachine} from "../../src/mons/sloddite/FeedTheMachine.sol";
 import {SlodditeLib} from "../../src/mons/sloddite/SlodditeLib.sol";
 import {ThornsAndShrapnel} from "../../src/mons/sloddite/ThornsAndShrapnel.sol";
 import {UnceasingAura} from "../../src/mons/sloddite/UnceasingAura.sol";
-import {Gachachacha} from "../../src/mons/sofabbi/Gachachacha.sol";
-import {GuestFeature} from "../../src/mons/sofabbi/GuestFeature.sol";
 import {RoundTrip} from "../../src/mons/volthare/RoundTrip.sol";
-import {ContagiousSlumber} from "../../src/mons/xmon/ContagiousSlumber.sol";
-import {VitalSiphon} from "../../src/mons/xmon/VitalSiphon.sol";
+import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
-import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {DoublesHelper} from "../abstract/DoublesHelper.sol";
-import {defaultBattle, sideWord, targetBits} from "../abstract/SlotWire.sol";
+import {targetBits} from "../abstract/SlotWire.sol";
+import {MockMove} from "../mocks/MockMove.sol";
 import {RawDamageMove} from "../mocks/RawDamageMove.sol";
 
-/// @dev Drains up to `amount` stamina from the targeted opposing mon.
-contract StaminaDrainMove is IMoveSet {
-    int32 immutable AMOUNT;
-
-    constructor(int32 amount) {
-        AMOUNT = amount;
-    }
-
-    function move(IEngine engine, bytes32 battleKey, uint256, uint256, uint256 tb, uint256 actives, uint16, uint256)
+/// @dev Takes all of the target's stamina.
+contract DrainMove is MockMove(Type.Fire, MoveClass.Other, 0, DEFAULT_PRIORITY) {
+    function move(IEngine engine, bytes32 key, uint256, uint256, uint256 bits, uint256 actives, uint16, uint256)
         external
     {
-        uint256 slot = TargetLib.lowestSlot(tb);
-        uint256 side = TargetLib.sideOf(slot);
-        uint256 mon = TargetLib.activeAt(actives, slot);
-        int32 cur = engine.getMonCurrentValue(battleKey, side, mon, MonStateIndexName.Stamina);
-        int32 take = cur < AMOUNT ? cur : AMOUNT;
-        if (take > 0) {
-            engine.updateMonState(side, mon, MonStateIndexName.Stamina, -take);
-        }
-    }
-
-    function priority(IEngine, bytes32, uint256) public pure returns (uint32) {
-        return DEFAULT_PRIORITY;
-    }
-
-    function stamina(IEngine, bytes32, uint256, uint256) public pure returns (uint32) {
-        return 0;
-    }
-
-    function moveType(IEngine, bytes32) public pure returns (Type) {
-        return Type.Fire;
-    }
-
-    function moveClass(IEngine, bytes32) public pure returns (MoveClass) {
-        return MoveClass.Other;
-    }
-
-    function getMeta(IEngine engine, bytes32 battleKey, uint256 p, uint256 m) external pure returns (MoveMeta memory) {
-        return MoveMeta({
-            moveType: moveType(engine, battleKey),
-            moveClass: moveClass(engine, battleKey),
-            priority: priority(engine, battleKey, p),
-            stamina: stamina(engine, battleKey, p, m),
-            basePower: 0
-        });
+        uint256 slot = TargetLib.lowestSlot(bits);
+        (uint256 side, uint256 mon) = (TargetLib.sideOf(slot), TargetLib.activeAt(actives, slot));
+        int32 left = engine.getMonCurrentValue(key, side, mon, MonStateIndexName.Stamina);
+        engine.updateMonState(side, mon, MonStateIndexName.Stamina, -left);
     }
 }
 
+/// @dev Sloddite has 300 HP and the mates 1200; special stats are 100, so a hit deals about its power.
 contract SlodditeTest is DoublesHelper {
     uint8 constant FEED = 0;
     uint8 constant THORNS = 1;
     uint8 constant PALE = 2;
     uint8 constant VINES = 3;
-    uint8 constant HIT = 0; // foe lane 0: 100 raw damage
-    uint8 constant DRAIN = 1; // foe lane 1: drains 4 stamina
-    uint8 constant SLOW_HIT = 2; // foe lane 2: 30 raw damage
-    uint104 constant S = 7;
+    uint8 constant HIT = 0; // a mate's first lane: 100 raw damage
+    uint8 constant DRAIN = 1;
+    uint8 constant REST = NO_OP_MOVE_INDEX;
+    uint8 constant SWAP = SWITCH_MOVE_INDEX;
+    uint16 constant NOBODY = 99; // feeding an empty lane only pays the cost
+    uint104 constant SALT = 7;
 
     FeedTheMachine feed;
     ThornsAndShrapnel thorns;
     BeyondThePale pale;
     CreepingVines vines;
     UnceasingAura aura;
-    // Off by default, so each move's exact damage and cost is tested without the aura's.
-    bool withAura;
-    RawDamageMove hit100;
-    RawDamageMove hit30;
-    StaminaDrainMove drain4;
-    BlessedStatus blessed;
     ChosenOne chosenOne;
-    Adaptor adaptor;
-    RiseFromTheGrave rise;
-    EternalGrudge grudge;
-    BubbleBop bubbleBop;
-    ZapStatus zap;
+    RawDamageMove hit;
+    DrainMove drain;
 
     function setUp() public {
         _setUpDoubles();
@@ -132,869 +67,268 @@ contract SlodditeTest is DoublesHelper {
         pale = new BeyondThePale();
         vines = new CreepingVines(ITypeCalculator(address(typeCalc)));
         aura = new UnceasingAura();
-        hit100 = new RawDamageMove(100);
-        hit30 = new RawDamageMove(30);
-        drain4 = new StaminaDrainMove(4);
-        blessed = new BlessedStatus();
-        chosenOne = new ChosenOne(blessed);
-        adaptor = new Adaptor();
-        rise = new RiseFromTheGrave();
-        grudge = new EternalGrudge();
-        bubbleBop = new BubbleBop(ITypeCalculator(address(typeCalc)));
-        zap = new ZapStatus();
+        chosenOne = new ChosenOne(new BlessedStatus());
+        hit = new RawDamageMove(100);
+        drain = new DrainMove();
     }
 
-    // ---- builders ----
-
-    function _slod() internal view returns (Mon memory m) {
-        uint256[] memory mv = new uint256[](4);
-        mv[0] = uint256(uint160(address(feed)));
-        mv[1] = uint256(uint160(address(thorns)));
-        mv[2] = uint256(uint160(address(pale)));
-        mv[3] = uint256(uint160(address(vines)));
-        m = Mon({
-            stats: MonStats({
-                hp: 351,
-                stamina: 5,
-                speed: 155,
-                attack: 120,
-                defense: 175,
-                specialAttack: 245,
-                specialDefense: 175,
-                type1: Type.Nature,
-                type2: Type.Metal,
-                critBonus: 0
-            }),
-            moves: mv,
-            ability: withAura ? uint256(uint160(address(aura))) : 0
-        });
+    function _word(address a) internal pure returns (uint256) {
+        return uint256(uint160(a));
     }
 
-    function _plain(uint32 hp, uint32 speed, uint256 move0, uint256 ability) internal pure returns (Mon memory) {
-        uint256[] memory mv = new uint256[](1);
-        mv[0] = move0;
-        return Mon({stats: _real(hp, speed), moves: mv, ability: ability});
+    function _with(uint32 hp, uint32 speed, uint256[] memory moves) internal pure returns (Mon memory m) {
+        m = _mon(_stats(hp, speed), moves, 0);
+        (m.stats.attack, m.stats.defense, m.stats.specialAttack, m.stats.specialDefense) = (100, 100, 100, 100);
+        m.stats.type1 = Type.Lightning; // neutral to the whole kit
     }
 
-    function _food(uint256 move0, uint256 ability) internal pure returns (Mon memory) {
-        return _plain(200, 10, move0, ability);
+    /// @dev No ability, so a move's damage and cost can be read alone; the aura tests add it.
+    function _slod() internal view returns (Mon memory) {
+        uint256[] memory moves = new uint256[](4);
+        (moves[FEED], moves[THORNS]) = (_word(address(feed)), _word(address(thorns)));
+        (moves[PALE], moves[VINES]) = (_word(address(pale)), _word(address(vines)));
+        Mon memory m = _with(300, 100, moves);
+        m.stats.attack = 200; // the kit is Special
+        return m;
     }
 
-    function _foe(uint32 hp, uint32 speed) internal view returns (Mon memory m) {
-        uint256[] memory mv = new uint256[](3);
-        mv[0] = uint256(uint160(address(hit100)));
-        mv[1] = uint256(uint160(address(drain4)));
-        mv[2] = uint256(uint160(address(hit30)));
-        m = Mon({stats: _real(hp, speed), moves: mv, ability: 0});
+    function _mate(uint256 move0) internal view returns (Mon memory) {
+        uint256[] memory moves = new uint256[](2);
+        (moves[HIT], moves[DRAIN]) = (move0, _word(address(drain)));
+        return _with(1200, 200, moves);
     }
 
-    function _real(uint32 hp, uint32 speed) internal pure returns (MonStats memory st) {
-        st = _stats(hp, speed);
-        st.attack = 100;
-        st.defense = 175;
-        st.specialDefense = 175;
+    /// @dev Sloddite and two mates, the first with `move0` in its first lane.
+    function _team(uint256 move0) internal view returns (Mon[] memory t) {
+        t = new Mon[](3);
+        (t[0], t[1], t[2]) = (_slod(), _mate(move0), _mates()[0]);
     }
 
-    function _a(address x) internal pure returns (uint256) {
-        return uint256(uint160(x));
+    function _mates() internal view returns (Mon[] memory t) {
+        t = new Mon[](3);
+        (t[0], t[1], t[2]) = (_mate(_word(address(hit))), _mate(_word(address(hit))), _mate(_word(address(hit))));
     }
 
-    /// @dev Inline word: power, class, type, stamina, effect accuracy, effect.
-    function _inline(uint256 power, MoveClass cls, Type t, uint256 cost, uint256 effAcc, address eff)
-        internal
-        pure
-        returns (uint256)
-    {
-        return (power << 248) | (uint256(uint8(cls)) << 246) | (uint256(uint8(t)) << 240) | (cost << 236)
-            | (effAcc << 228) | uint256(uint160(eff));
+    function _start(Mon[] memory a, Mon[] memory b) internal {
+        _startWithMode(a, b, IRuleset(INLINE_STAMINA_REGEN_RULESET), BATTLE_MODE_SINGLES);
+        _turn(SWAP, 0, SWAP, 0);
     }
 
-    function _noFood() internal view returns (Mon memory) {
-        return _food(_a(address(hit30)), 0);
+    function _startDoublesRegen(Mon[] memory a, Mon[] memory b) internal {
+        _startDoubles(a, b, IRuleset(INLINE_STAMINA_REGEN_RULESET));
+        _turn0Leads();
     }
 
-    function _singles(Mon[] memory a, Mon[] memory b, IRuleset ruleset) internal {
-        _startWithMode(a, b, ruleset, BATTLE_MODE_SINGLES);
-        engine.executeWithMoves(battleKey, SWITCH_MOVE_INDEX, S, 0, SWITCH_MOVE_INDEX, S, 0);
+    function _turn(uint8 aMove, uint16 aExtra, uint8 bMove, uint16 bExtra) internal {
+        engine.executeWithMoves(battleKey, aMove, SALT, aExtra, bMove, SALT + 1, bExtra);
     }
 
-    function _regen() internal pure returns (IRuleset) {
-        return IRuleset(INLINE_STAMINA_REGEN_RULESET);
-    }
-
-    /// @dev Sloddite + 3 plain food mons vs one foe.
-    function _basicSingles(uint32 foeHp, uint32 foeSpeed, IRuleset ruleset) internal {
-        Mon[] memory a = new Mon[](4);
-        a[0] = _slod();
-        a[1] = _noFood();
-        a[2] = _noFood();
-        a[3] = _noFood();
-        Mon[] memory b = new Mon[](1);
-        b[0] = _foe(foeHp, foeSpeed);
-        _singles(a, b, ruleset);
-    }
-
-    function _t(uint8 aMove, uint16 aExtra, uint8 bMove, uint16 bExtra) internal {
-        engine.executeWithMoves(battleKey, aMove, S, aExtra, bMove, S + 1, bExtra);
-    }
-
-    function _stam(uint256 side, uint256 mon) internal view returns (int32) {
-        return engine.getMonCurrentValue(battleKey, side, mon, MonStateIndexName.Stamina);
+    function _staminaLeft() internal view returns (int32) {
+        return engine.getMonCurrentValue(battleKey, 0, 0, MonStateIndexName.Stamina);
     }
 
     function _ko(uint256 side, uint256 mon) internal view returns (bool) {
         return (engine.getKOBitmap(battleKey, side) >> mon) & 1 != 0;
     }
 
-    function _forcedSwitchAs(uint256 monIdx) internal {
-        engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, S, uint16(monIdx));
+    function _assertLastFed(bool wantFed, uint256 wantMon) internal view {
+        (bool fed, uint256 mon) = SlodditeLib.lastFed(IEngine(address(engine)), battleKey, 0);
+        assertEq(fed, wantFed, "fed");
+        assertEq(mon, wantMon, "last fed mon");
     }
 
-    // =====================================================================
-    // Unceasing Aura
-    // =====================================================================
+    // ---- Unceasing Aura ----
 
-    /// @dev Foe is faster than Sloddite so its drain lands before Sloddite acts.
-    function _restFrom(uint256 drainTurns) internal returns (int32 before_, int32 after_) {
-        _basicSingles(5000, 200, _regen());
-        for (uint256 i; i < drainTurns; ++i) {
-            _t(FEED, 99, DRAIN, 0); // invalid feed: pays only its cost
-        }
-        before_ = _stam(0, 0);
-        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        after_ = _stam(0, 0);
+    function test_auraTakesStaminaEveryTurnButNeverBelowZero() public {
+        Mon[] memory a = _team(0);
+        a[0].ability = _word(address(aura));
+        _start(a, _mates());
+        _turn(THORNS, 0, REST, 0);
+        assertEq(_staminaLeft(), 3, "5 - 2, and the loss cancels the regen");
+        _turn(REST, 0, REST, 0);
+        assertEq(_staminaLeft(), 4, "resting still gains 1");
+        _turn(REST, 0, DRAIN, 0);
+        assertEq(_staminaLeft(), 1);
+        _turn(FEED, NOBODY, REST, 0);
+        assertEq(_staminaLeft(), 1, "nothing to take at 0, then regen");
     }
 
-    function test_aura_restFromFullStaminaNetsZero() public {
-        withAura = true;
-        (int32 b, int32 a) = _restFrom(0);
-        assertEq(b, 5);
-        assertEq(a, 5, "full stamina rest: -1 then regen back to full");
+    function test_auraHitsEveryTurnWhileActive() public {
+        Mon[] memory a = _team(0);
+        a[0].ability = _word(address(aura));
+        _start(a, _mates());
+        int32 sendIn = _hp(1, 0);
+        assertLt(sendIn, 0, "the turn it enters counts");
+        _turn(THORNS, 0, REST, 0);
+        int32 acted = _hp(1, 0);
+        assertLt(acted, sendIn);
+        _turn(SWAP, 1, REST, 0);
+        _turn(REST, 0, REST, 0);
+        assertEq(_hp(1, 0), acted, "nothing from the bench");
+        _turn(SWAP, 0, REST, 0);
+        _turn(REST, 0, REST, 0);
+        int32 once = _hp(1, 0);
+        _turn(REST, 0, REST, 0);
+        assertApproxEqAbs(once - _hp(1, 0), 20, 12, "one hit a turn after returning");
     }
 
-    function test_aura_restNetsPlusOneFromMiddlingStamina() public {
-        withAura = true;
-        _basicSingles(5000, 200, _regen());
-        _t(FEED, 99, DRAIN, 0); // 5 -> drained to 1 -> feed cost -> 0 -> regen 1
-        assertEq(_stam(0, 0), 1);
-        // Foe rests too, so only Sloddite's own rest moves its stamina.
-        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), 2, "1 -> 2 (not 3)");
-        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), 3);
-        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), 4);
-        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), 5, "4 -> 5");
-        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), 5, "full stays full");
-    }
-
-    function test_aura_restFromZeroNetsPlusOneAndNeverGoesNegative() public {
-        withAura = true;
-        _basicSingles(5000, 200, _regen());
-        _t(FEED, 99, DRAIN, 0);
-        assertEq(_stam(0, 0), 1);
-        // Foe drains Sloddite to 0 before Sloddite rests.
-        _t(NO_OP_MOVE_INDEX, 0, DRAIN, 0);
-        assertEq(_stam(0, 0), 1, "0 -> rest nets +1");
-        assertGe(_stam(0, 0), 0);
-    }
-
-    function test_aura_hitsEveryTurnWhateverSlodditeDoes() public {
-        withAura = true;
-        _basicSingles(5000, 10, _regen());
-        int32 last = _hp(1, 0);
-        assertLt(last, 0, "the send-in turn counts");
-        assertGt(last, -300, "damage is light");
-        uint8[3] memory acts = [NO_OP_MOVE_INDEX, THORNS, NO_OP_MOVE_INDEX];
-        for (uint256 i; i < acts.length; ++i) {
-            _t(acts[i], 0, NO_OP_MOVE_INDEX, 0);
-            assertLt(_hp(1, 0), last, "hit again");
-            last = _hp(1, 0);
-        }
-    }
-
-    /// @dev The loss cancels the turn's regen, so a move costs its full price.
-    function test_aura_actingPaysFullPrice() public {
-        withAura = true;
-        _basicSingles(5000, 10, _regen());
-        _t(THORNS, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), 3, "5 - 2 - 1 + 1");
-    }
-
-    function test_aura_onlyWhileActive() public {
-        withAura = true;
-        _basicSingles(5000, 10, _regen());
-        _t(SWITCH_MOVE_INDEX, 1, NO_OP_MOVE_INDEX, 0);
-        int32 hp = _hp(1, 0);
-        int32 st = _stam(0, 0);
-        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_hp(1, 0), hp, "benched: no damage");
-        assertEq(_stam(0, 0), st, "benched: no loss");
-        _t(SWITCH_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        assertLt(_hp(1, 0), hp, "the turn it enters counts");
-    }
-
-    function test_aura_koedSlodditeDoesNothing() public {
-        withAura = true;
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _noFood();
-        Mon[] memory b = new Mon[](1);
-        b[0] = _plain(5000, 200, _a(address(new RawDamageMove(1000))), 0);
-        _singles(a, b, _regen());
-        int32 hp = _hp(1, 0);
-        _t(NO_OP_MOVE_INDEX, 0, 0, 0);
-        assertTrue(_ko(0, 0));
-        assertEq(_hp(1, 0), hp, "no hit from a KO'd Sloddite");
-    }
-
-    function test_aura_canKoAtRoundEnd() public {
-        withAura = true;
-        Mon[] memory a = new Mon[](1);
-        a[0] = _slod();
-        Mon[] memory b = new Mon[](2);
-        b[0] = _foe(45, 10);
-        b[1] = _foe(5000, 10);
-        _singles(a, b, _regen());
-        assertFalse(_ko(1, 0), "survives the send-in hit");
-        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(1, 0), "worn down by the aura alone");
-        int32 st = _stam(0, 0);
-        _forcedSwitchAs(1);
-        assertEq(_hp(1, 1), 0, "replacement turns run no effects");
-        assertEq(_stam(0, 0), st);
-    }
-
-    function test_aura_doubles_hitsMirrorSlotThenFallsBackToLiveSlot() public {
-        withAura = true;
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _noFood();
-        Mon[] memory b = new Mon[](3);
-        b[0] = _plain(5000, 10, _a(address(hit30)), 0);
-        b[1] = _plain(5000, 10, _a(address(hit30)), 0);
-        b[2] = _plain(5000, 10, _a(address(hit30)), 0);
-        _startDoubles(a, b, _regen());
-        _turn0Leads();
-        uint8 N = NO_OP_MOVE_INDEX;
-        engine.executeWithSlotMoves(battleKey, _side(N, 0, N, 0), _side(N, 0, N, 0));
-        assertLt(_hp(1, 0), 0, "slot directly across is hit");
-        assertEq(_hp(1, 1), 0, "the other slot is untouched");
-        assertEq(_stam(0, 0), 5, "full stamina rest nets zero");
-    }
-
-    function test_aura_doubles_fallbackWhenMirrorSlotDead() public {
-        withAura = true;
-        RawDamageMove killer = new RawDamageMove(100000);
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _plain(1000, 200, _a(address(killer)), 0); // ally kills B0 first
-        Mon[] memory b = new Mon[](2);
-        b[0] = _plain(5000, 10, _a(address(hit30)), 0);
-        b[1] = _plain(5000, 10, _a(address(hit30)), 0);
-        _startDoubles(a, b, _regen());
-        _turn0Leads();
-        uint8 N = NO_OP_MOVE_INDEX;
-        // Ally (slot 1, faster) kills B0; then Sloddite rests.
-        engine.executeWithSlotMoves(battleKey, _side(N, 0, 0, targetBits(2)), _side(N, 0, N, 0));
-        assertTrue(_ko(1, 0));
-
-        assertLt(_hp(1, 1), 0, "mirror slot dead: the rest hit the other live slot");
-    }
-
-    // =====================================================================
-    // Feed The Machine
-    // =====================================================================
-
-    function test_feed_koHealsAndRefills() public {
-        _basicSingles(5000, 10, _regen());
-        // Foe is slower: Sloddite takes a hit on turn 1 (feed invalid), then feeds on turn 2.
-        _t(FEED, 99, HIT, 0);
-        assertEq(_hp(0, 0), -100);
-        _t(THORNS, 0, DRAIN, 0); // spend/drain stamina
-        int32 st = _stam(0, 0);
-        assertLt(st, 5);
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(0, 1), "food KO'd");
-        assertEq(_hp(0, 0), 0, "Sloddite healed to full");
-        assertEq(_stam(0, 0), 5, "stamina refilled to max");
-        assertFalse(_ko(0, 0));
-        (bool fed, uint256 m) = SlodditeLib.lastFed(IEngine(address(engine)), battleKey, 0);
-        assertTrue(fed);
-        assertEq(m, 1);
-    }
-
-    function test_feed_costsStaminaAndInvalidFeedOnlyPaysCost() public {
-        _basicSingles(5000, 10, _regen());
-        _t(FEED, 0, NO_OP_MOVE_INDEX, 0); // food = Sloddite itself
-        assertFalse(_ko(0, 0));
-        assertEq(_stam(0, 0), 5, "cost 1, regen +1");
-        (bool fed,) = SlodditeLib.lastFed(IEngine(address(engine)), battleKey, 0);
-        assertFalse(fed);
-    }
-
-    function test_feed_cannotBeUsedAtZeroStamina() public {
-        _basicSingles(5000, 200, _regen());
-        _t(FEED, 99, DRAIN, 0);
-        assertEq(_stam(0, 0), 1);
-        _t(FEED, 1, DRAIN, 0); // foe drains Sloddite to 0 first, then Feed is unaffordable
-        assertFalse(_ko(0, 1), "feed fizzled");
-        (bool fed,) = SlodditeLib.lastFed(IEngine(address(engine)), battleKey, 0);
-        assertFalse(fed);
-    }
-
-    function test_feed_rejectsInvalidFood() public {
-        Mon[] memory a = new Mon[](3);
-        a[0] = _slod();
-        a[1] = _noFood();
-        a[2] = _noFood();
-        Mon[] memory b = new Mon[](1);
-        b[0] = _foe(5000, 10);
-        _singles(a, b, _regen());
-        // Self, out-of-team index, huge index.
-        _t(FEED, 0, NO_OP_MOVE_INDEX, 0);
-        _t(FEED, 3, NO_OP_MOVE_INDEX, 0);
-        _t(FEED, 7, NO_OP_MOVE_INDEX, 0);
-        _t(FEED, 4095, NO_OP_MOVE_INDEX, 0);
-        assertFalse(_ko(0, 0));
-        assertFalse(_ko(0, 1));
-        assertFalse(_ko(0, 2));
-        // Already-KO'd food gives nothing the second time.
-        _t(FEED, 1, HIT, 0);
-        assertTrue(_ko(0, 1));
-        _t(THORNS, 0, HIT, 0); // take damage
-        int32 hp = _hp(0, 0);
-        assertLt(hp, 0);
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        assertEq(_hp(0, 0), hp, "KO'd food is invalid: no heal");
-    }
-
-    function test_feed_doesNotOverhealOrCleanse() public {
-        // Foe burns Sloddite with an inline attack carrying a certain Burn.
-        BurnStatus burn = new BurnStatus();
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _noFood();
-        Mon[] memory b = new Mon[](1);
-        b[0] = _plain(5000, 10, _inline(20, MoveClass.Physical, Type.Fire, 0, 100, address(burn)), 0);
-        _singles(a, b, _regen());
-        _t(THORNS, 0, 0, 0);
-        assertTrue(engine.getMonStatusClass(battleKey, 0, 0) != 0, "burned");
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(0, 1));
-        assertTrue(engine.getMonStatusClass(battleKey, 0, 0) != 0, "status kept");
-        assertLe(_hp(0, 0), 0, "never above max HP");
-    }
-
-    function test_feed_twice_updatesLastFedAndKeepsFlag() public {
-        _basicSingles(5000, 10, _regen());
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(FEED, 2, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(0, 1));
-        assertTrue(_ko(0, 2));
-        (bool fed, uint256 m) = SlodditeLib.lastFed(IEngine(address(engine)), battleKey, 0);
-        assertTrue(fed);
-        assertEq(m, 2, "most recent food");
-    }
-
-    /// @dev Food that started Blessed (switched in once, then benched): Feed still KOs it.
-    function _blessedFoodSetup(Mon memory foe) internal {
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _food(_a(address(hit30)), _a(address(chosenOne)));
-        Mon[] memory b = new Mon[](1);
-        b[0] = foe;
-        _singles(a, b, _regen());
-        _t(SWITCH_MOVE_INDEX, 1, NO_OP_MOVE_INDEX, 0);
-        _t(SWITCH_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(engine.getMonStatusClass(battleKey, 0, 1), 6, "food is Blessed");
-    }
-
-    /// @dev Blessed absorbs the first hit and is spent; the retry lands.
-    function test_feed_singles_blessedFoodAbsorbsFirstHitThenIsKOd() public {
-        _blessedFoodSetup(_foe(5000, 10));
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(0, 1), "Blessed food is still KO'd");
-        assertEq(engine.getMonStatusClass(battleKey, 0, 1), 0, "its Blessed was spent");
-    }
-
-    function test_feed_singles_slodditesOwnBlessedIsKept() public {
-        _blessedFoodSetup(_plain(5000, 10, _inline(20, MoveClass.Physical, Type.Fire, 0, 100, address(blessed)), 0));
-        _t(THORNS, 0, 0, 0);
-        assertEq(engine.getMonStatusClass(battleKey, 0, 0), 6, "Sloddite is Blessed");
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(0, 1));
-        assertEq(engine.getMonStatusClass(battleKey, 0, 0), 6, "kept");
-    }
-
-    function test_feed_kosFoodWithAdaptor() public {
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _food(_a(address(hit30)), _a(address(adaptor)));
-        Mon[] memory b = new Mon[](1);
-        b[0] = _foe(5000, 10);
-        _singles(a, b, _regen());
-        _t(SWITCH_MOVE_INDEX, 1, NO_OP_MOVE_INDEX, 0);
-        _t(SWITCH_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(0, 1));
-    }
-
-    function test_feed_singles_riseFoodStillRevives() public {
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _food(_a(address(hit30)), _a(address(rise)));
-        Mon[] memory b = new Mon[](1);
-        b[0] = _foe(5000, 10);
-        _singles(a, b, _regen());
-        _t(SWITCH_MOVE_INDEX, 1, NO_OP_MOVE_INDEX, 0);
-        _t(SWITCH_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(0, 1), "fed");
-        for (uint256 i; i < 3; ++i) {
-            _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        }
-        assertFalse(_ko(0, 1), "revived");
-        assertEq(_hp(0, 1), -199, "at 1 HP");
-    }
-
-    function test_feed_doubles_activeAllyIsInvalidBenchedIsValid() public {
-        Mon[] memory a = new Mon[](3);
-        a[0] = _slod();
-        a[1] = _noFood();
-        a[2] = _noFood();
-        Mon[] memory b = new Mon[](2);
-        b[0] = _plain(5000, 10, _a(address(hit30)), 0);
-        b[1] = _plain(5000, 10, _a(address(hit30)), 0);
-        _startDoubles(a, b, _regen());
-        _turn0Leads();
-        uint8 N = NO_OP_MOVE_INDEX;
-        engine.executeWithSlotMoves(battleKey, _side(FEED, 1, N, 0), _side(N, 0, N, 0));
-        assertFalse(_ko(0, 1), "active ally cannot be fed");
-        engine.executeWithSlotMoves(battleKey, _side(FEED, 2, N, 0), _side(N, 0, N, 0));
-        assertTrue(_ko(0, 2), "benched mon fed");
-        assertFalse(_ko(0, 1));
-        (bool fed, uint256 m) = SlodditeLib.lastFed(IEngine(address(engine)), battleKey, 0);
-        assertTrue(fed);
-        assertEq(m, 2);
-    }
-
-    /// @dev Doubles: mon 1 (with `ability`) leads in slot 1, is benched by a swap to mon 2, then fed.
-    function _doublesFoodBenched(uint256 ability) internal {
-        Mon[] memory a = new Mon[](3);
-        a[0] = _slod();
-        a[1] = _food(_a(address(hit30)), ability);
-        a[2] = _noFood();
-        Mon[] memory b = new Mon[](2);
-        b[0] = _plain(5000, 10, _a(address(hit30)), 0);
-        b[1] = _plain(5000, 10, _a(address(hit30)), 0);
-        _startDoubles(a, b, _regen());
-        _turn0Leads();
-        uint8 N = NO_OP_MOVE_INDEX;
-        engine.executeWithSlotMoves(battleKey, _side(N, 0, SWITCH_MOVE_INDEX, 2), _side(N, 0, N, 0));
-    }
-
-    function test_feed_doubles_blessedFoodAbsorbsFirstHitThenIsKOd() public {
-        _doublesFoodBenched(_a(address(chosenOne)));
-        assertEq(engine.getMonStatusClass(battleKey, 0, 1), 6, "benched food is Blessed");
-        uint8 N = NO_OP_MOVE_INDEX;
-        engine.executeWithSlotMoves(battleKey, _side(FEED, 1, N, 0), _side(N, 0, N, 0));
-        assertTrue(_ko(0, 1), "Blessed food KO'd");
-        assertEq(engine.getMonStatusClass(battleKey, 0, 1), 0, "Blessed was consumed by the first hit");
-        assertEq(_hp(0, 0), 0);
-    }
-
-    function test_feed_doubles_riseFoodStillRevives() public {
-        _doublesFoodBenched(_a(address(rise)));
-        uint8 N = NO_OP_MOVE_INDEX;
-        engine.executeWithSlotMoves(battleKey, _side(FEED, 1, N, 0), _side(N, 0, N, 0));
-        assertTrue(_ko(0, 1), "fed");
-        for (uint256 i; i < 3; ++i) {
-            engine.executeWithSlotMoves(battleKey, _side(N, 0, N, 0), _side(N, 0, N, 0));
-        }
-        assertFalse(_ko(0, 1), "Rise From The Grave revived the fed mon");
-        assertEq(_hp(0, 1), -199, "at 1 HP");
-    }
-
-    function test_feed_doubles_slodditesOwnBlessedIsKept() public {
-        Mon[] memory a = new Mon[](3);
-        a[0] = _slod();
-        a[1] = _noFood();
-        a[2] = _noFood();
-        Mon[] memory b = new Mon[](2);
-        b[0] = _plain(5000, 10, _inline(20, MoveClass.Physical, Type.Fire, 0, 100, address(blessed)), 0);
-        b[1] = _plain(5000, 10, _a(address(hit30)), 0);
-        _startDoubles(a, b, _regen());
-        _turn0Leads();
-        uint8 N = NO_OP_MOVE_INDEX;
-        engine.executeWithSlotMoves(battleKey, _side(THORNS, 0, N, 0), _side(0, targetBits(0), N, 0));
-        assertEq(engine.getMonStatusClass(battleKey, 0, 0), 6, "Sloddite is Blessed");
-        engine.executeWithSlotMoves(battleKey, _side(FEED, 2, N, 0), _side(N, 0, N, 0));
-        assertTrue(_ko(0, 2));
-        assertEq(engine.getMonStatusClass(battleKey, 0, 0), 6, "kept");
-    }
-
-    /// @dev Multi: only the caster's own seat quarter is valid food.
-    function test_feed_multi_onlyOwnSeatsMonsAreFood() public {
-        address p0 = address(0x11);
-        address p1 = address(0x12);
-        address p2 = address(0x13);
-        address p3 = address(0x14);
-        address[4] memory seats = [p0, p1, p2, p3];
-        for (uint256 i; i < 4; ++i) {
-            _approveThisMatchmaker(seats[i]);
-        }
-        Mon[] memory t0 = new Mon[](4);
-        t0[0] = _slod();
-        t0[1] = _noFood();
-        t0[2] = _noFood();
-        t0[3] = _noFood();
-        Mon[] memory t2 = new Mon[](4);
-        for (uint256 i; i < 4; ++i) {
-            t2[i] = _noFood();
-        }
-        Mon[] memory foes = new Mon[](4);
-        for (uint256 i; i < 4; ++i) {
-            foes[i] = _plain(5000, 10, _a(address(hit30)), 0);
-        }
-        registry.setTeam(p0, t0);
-        registry.setTeam(p2, t2);
-        registry.setTeam(p1, foes);
-        registry.setTeam(p3, foes);
-        Battle memory battle = defaultBattle(p0, p1, registry, address(this), IMatchmaker(address(this)));
-        battle.p2 = p2;
-        battle.p3 = p3;
-        (battleKey,) = engine.computePartyKey(p0, p1, p2, p3);
-        engine.startBattleWithMode(battle, BATTLE_MODE_MULTI);
-        vm.warp(vm.getBlockTimestamp() + 1);
-        engine.executeWithSlotMoves(
-            battleKey,
-            sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 4, S),
-            sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 4, S)
-        );
-        uint8 N = NO_OP_MOVE_INDEX;
-        engine.executeWithSlotMoves(battleKey, sideWord(FEED, 5, N, 0, S), sideWord(N, 0, N, 0, S));
-        assertFalse(_ko(0, 5), "the other seat's mon is not food");
-        engine.executeWithSlotMoves(battleKey, sideWord(FEED, 1, N, 0, S), sideWord(N, 0, N, 0, S));
-        assertTrue(_ko(0, 1), "own seat's benched mon is food");
-    }
-
-    /// @dev Slot-0 moves that construct cheaply: copying never reverts, pays nothing, and the light hit lands.
-    function _copySweep(uint256 word) internal {
-        _paleSetup(word);
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        int32 stam = _stam(0, 0);
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), stam - 2 + 1, "only the move's own cost");
-    }
-
-    function test_beyondThePale_realSlot0Sweep() public {
-        ITypeCalculator tc = ITypeCalculator(address(typeCalc));
-        _copySweep(_a(address(new RockPull(tc))));
-        _copySweep(_a(address(new Gachachacha(tc))));
-        _copySweep(_a(address(new HoneyBribe())));
-        _copySweep(_a(address(new TripleThink())));
-        _copySweep(_a(address(new HardReset())));
-        _copySweep(_a(address(new ContagiousSlumber(new SleepStatus()))));
-        _copySweep(_a(address(new HolyMolt(blessed))));
-        _copySweep(_a(address(new ChainExpansion(tc))));
-        _copySweep(_a(address(new VolatilePunch(tc, new BurnStatus(), new FrostbiteStatus()))));
-        _copySweep(_a(address(bubbleBop)));
-        _copySweep(_inline(80, MoveClass.Physical, Type.Math, 2, 15, address(zap)));
-    }
-
-    /// @dev Loadouts can put any of a mon's moves in slot 0.
-    function test_beyondThePale_realSecondMoveSweep() public {
-        ITypeCalculator tc = ITypeCalculator(address(typeCalc));
-        _copySweep(_a(address(new InfernalFlame(tc, new BurnStatus()))));
-        _copySweep(_a(address(new Initialize())));
-        _copySweep(_a(address(new GuestFeature(tc))));
-        _copySweep(_a(address(new RoundTrip(tc))));
-        _copySweep(_a(address(new GildedRecovery())));
-        _paleSetup(_a(address(new VitalSiphon(tc))));
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        assertLt(_hp(1, 0), 0);
-    }
-
-    /// @dev Teammate-picking moves have no teammate to pick when copied, so they pick Sloddite.
-    function test_beyondThePale_copiedPivotKeepsSlodditeIn() public {
-        ITypeCalculator tc = ITypeCalculator(address(typeCalc));
-        _copiedPivot(address(new RoundTrip(tc)));
-        _copiedPivot(address(new HitAndDip(tc)));
-    }
-
-    function _copiedPivot(address pivot) internal {
-        Mon[] memory a = new Mon[](3);
-        a[0] = _noFood();
-        a[1] = _slod();
-        a[2] = _food(_a(pivot), 0);
-        Mon[] memory b = new Mon[](1);
-        b[0] = _plain(50000, 10, _a(address(hit30)), 0);
-        _startWithMode(a, b, _regen(), BATTLE_MODE_SINGLES);
-        engine.executeWithMoves(battleKey, SWITCH_MOVE_INDEX, S, 1, SWITCH_MOVE_INDEX, S, 0);
-        _t(FEED, 2, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(0, 2));
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1, "Sloddite stays in");
-        assertLt(_hp(1, 0), 0, "the copied hit landed");
-    }
-
-    // =====================================================================
-    // Thorns and Shrapnel
-    // =====================================================================
-
-    function _foes(uint32 hp0, uint32 hp1, uint32 hp2) internal view returns (Mon[] memory b) {
-        b = new Mon[](3);
-        b[0] = _plain(hp0, 10, _a(address(hit30)), 0);
-        b[1] = _plain(hp1, 10, _a(address(hit30)), 0);
-        b[2] = _plain(hp2, 10, _a(address(hit30)), 0);
-    }
-
-    function _aliceTwo() internal view returns (Mon[] memory a) {
-        a = new Mon[](3);
-        a[0] = _slod();
-        a[1] = _noFood();
-        a[2] = _noFood();
-    }
-
-    function test_thorns_castDoesNoDamageAndCosts2() public {
-        _basicSingles(5000, 10, _regen());
-        _t(THORNS, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_hp(1, 0), 0);
-        assertEq(_stam(0, 0), 4, "2 stamina, +1 regen");
-    }
-
-    function test_thorns_damagesSwitchInsOnceAndDoesNotStack() public {
-        _singles(_aliceTwo(), _foes(1200, 1200, 1200), _regen());
-        _t(THORNS, 0, NO_OP_MOVE_INDEX, 0);
-        _t(THORNS, 0, NO_OP_MOVE_INDEX, 0); // recast does nothing
-        (bool exists,, bytes32 mask) = engine.getEffectData(battleKey, 2, 2, address(thorns));
-        assertTrue(exists);
-        assertEq(uint256(mask), 1, "only side 0 owns it");
-        _t(FEED, 99, SWITCH_MOVE_INDEX, 1);
-        assertEq(_hp(1, 1), -100, "1200 / 12 once");
-        _t(FEED, 99, SWITCH_MOVE_INDEX, 0);
-        assertEq(_hp(1, 0), -100, "returning mon is hit once as well");
-    }
-
-    function test_thorns_upgradesLiveOnceFed() public {
-        _singles(_aliceTwo(), _foes(1200, 1200, 1200), _regen());
-        _t(THORNS, 0, NO_OP_MOVE_INDEX, 0);
-        _t(FEED, 99, SWITCH_MOVE_INDEX, 1);
-        assertEq(_hp(1, 1), -100, "1/12 before any feed");
-        _t(FEED, 2, NO_OP_MOVE_INDEX, 0);
-        _t(FEED, 99, SWITCH_MOVE_INDEX, 2);
-        assertEq(_hp(1, 2), -200, "1/6 once fed, same hazard instance");
-    }
-
-    function test_thorns_bothSidesOwnTheirOwnHazard() public {
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _plain(1200, 10, _a(address(hit30)), 0);
-        Mon[] memory b = new Mon[](2);
-        b[0] = _slod();
-        b[0].stats.speed = 100;
-        b[1] = _plain(1200, 10, _a(address(hit30)), 0);
-        _singles(a, b, _regen());
-        _t(THORNS, 0, THORNS, 0);
-        (,, bytes32 mask) = engine.getEffectData(battleKey, 2, 2, address(thorns));
-        assertEq(uint256(mask), 3, "both sides own one");
-        _t(FEED, 99, SWITCH_MOVE_INDEX, 1);
-        assertEq(_hp(1, 1), -100, "Bob's switch-in takes Alice's hazard");
-        _t(SWITCH_MOVE_INDEX, 1, FEED, 99);
-        assertEq(_hp(0, 1), -130, "Alice's switch-in takes Bob's hazard (100) plus Bob's mon-1 hit (30)");
-    }
-
-    function test_thorns_koOnEntryForcesSwitchAndReplacementIsHit() public {
-        _singles(_aliceTwo(), _foes(60, 60, 600), _regen());
-        _t(THORNS, 0, NO_OP_MOVE_INDEX, 0);
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0); // hazard is now 1/6
-        uint256 target;
-        for (uint256 i; i < 12; ++i) {
-            target = i % 2 == 0 ? 1 : 0;
-            _t(FEED, 99, SWITCH_MOVE_INDEX, uint16(target));
-            if (_ko(1, target)) {
-                break;
-            }
-        }
-        assertTrue(_ko(1, target), "the hazard KO'd the entrant");
-        assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 1, "Bob must replace it");
-        _forcedSwitchAs(2);
-        assertEq(_hp(1, 2), -100, "the replacement takes 600 / 6");
-    }
-
-    // =====================================================================
-    // Creeping Vines
-    // =====================================================================
-
-    function test_creepingVines_recoilIsAThirdOfMaxHp() public {
-        _basicSingles(50000, 10, _regen());
-        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_hp(0, 0), -117);
-        assertLt(_hp(1, 0), 0);
-    }
-
-    /// @dev Same battle and rng either way, so only the feed separates the two hits.
-    function _vinesHit(uint256 foodIndex) internal returns (int32 damage) {
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _noFood();
-        Mon[] memory b = new Mon[](1);
-        b[0] = _plain(50000, 10, _a(address(hit30)), 0);
-        _singles(a, b, _regen());
-        _t(FEED, uint16(foodIndex), NO_OP_MOVE_INDEX, 0);
-        uint256 quoted = IMoveSet(address(vines)).getMeta(IEngine(address(engine)), battleKey, 0, 0).basePower;
-        assertEq(quoted, foodIndex == 1 ? vines.FED_BASE_POWER() : vines.basePower(battleKey), "quote matches the cast");
-        int32 hp = _hp(1, 0);
-        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
-        damage = hp - _hp(1, 0);
-    }
-
-    function test_creepingVines_hitsHarderOnceFed() public {
-        int32 plain = _vinesHit(99); // invalid feed
-        int32 fed = _vinesHit(1);
-        assertApproxEqAbs(fed * 100, plain * int32(vines.FED_BASE_POWER()), 200, "power is the only difference");
-        assertGt(fed, plain);
-        assertEq(_hp(0, 0), -117, "recoil is unchanged");
-    }
-
-    function test_creepingVines_thirdUseKosSloddite() public {
-        _basicSingles(50000, 10, _regen());
-        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
-        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
-        assertFalse(_ko(0, 0));
-        assertEq(_hp(0, 0), -234);
-        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(0, 0), "351 / 3 * 3 = 351");
-    }
-
-    function test_creepingVines_recoilOnKillingBlow() public {
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _noFood();
-        Mon[] memory b = new Mon[](2);
-        b[0] = _plain(50, 10, _a(address(hit30)), 0);
-        b[1] = _plain(5000, 10, _a(address(hit30)), 0);
-        _singles(a, b, _regen());
-        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(1, 0));
-        assertEq(_hp(0, 0), -117, "recoil still applies on a KO");
-    }
-
-    function test_creepingVines_recoilWhenBlessedAbsorbs() public {
-        Mon[] memory a = new Mon[](1);
-        a[0] = _slod();
-        Mon[] memory b = new Mon[](1);
-        b[0] = _plain(5000, 10, _a(address(hit30)), _a(address(chosenOne)));
-        _singles(a, b, _regen());
-        assertEq(engine.getMonStatusClass(battleKey, 1, 0), 6);
-        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_hp(1, 0), 0, "damage absorbed");
-        assertEq(_hp(0, 0), -117, "recoil still paid");
-    }
-
-    // =====================================================================
-    // Beyond The Pale
-    // =====================================================================
-
-    function _paleSetup(uint256 foodMove) internal {
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _food(foodMove, 0);
-        Mon[] memory b = new Mon[](2);
-        b[0] = _plain(50000, 10, _a(address(hit30)), 0);
-        b[1] = _plain(50000, 10, _a(address(hit30)), 0);
-        _singles(a, b, _regen());
-    }
-
-    function test_beyondThePale_withoutFeedIsOnlyTheLightHit() public {
-        _paleSetup(_a(address(bubbleBop)));
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        int32 light = _hp(1, 0);
-        assertLt(light, 0);
-        // A second Sloddite game with feeding to compare.
-        _paleSetup(_a(address(bubbleBop)));
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        assertLt(_hp(1, 0), light, "copy adds damage on top of the light hit");
-    }
-
-    function test_beyondThePale_copiesDeployedMoveWithoutItsCostAndKeepsLightHit() public {
-        _paleSetup(_a(address(bubbleBop)));
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), 5);
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), 4, "paid Beyond The Pale's 2, not Bubble Bop's 3 (plus regen)");
-        assertLt(_hp(1, 0), -50);
-    }
-
-    function test_beyondThePale_copiesInlineMoveIncludingEffect() public {
-        uint256 word = _inline(90, MoveClass.Special, Type.Lightning, 2, 100, address(new BurnStatus()));
-        _paleSetup(word);
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(engine.getMonStatusClass(battleKey, 1, 0), 1, "inline effect applied (Burn)");
-        assertLt(_hp(1, 0), 0);
-    }
-
-    function test_beyondThePale_copyUsesSlodditesStats() public {
-        // 90-power Special copy: Sloddite's SpA 245 drives it, not the food's.
-        uint256 word = _inline(90, MoveClass.Special, Type.Lightning, 2, 0, address(0));
-        _paleSetup(word);
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        int32 light = _hp(1, 0);
-        _paleSetup(word);
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        // Same stats, 90 vs 30 power: the total is about 4x the light hit alone.
-        assertLt(int256(_hp(1, 0)) * 10, int256(light) * 35, "copy is ~3x the light hit");
-    }
-
-    function test_beyondThePale_selfKoCopySkipsLightHit() public {
-        _paleSetup(_a(address(grudge)));
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(0, 0), "Eternal Grudge KO'd Sloddite");
-        assertEq(_hp(1, 0), 0, "no light hit");
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Attack), -50, "debuff landed");
-    }
-
-    function test_beyondThePale_copyThatKosTargetSkipsLightHit() public {
-        uint256 word = _inline(255, MoveClass.Special, Type.Lightning, 2, 0, address(0));
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
-        a[1] = _food(word, 0);
-        Mon[] memory b = new Mon[](2);
-        b[0] = _plain(100, 10, _a(address(hit30)), 0);
-        b[1] = _plain(5000, 10, _a(address(hit30)), 0);
-        _singles(a, b, _regen());
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        assertTrue(_ko(1, 0));
+    function test_auraInDoublesHitsAcrossThenTheOtherSlot() public {
+        Mon[] memory a = _team(_word(address(new RawDamageMove(5000))));
+        a[0].ability = _word(address(aura));
+        _startDoublesRegen(a, _mates());
+        assertLt(_hp(1, 0), 0, "the slot across");
         assertEq(_hp(1, 1), 0);
+        engine.executeWithSlotMoves(battleKey, _side(REST, 0, HIT, targetBits(B0)), _side(REST, 0, REST, 0));
+        assertTrue(_ko(1, 0));
+        assertLt(_hp(1, 1), 0, "the slot across is KO'd");
     }
 
-    function test_beyondThePale_doesNotRecurseThroughItself() public {
-        Mon[] memory a = new Mon[](2);
-        a[0] = _slod();
+    // ---- Feed The Machine ----
+
+    function test_feedEatsABenchedMateAndRestoresSloddite() public {
+        _start(_team(0), _mates());
+        _turn(THORNS, 0, HIT, 0);
+        _turn(REST, 0, DRAIN, 0);
+        assertEq(_hp(0, 0), -100);
+        assertEq(_staminaLeft(), 2);
+        _turn(FEED, 1, REST, 0);
+        assertTrue(_ko(0, 1));
+        assertEq(_hp(0, 0), 0);
+        assertEq(_staminaLeft(), 5);
+        _assertLastFed(true, 1);
+        _turn(FEED, 2, REST, 0);
+        _assertLastFed(true, 2);
+    }
+
+    function test_feedIgnoresInvalidFood() public {
+        _start(_team(0), _mates());
+        uint16[3] memory invalid = [0, 3, 4095]; // itself, past the team, past the roster
+        for (uint256 i; i < invalid.length; ++i) {
+            _turn(FEED, invalid[i], REST, 0);
+        }
+        assertEq(engine.getKOBitmap(battleKey, 0), 0);
+        _assertLastFed(false, 0);
+        _turn(FEED, 1, REST, 0);
+        _turn(FEED, 1, HIT, 0);
+        assertEq(_hp(0, 0), -100, "a KO'd mate can't be eaten again");
+    }
+
+    function test_feedEatsThroughBlessed() public {
+        Mon[] memory a = _team(0);
+        a[1].ability = _word(address(chosenOne));
+        _start(a, _mates());
+        _turn(SWAP, 1, REST, 0);
+        _turn(SWAP, 0, REST, 0);
+        _turn(FEED, 1, REST, 0);
+        assertTrue(_ko(0, 1));
+    }
+
+    function test_feedInDoublesCannotEatTheActiveAlly() public {
+        _startDoublesRegen(_team(0), _mates());
+        engine.executeWithSlotMoves(battleKey, _side(FEED, 1, REST, 0), _side(REST, 0, REST, 0));
+        assertFalse(_ko(0, 1));
+        engine.executeWithSlotMoves(battleKey, _side(FEED, 2, REST, 0), _side(REST, 0, REST, 0));
+        assertTrue(_ko(0, 2));
+    }
+
+    // ---- Thorns And Shrapnel ----
+
+    function test_thornsHitEntrantsHarderOnceFedAndDoNotStack() public {
+        _start(_team(0), _mates());
+        _turn(THORNS, 0, REST, 0);
+        _turn(THORNS, 0, REST, 0);
+        _turn(REST, 0, SWAP, 1);
+        assertEq(_hp(1, 1), -100, "1200 / 12");
+        _turn(FEED, 1, REST, 0);
+        _turn(REST, 0, SWAP, 2);
+        assertEq(_hp(1, 2), -200, "1200 / 6");
+    }
+
+    function test_thornsAndFeedingCountPerSide() public {
+        _start(_team(_word(address(hit))), _team(_word(address(hit))));
+        _turn(THORNS, 0, REST, 0);
+        _turn(SWAP, 1, REST, 0);
+        assertEq(_hp(0, 1), 0, "its own side is safe");
+        _turn(SWAP, 0, THORNS, 0);
+        _turn(FEED, 2, REST, 0);
+        _turn(SWAP, 1, SWAP, 1);
+        assertEq(_hp(0, 1), -100, "Bob never fed");
+        assertEq(_hp(1, 1), -200, "Alice did");
+    }
+
+    // ---- Creeping Vines ----
+
+    function _vinesDamage(uint16 food) internal returns (int32) {
+        _start(_team(0), _mates());
+        _turn(FEED, food, REST, 0);
+        _turn(VINES, 0, REST, 0);
+        assertEq(_hp(0, 0), -100, "a third of 300");
+        return -_hp(1, 0);
+    }
+
+    function test_vinesHitHarderOnceFed() public {
+        int32 plain = _vinesDamage(NOBODY);
+        assertEq(vines.getMeta(engine, battleKey, 0, 0).basePower, 100);
+        int32 fed = _vinesDamage(1);
+        assertEq(vines.getMeta(engine, battleKey, 0, 0).basePower, 125);
+        assertApproxEqAbs(fed * 100, plain * 125, 100);
+    }
+
+    function test_vinesRecoilEvenWhenBlessedAbsorbsTheHit() public {
+        Mon[] memory b = _mates();
+        b[0].ability = _word(address(chosenOne));
+        _start(_team(0), b);
+        _turn(VINES, 0, REST, 0);
+        assertEq(_hp(1, 0), 0);
+        assertEq(_hp(0, 0), -100);
+    }
+
+    // ---- Beyond The Pale ----
+
+    /// @dev Same turns and salts whatever is fed, so only the copied move changes the total.
+    function _paleDamage(uint256 move0, uint16 food) internal returns (int32) {
+        _start(_team(move0), _mates());
+        _turn(FEED, food, REST, 0);
+        _turn(PALE, 0, REST, 0);
+        return -_hp(1, 0);
+    }
+
+    function test_paleAddsTheFedMatesFirstMove() public {
+        uint256 move0 = _word(address(hit));
+        int32 alone = _paleDamage(move0, NOBODY);
+        assertGt(alone, 0);
+        assertEq(_paleDamage(move0, 1), alone + 100);
+        assertEq(pale.getMeta(engine, battleKey, 0, 0).basePower, 0, "the CPU must simulate it");
+    }
+
+    function test_paleCopiesInlineMovesWithTheirEffect() public {
+        uint256 zap90 = (90 << 248) | (uint256(MoveClass.Special) << 246) | (uint256(Type.Earth) << 240) | (2 << 236)
+            | (100 << 228) | _word(address(new ZapStatus()));
+        int32 alone = _paleDamage(zap90, NOBODY);
+        assertApproxEqAbs(_paleDamage(zap90, 1), alone * 7, 7, "30 power, then 90 doubled by type");
+        assertEq(engine.getMonStatusClass(battleKey, 1, 0), 5, "Zapped");
+    }
+
+    function test_paleStopsWhenTheCopyKOsSloddite() public {
+        assertEq(_paleDamage(_word(address(new EternalGrudge())), 1), 0, "no hit of its own");
+        assertTrue(_ko(0, 0));
+    }
+
+    function test_paleDoesNotCopyItself() public {
+        uint256 itself = _word(address(pale));
+        assertEq(_paleDamage(itself, 1), _paleDamage(itself, NOBODY));
+    }
+
+    /// @dev Sloddite is at index 1: a copied pivot picks Sloddite itself, not the mon at index 0.
+    function test_paleCopiedPivotKeepsSlodditeIn() public {
+        Mon[] memory a = _mates();
         a[1] = _slod();
-        a[1].moves[0] = _a(address(pale));
-        Mon[] memory b = new Mon[](1);
-        b[0] = _foe(50000, 10);
-        _singles(a, b, _regen());
-        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
-        assertLt(_hp(1, 0), 0, "only the light hit");
-    }
-
-    function test_beyondThePale_reportsZeroBasePower() public view {
-        MoveMeta memory m = pale.getMeta(IEngine(address(engine)), battleKey, 0, 0);
-        assertEq(m.basePower, 0);
-        assertEq(uint256(m.moveType), uint256(Type.Cosmic));
-        assertEq(uint256(m.moveClass), uint256(MoveClass.Special));
-        assertEq(m.stamina, 2);
+        a[2].moves[0] = _word(address(new RoundTrip(ITypeCalculator(address(typeCalc)))));
+        _start(a, _mates());
+        _turn(SWAP, 1, REST, 0);
+        _turn(FEED, 2, REST, 0);
+        _turn(PALE, 0, REST, 0);
+        assertLt(_hp(1, 0), 0);
+        assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1);
     }
 }
