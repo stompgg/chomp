@@ -303,7 +303,6 @@ pub fn build_specs_full(
         specs.push(GameSpec {
             seed: seed_base.wrapping_add(i as u32),
             max_turns: MAX_TURNS,
-            mons_per_team: TEAM_SIZE as u64,
             p0_team,
             p1_team,
             p0_ids,
@@ -437,7 +436,6 @@ fn doubles_spec(seed: u32, d: Draft, p0: DoublesSideCfg, p1: DoublesSideCfg) -> 
     DoublesSpec {
         seed,
         max_turns: MAX_TURNS,
-        mons_per_team: TEAM_SIZE as u64,
         p0_team,
         p1_team,
         p0_ids,
@@ -497,7 +495,6 @@ pub fn mon_draft_spec(roster: &Roster, d: &MonDraft, pilot: BotName, kit: Option
     GameSpec {
         seed: d.seed,
         max_turns: MAX_TURNS,
-        mons_per_team: TEAM_SIZE as u64,
         p0_team: team(&d.p0_ids, d.mon_seat == 0),
         p1_team: team(&d.p1_ids, d.mon_seat == 1),
         p0_ids: d.p0_ids.clone(),

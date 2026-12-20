@@ -479,7 +479,7 @@ mod tests {
         let team = |ids: &[u32]| ids.iter().map(|&id| build_team_mon(r.mon_by_id(id).unwrap())).collect::<Vec<_>>();
         let mut t0 = team(p0);
         patch(&mut t0[0]);
-        let mut sim = crate::sim::Sim::new(4, t0, team(p1), p0.to_vec(), p1.to_vec(), &address_book());
+        let mut sim = crate::sim::Sim::new(t0, team(p1), p0.to_vec(), p1.to_vec(), &address_book());
         sim.execute_turn(125, 1, 0, 125, 2, 0);
         sim
     }

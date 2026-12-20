@@ -950,7 +950,6 @@ mod tests {
         let spec = GameSpec {
             seed: 11229,
             max_turns: 15,
-            mons_per_team: 4,
             p0_team: team(&p0_ids),
             p1_team: team(&p1_ids),
             p0_ids,

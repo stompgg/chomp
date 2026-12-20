@@ -704,9 +704,9 @@ class TestTsCallIndexes(unittest.TestCase):
 
 
 class TestTsRepeatedSlotWrites(unittest.TestCase):
-    """Two struct slots written in one assembly block each get their own temporary."""
+    """Each struct-slot write scopes its temporary, so a function may hold any number of them."""
 
-    def test_no_redeclared_temporaries(self):
+    def test_temporaries_are_block_scoped(self):
         src = """
         pragma solidity ^0.8.0;
         struct Eff { uint128 a; uint128 b; }
@@ -716,14 +716,31 @@ class TestTsRepeatedSlotWrites(unittest.TestCase):
                 Eff storage x = effs[i];
                 Eff storage y = effs[j];
                 assembly { let p := sload(x.slot) let q := sload(y.slot) sstore(x.slot, q) sstore(y.slot, p) }
+                assembly { sstore(x.slot, 0) }
             }
         }
         """
         registry = TypeRegistry()
         registry.discover_from_source(src)
-        names = re.findall(r'const (__slotWord\d*) =', _ts(src, registry))
-        self.assertEqual(len(names), 2)
-        self.assertEqual(len(set(names)), 2)
+        out = _ts(src, registry)
+        self.assertEqual(len(re.findall(r'\{\s*const __slotWord = [^}]*\}', out)), 3)
+        self.assertEqual(out.count('const __slotWord ='), 3)
+
+
+class TestRustValueArgsBeforeBorrow(unittest.TestCase):
+    """A value argument that reads storage is bound before a sibling argument borrows that storage."""
+
+    def test_computed_argument_is_hoisted(self):
+        out = _rust("""
+        pragma solidity ^0.8.0;
+        struct Cfg { uint256[4] lanes; uint256 sizes; }
+        contract Toy {
+            mapping(bytes32 => Cfg) cfgs;
+            function a(bytes32 k) external { Cfg storage c = cfgs[k]; _wipe(c.lanes, c.sizes >> 4); }
+            function _wipe(uint256[4] storage lanes, uint256 n) private { lanes[0] = n; }
+        }
+        """)
+        self.assertRegex(out, r'let __v\d+ = [^;]*sizes[^;]*; _wipe\(&mut [^;]*lanes, __v\d+\)')
 
 
 class TestRustAliasedEntries(unittest.TestCase):
@@ -749,6 +766,11 @@ class TestRustAliasedEntries(unittest.TestCase):
         self.assertRegex(out, _shape('_swap(&mut __io1, &mut __io2); '))
         self.assertEqual(len(re.findall(r'let mut __io\d+ = [^;]*\.clone\(\);', out)), 2)
         self.assertEqual(len(re.findall(r'effects\.get_mut\([^;]*\)\) = __io\d+;', out)), 2)
+
+    def test_entry_keys_are_evaluated_once(self):
+        out = _rust(self.SRC.replace('c.effects[x], c.effects[y]', 'c.effects[x * 3], c.effects[y * 5]'))
+        self.assertEqual(len(re.findall(r'from_limbs\(\[3u64', out)), 1)
+        self.assertEqual(len(re.findall(r'from_limbs\(\[5u64', out)), 1)
 
     def test_tuple_targets_are_places(self):
         out = _rust(self.SRC)

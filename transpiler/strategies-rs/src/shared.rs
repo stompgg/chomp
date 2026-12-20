@@ -6,6 +6,7 @@
 //! + floor (identical results at these magnitudes).
 
 use chomp_engine::moves::AttackCalculator;
+use chomp_engine::Engine;
 use chomp_engine::Enums::{MonStateIndexName, MoveClass, Type};
 use chomp_engine::Structs::{DamageCalcContext, MoveMeta};
 use chomp_rt::{Address, B256, U256};
@@ -39,8 +40,7 @@ pub fn floor_div(a: i64, b: i64) -> i64 {
 // Damage estimation
 // ---------------------------------------------------------------------------
 
-/// Port of `_buildDamageCalcContext`: a DamageCalcContext for ANY
-/// attacker/defender pair (virtual indices; reads seat-mapped).
+/// The Engine's damage context for ANY attacker/defender pair (virtual indices).
 pub fn build_damage_calc_context(
     sim: &mut Sim,
     seat: Seat,
@@ -50,23 +50,14 @@ pub fn build_damage_calc_context(
     defender_vp: u8,
     defender_mon: usize,
 ) -> DamageCalcContext {
-    let attacker_stats = mon_stats(sim, seat, bk, attacker_vp, attacker_mon);
-    let defender_stats = mon_stats(sim, seat, bk, defender_vp, defender_mon);
-
-    let mut current = |base: u32, vp: u8, mon: usize, stat: MonStateIndexName| -> u32 {
-        (base as i32 + mon_state(sim, seat, bk, vp, mon, stat) as i32) as u32
-    };
-    let mut ctx = DamageCalcContext::default();
-    ctx.attackerAttack = current(attacker_stats.attack, attacker_vp, attacker_mon, MonStateIndexName::Attack);
-    ctx.attackerSpAtk =
-        current(attacker_stats.specialAttack, attacker_vp, attacker_mon, MonStateIndexName::SpecialAttack);
-    ctx.attackerCritBonus = attacker_stats.critBonus;
-    ctx.defenderDef = current(defender_stats.defense, defender_vp, defender_mon, MonStateIndexName::Defense);
-    ctx.defenderSpDef =
-        current(defender_stats.specialDefense, defender_vp, defender_mon, MonStateIndexName::SpecialDefense);
-    ctx.defenderType1 = defender_stats.type1;
-    ctx.defenderType2 = defender_stats.type2;
-    ctx
+    let sk = sim.storage_key(bk);
+    Engine::_getDamageCalcContextInternal(
+        sim.world.Engine.battleConfig.get_mut(&sk),
+        seat.phys(attacker_vp),
+        U256::from(attacker_mon as u64),
+        seat.phys(defender_vp),
+        U256::from(defender_mon as u64),
+    )
 }
 
 /// The deterministic estimator call both `_estimateDamage` ports share:

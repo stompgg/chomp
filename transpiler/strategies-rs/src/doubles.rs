@@ -1092,7 +1092,6 @@ fn sparse_inner(
 pub struct DoublesSpec {
     pub seed: u32,
     pub max_turns: u32,
-    pub mons_per_team: u64,
     pub p0_team: Vec<Mon>,
     pub p1_team: Vec<Mon>,
     pub p0_ids: Vec<u32>,
@@ -1179,7 +1178,6 @@ pub fn play_doubles_game_hooked(
         derive(spec.seed, STREAM_SALT),
     );
     let mut sim = Sim::new_doubles(
-        spec.mons_per_team,
         spec.p0_team.clone(),
         spec.p1_team.clone(),
         spec.p0_ids.clone(),
@@ -1301,7 +1299,6 @@ pub fn play_doubles_game_instrumented(
         derive(spec.seed, STREAM_SALT),
     );
     let mut sim = Sim::new_doubles(
-        spec.mons_per_team,
         spec.p0_team.clone(),
         spec.p1_team.clone(),
         spec.p0_ids.clone(),
@@ -1544,7 +1541,6 @@ mod pilot_tests {
                     continue;
                 }
                 let mut sim = Sim::new_doubles(
-                    spec.mons_per_team,
                     spec.p0_team.clone(),
                     spec.p1_team.clone(),
                     spec.p0_ids.clone(),

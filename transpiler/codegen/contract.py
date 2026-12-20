@@ -344,16 +344,13 @@ class ContractGenerator(BaseGenerator):
         self._ctx.var_types = {var.name: var.type_name for var in contract.state_variables}
 
         # Build method return types
-        method_return_types: Dict[str, str] = {}
-        for func in contract.functions:
-            if func.name and func.return_parameters and len(func.return_parameters) == 1:
-                ret_type = func.return_parameters[0].type_name
-                if ret_type and ret_type.name:
-                    method_return_types[func.name] = ret_type.name
-        self._ctx.current_method_return_types = method_return_types
-        self._ctx.current_method_return_type_names = {
+        return_types = {
             func.name: func.return_parameters[0].type_name
             for func in contract.functions if func.name and len(func.return_parameters or ()) == 1
+        }
+        self._ctx.current_method_return_type_names = return_types
+        self._ctx.current_method_return_types = {
+            name: type_name.name for name, type_name in return_types.items() if type_name and type_name.name
         }
 
     def _compute_extends_clause(self, contract: ContractDefinition) -> str:

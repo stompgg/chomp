@@ -169,19 +169,17 @@ impl Sim {
     /// deployed (inline-only battles). The rng oracle is always zero —
     /// the engine's inline keccak(p0Salt, p1Salt) path.
     pub fn new(
-        mons_per_team: u64,
         p0_team: Vec<Mon>,
         p1_team: Vec<Mon>,
         p0_ids: Vec<u32>,
         p1_ids: Vec<u32>,
         book: &HashMap<String, Address>,
     ) -> Sim {
-        Self::new_with_mode(mons_per_team, p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_SINGLES, Field::None)
+        Self::new_with_mode(p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_SINGLES, Field::None)
     }
 
     /// Singles battle under a battlefield field's ruleset (the daily-challenge shape).
     pub fn new_with_field(
-        mons_per_team: u64,
         p0_team: Vec<Mon>,
         p1_team: Vec<Mon>,
         p0_ids: Vec<u32>,
@@ -189,24 +187,22 @@ impl Sim {
         book: &HashMap<String, Address>,
         field: Field,
     ) -> Sim {
-        Self::new_with_mode(mons_per_team, p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_SINGLES, field)
+        Self::new_with_mode(p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_SINGLES, field)
     }
 
     /// Stand up a DOUBLES battle world — two active mons per side (absolute slots 0-3), executed via
     /// packed slot moves (`execute_slot_turn`) instead of `execute_turn`.
     pub fn new_doubles(
-        mons_per_team: u64,
         p0_team: Vec<Mon>,
         p1_team: Vec<Mon>,
         p0_ids: Vec<u32>,
         p1_ids: Vec<u32>,
         book: &HashMap<String, Address>,
     ) -> Sim {
-        Self::new_with_mode(mons_per_team, p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_DOUBLES, Field::None)
+        Self::new_with_mode(p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_DOUBLES, Field::None)
     }
 
     fn new_with_mode(
-        mons_per_team: u64,
         p0_team: Vec<Mon>,
         p1_team: Vec<Mon>,
         p0_ids: Vec<u32>,
@@ -229,10 +225,7 @@ impl Sim {
             p1_team,
             ruleset_effects,
         }));
-        world.Engine = Engine::construct(
-            U256::from(mons_per_team),
-            Constants::GAME_MOVES_PER_MON,
-        );
+        world.Engine = Engine::construct(Constants::GAME_MOVES_PER_MON);
 
         let engine_addr = book.get("Engine").copied().unwrap_or(ENGINE_ADDR);
         if !book.is_empty() {

@@ -215,9 +215,9 @@ class YulTranspiler:
 
     def _emit_slot_write(self, target, value: str, prefix: str) -> Optional[str]:
         name, layout, member_types = target
-        self._slot_writes += 1
-        tmp = '__slotWord' if self._slot_writes == 1 else f'__slotWord{self._slot_writes}'
-        lines = [f'{prefix}const {tmp} = BigInt({value});']
+        tmp = '__slotWord'
+        # Braces scope the temporary: a function may write many slots.
+        lines = [f'{prefix}{{', f'{prefix}const {tmp} = BigInt({value});']
         for f in layout.fields:
             src = tmp if f.bit_offset == 0 else f'({tmp} >> {f.bit_offset}n)'
             tn = member_types.get(f.name)
@@ -239,6 +239,7 @@ class YulTranspiler:
                 f'{prefix}this._storageWrite({name} as any, '
                 f'{tmp} & {hex(layout.free_mask)}n);'
             )
+        lines.append(f'{prefix}}}')
         return '\n'.join(lines)
 
     def transpile(self, yul_code: Union[str, YulBlock], slot_resolver=None) -> str:
@@ -253,7 +254,6 @@ class YulTranspiler:
         """
         self._warnings = []
         self._unmodelable = False
-        self._slot_writes = 0
         self._slot_resolver = slot_resolver
         slot_vars: Dict[str, str] = {}
 

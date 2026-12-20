@@ -104,7 +104,6 @@ fn doubles(games: usize, variants: &[&str], dump: &mut String) {
         let ids1 = draw_team(&roster, &mut trng);
         let mon = |id: u32| roster.mons.iter().find(|m| m.id == id).expect("mon id");
         let mut sim = Sim::new_doubles(
-            4,
             ids0.iter().map(|&id| build_team_mon(mon(id))).collect(),
             ids1.iter().map(|&id| build_team_mon(mon(id))).collect(),
             ids0.clone(),

@@ -37,7 +37,6 @@ pub type BotName = &'static str;
 pub struct GameSpec {
     pub seed: u32,
     pub max_turns: u32,
-    pub mons_per_team: u64,
     pub p0_team: Vec<Mon>,
     pub p1_team: Vec<Mon>,
     /// Global mon-ids per team slot (parallel to p0_team/p1_team) — lets the CPU
@@ -259,7 +258,6 @@ fn run_turns(
 fn play_game_with(spec: &GameSpec, book: &HashMap<String, Address>, trace: bool, hooks: &mut impl TurnHooks) -> GameOutcome {
     let mut rngs = GameRngs::new(spec.seed);
     let mut sim = Sim::new_with_field(
-        spec.mons_per_team,
         spec.p0_team.clone(),
         spec.p1_team.clone(),
         spec.p0_ids.clone(),
