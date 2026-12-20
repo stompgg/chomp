@@ -80,9 +80,9 @@ contract Somniphobia is IMoveSet, BasicEffect {
         return MoveClass.Other;
     }
 
-    // Steps: RoundEnd (0x04), OnMonSwitchIn (0x10), OnMonSwitchOut (0x20), OnUpdateMonState (0x100), ALWAYS_APPLIES (0x8000)
+    // Steps: RoundStart (0x02), OnMonSwitchIn (0x10), OnMonSwitchOut (0x20), OnUpdateMonState (0x100), ALWAYS_APPLIES (0x8000)
     function getStepsBitmap() external pure override returns (uint32) {
-        return 0x01008134; // OnUpdateMonState context | ALWAYS_APPLIES | lifecycle steps
+        return 0x01008132; // OnUpdateMonState context | ALWAYS_APPLIES | lifecycle steps
     }
 
     function onUpdateMonState(
@@ -137,7 +137,8 @@ contract Somniphobia is IMoveSet, BasicEffect {
         return (extraData, uint256(extraData) & PUNISHER_MARKER != 0);
     }
 
-    function onRoundEnd(
+    /// @dev Counts down at round start so the last round's end-of-turn stamina gain still hurts.
+    function onRoundStart(
         IEngine engine,
         bytes32 battleKey,
         uint256,

@@ -104,8 +104,8 @@ contract XmonTest is MonTestHelper {
         _turn(CAST, REST);
         assertEq(_hp(1, 0), -300, "two stacks");
         _turn(REST, BURN);
-        _turn(REST, REST);
-        assertEq(_hp(1, 0), -700);
+        _turn(REST, BURN);
+        assertEq(_hp(1, 0), -700, "the fourth round counts in full");
         _turn(REST, BURN);
         assertEq(_hp(1, 0), -700, "over four rounds after the first cast");
         assertEq(_hp(0, 0), 0, "never its own side");
@@ -120,10 +120,11 @@ contract XmonTest is MonTestHelper {
         assertEq(_hp(0, 0), -100);
         assertEq(_hp(1, 0), -300);
         _turn(REST, REST);
-        assertFalse(_has(1, 0, address(somniphobia)), "Alice's cast is over");
         _turn(BURN, BURN);
+        assertFalse(_has(1, 0, address(somniphobia)), "Alice's cast is over");
         assertEq(_hp(0, 0), -300, "Bob's is not");
         assertEq(_hp(1, 0), -300);
+        _turn(REST, REST);
         _turn(REST, REST);
         assertFalse(_has(0, 0, address(somniphobia)));
         assertFalse(_has(2, 2, address(somniphobia)));
