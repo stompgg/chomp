@@ -1,579 +1,111 @@
 // SPDX-License-Identifier: AGPL-3.0
-
 pragma solidity ^0.8.0;
 
-import {Test} from "forge-std/Test.sol";
-
-import "../../src/Constants.sol";
-import "../../src/Structs.sol";
-
-import {Engine} from "../../src/Engine.sol";
-import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {IEngine} from "../../src/IEngine.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
-import {IEffect} from "../../src/effects/IEffect.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
-import {StandardAttack} from "../../src/moves/StandardAttack.sol";
-import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {SinglesHelper} from "../abstract/SinglesHelper.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-
-// Ekineki contracts
+import {MonStateIndexName} from "../../src/Enums.sol";
+import {Mon} from "../../src/Structs.sol";
 import {BubbleBop} from "../../src/mons/ekineki/BubbleBop.sol";
 import {NineNineNine} from "../../src/mons/ekineki/NineNineNine.sol";
 import {Overflow} from "../../src/mons/ekineki/Overflow.sol";
-import {NineNineNineLib} from "../../src/mons/ekineki/NineNineNineLib.sol";
 import {SaviorComplex} from "../../src/mons/ekineki/SaviorComplex.sol";
 import {SneakAttack} from "../../src/mons/ekineki/SneakAttack.sol";
 
-/**
- * Tests:
- *  - Bubble Bop hits twice, dealing damage with each hit [x]
- *  - SneakAttack hits a non-active opponent mon [x]
- *  - SneakAttack can only be used once per switch-in [x]
- *  - SneakAttack resets on switch (local effect removed on switch-out) [x]
- *  - 999 boosts crit rate to 90% on the next turn [x]
- *  - SaviorComplex boosts sp atk based on KO'd mons [x]
- *  - SaviorComplex only triggers once per game [x]
- *  - SaviorComplex does not trigger with 0 KOs (can trigger later) [x]
- *  - Overflow deals damage [x]
- */
-contract EkinekiTest is SinglesHelper {
+import {MonTestHelper} from "../abstract/MonTestHelper.sol";
+
+contract EkinekiTest is MonTestHelper {
+    uint8 constant BUBBLE = 0;
+    uint8 constant OVERFLOW = 1;
+    uint8 constant SNEAK = 2;
+    uint8 constant NINE = 3;
+
+    Mon ekineki;
+
     function setUp() public {
         _setUpSingles();
+        ekineki = _mon(
+            1000,
+            100,
+            _moves(
+                address(new BubbleBop(typeCalc)),
+                address(new Overflow(typeCalc)),
+                address(new SneakAttack(typeCalc)),
+                address(new NineNineNine())
+            )
+        );
+        ekineki.ability = _word(address(new SaviorComplex()));
     }
 
-    function test_bubbleBopHitsTwice() public {
-        uint32 maxHp = 200;
-
-        BubbleBop bubbleBop = new BubbleBop(ITypeCalculator(address(typeCalc)));
-
-        // Create a single-hit reference attack with same params (0 vol, 0 crit for predictable damage)
-        StandardAttack singleHit = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 50,
-                STAMINA_COST: 3,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Liquid,
-                MOVE_CLASS: MoveClass.Special,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Single Hit",
-                EFFECT_ACCURACY: 0,
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        // Set up team with BubbleBop
-        uint256[] memory bubbleBopMoves = _moves(bubbleBop);
-        Mon memory bubbleBopMon = _createMon();
-        bubbleBopMon.moves = bubbleBopMoves;
-        bubbleBopMon.stats.hp = maxHp;
-        bubbleBopMon.stats.specialAttack = 100;
-        bubbleBopMon.stats.specialDefense = 100;
-        Mon[] memory aliceTeam = _team(bubbleBopMon);
-
-        // Set up team with single hit for Bob (so bob takes damage, not deals it)
-        uint256[] memory singleMoves = _moves(singleHit);
-        Mon memory singleMon = _createMon();
-        singleMon.moves = singleMoves;
-        singleMon.stats.hp = maxHp;
-        singleMon.stats.specialAttack = 100;
-        singleMon.stats.specialDefense = 100;
-        Mon[] memory bobTeam = _team(singleMon);
-
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-
-        // Both players select their first mon
-        _sendIn(battleKey);
-
-        // Alice uses Bubble Bop, Bob does nothing
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Verify Bob took damage (dual hit should deal damage)
-        int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        assertTrue(bobHpDelta < 0, "Bob should have taken damage from Bubble Bop");
-
-        // Now do a fresh battle with single hit to compare
-        Engine engine2 = new Engine(GAME_MOVES_PER_MON);
-        DefaultCommitManager commitManager2 = new DefaultCommitManager(IEngine(address(engine2)));
-        DefaultMatchmaker matchmaker2 = new DefaultMatchmaker(engine2);
-        TestTeamRegistry registry2 = new TestTeamRegistry();
-        registry2.setTeam(ALICE, aliceTeam);
-        registry2.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey2 = _startBattle(engine2, mockOracle, registry2, matchmaker2, address(commitManager2));
-        _commitRevealExecuteForAliceAndBob(
-            engine2, commitManager2, battleKey2, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Bob uses single hit on Alice
-        _commitRevealExecuteForAliceAndBob(engine2, commitManager2, battleKey2, NO_OP_MOVE_INDEX, 0, 0, 0);
-        int32 aliceSingleHitDamage = engine2.getMonStateForBattle(battleKey2, 0, 0, MonStateIndexName.Hp);
-
-        // Bubble Bop should deal more damage than a single hit of same base power
-        // (since Bubble Bop has volatility and two hits, we check it dealt strictly more)
-        assertTrue(
-            bobHpDelta < aliceSingleHitDamage,
-            "Bubble Bop (two hits) should deal more damage than a single hit of same base power"
-        );
+    /// @dev Plays `first`, `second` and `move` on consecutive turns; returns what `move` deals.
+    function _damage(uint8 first, uint8 second, uint8 move) internal returns (int32) {
+        _begin(_team(ekineki), _team(ekineki));
+        _turn(first, REST);
+        _turn(second, REST);
+        _turn(move, REST);
+        return -_hp(1, 0);
     }
 
-    function test_sneakAttackHitsNonActiveMon() public {
-        uint32 maxHp = 100;
-
-        SneakAttack sneakAttack = new SneakAttack(ITypeCalculator(address(typeCalc)));
-        SaviorComplex saviorComplex = new SaviorComplex();
-
-        uint256[] memory moves = _moves(sneakAttack);
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.ability = uint160(address(saviorComplex));
-        mon.stats.hp = maxHp;
-        mon.stats.specialAttack = 100;
-        mon.stats.specialDefense = 100;
-        Mon[] memory team = _team(mon, mon);
-
-        bytes32 battleKey = _start(team, team);
-
-        // Both players select their first mon (index 0)
-        _sendIn(battleKey);
-
-        // Alice uses SneakAttack targeting Bob's non-active mon (index 1)
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
-
-        // Verify Bob's mon at index 1 (non-active) took damage
-        int32 bobMon1HpDelta = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
-        assertTrue(bobMon1HpDelta < 0, "Bob's non-active mon should have taken damage from Sneak Attack");
-
-        // Verify Bob's active mon (index 0) was unaffected
-        int32 bobMon0HpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        assertEq(bobMon0HpDelta, 0, "Bob's active mon should be unaffected");
+    function test_nineNineNineCritsWithEveryMoveNextTurnOnly() public {
+        mockOracle.setRNG(2); // every hit crits at 90% and none at the default rate
+        uint8[3] memory moves = [BUBBLE, OVERFLOW, SNEAK];
+        int32[3] memory power = [int32(100), 90, 70]; // Bubble Bop is two hits of 50
+        for (uint256 i; i < 3; ++i) {
+            int32 plain = _damage(REST, REST, moves[i]);
+            assertApproxEqAbs(plain, power[i], uint32(power[i]) / 10, "no crit");
+            assertApproxEqAbs(_damage(REST, NINE, moves[i]), plain * 3 / 2, 1, "crit");
+            assertEq(_damage(NINE, REST, moves[i]), plain, "too late");
+        }
     }
 
-    function test_sneakAttackOncePerSwitchIn() public {
-        uint32 maxHp = 100;
-
-        SneakAttack sneakAttack = new SneakAttack(ITypeCalculator(address(typeCalc)));
-        SaviorComplex saviorComplex = new SaviorComplex();
-
-        uint256[] memory moves = _moves(sneakAttack);
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.ability = uint160(address(saviorComplex));
-        mon.stats.hp = maxHp;
-        mon.stats.specialAttack = 100;
-        mon.stats.specialDefense = 100;
-        Mon[] memory team = _team(mon, mon);
-
-        bytes32 battleKey = _start(team, team);
-
-        // Both players select their first mon
-        _sendIn(battleKey);
-
-        // Alice uses SneakAttack targeting Bob's non-active mon (index 1) - first use
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
-
-        int32 bobMon1DamageAfterFirst = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
-        assertTrue(bobMon1DamageAfterFirst < 0, "First sneak attack should deal damage");
-
-        // Alice uses SneakAttack again - should do nothing (already used this switch-in)
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
-
-        int32 bobMon1DamageAfterSecond = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
-        assertEq(
-            bobMon1DamageAfterSecond, bobMon1DamageAfterFirst, "Second sneak attack should not deal additional damage"
-        );
+    function test_sneakAttackHitsTheBenchOncePerSwitchIn() public {
+        _begin(_team(ekineki, ekineki), _team(ekineki, ekineki));
+        _turn(SNEAK, 1, REST, 0);
+        int32 hit = _hp(1, 1);
+        assertLt(hit, 0);
+        assertEq(_hp(1, 0), 0);
+        _turn(SNEAK, 1, REST, 0);
+        assertEq(_hp(1, 1), hit, "used up");
+        _turn(SWAP, 1, REST, 0);
+        _turn(SWAP, 0, REST, 0);
+        _turn(SNEAK, 1, REST, 0);
+        assertEq(_hp(1, 1), hit * 2);
     }
 
-    function test_sneakAttackResetsOnSwitchIn() public {
-        uint32 maxHp = 200;
+    // ---- Savior Complex ----
 
-        SneakAttack sneakAttack = new SneakAttack(ITypeCalculator(address(typeCalc)));
-        SaviorComplex saviorComplex = new SaviorComplex();
-
-        uint256[] memory moves = _moves(sneakAttack);
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.ability = uint160(address(saviorComplex));
-        mon.stats.hp = maxHp;
-        mon.stats.specialAttack = 100;
-        mon.stats.specialDefense = 100;
-        Mon[] memory team = _team(mon, mon);
-
-        bytes32 battleKey = _start(team, team);
-
-        // Both players select mon 0
-        _sendIn(battleKey);
-
-        // Alice uses SneakAttack - first use works
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
-        int32 damageAfterFirst = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
-        assertTrue(damageAfterFirst < 0, "First sneak attack should deal damage");
-
-        // Alice switches to mon 1 (sneak attack effect removed on switch-out)
-        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
-
-        // Alice (now mon 1) uses SneakAttack again - should work (reset by switch)
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
-        int32 damageAfterReset = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
-        assertTrue(damageAfterReset < damageAfterFirst, "Sneak attack should work again after switching");
+    /// @dev Alice's `team` against a mon whose only move KOs a frail one.
+    function _beginWithKiller(Mon[] memory team) internal {
+        _begin(team, _team(_mon(1000, 100, _moves(_attack(100)))));
     }
 
-    function test_nineNineNineBoostsCritRate() public {
-        uint32 maxHp = 200;
-
-        NineNineNine nineNineNine = new NineNineNine();
-        SaviorComplex saviorComplex = new SaviorComplex();
-
-        // Create a predictable attack (0 vol, 0 default crit) to isolate crit boost
-        StandardAttack testAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 50,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Liquid,
-                MOVE_CLASS: MoveClass.Special,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "Test Attack",
-                EFFECT_ACCURACY: 0,
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        // Team with 999 + test attack
-        uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(nineNineNine)));
-        moves[1] = uint256(uint160(address(testAttack)));
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.ability = uint160(address(saviorComplex));
-        mon.stats.hp = maxHp;
-        mon.stats.specialAttack = 100;
-        mon.stats.specialDefense = 100;
-        Mon[] memory team = _team(mon);
-
-        bytes32 battleKey = _start(team, team);
-
-        // Both players select their first mon
-        _sendIn(battleKey);
-
-        // Bob uses test attack without 999 (baseline)
-        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
-        int32 aliceDamageWithoutCrit = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
-
-        // Expected: 50 base * 100 spAtk / 100 spDef = 50 damage (no crit, no vol)
-        assertEq(aliceDamageWithoutCrit, -50, "Baseline damage without crit should be 50");
-
-        // Alice uses 999, Bob does nothing
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-
-        // Verify the 999 KV is set for the next turn
-        uint64 nineKey = NineNineNineLib._getKey(0);
-        uint192 storedTurn = engine.getGlobalKV(battleKey, nineKey);
-        uint256 currentTurn = engine.getTurnIdForBattleState(battleKey);
-        assertEq(
-            uint256(storedTurn), currentTurn, "999 should be set for the current turn (which is now the 'next' turn)"
-        );
+    function _frail() internal pure returns (Mon memory) {
+        return _mon(1, 100, new uint256[](0));
     }
 
-    function test_saviorComplexBoostsOnKO() public {
-        uint32 maxHp = 100;
-
-        SaviorComplex saviorComplex = new SaviorComplex();
-
-        // Create a strong attack that will KO in one hit
-        StandardAttack koAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: maxHp,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Fire,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "KO Attack",
-                EFFECT_ACCURACY: 0,
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        uint256[] memory moves = _moves(koAttack);
-
-        // Alice's team: 3 mons, one with savior complex
-        Mon memory aliceMon = _createMon();
-        aliceMon.moves = moves;
-        aliceMon.stats.hp = maxHp;
-        aliceMon.stats.attack = 100;
-        aliceMon.stats.defense = 100;
-        aliceMon.stats.specialAttack = 100;
-        aliceMon.stats.specialDefense = 100;
-
-        Mon memory aliceMonWithAbility = _createMon();
-        aliceMonWithAbility.moves = moves;
-        aliceMonWithAbility.ability = uint160(address(saviorComplex));
-        aliceMonWithAbility.stats.hp = maxHp;
-        aliceMonWithAbility.stats.attack = 100;
-        aliceMonWithAbility.stats.defense = 100;
-        aliceMonWithAbility.stats.specialAttack = 100;
-        aliceMonWithAbility.stats.specialDefense = 100;
-
-        Mon[] memory aliceTeam = new Mon[](3);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMon;
-        aliceTeam[2] = aliceMonWithAbility;
-
-        // Bob's team: faster mon to get first hit
-        Mon memory bobMon = _createMon();
-        bobMon.moves = moves;
-        bobMon.stats.hp = maxHp;
-        bobMon.stats.attack = 100;
-        bobMon.stats.defense = 100;
-        bobMon.stats.specialAttack = 100;
-        bobMon.stats.specialDefense = 100;
-        bobMon.stats.speed = 2; // Faster
-        Mon[] memory bobTeam = new Mon[](3);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
-        bobTeam[2] = bobMon;
-
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-
-        // Both select mon 0
-        _sendIn(battleKey);
-
-        // Bob attacks Alice's mon 0 (KO), Alice does nothing
-        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
-
-        // Verify Alice's mon 0 is KO'd
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.IsKnockedOut),
-            1,
-            "Alice's mon 0 should be KO'd"
-        );
-
-        // Alice forced switch to mon 2 (the one with savior complex)
-        // After KO, playerSwitchForTurnFlag = 0 (Alice must switch, no commit needed)
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(2), true);
-        engine.resetCallContext();
-        // Verify that Alice's mon 2 got a sp atk boost (STAGE_1_BOOST = 15% of 100 = 15)
-        int32 spAtkDelta = engine.getMonStateForBattle(battleKey, 0, 2, MonStateIndexName.SpecialAttack);
-        assertEq(
-            spAtkDelta,
-            int32(int8(saviorComplex.STAGE_1_BOOST())) * 100 / 100,
-            "Alice's mon should have sp atk boost from Savior Complex with 1 KO"
-        );
+    function test_saviorComplexGrowsWithKOs() public {
+        int32[4] memory boost = [int32(0), 15, 25, 30];
+        Mon[] memory team = new Mon[](4);
+        (team[0], team[1], team[2], team[3]) = (_frail(), _frail(), _frail(), ekineki);
+        for (uint16 kos; kos < 4; ++kos) {
+            _beginWithKiller(team);
+            for (uint16 i; i < kos; ++i) {
+                _turn(REST, 0);
+                _replace(0, i + 1 < kos ? i + 1 : 3);
+            }
+            if (kos == 0) {
+                _turn(SWAP, 3, REST, 0);
+            }
+            assertEq(_state(0, 3, MonStateIndexName.SpecialAttack), boost[kos]);
+        }
     }
 
     function test_saviorComplexTriggersOncePerGame() public {
-        uint32 maxHp = 100;
-
-        SaviorComplex saviorComplex = new SaviorComplex();
-
-        StandardAttack koAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: maxHp,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Fire,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "KO Attack",
-                EFFECT_ACCURACY: 0,
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        uint256[] memory moves = _moves(koAttack);
-
-        Mon memory aliceMon = _createMon();
-        aliceMon.moves = moves;
-        aliceMon.stats.hp = maxHp;
-        aliceMon.stats.attack = 100;
-        aliceMon.stats.defense = 100;
-        aliceMon.stats.specialAttack = 100;
-        aliceMon.stats.specialDefense = 100;
-
-        Mon memory aliceMonWithAbility = _createMon();
-        aliceMonWithAbility.moves = moves;
-        aliceMonWithAbility.ability = uint160(address(saviorComplex));
-        aliceMonWithAbility.stats.hp = maxHp;
-        aliceMonWithAbility.stats.attack = 100;
-        aliceMonWithAbility.stats.defense = 100;
-        aliceMonWithAbility.stats.specialAttack = 100;
-        aliceMonWithAbility.stats.specialDefense = 100;
-
-        Mon[] memory aliceTeam = new Mon[](3);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMonWithAbility;
-        aliceTeam[2] = aliceMon;
-
-        Mon memory bobMon = _createMon();
-        bobMon.moves = moves;
-        bobMon.stats.hp = maxHp;
-        bobMon.stats.attack = 100;
-        bobMon.stats.defense = 100;
-        bobMon.stats.specialAttack = 100;
-        bobMon.stats.specialDefense = 100;
-        bobMon.stats.speed = 2;
-        Mon[] memory bobTeam = new Mon[](3);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
-        bobTeam[2] = bobMon;
-
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-
-        // Both select mon 0
-        _sendIn(battleKey);
-
-        // Bob KOs Alice's mon 0
-        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
-
-        // Alice forced switch to mon 1 (savior complex triggers with 1 KO)
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(1), true);
-        engine.resetCallContext();
-        int32 spAtkDeltaFirstSwitch = engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.SpecialAttack);
-        assertEq(spAtkDeltaFirstSwitch, 15, "Should get 15 sp atk boost from 1 KO");
-
-        // Alice switches to mon 2, Bob KOs Alice's mon 2 in the same turn (Bob is faster but switch has higher priority)
-        _turn(battleKey, SWITCH_MOVE_INDEX, 0, uint16(2), 0);
-
-        // Verify Alice's mon 2 is KO'd
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 0, 2, MonStateIndexName.IsKnockedOut),
-            1,
-            "Alice's mon 2 should be KO'd"
-        );
-
-        // Alice forced switch back to mon 1 (savior complex should NOT trigger again)
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(1), true);
-        engine.resetCallContext();
-        int32 spAtkDeltaSecondSwitch = engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.SpecialAttack);
-        // Boost is temp so it was cleared when mon 1 switched out, and savior complex
-        // should not re-apply it (once per game), so delta should be 0
-        assertEq(
-            spAtkDeltaSecondSwitch,
-            0,
-            "Savior Complex should not trigger again (once per game), temp boost cleared on switch out"
-        );
-    }
-
-    function test_saviorComplexNoBoostWithZeroKOs() public {
-        uint32 maxHp = 100;
-
-        SaviorComplex saviorComplex = new SaviorComplex();
-
-        StandardAttack koAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: maxHp,
-                STAMINA_COST: 1,
-                ACCURACY: 100,
-                PRIORITY: DEFAULT_PRIORITY,
-                MOVE_TYPE: Type.Fire,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "KO Attack",
-                EFFECT_ACCURACY: 0,
-                EFFECT: IEffect(address(0))
-            })
-        );
-
-        uint256[] memory moves = _moves(koAttack);
-
-        Mon memory monWithAbility = _createMon();
-        monWithAbility.moves = moves;
-        monWithAbility.ability = uint160(address(saviorComplex));
-        monWithAbility.stats.hp = maxHp;
-        monWithAbility.stats.attack = 100;
-        monWithAbility.stats.defense = 100;
-        monWithAbility.stats.specialAttack = 100;
-        monWithAbility.stats.specialDefense = 100;
-
-        Mon memory normalMon = _createMon();
-        normalMon.moves = moves;
-        normalMon.stats.hp = maxHp;
-        normalMon.stats.attack = 100;
-        normalMon.stats.defense = 100;
-        normalMon.stats.specialAttack = 100;
-        normalMon.stats.specialDefense = 100;
-
-        Mon[] memory aliceTeam = _team(monWithAbility, normalMon);
-
-        Mon memory bobMon = _createMon();
-        bobMon.moves = moves;
-        bobMon.stats.hp = maxHp;
-        bobMon.stats.attack = 100;
-        bobMon.stats.defense = 100;
-        bobMon.stats.specialAttack = 100;
-        bobMon.stats.specialDefense = 100;
-        bobMon.stats.speed = 2;
-        Mon[] memory bobTeam = _team(bobMon, bobMon);
-
-        bytes32 battleKey = _start(aliceTeam, bobTeam);
-
-        // Alice selects mon 0 (with savior complex) - no KO'd mons
-        _sendIn(battleKey);
-
-        // Verify no boost was applied (0 KOs)
-        int32 spAtkDelta = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.SpecialAttack);
-        assertEq(spAtkDelta, 0, "No sp atk boost should be applied with 0 KOs");
-
-        // Now Bob KOs Alice's mon 0
-        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.IsKnockedOut),
-            1,
-            "Alice's mon 0 should be KO'd"
-        );
-
-        // Alice forced switch to mon 1
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(1), true);
-        engine.resetCallContext();
-        // Mon 1 has no ability, so no savior complex trigger
-        // But the savior complex on mon 0 should NOT have been consumed (it didn't trigger)
-        // Verify by checking global KV is still 0
-        uint64 scKey = uint64(uint256(keccak256(abi.encode(uint256(0), address(saviorComplex)))));
-        uint192 scTriggered = engine.getGlobalKV(battleKey, scKey);
-        assertEq(scTriggered, 0, "Savior Complex should not have been consumed with 0 KOs");
-    }
-
-    function test_overflowDealsDamage() public {
-        uint32 maxHp = 200;
-
-        Overflow overflow = new Overflow(ITypeCalculator(address(typeCalc)));
-
-        uint256[] memory moves = _moves(overflow);
-
-        Mon memory mon = _createMon();
-        mon.moves = moves;
-        mon.stats.hp = maxHp;
-        mon.stats.specialAttack = 100;
-        mon.stats.specialDefense = 100;
-        Mon[] memory team = _team(mon);
-
-        bytes32 battleKey = _start(team, team);
-        _sendIn(battleKey);
-
-        // Alice uses Overflow, Bob does nothing
-        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-
-        int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        assertTrue(bobHpDelta < 0, "Bob should have taken damage from Overflow");
+        Mon[] memory team = new Mon[](3);
+        (team[0], team[1], team[2]) = (ekineki, _frail(), _frail());
+        _beginWithKiller(team);
+        _turn(SWAP, 1, 0, 0);
+        _replace(0, 0);
+        assertEq(_state(0, 0, MonStateIndexName.SpecialAttack), 15, "entering with no KOs didn't use it up");
+        _turn(SWAP, 2, 0, 0);
+        _replace(0, 0);
+        assertEq(_state(0, 0, MonStateIndexName.SpecialAttack), 0);
     }
 }

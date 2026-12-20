@@ -13,7 +13,7 @@ description: Workflow for adding a new mon, move, ability, or effect to chomp â€
 6. Implement 1 ability contract as `PascalCase.sol` (see "Ability Patterns" below)
 7. Run `processing/check.sh` to validate contracts match CSV data and effect bitmaps are correct (`python processing/validateMoves.py` without `--check` offers to patch mismatched contracts)
 8. Run `python processing/generateSolidity.py` to regenerate `SetupMons.s.sol`
-9. Add tests in `test/mons/<MonName>Test.sol` extending `BattleHelper`
+9. Add tests in `test/mons/<MonName>Test.sol` extending `MonTestHelper` (or `DoublesHelper` for 2-slot rules), one test per rule of the kit; `PengymTest.sol` is a short example
 
 ### Move Implementation Patterns
 

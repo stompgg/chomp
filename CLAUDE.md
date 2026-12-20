@@ -111,6 +111,7 @@ chomp/
 ├── test/                   # Foundry test suite
 │   ├── abstract/BattleHelper.sol  # Shared test helper (battle setup, commit-reveal)
 │   ├── abstract/SinglesHelper.sol # Shared singles test base (deployed stack, `_start`, `_turn`, `_sendIn`)
+│   ├── abstract/MonTestHelper.sol # Per-mon suites: mon / attack builders, turns and state reads on SinglesHelper
 │   ├── abstract/DoublesHelper.sol # Shared 2-slot test base (direct Engine driving)
 │   ├── mocks/              # Mock contracts for testing
 │   ├── effects/            # Effect-specific tests
@@ -492,7 +493,7 @@ Each mon lives in `src/mons/<monname>/` (lowercase). A typical directory contain
 - **1 ability contract** — `PascalCase.sol` matching the ability name (e.g., `UpOnly.sol`)
 - **Optional library files** — shared logic between moves in the same mon (e.g., `NineNineNineLib.sol`, `HeatBeaconLib.sol`)
 
-Each mon has exactly one test file at `test/mons/<MonName>Test.sol` (PascalCase + "Test", e.g., `AuroxTest.sol`). Tests extend `SinglesHelper` or `DoublesHelper`.
+Each mon has exactly one test file at `test/mons/<MonName>Test.sol` (PascalCase + "Test", e.g., `AuroxTest.sol`). Tests extend `MonTestHelper`, or `DoublesHelper` for 2-slot rules: one test per rule of the kit, building mons with `_mon` and overriding only the fields the test is about.
 
 The CSV files in `drool/` are the source of truth for mon stats, move parameters, and ability assignments. The Solidity contracts must match these values — run `processing/check.sh` to verify (it runs `validateMoves.py --check` and `validateEffectBitmaps.py`, never prompts, and exits nonzero on any mismatch; plain `python processing/validateMoves.py` offers to patch the contracts from the CSV).
 
