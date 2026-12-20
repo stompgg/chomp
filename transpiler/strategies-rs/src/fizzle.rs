@@ -581,12 +581,12 @@ mod tests {
         use crate::config::{Pilot, Policy, CONFIGS};
         use crate::game::play;
         let book = crate::testutil::book();
-        let seen = |pilot: Pilot| -> (usize, usize) {
+        let seen = |pilot: Pilot, scale: usize| -> (usize, usize) {
             let (mode, opp) = match pilot.mode() {
                 BattleMode::Singles => (BattleMode::Singles, Pilot::named("search-shipped")),
                 BattleMode::Doubles => (BattleMode::Doubles, Pilot::named("doubles-sparse-shipped")),
             };
-            let games = if mode == BattleMode::Singles { 6 } else { 12 };
+            let games = scale * if mode == BattleMode::Singles { 6 } else { 12 };
             let mut ms = crate::testutil::basket(mode, games, &[[opp, pilot]], false);
             if mode == BattleMode::Singles {
                 ms.iter_mut().for_each(|m| m.peek_seat = Some(1));
@@ -598,7 +598,8 @@ mod tests {
             (count.decisions, count.dead)
         };
         for name in ["search-shipped", "doubles-sparse-shipped"] {
-            let (n, shipped) = seen(Pilot::named(name));
+            // A few percent of decisions: enough games that the drafts drawn don't decide it.
+            let (n, shipped) = seen(Pilot::named(name), 8);
             println!("{name}: {shipped} seen-dead of {n} decisions");
             assert!(shipped * 100 >= 2 * n, "the unguarded {name} plays seen-dead moves: {shipped} of {n}");
         }
@@ -607,7 +608,7 @@ mod tests {
             if !persona {
                 continue;
             }
-            let (n, dead) = seen(Pilot::named(name));
+            let (n, dead) = seen(Pilot::named(name), 1);
             println!("{name}: {dead} seen-dead of {n} decisions");
             assert!(n > 50, "{name}: too few decisions ({n})");
             // Doubles: the blind replies here are the opponent's first joints, not the persona's

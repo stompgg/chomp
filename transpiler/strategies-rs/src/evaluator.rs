@@ -253,7 +253,7 @@ fn hp_frac(m: &MonSnap) -> f64 {
 /// A value system's position score, CPU-perspective: the base lanes under its weights plus the
 /// √HP lane (read only when weighted).
 pub fn score_value(sim: &mut Sim, seat: Seat, view: &BattleView, v: &ValueSpec) -> f64 {
-    let base = dot(&features_ext(sim, seat, view, &v.w), &v.w);
+    let base = score_state(sim, seat, view, &v.w);
     let sqrt = |t: &crate::view::Side| t.iter().map(|m| 100.0 * hp_frac(m).sqrt()).sum::<f64>();
     let f = if v.hp_sqrt != 0.0 { sqrt(&view.p1) - sqrt(&view.p0) } else { 0.0 };
     // `+ 0.0` keeps the sign of a zero as the former lane sum (unweighted lanes added +0.0) left it.
