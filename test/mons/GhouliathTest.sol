@@ -6,39 +6,26 @@ import "../../src/Constants.sol";
 import "../../src/Structs.sol";
 import {Test} from "forge-std/Test.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 
-import {IEngine} from "../../src/IEngine.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 
 import {MoveSlotLib} from "../../src/moves/MoveSlotLib.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
-import {BattleHelper} from "../abstract/BattleHelper.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
 import {BurnStatus} from "../../src/effects/status/BurnStatus.sol";
 import {PanicStatus} from "../../src/effects/status/PanicStatus.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {EternalGrudge} from "../../src/mons/ghouliath/EternalGrudge.sol";
 import {GraveAffliction} from "../../src/mons/ghouliath/GraveAffliction.sol";
 
 import {RiseFromTheGrave} from "../../src/mons/ghouliath/RiseFromTheGrave.sol";
 import {WitherAway} from "../../src/mons/ghouliath/WitherAway.sol";
 
-contract GhouliathTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
+contract GhouliathTest is SinglesHelper {
     RiseFromTheGrave riseFromTheGrave;
     IMoveSet osteoporosis;
     WitherAway witherAway;
@@ -46,18 +33,11 @@ contract GhouliathTest is Test, BattleHelper {
     EternalGrudge eternalGrudge;
     GraveAffliction graveAffliction;
     BurnStatus burnStatus;
-    StandardAttackFactory standardAttackFactory;
-    DefaultMatchmaker matchmaker;
 
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-        standardAttackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
+        _setUpSingles();
         riseFromTheGrave = new RiseFromTheGrave();
-        osteoporosis = standardAttackFactory.createAttack(
+        osteoporosis = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 90,
                 STAMINA_COST: 2,
@@ -77,7 +57,6 @@ contract GhouliathTest is Test, BattleHelper {
         eternalGrudge = new EternalGrudge();
         graveAffliction = new GraveAffliction();
         burnStatus = new BurnStatus();
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     /*
@@ -94,7 +73,7 @@ contract GhouliathTest is Test, BattleHelper {
         moves[0] = uint256(
             uint160(
                 address(
-                    standardAttackFactory.createAttack(
+                    attackFactory.createAttack(
                         ATTACK_PARAMS({
                             BASE_POWER: 100,
                             STAMINA_COST: 1,
@@ -148,28 +127,18 @@ contract GhouliathTest is Test, BattleHelper {
         });
 
         // Create teams
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = ghouliathMon;
-        aliceTeam[1] = regularMon;
+        Mon[] memory aliceTeam = _team(ghouliathMon, regularMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = regularMon;
-        bobTeam[1] = regularMon;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(regularMon, regularMon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Bob uses the attack (which KOs) on Alice's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Verify Alice's mon is KO'd
         int32 isKnockedOut = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.IsKnockedOut);
@@ -189,9 +158,7 @@ contract GhouliathTest is Test, BattleHelper {
         engine.resetCallContext();
         // We wait for the REVIVAL_DELAY - 1 turns to pass
         for (uint256 i = 0; i < riseFromTheGrave.REVIVAL_DELAY() - 1; i++) {
-            _commitRevealExecuteForAliceAndBob(
-                engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0
-            );
+            _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         }
 
         // Verify mon is revived
@@ -203,7 +170,7 @@ contract GhouliathTest is Test, BattleHelper {
         assertEq(damageTaken, -99, "Alice's mon should have 1 HP");
 
         // Alice swaps in mon index 0, Bob does attack again, which KOs Alice's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, uint16(0), 0);
+        _turn(battleKey, SWITCH_MOVE_INDEX, 0, 0, 0);
 
         // Verify the mon is not revived after REVIVAL_DELAY turns
         // (First we swap in mon index 1)
@@ -211,9 +178,7 @@ contract GhouliathTest is Test, BattleHelper {
         commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), true);
         engine.resetCallContext();
         for (uint256 i = 0; i < riseFromTheGrave.REVIVAL_DELAY() - 1; i++) {
-            _commitRevealExecuteForAliceAndBob(
-                engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0
-            );
+            _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         }
 
         // Verify mon is not revived
@@ -227,7 +192,7 @@ contract GhouliathTest is Test, BattleHelper {
         moves[0] = uint256(
             uint160(
                 address(
-                    standardAttackFactory.createAttack(
+                    attackFactory.createAttack(
                         ATTACK_PARAMS({
                             BASE_POWER: 100,
                             STAMINA_COST: 1,
@@ -262,34 +227,24 @@ contract GhouliathTest is Test, BattleHelper {
             ability: uint160(address(riseFromTheGrave))
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = ghouliathMon;
-        aliceTeam[1] = ghouliathMon;
+        Mon[] memory aliceTeam = _team(ghouliathMon, ghouliathMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = ghouliathMon;
-        bobTeam[1] = ghouliathMon;
+        Mon[] memory bobTeam = _team(ghouliathMon, ghouliathMon);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Bob uses the attack (which KOs) on Alice's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Alice swaps in mon index 1
         vm.startPrank(ALICE);
         commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), true);
         engine.resetCallContext();
         // Alice KOs Bob's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Bob swaps in mon index 1
         vm.startPrank(BOB);
@@ -297,9 +252,7 @@ contract GhouliathTest is Test, BattleHelper {
         engine.resetCallContext();
         // We wait for the REVIVAL_DELAY turns to pass
         for (uint256 i = 0; i < riseFromTheGrave.REVIVAL_DELAY() - 1; i++) {
-            _commitRevealExecuteForAliceAndBob(
-                engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0
-            );
+            _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         }
 
         // Verify Alice's mon is revived
@@ -313,8 +266,7 @@ contract GhouliathTest is Test, BattleHelper {
 
     function testWitherAway() public {
         // Create a team with a mon that has WitherAway move
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(witherAway)));
+        uint256[] memory moves = _moves(witherAway);
 
         // Create a mon with specific stats
         Mon memory attackerMon = Mon({
@@ -353,28 +305,18 @@ contract GhouliathTest is Test, BattleHelper {
         });
 
         // Create teams
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = attackerMon;
-        aliceTeam[1] = attackerMon;
+        Mon[] memory aliceTeam = _team(attackerMon, attackerMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = defenderMon;
-        bobTeam[1] = defenderMon;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(defenderMon, defenderMon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses WitherAway on Bob's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that both mons have the PanicStatus effect applied
         (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
@@ -417,8 +359,7 @@ contract GhouliathTest is Test, BattleHelper {
 
     function testOsteoporosis() public {
         // Create a team with a mon that has Osteoporosis move
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(osteoporosis)));
+        uint256[] memory moves = _moves(osteoporosis);
 
         // Create a mon with specific stats to make damage calculation predictable
         Mon memory attackerMon = Mon({
@@ -457,28 +398,18 @@ contract GhouliathTest is Test, BattleHelper {
         });
 
         // Create teams
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = attackerMon;
-        aliceTeam[1] = attackerMon;
+        Mon[] memory aliceTeam = _team(attackerMon, attackerMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = defenderMon;
-        bobTeam[1] = defenderMon;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(defenderMon, defenderMon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses Osteoporosis on Bob's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Calculate the damage dealt
         uint32 damageTaken = uint32(-1 * engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp));
@@ -489,8 +420,7 @@ contract GhouliathTest is Test, BattleHelper {
 
     function testEternalGrudge() public {
         // Create a team with a mon that has EternalGrudge move
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(eternalGrudge)));
+        uint256[] memory moves = _moves(eternalGrudge);
 
         // Create a mon with specific stats to make damage calculation predictable
         Mon memory attackerMon = Mon({
@@ -510,33 +440,21 @@ contract GhouliathTest is Test, BattleHelper {
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = attackerMon;
-        aliceTeam[1] = attackerMon;
+        Mon[] memory aliceTeam = _team(attackerMon, attackerMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = attackerMon;
-        bobTeam[1] = attackerMon;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(attackerMon, attackerMon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice does nothing, Bob switches to mon index 1
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // Alice uses Eternal Grudge on Bob's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Assert Alice's mon is KO'd
         int32 isKnockedOut = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.IsKnockedOut);
@@ -604,27 +522,18 @@ contract GhouliathTest is Test, BattleHelper {
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon, aliceMon);
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
     }
 
     // Grave Affliction halves the current HP of BOTH mons, but only when the opposing mon has a
     // status condition.
     function testGraveAffliction_firesWhenOpponentHasStatus() public {
         // A minimal attack that inflicts Burn on its target (used to give Bob a status condition).
-        IMoveSet burnApplier = standardAttackFactory.createAttack(
+        IMoveSet burnApplier = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 10,
                 STAMINA_COST: 2,
@@ -643,14 +552,14 @@ contract GhouliathTest is Test, BattleHelper {
         bytes32 battleKey = _startGraveAfflictionBattle(uint256(uint160(address(burnApplier))), _graveAfflictionSlot());
 
         // Alice burns Bob (move 0); Bob no-ops.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 aliceBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         int32 bobBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         assertEq(aliceBefore, 0, "Alice should be at full HP before Grave Affliction");
 
         // Alice uses Grave Affliction (move 1); Bob no-ops.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 aliceAfter = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         int32 bobAfter = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
@@ -670,7 +579,7 @@ contract GhouliathTest is Test, BattleHelper {
         bytes32 battleKey = _startGraveAfflictionBattle(_graveAfflictionSlot(), _graveAfflictionSlot());
 
         // Alice uses Grave Affliction (move 0) while Bob has no status; Bob no-ops.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 aliceHp = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         int32 bobHp = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);

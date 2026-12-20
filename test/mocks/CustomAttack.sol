@@ -5,15 +5,14 @@ import "../../src/Constants.sol";
 import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
-import {IEngine} from "../../src/IEngine.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
-import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 import {StandardAttack} from "../../src/moves/StandardAttack.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 
-contract CustomAttack is IMoveSet {
+/// @dev A physical StandardAttack with no crits, volatility or effect.
+contract CustomAttack is StandardAttack {
     struct Args {
         Type TYPE;
         uint32 BASE_POWER;
@@ -22,95 +21,23 @@ contract CustomAttack is IMoveSet {
         uint32 PRIORITY;
     }
 
-    StandardAttack private immutable _standardAttack;
-
-    constructor(ITypeCalculator _TYPE_CALCULATOR, Args memory args) {
-        // Create a StandardAttack with the specified parameters and all other values set to 0
-        _standardAttack = new StandardAttack(
-            address(this),
-            _TYPE_CALCULATOR,
+    constructor(ITypeCalculator typeCalculator, Args memory args)
+        StandardAttack(
+            address(0xdead),
+            typeCalculator,
             ATTACK_PARAMS({
                 BASE_POWER: args.BASE_POWER,
                 STAMINA_COST: args.STAMINA_COST,
                 ACCURACY: args.ACCURACY,
                 PRIORITY: args.PRIORITY,
                 MOVE_TYPE: args.TYPE,
-                EFFECT_ACCURACY: 0, // No effect
+                EFFECT_ACCURACY: 0,
                 MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0, // No critical hits
-                VOLATILITY: 0, // No volatility
+                CRIT_RATE: 0,
+                VOLATILITY: 0,
                 NAME: "CustomAttack",
-                EFFECT: IEffect(address(0)) // No effect
+                EFFECT: IEffect(address(0))
             })
-        );
-    }
-
-    function move(
-        IEngine engine,
-        bytes32 battleKey,
-        uint256 attackerPlayerIndex,
-        uint256 attackerMonIndex,
-        uint256 targetBits,
-        uint256 activesPacked,
-        uint16 extraData,
-        uint256 rng
-    ) external {
-        _standardAttack.move(
-            engine, battleKey, attackerPlayerIndex, attackerMonIndex, targetBits, activesPacked, extraData, rng
-        );
-    }
-
-    function priority(IEngine engine, bytes32 battleKey, uint256 playerIndex) public view returns (uint32) {
-        return _standardAttack.priority(engine, battleKey, playerIndex);
-    }
-
-    function stamina(IEngine engine, bytes32 battleKey, uint256 playerIndex, uint256 monIndex)
-        public
-        view
-        returns (uint32)
-    {
-        return _standardAttack.stamina(engine, battleKey, playerIndex, monIndex);
-    }
-
-    function moveType(IEngine engine, bytes32 battleKey) public view returns (Type) {
-        return _standardAttack.moveType(engine, battleKey);
-    }
-
-    function moveClass(IEngine engine, bytes32 battleKey) public view returns (MoveClass) {
-        return _standardAttack.moveClass(engine, battleKey);
-    }
-
-    function basePower(bytes32 battleKey) external view returns (uint32) {
-        return _standardAttack.basePower(battleKey);
-    }
-
-    function critRate(bytes32 battleKey) external view returns (uint32) {
-        return _standardAttack.critRate(battleKey);
-    }
-
-    function volatility(bytes32 battleKey) external view returns (uint32) {
-        return _standardAttack.volatility(battleKey);
-    }
-
-    function effect(bytes32 battleKey) external view returns (IEffect) {
-        return _standardAttack.effect(battleKey);
-    }
-
-    function effectAccuracy(bytes32 battleKey) external view returns (uint32) {
-        return _standardAttack.effectAccuracy(battleKey);
-    }
-
-    function getMeta(IEngine engine, bytes32 battleKey, uint256 attackerPlayerIndex, uint256 attackerMonIndex)
-        external
-        view
-        returns (MoveMeta memory)
-    {
-        return MoveMeta({
-            moveType: moveType(engine, battleKey),
-            moveClass: moveClass(engine, battleKey),
-            priority: priority(engine, battleKey, attackerPlayerIndex),
-            stamina: stamina(engine, battleKey, attackerPlayerIndex, attackerMonIndex),
-            basePower: 0
-        });
-    }
+        )
+    {}
 }

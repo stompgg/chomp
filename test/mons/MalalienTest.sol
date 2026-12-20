@@ -4,57 +4,33 @@ pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
-import {Test} from "forge-std/Test.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 
-import {IEngine} from "../../src/IEngine.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
-import {BattleHelper} from "../abstract/BattleHelper.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
-
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {ActusReus} from "../../src/mons/malalien/ActusReus.sol";
 import {FoulLanguage} from "../../src/mons/malalien/FoulLanguage.sol";
 import {TripleThink} from "../../src/mons/malalien/TripleThink.sol";
 
-contract MalalienTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
+contract MalalienTest is SinglesHelper {
     ActusReus actusReus;
     FoulLanguage foulLanguage;
-    StandardAttackFactory attackFactory;
-    DefaultMatchmaker matchmaker;
 
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
+        _setUpSingles();
         actusReus = new ActusReus();
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
         foulLanguage = new FoulLanguage(ITypeCalculator(address(typeCalc)));
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     // Foul Language deals damage and then deals half of that damage back to Malalien as recoil.
     function test_foulLanguageRecoil() public {
-        uint256[] memory aliceMoves = new uint256[](1);
-        aliceMoves[0] = uint256(uint160(address(foulLanguage)));
+        uint256[] memory aliceMoves = _moves(foulLanguage);
 
         uint256[] memory bobMoves = new uint256[](1);
         bobMoves[0] = uint256(
@@ -113,23 +89,14 @@ contract MalalienTest is Test, BattleHelper {
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon, aliceMon);
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
         // Alice uses Foul Language on Bob; Bob no-ops.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 bobHp = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         int32 aliceHp = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
@@ -207,29 +174,19 @@ contract MalalienTest is Test, BattleHelper {
         });
 
         // Create teams with 3 mons each
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = actusReusMon;
-        aliceTeam[1] = regularMon;
+        Mon[] memory aliceTeam = _team(actusReusMon, regularMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = regularMon;
-        bobTeam[1] = regularMon;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(regularMon, regularMon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice's mon has ActusReus ability
         // Alice attacks and KOs Bob's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify Bob's mon is KO'd
         int32 isKnockedOut = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.IsKnockedOut);
@@ -251,7 +208,7 @@ contract MalalienTest is Test, BattleHelper {
         commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), true);
         engine.resetCallContext();
         // Alice does nothing, Bob attacks and KOs Alice's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Verify Alice's mon is KO'd
         isKnockedOut = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.IsKnockedOut);
@@ -290,22 +247,15 @@ contract MalalienTest is Test, BattleHelper {
             moves: moves,
             ability: 0
         });
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
+        Mon[] memory team = _team(mon, mon);
         // Start battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Alice and Bob both send in mon index 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Both players use triple think
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, uint16(0), uint16(0));
+        _turn(battleKey, 0, 0, 0, 0);
 
         // SpecialAttack delta for both is 100
         int32 aliceSpAtkBoost = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.SpecialAttack);
@@ -315,7 +265,7 @@ contract MalalienTest is Test, BattleHelper {
         assertEq(bobSpAtkBoost, int32(int8(tripleThink.SP_ATTACK_BUFF_PERCENT())), "Buff applied for Bob");
 
         // Alice uses it again, Bob swaps out
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, SWITCH_MOVE_INDEX, uint16(0), uint16(1));
+        _turn(battleKey, 0, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // Alice should be at 1.75 * 1.75 = 1.225 + 1.75 + 0.0875 = 2.0625, Bob should be at 0
         aliceSpAtkBoost = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.SpecialAttack);

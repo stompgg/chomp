@@ -8,9 +8,10 @@ import "../../src/Structs.sol";
 
 import {IEngine} from "../../src/IEngine.sol";
 import {TargetLib} from "../../src/lib/TargetLib.sol";
-import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 
-contract SelfSwitchAndDamageMove is IMoveSet {
+import {MockMove} from "./MockMove.sol";
+
+contract SelfSwitchAndDamageMove is MockMove(Type.Fire, MoveClass.Physical, 0, 0) {
     int32 immutable DAMAGE;
 
     constructor(int32 power) {
@@ -36,39 +37,5 @@ contract SelfSwitchAndDamageMove is IMoveSet {
 
         // Use the new switchActiveMon function
         engine.switchActiveMon(attackerPlayerIndex, monToSwitchIndex);
-    }
-
-    function priority(IEngine, bytes32, uint256) public pure returns (uint32) {
-        return 0;
-    }
-
-    function stamina(IEngine, bytes32, uint256, uint256) public pure returns (uint32) {
-        return 0;
-    }
-
-    function moveType(IEngine, bytes32) public pure returns (Type) {
-        return Type.Fire;
-    }
-
-    function moveClass(IEngine, bytes32) public pure returns (MoveClass) {
-        return MoveClass.Physical;
-    }
-
-    function basePower(bytes32) external view returns (uint32) {
-        return uint32(DAMAGE);
-    }
-
-    function getMeta(IEngine engine, bytes32 battleKey, uint256 attackerPlayerIndex, uint256 attackerMonIndex)
-        external
-        pure
-        returns (MoveMeta memory)
-    {
-        return MoveMeta({
-            moveType: moveType(engine, battleKey),
-            moveClass: moveClass(engine, battleKey),
-            priority: priority(engine, battleKey, attackerPlayerIndex),
-            stamina: stamina(engine, battleKey, attackerPlayerIndex, attackerMonIndex),
-            basePower: 0
-        });
     }
 }

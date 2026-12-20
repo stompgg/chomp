@@ -2,27 +2,18 @@
 
 pragma solidity ^0.8.0;
 
-import {Test} from "forge-std/Test.sol";
-
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
 
 import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {IEngine} from "../../src/IEngine.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {BurnStatus} from "../../src/effects/status/BurnStatus.sol";
 import {FrostbiteStatus} from "../../src/effects/status/FrostbiteStatus.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {StandardAttack} from "../../src/moves/StandardAttack.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {BattleHelper} from "../abstract/BattleHelper.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
 // Aurox moves
 import {BigBellow} from "../../src/mons/aurox/BigBellow.sol";
@@ -45,46 +36,26 @@ import {VolatilePunch} from "../../src/mons/aurox/VolatilePunch.sol";
  *            - rng of 10 should trigger burn
  */
 
-contract AuroxTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
-    StandardAttackFactory attackFactory;
-
+contract AuroxTest is SinglesHelper {
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-        matchmaker = new DefaultMatchmaker(engine);
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
+        _setUpSingles();
     }
 
     function testBullRush() public {
         BullRush bullRush = new BullRush(ITypeCalculator(address(typeCalc)));
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(bullRush)));
+        uint256[] memory moves = _moves(bullRush);
 
         Mon memory mon = _createMon();
         mon.moves = moves;
         uint32 maxHp = 10 * uint32(bullRush.SELF_DAMAGE_PERCENT());
         mon.stats.hp = maxHp;
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
         // Alice uses Bull Rush, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         int32 aliceHpDelta = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         int32 expectedSelfDamage = -1 * int32(maxHp) * int32(bullRush.SELF_DAMAGE_PERCENT()) / 100;
         assertEq(aliceHpDelta, expectedSelfDamage, "Alice should take self damage");
@@ -93,8 +64,7 @@ contract AuroxTest is Test, BattleHelper {
     // Big Bellow halves the target's SpATK and Speed until it switches out.
     function test_bigBellowHalvesSpatkAndSpeed() public {
         BigBellow bigBellow = new BigBellow();
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(bigBellow)));
+        uint256[] memory moves = _moves(bigBellow);
 
         Mon memory aliceMon = _createMon();
         aliceMon.moves = moves;
@@ -105,21 +75,14 @@ contract AuroxTest is Test, BattleHelper {
         bobMon.stats.specialAttack = 100;
         bobMon.stats.speed = 50;
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
         // Alice uses Big Bellow on Bob; Bob rests.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Bob's SpATK and Speed are halved (Divide 50) -> the boost delta is -base/2.
         assertEq(
@@ -134,12 +97,8 @@ contract AuroxTest is Test, BattleHelper {
         );
 
         // Temp boost drops once Bob switches out and back in.
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1)
-        );
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(0)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
         assertEq(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.SpecialAttack),
             int32(0),
@@ -217,22 +176,15 @@ contract AuroxTest is Test, BattleHelper {
         Mon memory mon = _createMon();
         mon.moves = moves;
         mon.stats.hp = maxHp;
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice spends 1 stamina, Bob inflicts frostbite
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 3, 0, 0, 0);
+        _turn(battleKey, 3, 0, 0, 0);
 
         // Verify that Alice's mon index 0 has spent 1 stamina
         assertEq(
@@ -249,7 +201,7 @@ contract AuroxTest is Test, BattleHelper {
         );
 
         // Alice swaps to mon index 1, Bob does the 50% attack
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 1, uint16(1), 0);
+        _turn(battleKey, SWITCH_MOVE_INDEX, 1, uint16(1), 0);
 
         // Verify that Alice's mon index 1 has taken 50% damage
         int32 aliceDamage = engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Hp);
@@ -260,7 +212,7 @@ contract AuroxTest is Test, BattleHelper {
         );
 
         // Alice uses Gilded Recovery targeting self, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, uint16(1), 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, uint16(1), 0);
 
         // Nothing should happen, mon index 0 for Alice should still have -1 staminaDelta, hpDelta for mon index 1 should still be the same
         assertEq(
@@ -275,7 +227,7 @@ contract AuroxTest is Test, BattleHelper {
         );
 
         // Alice uses Gilded Recovery targeting mon index , Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, uint16(0), 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that Alice's mon index 1 is healed by 50% and mon index 0 has staminaDelta of 0, and no longer has frostbite
         assertEq(
@@ -331,25 +283,18 @@ contract AuroxTest is Test, BattleHelper {
         fastTeam[0].stats.speed = 2;
         fastTeam[1] = mon;
         fastTeam[1].stats.speed = 2;
-        Mon[] memory slowTeam = new Mon[](2);
-        slowTeam[0] = mon;
-        slowTeam[1] = mon;
+        Mon[] memory slowTeam = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, fastTeam);
-        defaultRegistry.setTeam(BOB, slowTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(fastTeam, slowTeam);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses Iron Wall, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Alice does nothing, Bob attacks
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
 
         // Verify that Alice's mon index 0 has taken reduced damage (basePower * (100 - heal percent) / 100)
         int32 aliceDamage = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
@@ -369,16 +314,14 @@ contract AuroxTest is Test, BattleHelper {
         assertTrue(hasIronWall, "Alice's mon should still have Iron Wall effect");
 
         // Bob attacks again, Alice still has Iron Wall active
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
 
         // Verify that Alice's mon takes reduced damage again (cumulative)
         aliceDamage = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertEq(aliceDamage, expectedDamagePerHit * 2, "Alice's mon should take reduced damage on second hit");
 
         // Alice switches to mon index 1, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
 
         // Verify that the Iron Wall effect is now gone after switch out
         (effects,) = engine.getEffects(battleKey, 0, 0);
@@ -421,25 +364,18 @@ contract AuroxTest is Test, BattleHelper {
         Mon memory slowMon = _createMon();
         slowMon.moves = moves;
         slowMon.stats.hp = maxHp;
-        Mon[] memory team = new Mon[](2);
-        team[0] = fastMon;
-        team[1] = slowMon;
+        Mon[] memory team = _team(fastMon, slowMon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses Iron Wall, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Alice does nothing, Bob attacks
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
 
         // Verify that Alice's mon index 0 is KO'ed
         int32 isKnockedOut = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.IsKnockedOut);
@@ -481,28 +417,22 @@ contract AuroxTest is Test, BattleHelper {
         Mon memory mon = _createMon();
         mon.moves = moves;
         mon.stats.hp = maxHp;
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice does nothing, Bob attacks
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
 
         // Verify that Alice's mon has taken damage
         int32 aliceDamage = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertEq(aliceDamage, -50, "Alice's mon should have taken 50 damage");
 
         // Alice uses Iron Wall, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that Alice's mon has been healed by INITIAL_HEAL_PERCENT (20% of 100 = 20)
         aliceDamage = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
@@ -552,28 +482,22 @@ contract AuroxTest is Test, BattleHelper {
         Mon memory mon = _createMon();
         mon.moves = moves;
         mon.stats.hp = maxHp;
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice does nothing, Bob attacks
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
 
         // Verify that Alice's mon has taken damage
         int32 aliceDamage = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertEq(aliceDamage, -50, "Alice's mon should have taken 50 damage");
 
         // Alice uses Iron Wall, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that Alice's mon has been healed by INITIAL_HEAL_PERCENT
         aliceDamage = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
@@ -591,7 +515,7 @@ contract AuroxTest is Test, BattleHelper {
         assertEq(ironWallCount, 1, "Alice's mon should have exactly 1 Iron Wall effect");
 
         // Alice uses Iron Wall again, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that Alice's mon HP hasn't changed (no additional heal)
         int32 aliceDamageAfterSecondIronWall = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
@@ -635,8 +559,7 @@ contract AuroxTest is Test, BattleHelper {
                 EFFECT: IEffect(address(0))
             })
         );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(attack)));
+        uint256[] memory moves = _moves(attack);
 
         Mon memory mon = _createMon();
         mon.moves = moves;
@@ -644,22 +567,15 @@ contract AuroxTest is Test, BattleHelper {
         mon.stats.hp = maxHp;
         mon.stats.attack = maxAtk;
         mon.stats.defense = maxDef;
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses attack, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that Bob's mon index 0 has a positive attack delta of upOnly.ATTACK_BOOST_PERCENT()
         int32 bobAttackDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Attack);
@@ -670,9 +586,7 @@ contract AuroxTest is Test, BattleHelper {
         );
 
         // Alice does nothing, Bob switches to mon index 1
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // Verify that Bob's mon index 0 has a positive attack delta of upOnly.ATTACK_BOOST_PERCENT()
         bobAttackDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Attack);
@@ -727,30 +641,23 @@ contract AuroxTest is Test, BattleHelper {
         aliceMon.moves = aliceMoves;
         aliceMon.stats.hp = maxHp;
         aliceMon.stats.speed = 100; // Fast
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
 
         // Bob's mon: slower, will be KO'd by BullRush
         Mon memory bobMon = _createMon();
         bobMon.moves = bobMoves;
         bobMon.stats.hp = maxHp;
         bobMon.stats.speed = 50; // Slower
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
+        Mon[] memory bobTeam = _team(bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // Turn 0: Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Turn 1: Alice does nothing, Bob attacks Alice
         // Bob's 85 base power attack should deal ~85 damage, leaving Alice with ~15 HP
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Verify Alice has taken significant damage (should have ~15 HP left)
         int32 aliceHpDelta = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
@@ -761,7 +668,7 @@ contract AuroxTest is Test, BattleHelper {
         // Turn 2: Alice uses BullRush (goes first due to higher speed), Bob does nothing
         // BullRush should KO Bob (120 base power >> 100 HP)
         // After the fix: game ends immediately when Bob is KO'd, self-damage doesn't trigger
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify Bob is KO'd
         int32 bobKO = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.IsKnockedOut);
@@ -783,30 +690,23 @@ contract AuroxTest is Test, BattleHelper {
         BurnStatus burnStatus = new BurnStatus();
         FrostbiteStatus frostbiteStatus = new FrostbiteStatus();
         VolatilePunch volatilePunch = new VolatilePunch(typeCalc, burnStatus, frostbiteStatus);
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(volatilePunch)));
+        uint256[] memory moves = _moves(volatilePunch);
 
         Mon memory mon = _createMon();
         mon.moves = moves;
         mon.stats.hp = maxHp;
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Precomputed seed triggers frostbite for Alice (player 0)
         mockOracle.setRNG(3);
 
         // Alice uses volatile punch, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that Bob's mon index 0 has frostbite (its debuff lives in the boost store,
         // so the status is the only effect entry)
@@ -818,7 +718,7 @@ contract AuroxTest is Test, BattleHelper {
         mockOracle.setRNG(1);
 
         // Alice does nothing, Bob uses volatile punch
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Verify that Alice's mon index 0 has burn
         (effects,) = engine.getEffects(battleKey, 0, 0);

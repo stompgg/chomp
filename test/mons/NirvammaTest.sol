@@ -2,30 +2,19 @@
 
 pragma solidity ^0.8.0;
 
-import {Test} from "forge-std/Test.sol";
-
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {IEngine} from "../../src/IEngine.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {AfterDamageReboundEffect} from "../mocks/AfterDamageReboundEffect.sol";
 import {EffectAbility} from "../mocks/EffectAbility.sol";
 import {BurnStatus} from "../../src/effects/status/BurnStatus.sol";
 import {FrostbiteStatus} from "../../src/effects/status/FrostbiteStatus.sol";
 import {ZapStatus} from "../../src/effects/status/ZapStatus.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {StandardAttack} from "../../src/moves/StandardAttack.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {BattleHelper} from "../abstract/BattleHelper.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
 import {Adaptor} from "../../src/mons/nirvamma/Adaptor.sol";
 import {Chronoffense} from "../../src/mons/nirvamma/Chronoffense.sol";
@@ -33,23 +22,9 @@ import {Equilibrium} from "../../src/mons/nirvamma/Equilibrium.sol";
 import {HardReset} from "../../src/mons/nirvamma/HardReset.sol";
 import {ModalBolt} from "../../src/mons/nirvamma/ModalBolt.sol";
 
-contract NirvammaTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
-    StandardAttackFactory attackFactory;
-
+contract NirvammaTest is SinglesHelper {
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-        matchmaker = new DefaultMatchmaker(engine);
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
+        _setUpSingles();
     }
 
     function _ping(uint32 power) internal returns (StandardAttack) {
@@ -119,18 +94,12 @@ contract NirvammaTest is Test, BattleHelper {
         filler.stats.stamina = 5;
         filler.stats.speed = 1;
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = nirvamma;
-        aliceTeam[1] = filler;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = filler;
-        bobTeam[1] = filler;
+        Mon[] memory aliceTeam = _team(nirvamma, filler);
+        Mon[] memory bobTeam = _team(filler, filler);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        battleKey = _start(aliceTeam, bobTeam);
         // both players send in mon 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+        _sendIn(battleKey);
     }
 
     // Each case drives Nirvamma to a chosen stamina deficit before it rests, then pins the exact
@@ -162,12 +131,12 @@ contract NirvammaTest is Test, BattleHelper {
             (bytes32 battleKey, HardReset hardReset,) = _setupHardReset();
 
             // Turn 1: Alice casts HardReset (-2 stam). Bob attacks (Alice's Nirvamma takes damage).
-            _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+            _turn(battleKey, 0, 0, 0, 0);
             assertTrue(_hasEffect(battleKey, 2, 0, address(hardReset)), "HardReset should be in global effects");
 
             // Optional extra pings (move index 1) to deepen Nirvamma's stamina deficit before resting.
             for (uint256 i = 0; i < tc.pingsBeforeRest; i++) {
-                _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 0, 0, 0);
+                _turn(battleKey, 1, 0, 0, 0);
             }
 
             int32 stamBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina);
@@ -176,7 +145,7 @@ contract NirvammaTest is Test, BattleHelper {
             assertLt(hpBefore, 0, "Nirvamma should have taken damage before resting");
 
             // Resting turn: Alice NO_OPs -> own trigger fires (heal + force-swap). Bob attacks.
-            _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+            _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
             assertEq(
                 engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina),
@@ -198,13 +167,13 @@ contract NirvammaTest is Test, BattleHelper {
         (bytes32 battleKey, HardReset hardReset,) = _setupHardReset();
 
         // Turn 1: Alice casts HardReset. Bob attacks.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
         assertTrue(_hasEffect(battleKey, 2, 0, address(hardReset)), "HardReset should be in global effects");
         int32 bobStamBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina);
         int32 bobHpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
 
         // Turn 2: Alice attacks. Bob rests. Bob's NO_OP fires opp trigger.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
 
         // Bob's old active mon should have -1 stamina and an extra -10 hp from opp trigger
         // (on top of Alice's ping damage from this turn — so we just assert the delta).
@@ -226,11 +195,11 @@ contract NirvammaTest is Test, BattleHelper {
         (bytes32 battleKey, HardReset hardReset,) = _setupHardReset();
 
         // Turn 1: Alice casts HardReset. Bob attacks (no NO_OP yet).
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
         assertEq(_countGlobalsOf(battleKey, address(hardReset)), 1, "HardReset present after cast");
 
         // Turn 2: Both rest. Both triggers fire in the same turn → effect self-removes.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(
             _countGlobalsOf(battleKey, address(hardReset)),
             0,
@@ -254,22 +223,18 @@ contract NirvammaTest is Test, BattleHelper {
         caster.stats.stamina = 10; // enough for two casts
         caster.stats.speed = 1;
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = caster;
-        team[1] = caster;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+        Mon[] memory team = _team(caster, caster);
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Turn 1: both cast HardReset. Two distinct caster slots → 2 globals.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
         assertEq(_countGlobalsOf(battleKey, address(hardReset)), 2, "Two casters: two HardReset globals");
 
         // Turn 2: Alice casts HardReset again (same caster). No new global added.
         // Bob attacks (so AfterMove for Bob doesn't trigger anything via NO_OP).
         int32 aliceStamBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
         assertEq(
             _countGlobalsOf(battleKey, address(hardReset)), 2, "Re-cast by same caster does not add another global"
         );
@@ -305,16 +270,10 @@ contract NirvammaTest is Test, BattleHelper {
         filler.stats.stamina = 20;
         filler.stats.speed = 1;
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = nirvamma;
-        aliceTeam[1] = filler;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = filler;
-        bobTeam[1] = filler;
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+        Mon[] memory aliceTeam = _team(nirvamma, filler);
+        Mon[] memory bobTeam = _team(filler, filler);
+        battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
     }
 
     function test_chronoffense_anchorThenDamageThenRearm() public {
@@ -322,7 +281,7 @@ contract NirvammaTest is Test, BattleHelper {
 
         // Turn 1 (turnId after this = 2): Alice anchors. Bob NO_OPs. No damage to Bob.
         int32 bobHpAfterT0 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
             bobHpAfterT0,
@@ -330,17 +289,17 @@ contract NirvammaTest is Test, BattleHelper {
         );
 
         // Turn 2: Alice NO_OPs, Bob NO_OPs. Just to advance turns.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Turn 3: Alice fires Chronoffense again. elapsed = 2 → bp = 2*2*20 = 80.
         int32 bobHpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         int32 bobHpAfter = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         assertLt(bobHpAfter, bobHpBefore, "Second Chronoffense use should deal damage");
 
         // Turn 4: Alice fires again — should re-arm (no damage this turn).
         int32 bobHpBeforeReanchor = bobHpAfter;
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
             bobHpBeforeReanchor,
@@ -358,7 +317,7 @@ contract NirvammaTest is Test, BattleHelper {
         );
 
         // Turn 1: Alice anchors. Bob NO_OPs.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Base SpDef = 100 → 1.25× → delta = +25
         assertEq(
@@ -372,16 +331,16 @@ contract NirvammaTest is Test, BattleHelper {
         (bytes32 battleKey,) = _setupChronoffense();
 
         // Anchor.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Alice swaps out Nirvamma → filler. Bob NO_OPs.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 1, 0);
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 1, 0);
         // Bob NO_OPs again, Alice swaps back to Nirvamma.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Fire. Anchor was set on turn 1 (turnId 1), now turnId = 4. elapsed = 3 → bp = 3*3*20 = 180.
         int32 bobHpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertLt(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
             bobHpBefore,
@@ -397,8 +356,7 @@ contract NirvammaTest is Test, BattleHelper {
     {
         modalBolt = new ModalBolt(burn, frost, zap);
 
-        uint256[] memory nirvammaMoves = new uint256[](1);
-        nirvammaMoves[0] = uint256(uint160(address(modalBolt)));
+        uint256[] memory nirvammaMoves = _moves(modalBolt);
 
         Mon memory nirvamma = _createMon();
         nirvamma.moves = nirvammaMoves;
@@ -414,14 +372,10 @@ contract NirvammaTest is Test, BattleHelper {
         bob.stats.speed = 1;
         bob.stats.specialDefense = 10;
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = nirvamma;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bob;
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+        Mon[] memory aliceTeam = _team(nirvamma);
+        Mon[] memory bobTeam = _team(bob);
+        battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
     }
 
     function test_modalBolt_perModeDispatchAndTracking() public {
@@ -432,7 +386,7 @@ contract NirvammaTest is Test, BattleHelper {
 
         // Pick Fire (mode 0).
         int32 hpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertLt(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), hpBefore, "Fire dispatch deals damage"
         );
@@ -440,7 +394,7 @@ contract NirvammaTest is Test, BattleHelper {
 
         // Pick Ice (mode 1).
         hpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 1, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 1, 0);
         assertLt(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), hpBefore, "Ice dispatch deals damage"
         );
@@ -448,7 +402,7 @@ contract NirvammaTest is Test, BattleHelper {
 
         // Pick Lightning (mode 2).
         hpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 2, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 2, 0);
         assertLt(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
             hpBefore,
@@ -467,12 +421,12 @@ contract NirvammaTest is Test, BattleHelper {
         mockOracle.setRNG(1);
 
         // Pick Fire.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(modalBolt.getUsedModes(engine, battleKey, 0, 0), 0x1);
 
         // Pick Fire again — falls back to the lowest still-free mode (Ice).
         int32 hpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertLt(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
             hpBefore,
@@ -482,7 +436,7 @@ contract NirvammaTest is Test, BattleHelper {
 
         // Out-of-range submission also falls back — only Lightning is free.
         hpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 99, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 99, 0);
         assertLt(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
             hpBefore,
@@ -493,7 +447,7 @@ contract NirvammaTest is Test, BattleHelper {
         // Every mode spent — now any pick is a true no-op (stamina still charged).
         hpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         int32 stamBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 1, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 1, 0);
         assertEq(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
             hpBefore,
@@ -511,8 +465,7 @@ contract NirvammaTest is Test, BattleHelper {
     function test_modalBolt_dispatchesPhysical() public {
         ModalBolt modalBolt = new ModalBolt(new BurnStatus(), new FrostbiteStatus(), new ZapStatus());
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(modalBolt)));
+        uint256[] memory moves = _moves(modalBolt);
 
         Mon memory nirvamma = _createMon();
         nirvamma.moves = moves;
@@ -530,18 +483,14 @@ contract NirvammaTest is Test, BattleHelper {
         bob.stats.defense = 10;
         bob.stats.specialDefense = 10;
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = nirvamma;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bob;
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+        Mon[] memory aliceTeam = _team(nirvamma);
+        Mon[] memory bobTeam = _team(bob);
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
         // Precomputed: rng 1 -> effect roll 54 (>= 50), no status DOT muddies the damage read.
         mockOracle.setRNG(1);
 
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         // Physical: 90 * 100 * [90..110]% / (10 * 100) = 810..990; Special would be 81..149.
         assertLe(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -500, "damage scales off Atk"
@@ -552,8 +501,7 @@ contract NirvammaTest is Test, BattleHelper {
     function test_chronoffense_dispatchesPhysical() public {
         Chronoffense chrono = new Chronoffense();
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(chrono)));
+        uint256[] memory moves = _moves(chrono);
 
         Mon memory nirvamma = _createMon();
         nirvamma.moves = moves;
@@ -571,19 +519,15 @@ contract NirvammaTest is Test, BattleHelper {
         bob.stats.defense = 10;
         bob.stats.specialDefense = 10;
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = nirvamma;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bob;
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+        Mon[] memory aliceTeam = _team(nirvamma);
+        Mon[] memory bobTeam = _team(bob);
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
         // Anchor, idle a turn, then release: elapsed 2 -> BP 80.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         // Physical: 80 * 100 * [90..110]% / (10 * 100) = 720..880; Special would be 72..148.
         assertLe(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -500, "damage scales off Atk"
@@ -629,16 +573,10 @@ contract NirvammaTest is Test, BattleHelper {
         bobMon.stats.specialAttack = 10;
         bobMon.stats.speed = 1;
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = nirvamma;
-        aliceTeam[1] = aliceFiller;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+        Mon[] memory aliceTeam = _team(nirvamma, aliceFiller);
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
+        battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
     }
 
     function test_adaptor_sameSourceHalving() public {
@@ -646,13 +584,13 @@ contract NirvammaTest is Test, BattleHelper {
 
         // Turn 1: Bob attacks with A. Alice no-ops.
         int32 hpBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         int32 hpAfter1 = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         int32 dmg1 = hpBefore - hpAfter1;
         assertGt(dmg1, 0, "First A hit should deal damage");
 
         // Turn 2: Bob attacks with A again. Damage should be halved (PreDamage halves running damage).
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         int32 hpAfter2 = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         int32 dmg2 = hpAfter1 - hpAfter2;
         assertEq(dmg2, dmg1 / 2, "Second A hit should be halved");
@@ -663,27 +601,27 @@ contract NirvammaTest is Test, BattleHelper {
 
         // Turn 1: A hits, latched.
         int32 hp0 = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         int32 hp1 = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         int32 dmgFullA = hp0 - hp1;
 
         // Turn 2: B hits. A is latched, B is not, so B's hit is full damage. Latch is not displaced.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
         int32 hp2 = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertEq(hp1 - hp2, dmgFullA, "B's first hit is full damage (A is latched, B is not)");
 
         // Turn 3: A hits again, halved.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         int32 hp3 = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertEq(hp2 - hp3, dmgFullA / 2, "A's second hit is halved");
 
         // Alice swaps Nirvamma out and back in. Latch should persist (no session reset).
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 1, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 1, 0);
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // A still latched: hit is still halved.
         int32 hpBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         int32 hpAfter = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertEq(hpBefore - hpAfter, dmgFullA / 2, "Latch persists across swap-out");
     }
@@ -717,16 +655,10 @@ contract NirvammaTest is Test, BattleHelper {
         bobMon.stats.speed = 1;
         bobMon.ability = bobAbility;
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = nirvamma;
-        aliceTeam[1] = nirvamma;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+        Mon[] memory aliceTeam = _team(nirvamma, nirvamma);
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
+        battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
     }
 
     function _hpPermille(bytes32 battleKey, uint256 player, uint256 maxHp) internal view returns (int256) {
@@ -739,13 +671,13 @@ contract NirvammaTest is Test, BattleHelper {
         bytes32 battleKey = _setupEquilibrium();
 
         // Bob pings Nirvamma; Nirvamma rests.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         int256 aliceBefore = _hpPermille(battleKey, 0, 200);
         assertLt(aliceBefore, 1000, "Nirvamma should be damaged");
         assertEq(_hpPermille(battleKey, 1, 400), 1000, "Bob should be at full HP");
 
         // Nirvamma casts Equilibrium; Bob rests.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         int256 expected = (aliceBefore + 1000) / 2;
         assertApproxEqAbs(_hpPermille(battleKey, 0, 200), expected, 5, "Nirvamma should be at the average");
         assertApproxEqAbs(_hpPermille(battleKey, 1, 400), expected, 5, "Bob should be at the average");
@@ -754,7 +686,7 @@ contract NirvammaTest is Test, BattleHelper {
     // With both mons at full HP the average changes nothing.
     function test_equilibrium_noOpWhenBothFull() public {
         bytes32 battleKey = _setupEquilibrium();
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0);
     }
@@ -764,9 +696,9 @@ contract NirvammaTest is Test, BattleHelper {
         AfterDamageReboundEffect rebound = new AfterDamageReboundEffect();
         bytes32 battleKey = _setupEquilibrium(uint256(uint160(address(new EffectAbility(IEffect(address(rebound)))))));
 
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         int256 aliceBefore = _hpPermille(battleKey, 0, 200);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertApproxEqAbs(_hpPermille(battleKey, 1, 400), (aliceBefore + 1000) / 2, 5, "Bob stays at the average");
     }
 }

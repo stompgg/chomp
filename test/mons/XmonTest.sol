@@ -2,31 +2,22 @@
 
 pragma solidity ^0.8.0;
 
-import {Test} from "forge-std/Test.sol";
-
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
 
 import {DefaultRuleset} from "../../src/DefaultRuleset.sol";
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
 import {IEngine} from "../../src/IEngine.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {StaminaRegen} from "../../src/effects/StaminaRegen.sol";
 import {SleepStatus} from "../../src/effects/status/SleepStatus.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {StandardAttack} from "../../src/moves/StandardAttack.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {BattleHelper} from "../abstract/BattleHelper.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 import {ForceSwitchMove} from "../mocks/ForceSwitchMove.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
 // Xmon moves and abilities
 import {ContagiousSlumber} from "../../src/mons/xmon/ContagiousSlumber.sol";
@@ -51,49 +42,28 @@ import {VitalSiphon} from "../../src/mons/xmon/VitalSiphon.sol";
  *     - Old Vengeance hits once immediately, then again per stamina the opponent spent [x]
  */
 
-contract XmonTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
-    StandardAttackFactory attackFactory;
-
+contract XmonTest is SinglesHelper {
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-        matchmaker = new DefaultMatchmaker(engine);
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
+        _setUpSingles();
     }
 
     function test_contagiousSlumberAppliesSleepToBothMons() public {
         SleepStatus sleepStatus = new SleepStatus();
         ContagiousSlumber contagiousSlumber = new ContagiousSlumber(IEffect(address(sleepStatus)));
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(contagiousSlumber)));
+        uint256[] memory moves = _moves(contagiousSlumber);
 
         Mon memory mon = _createMon();
         mon.moves = moves;
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses Contagious Slumber, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that both Alice and Bob have Sleep status
         (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
@@ -148,24 +118,18 @@ contract XmonTest is Test, BattleHelper {
         mon.moves = moves;
         mon.stats.hp = vitalSiphon.basePower("") * 4;
         mon.stats.stamina = 5; // Enough stamina for multiple moves
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Precomputed: rng 1 -> accuracy roll 29 (hit), steal roll 40 (< 50, steal procs)
         mockOracle.setRNG(1);
 
         // Alice uses Vital Siphon, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that Bob's stamina was drained by 1 and Alice gained 1
         int32 bobStaminaDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina);
@@ -181,14 +145,14 @@ contract XmonTest is Test, BattleHelper {
         assertEq(bobStaminaDelta, -1, "Bob should have -1 stamina delta from the drain");
 
         // Alice does nothing, Bob uses null move, no more stamina
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
 
         // Check that Bob has stamina delta of -5
         bobStaminaDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina);
         assertEq(bobStaminaDelta, -5, "Bob should have -5 stamina delta");
 
         // Alice does stamina drain, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Bob has 0 stamina, so no change so Alice doesn't get the drain
         bobStaminaDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina);
@@ -248,10 +212,8 @@ contract XmonTest is Test, BattleHelper {
         bobMon.stats.stamina = 5;
         bobMon.stats.speed = 1;
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon);
 
         defaultRegistry.setTeam(ALICE, aliceTeam);
         defaultRegistry.setTeam(BOB, bobTeam);
@@ -272,13 +234,11 @@ contract XmonTest is Test, BattleHelper {
         );
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Turn 1: Alice casts Somniphobia, Bob burns 2 stamina. Neither rests. At round-end
         // StaminaRegen tops each mon back up by 1, and that gain triggers Somniphobia on both.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
 
         // The global coordinator exists; only the opponent (not the caster) carries the per-mon effect.
         (bool coordinatorExists,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
@@ -300,7 +260,7 @@ contract XmonTest is Test, BattleHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), -1, "Bob stamina still -1");
 
         // Turn 2: both rest. The caster is untouched throughout; Bob at -1 regens +1 -> one more tick.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0, "Caster still takes no damage");
         assertEq(
@@ -335,10 +295,8 @@ contract XmonTest is Test, BattleHelper {
         bobMon.stats.stamina = 5;
         bobMon.stats.speed = 1;
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon);
         defaultRegistry.setTeam(ALICE, aliceTeam);
         defaultRegistry.setTeam(BOB, bobTeam);
         IEffect[] memory effects = new IEffect[](1);
@@ -354,18 +312,16 @@ contract XmonTest is Test, BattleHelper {
             address(commitManager)
         );
 
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Turn 1: Alice casts Somniphobia (stack 1), Bob burns stamina. Round-end regen deals 1 stack
         // to the opponent only.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0, "Caster takes no damage");
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), stack1, "Bob 1-stack tick");
 
         // Turn 2: Alice casts again (stack 2), Bob burns stamina. Round-end regen now deals 2 stacks.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
 
         (,, bytes32 data) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
         assertEq((uint256(data) >> 8) & 0xFF, 2, "Coordinator should be at stack 2");
@@ -383,8 +339,7 @@ contract XmonTest is Test, BattleHelper {
         uint32 maxHp = uint32(somniphobia.DAMAGE_DENOM()) * 100; // 800 HP -> 100 per stack
         int32 tick = -int32(maxHp) / somniphobia.DAMAGE_DENOM(); // -100
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(somniphobia)));
+        uint256[] memory moves = _moves(somniphobia);
 
         Mon memory aliceMon = _createMon();
         aliceMon.moves = moves;
@@ -398,10 +353,8 @@ contract XmonTest is Test, BattleHelper {
         bobMon.stats.stamina = 5;
         bobMon.stats.speed = 1;
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon);
         defaultRegistry.setTeam(ALICE, aliceTeam);
         defaultRegistry.setTeam(BOB, bobTeam);
         IEffect[] memory effects = new IEffect[](1);
@@ -417,13 +370,11 @@ contract XmonTest is Test, BattleHelper {
             address(commitManager)
         );
 
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Both cast on the same turn. Each cast costs 1 stamina, so round-end regen gives both
         // mons a stamina gain: each side takes ONE 1-stack tick from the enemy instance, not two.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         (bool exists,, bytes32 data) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
         assertTrue(exists, "Coordinator should exist");
@@ -463,10 +414,8 @@ contract XmonTest is Test, BattleHelper {
         bobMon.stats.stamina = 5;
         bobMon.stats.speed = 1;
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon);
         defaultRegistry.setTeam(ALICE, aliceTeam);
         defaultRegistry.setTeam(BOB, bobTeam);
         IEffect[] memory effects = new IEffect[](1);
@@ -482,19 +431,17 @@ contract XmonTest is Test, BattleHelper {
             address(commitManager)
         );
 
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Turn 1: Alice casts (active turns 1-4). Bob burns 2 -> regen tick: Bob -100.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
         // Turn 2: both rest. Alice is full (no gain); Bob's rest gain (-1 -> 0) ticks: Bob -200.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         // Turn 3: Bob casts (active turns 3-6); Alice burns 2. Regen ticks both: Alice -100, Bob -300.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 0, 0, 0);
+        _turn(battleKey, 1, 0, 0, 0);
         // Turn 4: Alice rests back to full (one gain, -100 more); Bob rests at full (no gain).
         // Alice's cast expires at this round end, clearing Bob's punisher while Alice's stays.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         (bool coordinatorAlive,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
         (bool bobPunished,,) = engine.getEffectData(battleKey, 1, 0, address(somniphobia));
@@ -505,12 +452,12 @@ contract XmonTest is Test, BattleHelper {
 
         // Turn 5: both burn 2 and regen. Bob's gain deals NO damage (Alice's instance is gone);
         // Alice's gain still takes Bob's tick: Alice -300, Bob still -300.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 1, 0, 0);
+        _turn(battleKey, 1, 1, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), tick * 3, "Alice keeps ticking");
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), tick * 3, "Bob stopped ticking");
 
         // Turn 6: Bob's instance's last round (one more Alice tick from resting), then all clears.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         (bool coordinatorGone,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
         (bool alicePunisherGone,,) = engine.getEffectData(battleKey, 0, 0, address(somniphobia));
         assertFalse(coordinatorGone, "Coordinator drops once both instances expire");
@@ -536,9 +483,7 @@ contract XmonTest is Test, BattleHelper {
         mon.moves = moves;
         mon.stats.hp = maxHp;
         mon.stats.stamina = 5;
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
         IEffect[] memory effects = new IEffect[](1);
@@ -554,19 +499,15 @@ contract XmonTest is Test, BattleHelper {
             address(commitManager)
         );
 
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Turn 1: Alice casts Somniphobia, Bob burns stamina -> Bob's mon 0 picks up the effect.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
         (bool bob0Has,,) = engine.getEffectData(battleKey, 1, 0, address(somniphobia));
         assertTrue(bob0Has, "Bob mon 0 should have the effect");
 
         // Turn 2: Bob switches to mon 1. Mon 0 loses the effect; mon 1 gains it on switch-in.
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
         (bool bob0Still,,) = engine.getEffectData(battleKey, 1, 0, address(somniphobia));
         (bool bob1Has,,) = engine.getEffectData(battleKey, 1, 1, address(somniphobia));
         (bool coordinatorAlive,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
@@ -575,7 +516,7 @@ contract XmonTest is Test, BattleHelper {
         assertTrue(coordinatorAlive, "Coordinator persists across switches");
 
         // Turn 3: Bob's mon 1 burns stamina; the round-end regen gain damages it, proving coverage.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
         assertEq(
             engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp), stack1, "Switched-in mon takes a tick"
         );
@@ -593,26 +534,20 @@ contract XmonTest is Test, BattleHelper {
         mon.moves = moves;
         mon.stats.hp = 1000;
         mon.stats.stamina = 10;
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Turn 1 casts it (DURATION = 4). It then counts down one per round end.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         // Turns 2-3: still active.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         (bool aliveAtTurn3,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
         assertTrue(aliveAtTurn3, "Coordinator still active before duration elapses");
 
         // Turn 4: the 4th round end expires it; the per-mon copy self-clears the same round.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         (bool coordinatorGone,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
         // The punisher lives on the opponent (Bob, side 1); the caster never gets one.
         (bool punisherGone,,) = engine.getEffectData(battleKey, 1, 0, address(somniphobia));
@@ -633,30 +568,24 @@ contract XmonTest is Test, BattleHelper {
         mon.moves = moves;
         mon.stats.hp = 1000;
         mon.stats.stamina = 10;
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Turn 1: first cast (DURATION = 4).
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         // Turn 2: re-cast -> stack 2, but the timer keeps ticking from the first cast.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         (,, bytes32 data) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
         assertEq((uint256(data) >> 8) & 0xFF, 2, "Re-cast should raise the stack to 2");
 
         // Turn 3: still ticking from the original cast.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         (bool aliveAtTurn3,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
         assertTrue(aliveAtTurn3, "Still active before the original duration elapses");
 
         // Turn 4: expires on the original schedule despite the turn-2 re-cast.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         (bool gone,,) = engine.getEffectData(battleKey, 2, 2, address(somniphobia));
         assertFalse(gone, "Re-cast must not extend the duration; it expires on the original schedule");
     }
@@ -693,21 +622,14 @@ contract XmonTest is Test, BattleHelper {
         mon.stats.hp = 1000; // high HP so jabs never KO
         mon.stats.stamina = 10;
 
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Turn 1: Alice uses Invoke Taboo (priority 2), Bob jabs (priority 3 -> moves first).
         // Invoke Taboo resolves after Bob and brands Bob's jab (slot 1).
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
 
         (bool bobBranded,, bytes32 brandData) = engine.getEffectData(battleKey, 1, 0, address(invokeTaboo));
         assertTrue(bobBranded, "Bob should be branded with the Invoke Taboo effect");
@@ -720,7 +642,7 @@ contract XmonTest is Test, BattleHelper {
         assertFalse(asleepAfterBrand, "Bob should not be asleep on the branding turn");
 
         // Turn 2: Bob repeats the tabooed jab. Alice rests. After Bob's move, the taboo triggers sleep.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
 
         (bool asleepAfterRepeat,,) = engine.getEffectData(battleKey, 1, 0, address(sleepStatus));
         assertTrue(asleepAfterRepeat, "Bob should fall asleep after repeating the tabooed move");
@@ -756,32 +678,26 @@ contract XmonTest is Test, BattleHelper {
         mon.moves = moves;
         mon.stats.hp = 1000;
         mon.stats.stamina = 10;
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
 
         // One validator governs both sides;
 
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start();
 
         // Alice sends mon 0, Bob sends mon 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Turn 1: Alice uses Invoke Taboo, Bob jabs -> Bob mon 0 branded with slot 1.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
 
         (bool branded,,) = engine.getEffectData(battleKey, 1, 0, address(invokeTaboo));
         assertTrue(branded, "Bob mon 0 should be branded before switching out");
 
         // Turn 2: Bob switches to mon 1, clearing the brand on mon 0. Alice rests.
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         (bool stillBranded,,) = engine.getEffectData(battleKey, 1, 0, address(invokeTaboo));
         assertFalse(stillBranded, "Brand should be cleared after the branded mon switches out");
@@ -846,9 +762,7 @@ contract XmonTest is Test, BattleHelper {
         slowMon.stats.stamina = 10;
         slowMon.stats.speed = 1;
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = fastMon;
-        team[1] = slowMon;
+        Mon[] memory team = _team(fastMon, slowMon);
 
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
@@ -869,9 +783,7 @@ contract XmonTest is Test, BattleHelper {
         );
 
         // Alice sends in fast mon, Bob sends in slow mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(1)
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // Verify that Alice has the Dreamcatcher effect
         (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
@@ -886,14 +798,14 @@ contract XmonTest is Test, BattleHelper {
 
         // Turn 1: Alice uses stamina burn (loses 3 stamina), Bob attacks Alice
         // At end of turn: Alice regains 1 stamina (from StaminaRegen), heals by 10 (from Dreamcatcher)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 0, 0, 0);
+        _turn(battleKey, 1, 0, 0, 0);
 
         int32 aliceHpAfterTurn1 = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertEq(aliceHpAfterTurn1, -20);
 
         // Turn 2: Both players rest (NO_OP)
         // Alice heals from resting, then heals again at end of turn from stamina regen
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify Alice is back to full HP
         int32 aliceHpAfterTurn2 = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
@@ -962,9 +874,7 @@ contract XmonTest is Test, BattleHelper {
         slowMon.stats.stamina = 10;
         slowMon.stats.speed = 1;
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = fastMon;
-        team[1] = slowMon;
+        Mon[] memory team = _team(fastMon, slowMon);
 
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
@@ -981,9 +891,7 @@ contract XmonTest is Test, BattleHelper {
         );
 
         // Alice sends in fast mon, Bob sends in slow mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(1)
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // Sanity: Alice has Dreamcatcher registered via activateOnSwitch
         (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
@@ -999,7 +907,7 @@ contract XmonTest is Test, BattleHelper {
         // Turn 1: Alice burns 3 stamina, Bob attacks Alice for 30 damage.
         // Alice ends turn at -3 stamina, +1 regen from inline-after-move = -2.
         // Dreamcatcher heals 10 HP, leaving Alice at -20.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 0, 0, 0);
+        _turn(battleKey, 1, 0, 0, 0);
         assertEq(
             engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp),
             -20,
@@ -1008,7 +916,7 @@ contract XmonTest is Test, BattleHelper {
 
         // Turn 2: Both rest (NO_OP). Alice gets two regen ticks (post-move + round-end),
         // each one firing OnUpdateMonState. Dreamcatcher heals 10 HP per tick → back to full.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(
             engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp),
             0,
@@ -1030,18 +938,12 @@ contract XmonTest is Test, BattleHelper {
         mon.stats.hp = 100000; // large so nobody is KO'd across many hits
         mon.stats.stamina = 10;
 
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Turn 1: Alice uses Old Vengeance, Bob rests (0 stamina) -> only the immediate hit.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         int32 bobAfterT1 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         int32 immediateOnly = -bobAfterT1;
         assertTrue(immediateOnly > 0, "Immediate hit should deal damage");
@@ -1051,7 +953,7 @@ contract XmonTest is Test, BattleHelper {
         assertFalse(stillArmed, "Old Vengeance effect should not persist past its turn");
 
         // Turn 2: Alice uses Old Vengeance, Bob spends 3 stamina -> immediate hit + 3 follow-ups.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
         int32 bobAfterT2 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         int32 turn2Damage = bobAfterT1 - bobAfterT2; // this turn's HP loss (immediate + 3 hits)
 
@@ -1066,8 +968,7 @@ contract XmonTest is Test, BattleHelper {
         returns (int32 turn1Damage, int32 turn2Damage)
     {
         OldVengeance oldVengeance = new OldVengeance(ITypeCalculator(address(typeCalc)));
-        uint256[] memory aliceMoves = new uint256[](1);
-        aliceMoves[0] = uint256(uint160(address(oldVengeance)));
+        uint256[] memory aliceMoves = _moves(oldVengeance);
         uint256[] memory bobMoves = new uint256[](2);
         bobMoves[0] = uint256(uint160(address(oldVengeance)));
         bobMoves[1] = bobMove;
@@ -1076,28 +977,20 @@ contract XmonTest is Test, BattleHelper {
         aliceMon.moves = aliceMoves;
         aliceMon.stats.hp = aliceHp;
         aliceMon.stats.stamina = 10;
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMon;
+        Mon[] memory aliceTeam = _team(aliceMon, aliceMon);
 
         Mon memory bobMon = _createMon();
         bobMon.moves = bobMoves;
         bobMon.stats.hp = 100000;
         bobMon.stats.stamina = 10;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         int32 bobAfterT1 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, bobExtra);
+        _turn(battleKey, 0, 1, 0, bobExtra);
         int32 bobAfterT2 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         turn1Damage = -bobAfterT1;
         turn2Damage = bobAfterT1 - bobAfterT2;

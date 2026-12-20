@@ -7,22 +7,15 @@ import "../../src/Constants.sol";
 import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {IEngine} from "../../src/IEngine.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {BasicEffect} from "../../src/effects/BasicEffect.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {TargetLib} from "../../src/lib/TargetLib.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {IMoveSet} from "../../src/moves/IMoveSet.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
-import {BattleHelper} from "../abstract/BattleHelper.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 import {EffectAttack} from "../mocks/EffectAttack.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
 import {TestMoveFactory} from "../mocks/TestMoveFactory.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
 // PreDamage that halves the running damage.
 contract PreDamageHalveEffect is BasicEffect {
@@ -129,24 +122,13 @@ contract SourceCaptureEffect is BasicEffect {
     }
 }
 
-contract PreDamageHookTest is Test, BattleHelper {
-    DefaultCommitManager commitManager;
-    Engine engine;
-    ITypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
+contract PreDamageHookTest is SinglesHelper {
     TestMoveFactory moveFactory;
 
     uint256 constant TIMEOUT_DURATION = 100;
 
     function setUp() public {
-        mockOracle = new MockRandomnessOracle();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(engine);
-        typeCalc = new TestTypeCalculator();
-        defaultRegistry = new TestTeamRegistry();
-        matchmaker = new DefaultMatchmaker(engine);
+        _setUpSingles();
         moveFactory = new TestMoveFactory();
     }
 
@@ -178,16 +160,10 @@ contract PreDamageHookTest is Test, BattleHelper {
             moves: moves,
             ability: 0
         });
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        Mon[] memory team = _team(mon);
+        battleKey = _start(team, team);
         // Both players switch to mon index 0 (turn 0 setup).
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
         damagingMoveAddr = address(damagingMove);
     }
 
@@ -199,10 +175,10 @@ contract PreDamageHookTest is Test, BattleHelper {
 
         // Alice applies the capture effect to Bob's mon (move 0), Bob does no-op-equivalent
         // by also applying to Alice. Both mons now carry SourceCaptureEffect.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Both players hit each other for 10 damage (move 1).
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 1, 0, 0);
+        _turn(battleKey, 1, 1, 0, 0);
 
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -10);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -10);
@@ -218,8 +194,8 @@ contract PreDamageHookTest is Test, BattleHelper {
         PreDamageHalveEffect halve = new PreDamageHalveEffect();
         (bytes32 battleKey,) = _setupBattleWithEffect(halve);
 
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 1, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 1, 1, 0, 0);
 
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -5);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -5);
@@ -260,24 +236,19 @@ contract PreDamageHookTest is Test, BattleHelper {
             moves: moves,
             ability: 0
         });
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Both apply capture, then both apply absorb. Now each mon has both effects.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 1, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 1, 1, 0, 0);
 
         uint256 captureCallsBefore = capture.afterDamageCallCount();
 
         // Damaging move triggers PreDamage chain: capture observes 10, absorb sets to 0,
         // damage <= 0 → no hpDelta change, no AfterDamage.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, 2, 0, 0);
+        _turn(battleKey, 2, 2, 0, 0);
 
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0, "p0 hp unchanged");
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0, "p1 hp unchanged");
@@ -289,8 +260,8 @@ contract PreDamageHookTest is Test, BattleHelper {
         PreDamageDoubleEffect dbl = new PreDamageDoubleEffect();
         (bytes32 battleKey,) = _setupBattleWithEffect(dbl);
 
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 1, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 1, 1, 0, 0);
 
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -20);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -20);
@@ -331,21 +302,16 @@ contract PreDamageHookTest is Test, BattleHelper {
             moves: moves,
             ability: 0
         });
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Apply both halve effects to each mon.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 1, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 1, 1, 0, 0);
 
         // 100 damage → halve → 50 → halve → 25.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, 2, 0, 0);
+        _turn(battleKey, 2, 2, 0, 0);
 
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -25);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -25);
@@ -357,8 +323,8 @@ contract PreDamageHookTest is Test, BattleHelper {
         SourceCaptureEffect capture = new SourceCaptureEffect();
         (bytes32 battleKey, address damagingMoveAddr) = _setupBattleWithEffect(capture);
 
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 1, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 1, 1, 0, 0);
 
         // Both PreDamage and AfterDamage should have been called with source = damagingMoveAddr.
         assertEq(capture.lastPreDamageSource(), uint256(uint160(damagingMoveAddr)));

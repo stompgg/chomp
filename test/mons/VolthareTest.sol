@@ -6,18 +6,11 @@ import "../../src/Constants.sol";
 import "../../src/Structs.sol";
 import {Test} from "forge-std/Test.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 
-import {IEngine} from "../../src/IEngine.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
-import {BattleHelper} from "../abstract/BattleHelper.sol";
-
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {Overclock} from "../../src/effects/battlefield/Overclock.sol";
@@ -31,33 +24,18 @@ import {Quickstorm} from "../../src/mons/volthare/Quickstorm.sol";
 import {DummyStatus} from "../mocks/DummyStatus.sol";
 import {GlobalEffectAttack} from "../mocks/GlobalEffectAttack.sol";
 
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {StandardAttack} from "../../src/moves/StandardAttack.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 
-contract VolthareTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
+contract VolthareTest is SinglesHelper {
     PreemptiveShock preemptiveShock;
     Overclock overclock;
-    StandardAttackFactory attackFactory;
-    DefaultMatchmaker matchmaker;
     ZapStatus qsZap;
 
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
+        _setUpSingles();
         overclock = new Overclock();
         preemptiveShock = new PreemptiveShock(ITypeCalculator(address(typeCalc)));
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     /**
@@ -105,24 +83,15 @@ contract VolthareTest is Test, BattleHelper {
         });
 
         // Create teams for Alice and Bob
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = preemptiveShockMon;
-        aliceTeam[1] = regularMon;
+        Mon[] memory aliceTeam = _team(preemptiveShockMon, regularMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = regularMon;
-        bobTeam[1] = regularMon;
-
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(regularMon, regularMon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Verify that Bob's mon took damage from PreemptiveShock
         // Damage can vary due to DEFAULT_VOL (10), so check it's within expected range
@@ -187,25 +156,18 @@ contract VolthareTest is Test, BattleHelper {
         });
 
         // Create teams for Alice and Bob
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
 
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = regularMon;
-
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(regularMon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses the Overclock move (move index 0), Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that Overclock is applied
         (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 2, 0);
@@ -216,7 +178,7 @@ contract VolthareTest is Test, BattleHelper {
         mockOracle.setRNG(39);
 
         // Alice uses Mega Star Blast (move index 1), Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, uint16(0), 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that Bob's mon is zapped
         (effects,) = engine.getEffects(battleKey, 1, 0);
@@ -231,7 +193,7 @@ contract VolthareTest is Test, BattleHelper {
         mockOracle.setRNG(2);
 
         // Alice uses Mega Star Blast, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, uint16(0), 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify that Bob's mon is not zapped (again)
         (effects,) = engine.getEffects(battleKey, 1, 0);
@@ -294,23 +256,16 @@ contract VolthareTest is Test, BattleHelper {
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // Both players send in their mons
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Bob applies Overclock (stored with player index 1). Alice does nothing.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Verify Overclock is applied and tagged with Bob's player index
         (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 2, 0);
@@ -325,7 +280,7 @@ contract VolthareTest is Test, BattleHelper {
         mockOracle.setRNG(2);
 
         // Alice uses MegaStarBlast. Bob does nothing.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, uint16(0), 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
 
         // Overclock should still be present (Alice cannot clear Bob's Overclock)
         (effects,) = engine.getEffects(battleKey, 2, 0);
@@ -380,31 +335,24 @@ contract VolthareTest is Test, BattleHelper {
         });
 
         // Create teams for Alice and Bob
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = fastMon;
+        Mon[] memory aliceTeam = _team(fastMon);
 
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = slowMon;
+        Mon[] memory bobTeam = _team(slowMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses Dual Shock; the self-zap lands after she has already acted, so no
         // immediate skip flag — the skip is armed at next RoundStart.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.ShouldSkipTurn), 0);
         int32 bobHpAfterFirstShock = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         assertTrue(bobHpAfterFirstShock < 0, "first Dual Shock landed");
 
         // Next turn: Alice's committed Dual Shock is skipped by the zap (no new damage).
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
             bobHpAfterFirstShock,
@@ -469,17 +417,10 @@ contract VolthareTest is Test, BattleHelper {
             moves: moves,
             ability: 0
         });
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon);
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
         return battleKey;
     }
 
@@ -488,7 +429,7 @@ contract VolthareTest is Test, BattleHelper {
     // action — his committed attack never lands.
     function test_quickstormLandsOnFirstTurn() public {
         bytes32 battleKey = _quickstormBattle();
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
         assertLt(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0, "Quickstorm should damage Bob");
         assertEq(
             engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp),
@@ -503,11 +444,11 @@ contract VolthareTest is Test, BattleHelper {
     function test_quickstormFizzlesAfterFirstTurn() public {
         bytes32 battleKey = _quickstormBattle();
         // Turn 1: act with the filler (move 1), spending the first-turn window.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
         int32 bobHpAfterT1 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
 
         // Turn 2: Quickstorm now does nothing.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp),
             bobHpAfterT1,

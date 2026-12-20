@@ -7,48 +7,28 @@ import "../../src/Constants.sol";
 import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
-import {Engine} from "../../src/Engine.sol";
-import {IEngine} from "../../src/IEngine.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
 import {StatBoostsMove} from "../mocks/StatBoostsMove.sol";
 
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
-import {BattleHelper} from "../abstract/BattleHelper.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
 import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 import {SpAtkDebuffEffect} from "../mocks/SpAtkDebuffEffect.sol";
 
-contract StatBoostsTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
+contract StatBoostsTest is SinglesHelper {
     StatBoostsMove statBoostMove;
-    DefaultMatchmaker matchmaker;
 
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-
+        _setUpSingles();
         // Create the StatBoosts effect and move
         statBoostMove = new StatBoostsMove();
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     function test_statBoostMove() public {
         // Create teams with two mons each
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(statBoostMove))); // Stat boost move (we'll pass different params when using it)
+        uint256[] memory moves = _moves(statBoostMove); // Stat boost move (we'll pass different params when using it)
 
         Mon memory mon1 = Mon({
             stats: MonStats({
@@ -84,24 +64,15 @@ contract StatBoostsTest is Test, BattleHelper {
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = mon1;
-        aliceTeam[1] = mon2;
+        Mon[] memory aliceTeam = _team(mon1, mon2);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = mon1;
-        bobTeam[1] = mon2;
-
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(mon1, mon2);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // We'll test Attack stat in detail
         testStatBoost(battleKey, uint256(MonStateIndexName.Attack));
@@ -221,8 +192,7 @@ contract StatBoostsTest is Test, BattleHelper {
 
     function test_allStatBoosts() public {
         // Create teams with two mons each
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(statBoostMove))); // Stat boost move (we'll pass different params when using it)
+        uint256[] memory moves = _moves(statBoostMove); // Stat boost move (we'll pass different params when using it)
 
         Mon memory mon1 = Mon({
             stats: MonStats({
@@ -258,24 +228,15 @@ contract StatBoostsTest is Test, BattleHelper {
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = mon1;
-        aliceTeam[1] = mon2;
+        Mon[] memory aliceTeam = _team(mon1, mon2);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = mon1;
-        bobTeam[1] = mon2;
-
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(mon1, mon2);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Test all stats
         uint256[] memory statIndices = new uint256[](5);
@@ -354,18 +315,11 @@ contract StatBoostsTest is Test, BattleHelper {
         Mon memory mon = _createMon();
         mon.stats.specialAttack = maxSpAtk;
         mon.moves = moves;
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
-
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
+        Mon[] memory team = _team(mon, mon);
 
         // Both players select their first mon (index 0)
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice uses stat boost move to boost her mon's special atk 50%, Bob does nothing
         _commitRevealExecuteForAliceAndBob(
@@ -422,14 +376,8 @@ contract StatBoostsTest is Test, BattleHelper {
         bytes32 battleKey = _setupSingleStatBoostBattle(100);
 
         for (uint256 i = 0; i < 32; i++) {
-            _commitRevealExecuteForAliceAndBob(
-                engine,
-                commitManager,
-                battleKey,
-                0,
-                NO_OP_MOVE_INDEX,
-                _packStatBoost(0, uint256(MonStateIndexName.SpecialAttack), int32(75)),
-                0
+            _turn(
+                battleKey, 0, NO_OP_MOVE_INDEX, _packStatBoost(0, uint256(MonStateIndexName.SpecialAttack), int32(75)), 0
             );
         }
 
@@ -447,14 +395,8 @@ contract StatBoostsTest is Test, BattleHelper {
 
         // 60 stacks > 34 (uint256 wrap point). Verify safe behavior past wrap.
         for (uint256 i = 0; i < 60; i++) {
-            _commitRevealExecuteForAliceAndBob(
-                engine,
-                commitManager,
-                battleKey,
-                0,
-                NO_OP_MOVE_INDEX,
-                _packStatBoost(0, uint256(MonStateIndexName.SpecialAttack), int32(75)),
-                0
+            _turn(
+                battleKey, 0, NO_OP_MOVE_INDEX, _packStatBoost(0, uint256(MonStateIndexName.SpecialAttack), int32(75)), 0
             );
         }
 
@@ -475,14 +417,8 @@ contract StatBoostsTest is Test, BattleHelper {
         // 300 > 256 (uint8 increment revert point) and >> 127 (storage field width). Both
         // protections are exercised here.
         for (uint256 i = 0; i < 300; i++) {
-            _commitRevealExecuteForAliceAndBob(
-                engine,
-                commitManager,
-                battleKey,
-                0,
-                NO_OP_MOVE_INDEX,
-                _packStatBoost(0, uint256(MonStateIndexName.SpecialAttack), int32(75)),
-                0
+            _turn(
+                battleKey, 0, NO_OP_MOVE_INDEX, _packStatBoost(0, uint256(MonStateIndexName.SpecialAttack), int32(75)), 0
             );
         }
 
@@ -533,30 +469,15 @@ contract StatBoostsTest is Test, BattleHelper {
 
         Mon memory defender = attacker;
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = attacker;
-        team[1] = defender;
+        Mon[] memory team = _team(attacker, defender);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // 32 stacks of +75% with base 100 lands raw above int32.max but the math still fits
         // in uint256 — exact-clamp regime. Attack pins at MAX_BOOSTED_STAT = int32.max.
         for (uint256 i = 0; i < 32; i++) {
-            _commitRevealExecuteForAliceAndBob(
-                engine,
-                commitManager,
-                battleKey,
-                0,
-                NO_OP_MOVE_INDEX,
-                _packStatBoost(0, uint256(MonStateIndexName.Attack), int32(75)),
-                0
-            );
+            _turn(battleKey, 0, NO_OP_MOVE_INDEX, _packStatBoost(0, uint256(MonStateIndexName.Attack), int32(75)), 0);
         }
 
         // Confirm Alice's attack stat is clamped (delta + base == int32.max).
@@ -565,7 +486,7 @@ contract StatBoostsTest is Test, BattleHelper {
 
         // Now attack. The damage formula must compute in uint256 and clamp to int32 — no revert.
         int32 defenderHpDeltaBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
         int32 defenderHpDeltaAfter = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
 
         // Damage was applied (hpDelta moved). Whether the defender survives or KOs depends on the
@@ -576,24 +497,16 @@ contract StatBoostsTest is Test, BattleHelper {
     /// @dev Helper: spin up a battle with a single mon per team that has only the StatBoostsMove,
     /// configured with the given base SpecialAttack value, and select it as active.
     function _setupSingleStatBoostBattle(uint32 baseSpAtk) internal returns (bytes32) {
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(statBoostMove)));
+        uint256[] memory moves = _moves(statBoostMove);
 
         Mon memory mon = _createMon();
         mon.stats.specialAttack = baseSpAtk;
         mon.moves = moves;
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
         return battleKey;
     }
 }

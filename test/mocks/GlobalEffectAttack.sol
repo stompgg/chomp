@@ -8,9 +8,10 @@ import "../../src/Structs.sol";
 
 import {IEngine} from "../../src/IEngine.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
-import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 
-contract GlobalEffectAttack is IMoveSet {
+import {MockMove} from "./MockMove.sol";
+
+contract GlobalEffectAttack is MockMove {
     struct Args {
         Type TYPE;
         uint32 STAMINA_COST;
@@ -18,15 +19,11 @@ contract GlobalEffectAttack is IMoveSet {
     }
 
     IEffect immutable EFFECT;
-    Type immutable TYPE;
-    uint32 immutable STAMINA_COST;
-    uint32 immutable PRIORITY;
 
-    constructor(IEffect _EFFECT, Args memory args) {
+    constructor(IEffect _EFFECT, Args memory args)
+        MockMove(args.TYPE, MoveClass.Physical, args.STAMINA_COST, args.PRIORITY)
+    {
         EFFECT = _EFFECT;
-        TYPE = args.TYPE;
-        STAMINA_COST = args.STAMINA_COST;
-        PRIORITY = args.PRIORITY;
     }
 
     function move(
@@ -40,39 +37,5 @@ contract GlobalEffectAttack is IMoveSet {
         uint256
     ) external {
         engine.addEffect(2, 0, EFFECT, bytes32(attackerPlayerIndex));
-    }
-
-    function priority(IEngine, bytes32, uint256) public view returns (uint32) {
-        return PRIORITY;
-    }
-
-    function stamina(IEngine, bytes32, uint256, uint256) public view returns (uint32) {
-        return STAMINA_COST;
-    }
-
-    function moveType(IEngine, bytes32) public view returns (Type) {
-        return TYPE;
-    }
-
-    function moveClass(IEngine, bytes32) public pure returns (MoveClass) {
-        return MoveClass.Physical;
-    }
-
-    function basePower(bytes32) external pure returns (uint32) {
-        return 0;
-    }
-
-    function getMeta(IEngine engine, bytes32 battleKey, uint256 attackerPlayerIndex, uint256 attackerMonIndex)
-        external
-        view
-        returns (MoveMeta memory)
-    {
-        return MoveMeta({
-            moveType: moveType(engine, battleKey),
-            moveClass: moveClass(engine, battleKey),
-            priority: priority(engine, battleKey, attackerPlayerIndex),
-            stamina: stamina(engine, battleKey, attackerPlayerIndex, attackerMonIndex),
-            basePower: 0
-        });
     }
 }

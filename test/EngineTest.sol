@@ -18,7 +18,7 @@ import {StaminaRegen} from "../src/effects/StaminaRegen.sol";
 
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 import {DefaultRandomnessOracle} from "../src/rng/DefaultRandomnessOracle.sol";
-import {ITypeCalculator} from "../src/types/ITypeCalculator.sol";
+import {IRandomnessOracle} from "../src/rng/IRandomnessOracle.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 
 import {AfterDamageReboundEffect} from "./mocks/AfterDamageReboundEffect.sol";
@@ -39,14 +39,11 @@ import {SingleInstanceEffect} from "./mocks/SingleInstanceEffect.sol";
 import {SkipTurnMove} from "./mocks/SkipTurnMove.sol";
 import {StaminaGainKOEffect} from "./mocks/StaminaGainKOEffect.sol";
 import {TempStatBoostEffect} from "./mocks/TempStatBoostEffect.sol";
-import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 
-import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
-import {BattleHelper} from "./abstract/BattleHelper.sol";
+import {SinglesHelper} from "./abstract/SinglesHelper.sol";
 import {DummyStatus} from "./mocks/DummyStatus.sol";
 import {EditEffectAttack} from "./mocks/EditEffectAttack.sol";
 import {SetEffectDataAttack} from "./mocks/SetEffectDataAttack.sol";
-import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
 import {WideDataEffect} from "./mocks/WideDataEffect.sol";
 import {
     FreshMoveContextAbility,
@@ -54,15 +51,9 @@ import {
     TEST_CONTEXT_STATUS_CLASS
 } from "./mocks/FreshMoveContextAbility.sol";
 
-contract EngineTest is Test, BattleHelper {
-    DefaultCommitManager commitManager;
-    Engine engine;
-    ITypeCalculator typeCalc;
+contract EngineTest is SinglesHelper {
     DefaultRandomnessOracle defaultOracle;
-    TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
 
-    uint256 constant TIMEOUT_DURATION = 100;
     address constant CARL = address(3);
 
     Mon dummyMon;
@@ -74,21 +65,29 @@ contract EngineTest is Test, BattleHelper {
     }
 
     function setUp() public {
+        _setUpSingles();
         defaultOracle = new DefaultRandomnessOracle();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(engine);
-        typeCalc = new TestTypeCalculator();
         dummyAttack = new CustomAttack(
             typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 0, ACCURACY: 0, STAMINA_COST: 0, PRIORITY: 0})
         );
+        dummyMon = _mon(1, 1, 1, _moves(dummyAttack));
+    }
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(dummyAttack)));
-        dummyMon = Mon({
+    function _oracle() internal view override returns (IRandomnessOracle) {
+        return defaultOracle;
+    }
+
+    /// @dev A Liquid mon whose combat stats are all 1, so a move's base power is its damage.
+    function _mon(uint32 hp, uint32 stamina, uint32 speed, uint256[] memory moves, uint256 ability)
+        internal
+        pure
+        returns (Mon memory)
+    {
+        return Mon({
             stats: MonStats({
-                hp: 1,
-                stamina: 1,
-                speed: 1,
+                hp: hp,
+                stamina: stamina,
+                speed: speed,
                 attack: 1,
                 defense: 1,
                 specialAttack: 1,
@@ -98,25 +97,29 @@ contract EngineTest is Test, BattleHelper {
                 critBonus: 0
             }),
             moves: moves,
-            ability: 0
+            ability: ability
         });
-        defaultRegistry = new TestTeamRegistry();
-        matchmaker = new DefaultMatchmaker(engine);
+    }
+
+    function _mon(uint32 hp, uint32 stamina, uint32 speed, uint256[] memory moves) internal pure returns (Mon memory) {
+        return _mon(hp, stamina, speed, moves, 0);
+    }
+
+    /// @dev A Liquid attack that always hits.
+    function _hit(uint32 basePower, uint32 stamina, uint32 priority) internal returns (IMoveSet) {
+        return new CustomAttack(
+            typeCalc,
+            CustomAttack.Args({
+                TYPE: Type.Liquid, BASE_POWER: basePower, ACCURACY: 100, STAMINA_COST: stamina, PRIORITY: priority
+            })
+        );
     }
 
     // Helper function, creates a battle with two mons for Alice and Bob
     function _startDummyBattle() internal returns (bytes32) {
-        Mon[][] memory dummyTeams = new Mon[][](2);
-        Mon[] memory dummyTeam = new Mon[](1);
-        dummyTeam[0] = dummyMon;
-        dummyTeams[0] = dummyTeam;
-        dummyTeams[1] = dummyTeam;
+        Mon[] memory dummyTeam = _team(dummyMon);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, dummyTeams[0]);
-        defaultRegistry.setTeam(BOB, dummyTeams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(dummyTeam, dummyTeam);
 
         return battleKey;
     }
@@ -126,21 +129,12 @@ contract EngineTest is Test, BattleHelper {
         Mon memory aliceMon = dummyMon;
         aliceMon.ability = uint256(uint160(address(observer)));
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        Mon[] memory bobTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        bobTeam[0] = dummyMon;
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(_team(aliceMon), _team(dummyMon));
+        _sendIn(battleKey);
 
         // Alice authors move 0. The first AfterMove effect rewrites it to rest; the context-aware
         // observer runs second and must see the rewritten lane, not a pass-level snapshot.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(observer.observedMoveIndex(), NO_OP_MOVE_INDEX, "context must reflect prior hook rewrite");
     }
 
@@ -149,17 +143,8 @@ contract EngineTest is Test, BattleHelper {
         Mon memory aliceMon = dummyMon;
         aliceMon.ability = uint256(uint160(address(observer)));
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        Mon[] memory bobTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        bobTeam[0] = dummyMon;
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(_team(aliceMon), _team(dummyMon));
+        _sendIn(battleKey);
 
         // Ability registration installs a writer before the observer. During RoundEnd the writer
         // adds a status, and the following opted-in hook must receive the new lane value.
@@ -171,68 +156,18 @@ contract EngineTest is Test, BattleHelper {
     }
 
     function test_fasterSpeedKOsGameOver() public {
-        // Initialize mons
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc,
-            CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 0})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory fastMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon memory slowMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory fastTeam = new Mon[](1);
-        fastTeam[0] = fastMon;
-        Mon[] memory slowTeam = new Mon[](1);
-        slowTeam[0] = slowMon;
-        teams[0] = fastTeam;
-        teams[1] = slowTeam;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        IMoveSet normalAttack = _hit(10, 1, 0);
+        uint256[] memory moves = _moves(normalAttack);
+        Mon memory fastMon = _mon(10, 1, 2, moves);
+        Mon memory slowMon = _mon(10, 1, 1, moves);
+        Mon[] memory fastTeam = _team(fastMon);
+        Mon[] memory slowTeam = _team(slowMon);
+        bytes32 battleKey = _start(fastTeam, slowTeam);
+        _sendIn(battleKey);
 
         // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
         // (Alice should win because her mon is faster)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Assert Alice wins
         assertEq(engine.getWinner(battleKey), ALICE);
@@ -249,68 +184,23 @@ contract EngineTest is Test, BattleHelper {
     // unconditional teamRegistry.getExpAndLevelsForTeams call dispatched to the
     // zero address and reverted via the compiler-inserted extcodesize check.
     function test_getBattleAfterGameOverDoesNotRevert_recycledSlot() public {
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc,
-            CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 0})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory fastMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon memory slowMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory fastTeam = new Mon[](1);
-        fastTeam[0] = fastMon;
-        Mon[] memory slowTeam = new Mon[](1);
-        slowTeam[0] = slowMon;
-        defaultRegistry.setTeam(ALICE, fastTeam);
-        defaultRegistry.setTeam(BOB, slowTeam);
-
+        IMoveSet normalAttack = _hit(10, 1, 0);
+        uint256[] memory moves = _moves(normalAttack);
+        Mon memory fastMon = _mon(10, 1, 2, moves);
+        Mon memory slowMon = _mon(10, 1, 1, moves);
+        Mon[] memory fastTeam = _team(fastMon);
+        Mon[] memory slowTeam = _team(slowMon);
         // Battle 1: free pool is empty, so storageKey == battleKey1.
-        bytes32 battleKey1 = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-        vm.warp(vm.getBlockTimestamp() + 1);
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey1, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey1, 0, 0, 0, 0);
+        bytes32 battleKey1 = _start(fastTeam, slowTeam);
+        _sendIn(battleKey1);
+        _turn(battleKey1, 0, 0, 0, 0);
         assertEq(engine.getWinner(battleKey1), ALICE);
 
         // Battle 2: pops battleKey1 from the free pool and uses it as its storageKey.
         // battleKeyToStorageKey[battleKey2] = battleKey1; battleConfig[battleKey2] stays untouched.
-        bytes32 battleKey2 = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-        vm.warp(vm.getBlockTimestamp() + 1);
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey2, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey2, 0, 0, 0, 0);
+        bytes32 battleKey2 = _start();
+        _sendIn(battleKey2);
+        _turn(battleKey2, 0, 0, 0, 0);
         assertEq(engine.getWinner(battleKey2), ALICE);
         // _commitRevealExecuteForAliceAndBob's final resetCallContext() clears
         // storageKeyForWrite, so getBattle falls through to _getStorageKey and
@@ -327,72 +217,19 @@ contract EngineTest is Test, BattleHelper {
 
     function test_fasterPriorityKOsGameOver() public {
         // Initialize fast and slow mons
-        IMoveSet slowAttack = new CustomAttack(
-            typeCalc,
-            CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 0})
-        );
-        IMoveSet fastAttack = new CustomAttack(
-            typeCalc,
-            CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 1})
-        );
-        uint256[] memory slowMoves = new uint256[](1);
-        slowMoves[0] = uint256(uint160(address(slowAttack)));
-        uint256[] memory fastMoves = new uint256[](1);
-        fastMoves[0] = uint256(uint160(address(fastAttack)));
-        Mon memory fastMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: slowMoves,
-            ability: 0
-        });
-        Mon memory slowMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: fastMoves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory fastTeam = new Mon[](1);
-        fastTeam[0] = fastMon;
-        Mon[] memory slowTeam = new Mon[](1);
-        slowTeam[0] = slowMon;
-        teams[0] = fastTeam;
-        teams[1] = slowTeam;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        IMoveSet slowAttack = _hit(10, 1, 0);
+        IMoveSet fastAttack = _hit(10, 1, 1);
+        uint256[] memory slowMoves = _moves(slowAttack);
+        uint256[] memory fastMoves = _moves(fastAttack);
+        Mon memory fastMon = _mon(10, 2, 2, slowMoves);
+        Mon memory slowMon = _mon(10, 2, 1, fastMoves);
+        Mon[] memory fastTeam = _team(fastMon);
+        Mon[] memory slowTeam = _team(slowMon);
+        bytes32 battleKey = _start(fastTeam, slowTeam);
+        _sendIn(battleKey);
 
         // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Assert Bob wins as he has faster priority on a slower mon
         assertEq(engine.getWinner(battleKey), BOB);
@@ -403,75 +240,20 @@ contract EngineTest is Test, BattleHelper {
 
     function _setup2v2FasterPriorityBattleAndForceSwitch() internal returns (bytes32) {
         // Initialize fast and slow mons
-        IMoveSet slowAttack = new CustomAttack(
-            typeCalc,
-            CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 0})
-        );
-        IMoveSet fastAttack = new CustomAttack(
-            typeCalc,
-            CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 1})
-        );
-        uint256[] memory slowMoves = new uint256[](1);
-        slowMoves[0] = uint256(uint160(address(slowAttack)));
-        uint256[] memory fastMoves = new uint256[](1);
-        fastMoves[0] = uint256(uint160(address(fastAttack)));
-        Mon memory fastMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: slowMoves,
-            ability: 0
-        });
-        Mon memory slowMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: fastMoves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory fastTeam = new Mon[](2);
-        fastTeam[0] = fastMon;
-        fastTeam[1] = fastMon;
-        Mon[] memory slowTeam = new Mon[](2);
-        slowTeam[0] = slowMon;
-        slowTeam[1] = slowMon;
-        teams[0] = fastTeam;
-        teams[1] = slowTeam;
+        IMoveSet slowAttack = _hit(10, 1, 0);
+        IMoveSet fastAttack = _hit(10, 1, 1);
+        uint256[] memory slowMoves = _moves(slowAttack);
+        uint256[] memory fastMoves = _moves(fastAttack);
+        Mon memory fastMon = _mon(10, 2, 2, slowMoves);
+        Mon memory slowMon = _mon(10, 2, 1, fastMoves);
+        Mon[] memory fastTeam = _team(fastMon, fastMon);
+        Mon[] memory slowTeam = _team(slowMon, slowMon);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(fastTeam, slowTeam);
+        _sendIn(battleKey);
 
         // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // End result is Bob KO's Alice's mon (wins on priority even though lower speed), so Alice now needs to switch
 
@@ -498,7 +280,7 @@ contract EngineTest is Test, BattleHelper {
         engine.resetCallContext();
 
         // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Assert Bob wins as he has faster priority on a slower mon
         assertEq(engine.getWinner(battleKey), BOB);
@@ -522,51 +304,19 @@ contract EngineTest is Test, BattleHelper {
     }
 
     function test_nonKOSubsequentMoves() public {
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 0})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2, // need to have enough stamina for 2 moves
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](1);
-        team[0] = normalMon;
-        teams[0] = team;
-        teams[1] = team;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        IMoveSet normalAttack = _hit(5, 1, 0);
+        uint256[] memory moves = _moves(normalAttack);
+        Mon memory normalMon = _mon(10, 2, 2, moves);
+        Mon[] memory team = _team(normalMon);
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
         // (No mons are knocked out yet)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Let Alice and Bob commit and reveal to both choosing attack again
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Both Alice and Bob's mons have the same speed, so the final priority player is rng % 2
         (, BattleData memory state) = engine.getBattle(battleKey);
@@ -575,207 +325,56 @@ contract EngineTest is Test, BattleHelper {
         assertEq(engine.getMonStateForBattle(battleKey, state.winnerIndex, 0, MonStateIndexName.Stamina), -2);
     }
 
+    /// @dev ALICE switches to mon 1 while BOB uses a move with the given power and priority.
+    function _switchAgainst(uint32 basePower, uint32 priority) internal returns (bytes32 battleKey) {
+        Mon memory mon = _mon(10, 2, 2, _moves(_hit(basePower, 1, priority)));
+        battleKey = _start(_team(mon, mon), _team(mon, mon));
+        _sendIn(battleKey);
+        _turn(battleKey, SWITCH_MOVE_INDEX, 0, 1, 0);
+    }
+
     function test_switchPriorityIsFasterThanMove() public {
-        // Initialize mons and moves
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 0})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                speed: 2,
-                critBonus: 0
-            }),
-            // need to have enough stamina for 2 moves
-            moves: moves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](2);
-        team[0] = normalMon;
-        team[1] = normalMon;
-        teams[0] = team;
-        teams[1] = team;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Second move, have Alice swap out to mon at index 1, have Bob use attack
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), 0);
-
-        // Assert that mon index for Alice is 1
-        // Assert that the mon state for Alice has -5 applied to the switched in mon
+        bytes32 battleKey = _switchAgainst(5, 0);
+        // The mon switched in takes the hit.
         assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Hp), -5);
     }
 
     function test_switchPriorityIsSlowerThanSuperfastMove() public {
-        // Initialize mons and moves
-        IMoveSet superFastAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 7})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(superFastAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                speed: 2,
-                critBonus: 0
-            }),
-            // need to have enough stamina for 2 moves
-            moves: moves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](2);
-        team[0] = normalMon;
-        team[1] = normalMon;
-        teams[0] = team;
-        teams[1] = team;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Second move, have Alice swap out to mon at index 1, have Bob use fast attack
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), 0);
-
-        // Assert that mon index for Alice is 1
-        // Assert that the mon state for Alice has -5 applied to the previous mon
+        bytes32 battleKey = _switchAgainst(5, 7);
+        // The mon switched out takes the hit.
         assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -5);
     }
 
     function test_switchPriorityIsSlowerThanSuperfastMoveWithKO() public {
-        // Initialize mons and moves
-        IMoveSet superFastAttack = new CustomAttack(
-            typeCalc,
-            CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 7})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(superFastAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                speed: 2,
-                critBonus: 0
-            }),
-            // need to have enough stamina for 2 moves
-            moves: moves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](2);
-        team[0] = normalMon;
-        team[1] = normalMon;
-        teams[0] = team;
-        teams[1] = team;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Second move, have Alice swap out to mon at index 1, have Bob use fast attack which supersedes Switch
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), 0);
-
-        // Given that it's a KO (even though Alice chose switch),
-        // check that now they have the priority flag again
+        bytes32 battleKey = _switchAgainst(10, 7);
+        // The KO eats the switch, so Alice has to make it again on her own turn.
         (, BattleData memory state) = engine.getBattle(battleKey);
         assertEq(state.playerSwitchForTurnFlag, 0);
     }
 
     function test_defaultStaminaRegenEffect() public {
-        // Initialize mons and moves
-        IMoveSet superFastAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 7})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(superFastAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                speed: 2,
-                critBonus: 0
-            }),
-            // need to have enough stamina for 2 moves
-            moves: moves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](2);
-        team[0] = normalMon;
-        team[1] = normalMon;
-        teams[0] = team;
-        teams[1] = team;
+        IMoveSet superFastAttack = _hit(5, 1, 7);
+        uint256[] memory moves = _moves(superFastAttack);
+        Mon memory normalMon = _mon(10, 2, 2, moves);
+        Mon[] memory team = _team(normalMon, normalMon);
         StaminaRegen regen = new StaminaRegen();
         IEffect[] memory effects = new IEffect[](1);
         effects[0] = regen;
         DefaultRuleset rules = new DefaultRuleset(engine, effects);
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
+                defaultRegistry.setTeam(ALICE, team);
+        defaultRegistry.setTeam(BOB, team);
 
         bytes32 battleKey = _startBattle(
             engine, defaultOracle, defaultRegistry, matchmaker, new IEngineHook[](0), rules, address(commitManager)
         );
 
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
         // (No mons are knocked out yet)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Assert that the staminaDelta was set correctly (now back to 0)
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), 0);
@@ -786,73 +385,27 @@ contract EngineTest is Test, BattleHelper {
         MockRandomnessOracle mockOracle = new MockRandomnessOracle();
         mockOracle.setRNG(1);
 
-        // Initialize mons and moves
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 0})
-        );
+        IMoveSet normalAttack = _hit(5, 1, 0);
         IMoveSet inaccurateAttack = new CustomAttack(
             typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 1, STAMINA_COST: 1, PRIORITY: 0})
         );
-        uint256[] memory normalMoves = new uint256[](1);
-        normalMoves[0] = uint256(uint160(address(normalAttack)));
-        uint256[] memory inaccurateMoves = new uint256[](1);
-        inaccurateMoves[0] = uint256(uint160(address(inaccurateAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                speed: 2,
-                critBonus: 0
-            }),
-            // need to have enough stamina for 2 moves
-            moves: normalMoves,
-            ability: 0
-        });
-        Mon memory inaccurateMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                speed: 2,
-                critBonus: 0
-            }),
-            // need to have enough stamina for 2 moves
-            moves: inaccurateMoves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory normalTeam = new Mon[](1);
-        normalTeam[0] = normalMon;
-        Mon[] memory inaccurateTeam = new Mon[](1);
-        inaccurateTeam[0] = inaccurateMon;
-        teams[0] = normalTeam;
-        teams[1] = inaccurateTeam;
+        uint256[] memory normalMoves = _moves(normalAttack);
+        uint256[] memory inaccurateMoves = _moves(inaccurateAttack);
+        Mon memory normalMon = _mon(10, 2, 2, normalMoves);
+        Mon memory inaccurateMon = _mon(10, 2, 2, inaccurateMoves);
+        Mon[] memory normalTeam = _team(normalMon);
+        Mon[] memory inaccurateTeam = _team(inaccurateMon);
 
         // Initialize battle with custom rng oracle
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
+                defaultRegistry.setTeam(ALICE, normalTeam);
+        defaultRegistry.setTeam(BOB, inaccurateTeam);
 
         bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
 
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Assert that Bob's move missed (did no damage)
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0);
@@ -881,161 +434,47 @@ contract EngineTest is Test, BattleHelper {
         engine.removeEffect(0, 0, 0);
     }
 
+    /// @dev ALICE attacks with the given power and priority; BOB's move kills its target at round end.
+    function _attackIntoDeathTouch(uint256 teamSize, uint32 basePower, uint32 priority)
+        internal
+        returns (bytes32 battleKey)
+    {
+        Mon memory attacker = _mon(10, 1, 2, _moves(_hit(basePower, 1, priority)));
+        IMoveSet deathTouch = new EffectAttack(
+            new InstantDeathEffect(), EffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1})
+        );
+        Mon memory toucher = _mon(10, 1, 2, _moves(deathTouch));
+        battleKey = teamSize == 1
+            ? _start(_team(attacker), _team(toucher))
+            : _start(_team(attacker, attacker), _team(toucher, toucher));
+        _sendIn(battleKey);
+        _turn(battleKey, 0, 0, 0, 0);
+    }
+
     function test_effectAppliedByAttackCanKOForGameEnd() public {
-        // Initialize mons and moves
-        IMoveSet normalStaminaAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 7})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalStaminaAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        // Instant death attack
-        IEffect instantDeath = new InstantDeathEffect();
-        IMoveSet instantDeathAttack =
-            new EffectAttack(instantDeath, EffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1}));
-        uint256[] memory deathMoves = new uint256[](1);
-        deathMoves[0] = uint256(uint160(address(instantDeathAttack)));
-        Mon memory instantDeathMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: deathMoves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](1);
-        team[0] = normalMon;
-        Mon[] memory deathTeam = new Mon[](1);
-        deathTeam[0] = instantDeathMon;
-        teams[0] = team;
-        teams[1] = deathTeam;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
+        assertEq(engine.getWinner(_attackIntoDeathTouch(1, 5, 7)), BOB);
+    }
 
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Both player pick move index 0, which for Bob afflicts the instant death condition on the
-        // opposing mon (Alice's) and knocks it out
-        uint8 moveIndex = 0;
-        uint16 extraData = 0;
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, moveIndex, moveIndex, extraData, extraData);
-
-        // Assert Bob wins
-        assertEq(engine.getWinner(battleKey), BOB);
+    function test_moveKOSupersedesRoundEndEffectKOForGameEnd() public {
+        // Alice's KO ends the game before the round does.
+        assertEq(engine.getWinner(_attackIntoDeathTouch(1, 10, 7)), ALICE);
     }
 
     function test_effectAppliedByAttackCanKOAndForceSwitch() public {
-        // Initialize mons and moves
-        IMoveSet normalStaminaAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 7})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalStaminaAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        // Instant death attack
-        IEffect instantDeath = new InstantDeathEffect();
-        IMoveSet instantDeathAttack =
-            new EffectAttack(instantDeath, EffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1}));
-        uint256[] memory deathMoves = new uint256[](1);
-        deathMoves[0] = uint256(uint160(address(instantDeathAttack)));
-        Mon memory instantDeathMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: deathMoves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](2);
-        team[0] = normalMon;
-        team[1] = normalMon;
-        Mon[] memory deathTeam = new Mon[](2);
-        deathTeam[0] = instantDeathMon;
-        deathTeam[1] = instantDeathMon;
-        teams[0] = team;
-        teams[1] = deathTeam;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Both player pick move index 0, which for Bob afflicts the instant death condition on the
-        // opposing mon (Alice's) and knocks it out
-        uint8 moveIndex = 0;
-        uint16 extraData = 0;
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, moveIndex, moveIndex, extraData, extraData);
-
-        // Now only Alice should be able to switch
+        bytes32 battleKey = _attackIntoDeathTouch(2, 5, 7);
+        // Only Alice acts: she can reveal without a commit.
         vm.startPrank(ALICE);
-
-        // Alice should be able to reveal because she is the only player (player flag should be set)
         commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(1), false);
-
-        // Execute the switch
         engine.execute(battleKey);
+        assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1);
+    }
+
+    function test_moveKOAndEffectKOLeadToDualSwapAndSwapSucceeds() public {
+        // Bob touches first, then falls to the attack: both sides need a new mon.
+        bytes32 battleKey = _attackIntoDeathTouch(2, 10, 0);
+        _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 1, 1);
+        assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1);
+        assertEq(engine.getBattleContext(battleKey).p1ActiveMonIndex, 1);
     }
 
     function test_effectAppliedByAttackCorrectlyAppliesToTargetedMonEvenAfterSwitch() public {
@@ -1047,41 +486,16 @@ contract EngineTest is Test, BattleHelper {
         IMoveSet effectAttack =
             new EffectAttack(statBoost, EffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1}));
         moves[0] = uint256(uint160(address(effectAttack)));
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon memory mon = _mon(10, 2, 2, moves);
+        Mon[] memory team = _team(mon, mon);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice swaps to mon index 1, and Bob applies the effect
         // The effect should be applied to mon index 1 for Alice but only during the duration of the turn
         // (We have a check for 2 instead of 1 to avoid confusing it with the base case state)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), 0);
+        _turn(battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), 0);
 
         // Both hooks apply the same-keyed +100% Attack multiply (they merge): onApply takes base 1
         // -> 2 (delta +1), onRoundEnd -> 4 (delta +3). The +3 confirms BOTH hooks ran on the
@@ -1089,1043 +503,140 @@ contract EngineTest is Test, BattleHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Attack), 3);
     }
 
-    function test_moveKOSupersedesRoundEndEffectKOForGameEnd() public {
-        // Initialize mons and moves
-        IMoveSet lethalAttack = new CustomAttack(
-            typeCalc,
-            CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 7})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(lethalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        // Instant death attack
-        IEffect instantDeath = new InstantDeathEffect();
-        IMoveSet instantDeathAttack =
-            new EffectAttack(instantDeath, EffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1}));
-        uint256[] memory deathMoves = new uint256[](1);
-        deathMoves[0] = uint256(uint160(address(instantDeathAttack)));
-        Mon memory instantDeathMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: deathMoves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](1);
-        team[0] = normalMon;
-        Mon[] memory deathTeam = new Mon[](1);
-        deathTeam[0] = instantDeathMon;
-        teams[0] = team;
-        teams[1] = deathTeam;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Both player pick move index 0, which for Bob afflicts the instant death condition on the
-        // opposing mon (Alice's)
-        // But Alice's mon should KO Bob's before the end of round takes place
-        uint8 moveIndex = 0;
-        uint16 extraData = 0;
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, moveIndex, moveIndex, extraData, extraData);
-
-        // Assert Alice wins
-        assertEq(engine.getWinner(battleKey), ALICE);
-    }
-
-    function test_moveKOAndEffectKOLeadToDualSwapAndSwapSucceeds() public {
-        // Initialize mons and moves
-        IMoveSet lethalAttack = new CustomAttack(
-            typeCalc,
-            CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 0})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(lethalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        // Instant death attack
-        IEffect instantDeath = new InstantDeathEffect();
-        IMoveSet instantDeathAttack =
-            new EffectAttack(instantDeath, EffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1}));
-        uint256[] memory deathMoves = new uint256[](1);
-        deathMoves[0] = uint256(uint160(address(instantDeathAttack)));
-        Mon memory instantDeathMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: deathMoves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](2);
-        team[0] = normalMon;
-        team[1] = normalMon;
-        Mon[] memory deathTeam = new Mon[](2);
-        deathTeam[0] = instantDeathMon;
-        deathTeam[1] = instantDeathMon;
-        teams[0] = team;
-        teams[1] = deathTeam;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Both player pick move index 0, which for Bob afflicts the instant death condition on the
-        // opposing mon (Alice's) and knocks it out
-        // But Bob moves first (higher priority), so he gets the instant death affliction
-        uint8 moveIndex = 0;
-        uint16 extraData = 0;
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, moveIndex, moveIndex, extraData, extraData);
-
-        // Now both moves have to swap to index 1 for their mons
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(1), uint16(1)
-        );
-    }
-
     function test_shouldSkipTurnFlagWorks() public {
-        // Initialize mons and moves
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 6})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
+        IMoveSet normalAttack = _hit(5, 1, 6);
+        uint256[] memory moves = _moves(normalAttack);
+        Mon memory normalMon = _mon(10, 1, 2, moves);
         // Skip Turn attack to skip move
         IMoveSet skipAttack = new SkipTurnMove(SkipTurnMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 7}));
-        uint256[] memory skipMoves = new uint256[](1);
-        skipMoves[0] = uint256(uint160(address(skipAttack)));
-        Mon memory skipMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: skipMoves,
-            ability: 0
-        });
-        Mon[][] memory teams = new Mon[][](2);
-        Mon[] memory team = new Mon[](1);
-        team[0] = normalMon;
-        Mon[] memory skipTeam = new Mon[](1);
-        skipTeam[0] = skipMon;
-        teams[0] = team;
-        teams[1] = skipTeam;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        uint256[] memory skipMoves = _moves(skipAttack);
+        Mon memory skipMon = _mon(10, 1, 2, skipMoves);
+        Mon[] memory team = _team(normalMon);
+        Mon[] memory skipTeam = _team(skipMon);
+        bytes32 battleKey = _start(team, skipTeam);
+        _sendIn(battleKey);
 
         // Both player pick move index 0
         // Bob goes for a fast skip turn effect
         // Alice tries to go fast for a lethal effect
         // Bob should win priority and inflict skip turn effect
-        uint8 moveIndex = 0;
-        uint16 extraData = 0;
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, moveIndex, moveIndex, extraData, extraData);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Assert no winner, and no damage dealt
         assertEq(engine.getWinner(battleKey), address(0));
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0);
     }
 
+    /// @dev ALICE's mons carry a force-switch move of the given priority; BOB's hit for 5 at priority 1.
+    function _startForceSwitch(uint32 priority) internal returns (bytes32 battleKey) {
+        IMoveSet forceSwitch =
+            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: priority}));
+        Mon memory switcher = _mon(10, 1, 2, _moves(forceSwitch));
+        Mon memory attacker = _mon(10, 1, 2, _moves(_hit(5, 1, 1)));
+        battleKey = _start(_team(switcher, switcher), _team(attacker, attacker));
+        _sendIn(battleKey);
+    }
+
     function test_forceSwitchMoveCorrectlySwitchesNonPriorityPlayerEndOfRound() public {
-        // Initialize mons and moves
-        // Attack to force a switch (should be lower priority than the other move)
-        IMoveSet switchAttack =
-            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 0}));
-        uint256[] memory switchMoves = new uint256[](1);
-        switchMoves[0] = uint256(uint160(address(switchAttack)));
-        Mon memory switchMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: switchMoves,
-            ability: 0
-        });
-        Mon[] memory team = new Mon[](2);
-        team[0] = switchMon;
-        team[1] = switchMon;
-
-        Mon[] memory otherTeam = new Mon[](2);
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 1})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        otherTeam[0] = normalMon;
-        otherTeam[1] = normalMon;
-
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = team;
-        teams[1] = otherTeam;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Both player pick move index 0, but Alice encodes a swap to mon index 1 for player index 1 (Bob)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, _packForceSwitch(1, 1), 0);
-
-        // Verify that Bob's mon is now index 1
+        bytes32 battleKey = _startForceSwitch(0);
+        _turn(battleKey, 0, 0, _packForceSwitch(1, 1), 0);
         assertEq(engine.getBattleContext(battleKey).p1ActiveMonIndex, 1);
-
-        // Verify that Alice's mon took damage
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -5);
     }
 
     function test_forceSwitchMoveCorrectlySwitchesPriorityPlayerAfterAttacking() public {
-        // Initialize mons and moves
-        // Attack to force a switch for user (should be higher priority than the other move)
-        IMoveSet switchAttack =
-            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 2}));
-        uint256[] memory switchMoves = new uint256[](1);
-        switchMoves[0] = uint256(uint160(address(switchAttack)));
-        Mon memory switchMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: switchMoves,
-            ability: 0
-        });
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 1})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory team = new Mon[](2);
-        team[0] = switchMon;
-        team[1] = switchMon;
-        Mon[] memory otherTeam = new Mon[](2);
-        otherTeam[0] = normalMon;
-        otherTeam[1] = normalMon;
-
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = team;
-        teams[1] = otherTeam;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Both player pick move index 0, but Alice encodes a swap to mon index 1 for player index 0 (Alice)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, _packForceSwitch(0, 1), 0);
-
-        // Assert that Alice's mon is now index 1
+        bytes32 battleKey = _startForceSwitch(2);
+        _turn(battleKey, 0, 0, _packForceSwitch(0, 1), 0);
+        // Alice's new mon takes the hit.
         assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1);
-
-        // Assert that Alice's new mon took damage
         assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Hp), -5);
     }
 
-    function test_forceSwitchMoveIgnoresInvalidSwitchTargetPriorityPlayerAfterAttacking() public {
-        // Initialize mons and moves
-        // Attack to force a switch for user (should be higher priority than the other move)
-        IMoveSet switchAttack =
-            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 2}));
-        uint256[] memory switchMoves = new uint256[](1);
-        switchMoves[0] = uint256(uint160(address(switchAttack)));
-        Mon memory switchMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: switchMoves,
-            ability: 0
-        });
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 1})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory team = new Mon[](2);
-        team[0] = switchMon;
-        team[1] = switchMon;
-        Mon[] memory otherTeam = new Mon[](2);
-        otherTeam[0] = normalMon;
-        otherTeam[1] = normalMon;
-
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = team;
-        teams[1] = otherTeam;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Let Bob commit and reveal to attack (move index 0)
-        uint16 extraData = 0;
-        uint104 salt = 0;
-        uint8 moveIndex = 0;
-        vm.startPrank(BOB);
-        commitManager.commitMove(battleKey, keccak256(abi.encodePacked(moveIndex, salt, extraData)));
-
-        // Let Alice commit to switching to mon index 0 (invalid target) with player index 0 (herself)
-        // Alice can now reveal, but the switchActiveMon call inside ForceSwitchMove will revert
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, moveIndex, salt, _packForceSwitch(0, 0), false);
-
-        // Ensure Bob can reveal
-        vm.startPrank(BOB);
-        commitManager.revealMove(battleKey, moveIndex, salt, extraData, false);
-
-        // Execute the battle - the invalid switch should be ignored
-        engine.execute(battleKey);
-
-        // Check that the active mon index for Alice is still 0 (no switch happened)
-        assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 0);
+    /// @dev Mon 0 is already active, so switching either side to it does nothing and the turn plays on.
+    function test_forceSwitchMoveIgnoresInvalidSwitchTarget() public {
+        for (uint256 side; side < 2; ++side) {
+            bytes32 battleKey = _startForceSwitch(2);
+            _turn(battleKey, 0, 0, _packForceSwitch(side, 0), 0);
+            assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 0);
+            assertEq(engine.getBattleContext(battleKey).p1ActiveMonIndex, 0);
+            assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -5);
+        }
     }
 
-    function test_forceSwitchMoveIgnoresInvalidSwitchTargetNonPriorityPlayerAfterAttacking() public {
-        // Initialize mons and moves
-        // Attack to force a switch for user (should be higher priority than the other move)
-        IMoveSet switchAttack =
-            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 2}));
-        uint256[] memory switchMoves = new uint256[](1);
-        switchMoves[0] = uint256(uint160(address(switchAttack)));
-        Mon memory switchMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: switchMoves,
-            ability: 0
-        });
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 1})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory team = new Mon[](2);
-        team[0] = switchMon;
-        team[1] = switchMon;
-        Mon[] memory otherTeam = new Mon[](2);
-        otherTeam[0] = normalMon;
-        otherTeam[1] = normalMon;
-
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = team;
-        teams[1] = otherTeam;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Let Bob commit and reveal to attack (move index 0)
-        uint16 extraData = 0;
-        uint104 salt = 0;
-        uint8 moveIndex = 0;
-        vm.startPrank(BOB);
-        commitManager.commitMove(battleKey, keccak256(abi.encodePacked(moveIndex, salt, extraData)));
-
-        // Alice can now reveal, but the switchActiveMon call inside ForceSwitchMove will revert
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, 0, salt, _packForceSwitch(1, 0), false);
-
-        // Ensure Bob can reveal
-        vm.startPrank(BOB);
-        commitManager.revealMove(battleKey, moveIndex, salt, extraData, false);
-
-        // Execute the battle - the invalid switch should be ignored
-        engine.execute(battleKey);
-
-        // Check that the active mon index for Alice is still 0 (no switch happened)
-        assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 0);
-    }
-
-    // environmental effect kills mon after switch in from player move and forces switch
-    function test_effectOnSwitchInFromSwitchMoveKOsAndForcesSwitch() public {
-        // Initialize mons and moves
-        // Attack to force a switch for user (should be higher priority than the other move)
-        IMoveSet switchAttack =
-            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1}));
-        uint256[] memory switchMoves = new uint256[](1);
-        switchMoves[0] = uint256(uint160(address(switchAttack)));
-        Mon memory switchMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: switchMoves,
-            ability: 0
-        });
-
-        // Create a new GlobalEffectAttack that applies InstantDeathOnSwitchIn
-        IEffect instantDeathOnSwitchIn = new InstantDeathOnSwitchInEffect();
-
-        // Move should be higher priority than the switch attack
-        IMoveSet instantDeathOnSwitchInAttack = new GlobalEffectAttack(
-            instantDeathOnSwitchIn, GlobalEffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 2})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(instantDeathOnSwitchInAttack)));
-        Mon memory stageHazardMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory team = new Mon[](2);
-        team[0] = switchMon;
-        team[1] = switchMon;
-        Mon[] memory otherTeam = new Mon[](2);
-        otherTeam[0] = stageHazardMon;
-        otherTeam[1] = stageHazardMon;
-
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = team;
-        teams[1] = otherTeam;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Let both players select move index 0
-        // (Have Alice force themselves to switch to mon index 1)
-        // (But swapping to mon index 1 will trigger on switch in and kill the mon)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, _packForceSwitch(0, 1), 0);
-
-        // Assert that the player switch for turn flag is now 0, indicating Alice has to switch
-        (, BattleData memory state) = engine.getBattle(battleKey);
-        assertEq(state.playerSwitchForTurnFlag, 0);
-
-        // Assert that Alice's new mon is now KOed
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.IsKnockedOut), 1);
-    }
-
-    // environmental effect kills mon after switch in from other player move and forces switch
-    function test_effectOnSwitchInFromSwitchMoveForOtherPlayerKOsAndForcesSwitch() public {
-        // Initialize mons and moves
-        IMoveSet switchAttack =
-            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1}));
-        IEffect instantDeathOnSwitchIn = new InstantDeathOnSwitchInEffect();
-        IMoveSet instantDeathOnSwitchInAttack = new GlobalEffectAttack(
-            instantDeathOnSwitchIn, GlobalEffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 2})
-        );
-
+    /// @dev Every mon has [force switch, a hazard of the given priority that kills whoever enters].
+    function _startHazard(uint32 hazardPriority) internal returns (bytes32 battleKey) {
         uint256[] memory moves = new uint256[](2);
-        moves[0] = uint256(uint160(address(switchAttack)));
-        moves[1] = uint256(uint160(address(instantDeathOnSwitchInAttack)));
-
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
-
-        Mon[] memory otherTeam = new Mon[](2);
-        otherTeam[0] = mon;
-        otherTeam[1] = mon;
-
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = team;
-        teams[1] = otherTeam;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
+        moves[0] = uint256(
+            uint160(
+                address(new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1})))
+            )
         );
-
-        // (Have Alice force Bob to switch to mon index 1, have Bob select the instant death switch in effect
-        // (But swapping to mon index 1 will trigger on switch in and kill the mon)
-        // Instant death on switch in (by Bob's mon) will trigger and kill his own mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, _packForceSwitch(1, 1), 0);
-
-        // Assert that the player switch for turn flag is now 0, indicating Bob has to switch
-        (, BattleData memory state) = engine.getBattle(battleKey);
-        assertEq(state.playerSwitchForTurnFlag, 1);
-
-        // Assert that Bob's new mon is now KOed
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.IsKnockedOut), 1);
+        moves[1] = uint256(
+            uint160(
+                address(
+                    new GlobalEffectAttack(
+                        new InstantDeathOnSwitchInEffect(),
+                        GlobalEffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: hazardPriority})
+                    )
+                )
+            )
+        );
+        Mon memory mon = _mon(10, 1, 2, moves);
+        battleKey = _start(_team(mon, mon), _team(mon, mon));
+        _sendIn(battleKey);
     }
 
-    // environmental effect kills mon after switch in move (not as a side effect from move)
+    /// @dev `side`'s mon 1 entered, fell, and has to be replaced.
+    function _assertFellOnEntry(bytes32 battleKey, uint256 side) internal view {
+        (, BattleData memory state) = engine.getBattle(battleKey);
+        assertEq(state.playerSwitchForTurnFlag, side);
+        assertEq(engine.getMonStateForBattle(battleKey, side, 1, MonStateIndexName.IsKnockedOut), 1);
+    }
+
+    function test_effectOnSwitchInFromSwitchMoveKOsAndForcesSwitch() public {
+        // Alice's own move switches either side into the hazard.
+        for (uint256 side; side < 2; ++side) {
+            bytes32 battleKey = _startHazard(2);
+            _turn(battleKey, 0, 1, _packForceSwitch(side, 1), 0);
+            _assertFellOnEntry(battleKey, side);
+        }
+    }
+
     function test_effectOnSwitchInFromDirectSwitchMoveKOsAndForcesSwitch() public {
-        // Initialize mons and moves
-        IEffect instantDeathOnSwitchIn = new InstantDeathOnSwitchInEffect();
-
-        // Set priority to be higher than switch
-        IMoveSet instantDeathOnSwitchInAttack = new GlobalEffectAttack(
-            instantDeathOnSwitchIn, GlobalEffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 10})
-        );
-
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(instantDeathOnSwitchInAttack)));
-
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
-
-        Mon[] memory otherTeam = new Mon[](2);
-        otherTeam[0] = mon;
-        otherTeam[1] = mon;
-
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = team;
-        teams[1] = otherTeam;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Have Alice switch to their second mon, have Bob select the instant death switch in effect
-        // (But swapping to mon index 1 for Alice will trigger on switch in and kill the mon)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), 0);
-
-        // Assert that the player switch for turn flag is now 0, indicating Alice has to switch
-        (, BattleData memory state) = engine.getBattle(battleKey);
-        assertEq(state.playerSwitchForTurnFlag, 0);
-
-        // Assert that Alice's new mon is now KOed
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.IsKnockedOut), 1);
+        bytes32 battleKey = _startHazard(10); // Lands before the switch
+        _turn(battleKey, SWITCH_MOVE_INDEX, 1, 1, 0);
+        _assertFellOnEntry(battleKey, 0);
     }
 
-    // ability triggers effect leading to death on self after switch-in (lol)
+    /// @dev A 1 HP mon whose ability kills it at the end of the round it enters.
+    function _doomedMon(uint256[] memory moves) internal returns (Mon memory) {
+        return _mon(1, 1, 1, moves, uint160(address(new EffectAbility(new InstantDeathEffect()))));
+    }
+
     function test_abilityOnSwitchInKOsAndLeadsToGameOver() public {
-        // Initialize mons and moves
-        uint256[] memory moves = new uint256[](0);
-        IEffect instantDeathAtEndOfTurn = new InstantDeathEffect();
-        IAbility suicideAbility = new EffectAbility(instantDeathAtEndOfTurn);
-        Mon memory suicideMon = Mon({
-            stats: MonStats({
-                hp: 1,
-                stamina: 1,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: uint160(address(suicideAbility))
-        });
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 1,
-                stamina: 1,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory suicideTeam = new Mon[](1);
-        suicideTeam[0] = suicideMon;
-        Mon[] memory normalTeam = new Mon[](1);
-        normalTeam[0] = normalMon;
-
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = suicideTeam;
-        teams[1] = normalTeam;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // After this, Alice's mon should be dead and Bob should be the winner
-        // Verify Bob is the winner
+        uint256[] memory noMoves = new uint256[](0);
+        bytes32 battleKey = _start(_team(_doomedMon(noMoves)), _team(_mon(1, 1, 1, noMoves)));
+        _sendIn(battleKey);
         assertEq(engine.getWinner(battleKey), BOB);
     }
 
-    // ability triggers effect leading to death on self after being switched in from self move
-    function test_abilityOnSwitchInFromSwitchInMoveKOsAndLeadsToGameOver() public {
-        IMoveSet switchAttack =
-            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 2}));
-        uint256[] memory switchMoves = new uint256[](1);
-        switchMoves[0] = uint256(uint160(address(switchAttack)));
-        Mon memory switchMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: switchMoves,
-            ability: 0
-        });
-        IEffect instantDeathAtEndOfTurn = new InstantDeathEffect();
-        IAbility suicideAbility = new EffectAbility(instantDeathAtEndOfTurn);
-        Mon memory suicideMon = Mon({
-            stats: MonStats({
-                hp: 1,
-                stamina: 1,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: switchMoves,
-            ability: uint160(address(suicideAbility))
-        });
-
-        // A normal mon with a damaging move
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 1})
+    function test_abilityOnLaterSwitchInKOsAndForcesSwitch() public {
+        uint256[] memory switchMoves = _moves(
+            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 2}))
         );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory suicideTeam = new Mon[](2);
-        suicideTeam[0] = switchMon;
-        suicideTeam[1] = suicideMon;
-
-        Mon[] memory normalTeam = new Mon[](2);
-        normalTeam[0] = normalMon;
-        normalTeam[1] = normalMon;
-
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = suicideTeam;
-        teams[1] = normalTeam;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Alice switches themselves to mon index 1, while Bob chooses move index 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, _packForceSwitch(0, 1), 0);
-
-        // Assert that Alice's new mon is now KOed
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.IsKnockedOut), 1);
-
-        // Assert that player switch flag for turn is now 0, indicating Alice has to switch
-        (, BattleData memory state) = engine.getBattle(battleKey);
-        assertEq(state.playerSwitchForTurnFlag, 0);
-    }
-
-    // ability triggers effect from a manual switch
-    function test_abilityOnSwitchInFromManualSwitchKOsAndLeadsToGameOver() public {
-        IMoveSet switchAttack =
-            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 2}));
-        uint256[] memory switchMoves = new uint256[](1);
-        switchMoves[0] = uint256(uint160(address(switchAttack)));
-        Mon memory switchMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: switchMoves,
-            ability: 0
-        });
-        IEffect instantDeathAtEndOfTurn = new InstantDeathEffect();
-        IAbility suicideAbility = new EffectAbility(instantDeathAtEndOfTurn);
-        Mon memory suicideMon = Mon({
-            stats: MonStats({
-                hp: 1,
-                stamina: 1,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: switchMoves,
-            ability: uint160(address(suicideAbility))
-        });
-
-        // A normal mon with a damaging move
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 1})
-        );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(normalAttack)));
-        Mon memory normalMon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 1,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-
-        Mon[] memory suicideTeam = new Mon[](2);
-        suicideTeam[0] = switchMon;
-        suicideTeam[1] = suicideMon;
-
-        Mon[] memory normalTeam = new Mon[](2);
-        normalTeam[0] = normalMon;
-        normalTeam[1] = normalMon;
-
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = suicideTeam;
-        teams[1] = normalTeam;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-
-        // Alice switches themselves to mon index 1, while Bob chooses move index 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), 0);
-
-        // Assert that Alice's new mon is now KOed
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.IsKnockedOut), 1);
-
-        // Assert that player switch flag for turn is now 0, indicating Alice has to switch
-        (, BattleData memory state) = engine.getBattle(battleKey);
-        assertEq(state.playerSwitchForTurnFlag, 0);
+        Mon memory attacker = _mon(10, 1, 2, _moves(_hit(5, 1, 1)));
+        // Entering through a move or a plain switch makes no difference.
+        for (uint256 i; i < 2; ++i) {
+            bytes32 battleKey =
+                _start(_team(_mon(10, 1, 2, switchMoves), _doomedMon(switchMoves)), _team(attacker, attacker));
+            _sendIn(battleKey);
+            if (i == 0) {
+                _turn(battleKey, 0, 0, _packForceSwitch(0, 1), 0);
+            } else {
+                _turn(battleKey, SWITCH_MOVE_INDEX, 0, 1, 0);
+            }
+            _assertFellOnEntry(battleKey, 0);
+        }
     }
 
     // attack that applies effect can only apply once (checks using an effect that writes to global KV)
@@ -2135,46 +646,18 @@ contract EngineTest is Test, BattleHelper {
         IMoveSet effectAttack = new EffectAttack(
             singleInstanceEffect, EffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1})
         );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(effectAttack)));
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        Mon[][] memory teams = new Mon[][](2);
-        teams[0] = team;
-        teams[1] = team;
+        uint256[] memory moves = _moves(effectAttack);
+        Mon memory mon = _mon(10, 2, 2, moves);
+        Mon[] memory team = _team(mon);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, teams[0]);
-        defaultRegistry.setTeam(BOB, teams[1]);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice and Bob both select attacks (they should apply the single instance effect on hit)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Alice and Bob again both select attacks again
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Assert that the effect was only applied once
         (EffectInstance[] memory effects0,) = engine.getEffects(battleKey, 0, 0);
@@ -2193,48 +676,21 @@ contract EngineTest is Test, BattleHelper {
             temporaryStatBoostEffect, EffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1})
         );
         moves[0] = uint256(uint160(address(effectAttack)));
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon memory mon = _mon(10, 2, 2, moves);
+        Mon[] memory team = _team(mon, mon);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice and Bob both select attacks (they should apply the temporary stat boost effect)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Assert that the temporary stat boost effect was applied to both mons
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack), 1);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Attack), 1);
 
         // Alice and Bob both switch to mon index 1
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(1), uint16(1)
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(1), uint16(1));
 
         // Assert that the temporary stat boost effect was removed from both mons
         assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Attack), 0);
@@ -2248,48 +704,22 @@ contract EngineTest is Test, BattleHelper {
         IMoveSet reboundAttack =
             new EffectAttack(reboundEffect, EffectAttack.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 1}));
         moves[0] = uint256(uint160(address(reboundAttack)));
-        IMoveSet normalAttack = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 5, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 0})
-        );
+        IMoveSet normalAttack = _hit(5, 1, 0);
         moves[1] = uint256(uint160(address(normalAttack)));
 
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
+        Mon memory mon = _mon(10, 2, 2, moves);
 
         // Create both teams (teams of length 1)
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice and Bob both select attacks, both of them are move index 0 (do damage rebound)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Alice and Bob both select attacks, both of them are move index 1 (normal attack)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, 1, 0, 0);
+        _turn(battleKey, 1, 1, 0, 0);
 
         // Assert that the rebound effect was applied to both mons
         // (both have done no damage now)
@@ -2299,34 +729,13 @@ contract EngineTest is Test, BattleHelper {
 
     function test_doubleCommitOrDoubleRevealReverts() public {
         uint256[] memory moves = new uint256[](0);
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
+        Mon memory mon = _mon(10, 2, 2, moves);
 
         // Create both teams (teams of length 1)
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        // Start battle
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
+                // Start battle
+        bytes32 battleKey = _start(team, team);
 
         // Alice commits to swapping in mon index 1
         uint104 salt = 0;
@@ -2357,33 +766,12 @@ contract EngineTest is Test, BattleHelper {
 
     function test_cannotCommitToEndedBattle() public {
         uint256[] memory empty = new uint256[](0);
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: empty,
-            ability: 0
-        });
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        // Register teams
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
+        Mon memory mon = _mon(10, 2, 2, empty);
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
 
         // Both players send in mon index 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Bob does nothing — let the battle stall out.
 
@@ -2455,94 +843,22 @@ contract EngineTest is Test, BattleHelper {
     // Helper function, creates a battle with two mons each for Alice and Bob
     function _startDummyBattleWithTwoMons() internal returns (bytes32) {
         uint256[] memory moves = new uint256[](1);
-        Mon memory dummyMon2 = Mon({
-            stats: MonStats({
-                hp: 1,
-                stamina: 1,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
+        Mon memory dummyMon2 = _mon(1, 1, 1, moves);
 
-        Mon[] memory dummyTeam = new Mon[](2);
-        dummyTeam[0] = dummyMon2;
-        dummyTeam[1] = dummyMon2;
+        Mon[] memory dummyTeam = _team(dummyMon2, dummyMon2);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, dummyTeam);
-        defaultRegistry.setTeam(BOB, dummyTeam);
-
-        // Setup battle
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
+                // Setup battle
+        bytes32 battleKey = _start(dummyTeam, dummyTeam);
 
         return battleKey;
-    }
-
-    function _commitRevealExecuteForAliceAndBob(
-        bytes32 battleKey,
-        uint8 aliceMoveIndex,
-        uint8 bobMoveIndex,
-        uint16 aliceExtraData,
-        uint16 bobExtraData
-    ) internal {
-        uint104 salt = 0;
-        bytes32 aliceMoveHash = keccak256(abi.encodePacked(aliceMoveIndex, salt, aliceExtraData));
-        bytes32 bobMoveHash = keccak256(abi.encodePacked(bobMoveIndex, salt, bobExtraData));
-        // Decide which player commits
-        uint256 turnId = engine.getTurnIdForBattleState(battleKey);
-        if (turnId % 2 == 0) {
-            vm.startPrank(ALICE);
-            commitManager.commitMove(battleKey, aliceMoveHash);
-            vm.startPrank(BOB);
-            commitManager.revealMove(battleKey, bobMoveIndex, salt, bobExtraData, true);
-            engine.resetCallContext();
-            vm.startPrank(ALICE);
-            commitManager.revealMove(battleKey, aliceMoveIndex, salt, aliceExtraData, true);
-            engine.resetCallContext();
-        } else {
-            vm.startPrank(BOB);
-            commitManager.commitMove(battleKey, bobMoveHash);
-            vm.startPrank(ALICE);
-            commitManager.revealMove(battleKey, aliceMoveIndex, salt, aliceExtraData, true);
-            engine.resetCallContext();
-            vm.startPrank(BOB);
-            commitManager.revealMove(battleKey, bobMoveIndex, salt, bobExtraData, true);
-            engine.resetCallContext();
-        }
-        vm.stopPrank();
-        engine.resetCallContext();
     }
 
     function test_anyoneCanFillP1() public {
         Mon[] memory dummyTeam = new Mon[](1);
         uint256[] memory moves = new uint256[](0);
-        dummyTeam[0] = Mon({
-            stats: MonStats({
-                hp: 1,
-                stamina: 1,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Liquid,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
+        dummyTeam[0] = _mon(1, 1, 1, moves);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, dummyTeam);
+                defaultRegistry.setTeam(ALICE, dummyTeam);
         defaultRegistry.setTeam(BOB, dummyTeam);
 
         // Authorize matchmaker
@@ -2726,13 +1042,11 @@ contract EngineTest is Test, BattleHelper {
         fastMon.stats.speed = 2;
         team[0] = mon;
         team[1] = fastMon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
         // Alice sends in mon index 0, Bob sends in the fast mon
-        _commitRevealExecuteForAliceAndBob(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(1));
+        _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 1);
         // Both players pick move index 0
-        _commitRevealExecuteForAliceAndBob(battleKey, 0, 0, uint16(1), uint16(0));
+        _turn(battleKey, 0, 0, 1, 0);
         // Switch for turn flag should be 0, Bob's active mon index should now be 0
         (, BattleData memory state) = engine.getBattle(battleKey);
         assertEq(state.playerSwitchForTurnFlag, 0);
@@ -2749,20 +1063,16 @@ contract EngineTest is Test, BattleHelper {
         Mon memory mon = _createMon();
         mon.moves = moves;
         mon.stats.hp = 100;
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
+        Mon[] memory team = _team(mon, mon);
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Chip both actives so neither hpDelta is the cleared sentinel any more.
-        _commitRevealExecuteForAliceAndBob(battleKey, 0, 0, uint16(0), uint16(0));
+        _turn(battleKey, 0, 0, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -2);
 
         // The clamped max lands on a mon already sitting at a negative hpDelta.
-        _commitRevealExecuteForAliceAndBob(battleKey, 1, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
 
         // It should read as a KO, not revert and not wrap to a positive hpDelta.
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.IsKnockedOut), 1);
@@ -2778,14 +1088,11 @@ contract EngineTest is Test, BattleHelper {
         mon.ability = uint160(address(effectAbility));
         mon.moves = new uint256[](1);
         mon.moves[0] = uint256(uint160(address(editEffectAttack)));
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
 
         // Alice and Bob send in their first mon
-        _commitRevealExecuteForAliceAndBob(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
+        _sendIn(battleKey);
 
         // Verify the dummy effect is applied to Alice's mon
         (EffectInstance[] memory effects, uint256[] memory indices) = engine.getEffects(battleKey, 1, 0);
@@ -2794,7 +1101,7 @@ contract EngineTest is Test, BattleHelper {
         // Alice uses the edit effect attack to change the extra data to 69 on Bob
         // Pack extraData: bits 0..1 = targetIndex (1), bits 2..15 = effectIndex
         uint16 editExtraData = uint16(uint256(1) | (uint256(indices[0]) << 2));
-        _commitRevealExecuteForAliceAndBob(battleKey, 0, NO_OP_MOVE_INDEX, editExtraData, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, editExtraData, 0);
         (effects,) = engine.getEffects(battleKey, 1, 0);
         assertEq(effects[0].data, bytes32(uint256(69)));
     }
@@ -2813,13 +1120,9 @@ contract EngineTest is Test, BattleHelper {
         mon.moves = new uint256[](2);
         mon.moves[0] = uint256(uint160(address(setCompact)));
         mon.moves[1] = uint256(uint160(address(setWide)));
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
         (EffectInstance[] memory effects, uint256[] memory indices) = engine.getEffects(battleKey, 1, 0);
         assertEq(effects[0].data, wideEffect.INITIAL_DATA());
         (bool exists,, bytes32 targetedData) = engine.getEffectData(battleKey, 1, 0, address(wideEffect));
@@ -2827,13 +1130,13 @@ contract EngineTest is Test, BattleHelper {
         assertEq(targetedData, wideEffect.INITIAL_DATA());
 
         uint16 editExtraData = uint16(uint256(1) | (indices[0] << 2));
-        _commitRevealExecuteForAliceAndBob(battleKey, 0, NO_OP_MOVE_INDEX, editExtraData, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, editExtraData, 0);
         (effects,) = engine.getEffects(battleKey, 1, 0);
         assertEq(effects[0].data, compactData);
         (BattleConfigView memory battleView,) = engine.getBattle(battleKey);
         assertEq(battleView.p1Effects[0][0].data, compactData);
 
-        _commitRevealExecuteForAliceAndBob(battleKey, 1, NO_OP_MOVE_INDEX, editExtraData, 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, editExtraData, 0);
         (effects,) = engine.getEffects(battleKey, 1, 0);
         assertEq(effects[0].data, secondWideData);
         (exists,, targetedData) = engine.getEffectData(battleKey, 1, 0, address(wideEffect));
@@ -2857,11 +1160,8 @@ contract EngineTest is Test, BattleHelper {
 
         // Non-resting stamina burn: costs stamina (so a round-end regen has something to top up) but
         // deals no damage, so the killing blow is unambiguously the regen-triggered effect.
-        IMoveSet staminaBurn = new CustomAttack(
-            typeCalc, CustomAttack.Args({TYPE: Type.Liquid, BASE_POWER: 0, ACCURACY: 100, STAMINA_COST: 2, PRIORITY: 0})
-        );
-        uint256[] memory burnMoves = new uint256[](1);
-        burnMoves[0] = uint256(uint160(address(staminaBurn)));
+        IMoveSet staminaBurn = _hit(0, 2, 0);
+        uint256[] memory burnMoves = _moves(staminaBurn);
 
         Mon memory aliceMon = _createMon();
         aliceMon.moves = burnMoves;
@@ -2874,12 +1174,9 @@ contract EngineTest is Test, BattleHelper {
         bobMon.stats.hp = 100;
         bobMon.stats.speed = 1;
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
         // Bob gets a second mon so the KO forces a switch rather than ending the game.
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
         defaultRegistry.setTeam(ALICE, aliceTeam);
         defaultRegistry.setTeam(BOB, bobTeam);
@@ -2895,12 +1192,12 @@ contract EngineTest is Test, BattleHelper {
         );
 
         // Both select mon 0; Bob's ability registers the KO-on-stamina-gain effect on switch-in.
-        _commitRevealExecuteForAliceAndBob(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
+        _sendIn(battleKey);
 
         // Alice rests; Bob burns stamina (does NOT rest, so its only regen is the round-end top-up --
         // the LAST inline-regen call in the turn). That regen fires the KO effect, the killing blow: a
         // KO that originates inside _inlineStaminaRegen with nothing running afterwards to notice it.
-        _commitRevealExecuteForAliceAndBob(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         assertEq(
             engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.IsKnockedOut),
@@ -2917,16 +1214,13 @@ contract EngineTest is Test, BattleHelper {
     function test_maxBattleDuration() public {
         Mon memory mon = _createMon();
         mon.moves = new uint256[](0);
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
         bytes32 storageKey = engine.getStorageKey(battleKey);
         vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
         engine.end(battleKey);
         // The timed-out battle's config slot returns to the pool, so the next battle recycles it.
-        bytes32 battleKey2 = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey2 = _start();
         assertEq(engine.getStorageKey(battleKey2), storageKey, "expected recycled storage key");
     }
 }

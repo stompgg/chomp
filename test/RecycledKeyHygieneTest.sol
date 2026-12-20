@@ -10,42 +10,23 @@ import "../src/Structs.sol";
 import {DefaultRuleset} from "../src/DefaultRuleset.sol";
 import {Engine} from "../src/Engine.sol";
 import {IEngineHook} from "../src/IEngineHook.sol";
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../src/effects/IEffect.sol";
 import {StaminaRegen} from "../src/effects/StaminaRegen.sol";
-import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
-import {ITypeCalculator} from "../src/types/ITypeCalculator.sol";
 
-import {BattleHelper} from "./abstract/BattleHelper.sol";
+import {SinglesHelper} from "./abstract/SinglesHelper.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
-import {MockRandomnessOracle} from "./mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
 
 /// @notice Regression tests for stale BattleConfig state leaking across battles via the
 ///         MappingAllocator storage-key recycling scheme. Each test runs battle 1 to completion
 ///         through the legacy commit-reveal (setMove storage) path, then asserts battle 2 — which
 ///         recycles battle 1's config storage — starts from a clean slate.
-contract RecycledKeyHygieneTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    ITypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
-
+contract RecycledKeyHygieneTest is SinglesHelper {
     IMoveSet koAttack; // move 0: KOs any small-hp mon
     IMoveSet staminaSink; // move 1: no damage, costs 1 stamina
 
     function setUp() public {
-        mockOracle = new MockRandomnessOracle();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(engine);
-        typeCalc = new TestTypeCalculator();
-        defaultRegistry = new TestTeamRegistry();
-        matchmaker = new DefaultMatchmaker(engine);
-
+        _setUpSingles();
         koAttack = IMoveSet(
             address(
                 new CustomAttack(
@@ -82,8 +63,7 @@ contract RecycledKeyHygieneTest is Test, BattleHelper {
             moves: moves,
             ability: 0
         });
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
     }
@@ -100,12 +80,10 @@ contract RecycledKeyHygieneTest is Test, BattleHelper {
     function _runBattleToGameOver(IRuleset ruleset) internal returns (bytes32 battleKey, bytes32 storageKey) {
         battleKey = _startBattleWithRuleset(ruleset);
         storageKey = engine.getStorageKey(battleKey);
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
         // A battle cannot start and end in the same block
         vm.warp(vm.getBlockTimestamp() + 1);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
         assertTrue(engine.getWinner(battleKey) != address(0), "battle 1 should be over");
     }
 
@@ -161,11 +139,9 @@ contract RecycledKeyHygieneTest is Test, BattleHelper {
         bytes32 battleKey2 = _startBattleWithRuleset(IRuleset(address(0)));
         assertEq(engine.getStorageKey(battleKey2), storageKey1, "expected recycled storage key");
 
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey2, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey2);
         // Turn 1: both use the stamina-costing no-damage move
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey2, 1, 1, 0, 0);
+        _turn(battleKey2, 1, 1, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey2, 0, 0, MonStateIndexName.Stamina), -1, "p0 should not regen");
         assertEq(engine.getMonStateForBattle(battleKey2, 1, 0, MonStateIndexName.Stamina), -1, "p1 should not regen");
     }
@@ -185,10 +161,8 @@ contract RecycledKeyHygieneTest is Test, BattleHelper {
         (BattleConfigView memory cfg,) = engine.getBattle(battleKey2);
         assertEq(cfg.globalEffects.length, 0, "stale global effect leaked into battle 2");
 
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey2, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey2, 1, 1, 0, 0);
+        _sendIn(battleKey2);
+        _turn(battleKey2, 1, 1, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey2, 0, 0, MonStateIndexName.Stamina), -1, "p0 should not regen");
         assertEq(engine.getMonStateForBattle(battleKey2, 1, 0, MonStateIndexName.Stamina), -1, "p1 should not regen");
     }
@@ -224,8 +198,7 @@ contract RecycledKeyHygieneTest is Test, BattleHelper {
 
         // Battle 2 on the recycled key uses ONE-move mons: lane 1 must read zero — battle 1's
         // koAttack word must not survive as a playable move.
-        uint256[] memory oneMove = new uint256[](1);
-        oneMove[0] = uint256(uint160(address(staminaSink)));
+        uint256[] memory oneMove = _moves(staminaSink);
         Mon memory mon = Mon({
             stats: MonStats({
                 hp: 10,
@@ -242,8 +215,7 @@ contract RecycledKeyHygieneTest is Test, BattleHelper {
             moves: oneMove,
             ability: 0
         });
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
         bytes32 battleKey2 = _startBattle(

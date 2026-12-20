@@ -4,44 +4,27 @@ pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
-import {Test} from "forge-std/Test.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 
 import {IEngine} from "../../src/IEngine.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {TargetLib} from "../../src/lib/TargetLib.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {BattleHelper} from "../abstract/BattleHelper.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 import {defaultBattle, sideWord} from "../abstract/SlotWire.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
 import {OrderLog, OrderProbeMove} from "../mocks/OrderProbeMove.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
 import {Alchemize} from "../../src/mons/rubikid/Alchemize.sol";
 import {Preordain} from "../../src/mons/rubikid/Preordain.sol";
 import {TimeFlip} from "../../src/mons/rubikid/TimeFlip.sol";
 
-contract RubikidTest is Test, BattleHelper {
+contract RubikidTest is SinglesHelper {
     uint8 constant TIME_FLIP = 0;
     uint8 constant PROBE = 1;
     uint8 constant PREORDAIN = 2;
     uint8 constant PUNCH = 3;
-
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    StandardAttackFactory attackFactory;
-    DefaultMatchmaker matchmaker;
 
     Alchemize alchemize;
     Preordain preordain;
@@ -54,13 +37,7 @@ contract RubikidTest is Test, BattleHelper {
     uint256 costly;
 
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
-        matchmaker = new DefaultMatchmaker(engine);
+        _setUpSingles();
         alchemize = new Alchemize();
         preordain = new Preordain();
         timeFlip = new TimeFlip();
@@ -140,11 +117,9 @@ contract RubikidTest is Test, BattleHelper {
         return _mon(speed, uint256(uint160(address(probe))), uint256(uint160(address(fastProbe))), punch, costly, 0);
     }
 
-    function _start(Mon[] memory aliceTeam, Mon[] memory bobTeam) internal returns (bytes32 battleKey) {
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+    function _startAndSendIn(Mon[] memory aliceTeam, Mon[] memory bobTeam) internal returns (bytes32 battleKey) {
+        battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
     }
 
     function _duel(uint32 aliceSpeed, uint32 bobSpeed) internal returns (bytes32) {
@@ -154,15 +129,15 @@ contract RubikidTest is Test, BattleHelper {
         b[0] = _opp(bobSpeed);
         b[1] = _opp(bobSpeed);
         b[2] = _opp(bobSpeed);
-        return _start(a, b);
+        return _startAndSendIn(a, b);
     }
 
-    function _turn(bytes32 battleKey, uint8 aliceMove, uint8 bobMove, uint16 aliceExtra, uint16 bobExtra)
+    function _play(bytes32 battleKey, uint8 aliceMove, uint8 bobMove, uint16 aliceExtra, uint16 bobExtra)
         internal
         returns (uint256 turn)
     {
         turn = engine.getTurnIdForBattleState(battleKey);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, aliceMove, bobMove, aliceExtra, bobExtra);
+        _turn(battleKey, aliceMove, bobMove, aliceExtra, bobExtra);
     }
 
     function _hpDelta(bytes32 battleKey, uint256 player, uint256 mon) internal view returns (int32) {
@@ -178,50 +153,50 @@ contract RubikidTest is Test, BattleHelper {
 
     function test_timeFlipReversesSpeedOrderForFourTurnsStartingNextTurn() public {
         bytes32 k = _duel(10, 100);
-        assertEq(log_.firstMover(_turn(k, PROBE, 0, 0, 0)), 2, "faster Bob acts first normally");
-        assertEq(log_.firstMover(_turn(k, TIME_FLIP, 0, 0, 0)), 2, "the cast turn is unaffected");
+        assertEq(log_.firstMover(_play(k, PROBE, 0, 0, 0)), 2, "faster Bob acts first normally");
+        assertEq(log_.firstMover(_play(k, TIME_FLIP, 0, 0, 0)), 2, "the cast turn is unaffected");
         for (uint256 i; i < 4; ++i) {
-            assertEq(log_.firstMover(_turn(k, PROBE, 0, 0, 0)), 1, "slower Alice acts first while flipped");
+            assertEq(log_.firstMover(_play(k, PROBE, 0, 0, 0)), 1, "slower Alice acts first while flipped");
         }
-        assertEq(log_.firstMover(_turn(k, PROBE, 0, 0, 0)), 2, "order restores after four turns");
+        assertEq(log_.firstMover(_play(k, PROBE, 0, 0, 0)), 2, "order restores after four turns");
     }
 
     function test_timeFlipMirrorsPriority() public {
         bytes32 k = _duel(100, 10);
-        assertEq(log_.firstMover(_turn(k, PROBE, 1, 0, 0)), 2, "+1 priority acts first normally");
-        _turn(k, TIME_FLIP, 0, 0, 0);
-        uint256 t = _turn(k, PROBE, 1, 0, 0);
+        assertEq(log_.firstMover(_play(k, PROBE, 1, 0, 0)), 2, "+1 priority acts first normally");
+        _play(k, TIME_FLIP, 0, 0, 0);
+        uint256 t = _play(k, PROBE, 1, 0, 0);
         assertEq(log_.firstMover(t), 1, "default priority beats +1 while flipped");
     }
 
     function test_timeFlipRecastCancels() public {
         bytes32 k = _duel(10, 100);
-        _turn(k, TIME_FLIP, 0, 0, 0);
-        assertEq(log_.firstMover(_turn(k, PROBE, 0, 0, 0)), 1);
-        _turn(k, TIME_FLIP, 0, 0, 0);
-        assertEq(log_.firstMover(_turn(k, PROBE, 0, 0, 0)), 2, "recast ends the flip");
+        _play(k, TIME_FLIP, 0, 0, 0);
+        assertEq(log_.firstMover(_play(k, PROBE, 0, 0, 0)), 1);
+        _play(k, TIME_FLIP, 0, 0, 0);
+        assertEq(log_.firstMover(_play(k, PROBE, 0, 0, 0)), 2, "recast ends the flip");
     }
 
     function test_timeFlipRecastOnLastFlippedTurnStillCancels() public {
         bytes32 k = _duel(10, 100);
-        _turn(k, TIME_FLIP, 0, 0, 0);
+        _play(k, TIME_FLIP, 0, 0, 0);
         for (uint256 i; i < 3; ++i) {
-            _turn(k, PROBE, 0, 0, 0);
+            _play(k, PROBE, 0, 0, 0);
         }
         (bool active,, bytes32 left) = engine.getEffectData(k, 2, 2, address(timeFlip));
         assertTrue(active);
         assertEq(uint256(left), 1, "one flipped turn left");
         // A recast on the last flipped turn ends the flip rather than re-arming it.
-        _turn(k, TIME_FLIP, PROBE, 0, 0);
+        _play(k, TIME_FLIP, PROBE, 0, 0);
         (active,,) = engine.getEffectData(k, 2, 2, address(timeFlip));
         assertFalse(active);
-        assertEq(log_.firstMover(_turn(k, PROBE, 0, 0, 0)), 2, "normal order after the recast");
+        assertEq(log_.firstMover(_play(k, PROBE, 0, 0, 0)), 2, "normal order after the recast");
     }
 
     function test_timeFlipLeavesSwitchesFirst() public {
         bytes32 k = _duel(10, 100);
-        _turn(k, TIME_FLIP, 0, 0, 0);
-        _turn(k, PUNCH, SWITCH_MOVE_INDEX, 0, 1);
+        _play(k, TIME_FLIP, 0, 0, 0);
+        _play(k, PUNCH, SWITCH_MOVE_INDEX, 0, 1);
         assertEq(_hpDelta(k, 1, 0), 0, "outgoing mon untouched");
         assertLt(_hpDelta(k, 1, 1), 0, "the punch lands on the incoming mon");
     }
@@ -230,7 +205,7 @@ contract RubikidTest is Test, BattleHelper {
 
     function test_preordainMoveCallDebuffsAttack() public {
         bytes32 k = _duel(10, 100);
-        _turn(k, PREORDAIN, 0, preordain.CALL_MOVE(), 0);
+        _play(k, PREORDAIN, 0, preordain.CALL_MOVE(), 0);
         assertLt(_hpDelta(k, 1, 0), 0, "the hit always lands");
         assertEq(engine.getMonStateForBattle(k, 1, 0, MonStateIndexName.Attack), -25);
         assertEq(engine.getMonStateForBattle(k, 1, 0, MonStateIndexName.SpecialAttack), -25);
@@ -238,7 +213,7 @@ contract RubikidTest is Test, BattleHelper {
 
     function test_preordainWrongCallOnlyHits() public {
         bytes32 k = _duel(10, 100);
-        _turn(k, PREORDAIN, NO_OP_MOVE_INDEX, preordain.CALL_MOVE(), 0);
+        _play(k, PREORDAIN, NO_OP_MOVE_INDEX, preordain.CALL_MOVE(), 0);
         assertLt(_hpDelta(k, 1, 0), 0);
         assertEq(engine.getMonStateForBattle(k, 1, 0, MonStateIndexName.Attack), 0);
         assertEq(_staminaDelta(k, 1, 0), 0);
@@ -246,7 +221,7 @@ contract RubikidTest is Test, BattleHelper {
 
     function test_preordainSwapCallForcesIncomingOutAndHitsBoth() public {
         bytes32 k = _duel(10, 100);
-        _turn(k, PREORDAIN, SWITCH_MOVE_INDEX, preordain.CALL_SWAP(), 1);
+        _play(k, PREORDAIN, SWITCH_MOVE_INDEX, preordain.CALL_SWAP(), 1);
         uint256 active = engine.getBattleContext(k).p1ActiveMonIndex;
         assertTrue(active != 1, "incoming mon was forced out");
         assertLt(_hpDelta(k, 1, 1), 0, "incoming mon was hit");
@@ -255,7 +230,7 @@ contract RubikidTest is Test, BattleHelper {
 
     function test_preordainRestCallStealsStamina() public {
         bytes32 k = _duel(10, 100);
-        _turn(k, PREORDAIN, NO_OP_MOVE_INDEX, preordain.CALL_REST(), 0);
+        _play(k, PREORDAIN, NO_OP_MOVE_INDEX, preordain.CALL_REST(), 0);
         assertEq(_staminaDelta(k, 1, 0), -1, "opponent loses 1");
         assertEq(_staminaDelta(k, 0, 0), 0, "Rubikid's cost is refunded by the steal");
     }
@@ -266,14 +241,14 @@ contract RubikidTest is Test, BattleHelper {
         a[1] = _rubikid(10);
         Mon[] memory b = new Mon[](1);
         b[0] = _opp(100);
-        bytes32 k = _start(a, b);
-        _turn(k, PREORDAIN, 0, preordain.CALL_REST(), 0);
+        bytes32 k = _startAndSendIn(a, b);
+        _play(k, PREORDAIN, 0, preordain.CALL_REST(), 0);
         int32 hp = _hpDelta(k, 1, 0);
-        _turn(k, PREORDAIN, 0, preordain.CALL_MOVE(), 0);
+        _play(k, PREORDAIN, 0, preordain.CALL_MOVE(), 0);
         assertEq(_hpDelta(k, 1, 0), hp, "second cast in the same stint does nothing");
-        _turn(k, SWITCH_MOVE_INDEX, 0, 1, 0);
-        _turn(k, SWITCH_MOVE_INDEX, 0, 0, 0);
-        _turn(k, PREORDAIN, 0, preordain.CALL_MOVE(), 0);
+        _play(k, SWITCH_MOVE_INDEX, 0, 1, 0);
+        _play(k, SWITCH_MOVE_INDEX, 0, 0, 0);
+        _play(k, PREORDAIN, 0, preordain.CALL_MOVE(), 0);
         assertLt(_hpDelta(k, 1, 0), hp, "usable again after switching back in");
     }
 
@@ -286,11 +261,11 @@ contract RubikidTest is Test, BattleHelper {
         a[1].moves[0] = costly;
         Mon[] memory b = new Mon[](1);
         b[0] = _opp(100);
-        k = _start(a, b);
+        k = _startAndSendIn(a, b);
         if (mateTired) {
-            _turn(k, SWITCH_MOVE_INDEX, 0, 1, 0);
-            _turn(k, 0, 0, 0, 0); // the mate spends 3 stamina
-            _turn(k, SWITCH_MOVE_INDEX, 0, 0, 0);
+            _play(k, SWITCH_MOVE_INDEX, 0, 1, 0);
+            _play(k, 0, 0, 0, 0); // the mate spends 3 stamina
+            _play(k, SWITCH_MOVE_INDEX, 0, 0, 0);
         }
     }
 
@@ -298,7 +273,7 @@ contract RubikidTest is Test, BattleHelper {
     function _hitsUntilGain(bytes32 k) internal returns (uint256 hits) {
         int32 before = _staminaDelta(k, 0, 1);
         while (_staminaDelta(k, 0, 1) == before && hits < 4) {
-            _turn(k, PROBE, 2, 0, 0);
+            _play(k, PROBE, 2, 0, 0);
             ++hits;
         }
         assertEq(_staminaDelta(k, 0, 1), before + 1, "benched mate gains exactly 1");
@@ -326,12 +301,12 @@ contract RubikidTest is Test, BattleHelper {
         mockOracle.setRNG(10);
         bytes32 k = _alchemizeTeam(true);
         int32 before = _staminaDelta(k, 0, 1);
-        _turn(k, PROBE, 2, 0, 0);
-        _turn(k, PROBE, 2, 0, 0);
-        _turn(k, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 1, 0);
-        _turn(k, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _play(k, PROBE, 2, 0, 0);
+        _play(k, PROBE, 2, 0, 0);
+        _play(k, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 1, 0);
+        _play(k, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(_staminaDelta(k, 0, 1), before, "two misses so far");
-        _turn(k, PROBE, 2, 0, 0);
+        _play(k, PROBE, 2, 0, 0);
         assertEq(_staminaDelta(k, 0, 1), before + 1, "the third hit after returning is certain");
     }
 
@@ -339,7 +314,7 @@ contract RubikidTest is Test, BattleHelper {
         mockOracle.setRNG(1);
         bytes32 k = _alchemizeTeam(false);
         for (uint256 i; i < 3; ++i) {
-            _turn(k, PROBE, 2, 0, 0);
+            _play(k, PROBE, 2, 0, 0);
         }
         assertEq(_staminaDelta(k, 0, 1), 3, "each trigger stacks +1 above base");
     }
@@ -354,12 +329,12 @@ contract RubikidTest is Test, BattleHelper {
         a[2].moves[0] = costly;
         Mon[] memory b = new Mon[](1);
         b[0] = _opp(100);
-        bytes32 k = _start(a, b);
-        _turn(k, SWITCH_MOVE_INDEX, 0, 2, 0);
-        _turn(k, 0, 0, 0, 0); // mate 2 spends 3 stamina
-        _turn(k, SWITCH_MOVE_INDEX, 0, 0, 0);
+        bytes32 k = _startAndSendIn(a, b);
+        _play(k, SWITCH_MOVE_INDEX, 0, 2, 0);
+        _play(k, 0, 0, 0, 0); // mate 2 spends 3 stamina
+        _play(k, SWITCH_MOVE_INDEX, 0, 0, 0);
         int32 tired = _staminaDelta(k, 0, 2);
-        _turn(k, PROBE, 2, 0, 0);
+        _play(k, PROBE, 2, 0, 0);
         assertEq(_staminaDelta(k, 0, 2), tired + 1, "the below-base mate gains");
         assertEq(_staminaDelta(k, 0, 1), 0, "the at-base mate does not");
     }
@@ -373,13 +348,13 @@ contract RubikidTest is Test, BattleHelper {
         a[1].moves[0] = costly;
         Mon[] memory b = new Mon[](1);
         b[0] = _opp(100);
-        bytes32 k = _start(a, b);
-        _turn(k, SWITCH_MOVE_INDEX, 0, 1, 0);
-        _turn(k, 0, 0, 0, 0);
-        _turn(k, SWITCH_MOVE_INDEX, 0, 0, 0);
+        bytes32 k = _startAndSendIn(a, b);
+        _play(k, SWITCH_MOVE_INDEX, 0, 1, 0);
+        _play(k, 0, 0, 0, 0);
+        _play(k, SWITCH_MOVE_INDEX, 0, 0, 0);
         int32 before = _staminaDelta(k, 0, 1);
         for (uint256 i; i < 5; ++i) {
-            _turn(k, PUNCH, 0, 0, 0);
+            _play(k, PUNCH, 0, 0, 0);
         }
         assertLt(_hpDelta(k, 0, 0), 0, "Rubikid took damage");
         assertEq(_staminaDelta(k, 0, 1), before, "self-damage never triggers Alchemize");

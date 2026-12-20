@@ -9,7 +9,8 @@ import "../../src/Structs.sol";
 import {IEngine} from "../../src/IEngine.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {StatBoostLib} from "../../src/lib/StatBoostLib.sol";
-import {IMoveSet} from "../../src/moves/IMoveSet.sol";
+
+import {MockMove} from "./MockMove.sol";
 
 /// @dev Stat-boost sources are keyed by msg.sender, so each caller is a distinct source.
 contract BoostScriptCaller {
@@ -39,7 +40,7 @@ struct BoostOp {
 
 /// @dev Runs a scripted boost sequence on side 0, mon 0 and records all five stat deltas after
 ///      every step, so a test can compare each intermediate state against a model.
-contract BoostScriptMove is IMoveSet {
+contract BoostScriptMove is MockMove(Type.Air, MoveClass.Self, 0, DEFAULT_PRIORITY) {
     uint256 public constant CALLERS = 6;
 
     BoostScriptCaller[CALLERS] public callers;
@@ -98,35 +99,5 @@ contract BoostScriptMove is IMoveSet {
             }
             recorded.push(snapshot);
         }
-    }
-
-    function priority(IEngine, bytes32, uint256) public pure returns (uint32) {
-        return DEFAULT_PRIORITY;
-    }
-
-    function stamina(IEngine, bytes32, uint256, uint256) public pure returns (uint32) {
-        return 0;
-    }
-
-    function moveType(IEngine, bytes32) public pure returns (Type) {
-        return Type.Air;
-    }
-
-    function moveClass(IEngine, bytes32) public pure returns (MoveClass) {
-        return MoveClass.Self;
-    }
-
-    function getMeta(IEngine engine, bytes32 battleKey, uint256 attackerPlayerIndex, uint256 attackerMonIndex)
-        external
-        pure
-        returns (MoveMeta memory)
-    {
-        return MoveMeta({
-            moveType: moveType(engine, battleKey),
-            moveClass: moveClass(engine, battleKey),
-            priority: priority(engine, battleKey, attackerPlayerIndex),
-            stamina: stamina(engine, battleKey, attackerPlayerIndex, attackerMonIndex),
-            basePower: 0
-        });
     }
 }

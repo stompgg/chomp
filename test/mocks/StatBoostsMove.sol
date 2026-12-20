@@ -7,9 +7,10 @@ import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
 import {IEngine} from "../../src/IEngine.sol";
-import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 
-contract StatBoostsMove is IMoveSet {
+import {MockMove} from "./MockMove.sol";
+
+contract StatBoostsMove is MockMove(Type.Air, MoveClass.Physical, 0, 0) {
     function move(
         IEngine engine,
         bytes32,
@@ -34,39 +35,5 @@ contract StatBoostsMove is IMoveSet {
             stat: MonStateIndexName(statIndex), boostPercent: uint8(uint32(boostAmount)), boostType: boostType
         });
         engine.addStatBoost(playerIndex, monIndex, statBoosts, StatBoostFlag.Temp);
-    }
-
-    function priority(IEngine, bytes32, uint256) public pure returns (uint32) {
-        return 0;
-    }
-
-    function stamina(IEngine, bytes32, uint256, uint256) public pure returns (uint32) {
-        return 0;
-    }
-
-    function moveType(IEngine, bytes32) public pure returns (Type) {
-        return Type.Air;
-    }
-
-    function moveClass(IEngine, bytes32) public pure returns (MoveClass) {
-        return MoveClass.Physical;
-    }
-
-    function basePower(bytes32) external pure returns (uint32) {
-        return 0;
-    }
-
-    function getMeta(IEngine engine, bytes32 battleKey, uint256 attackerPlayerIndex, uint256 attackerMonIndex)
-        external
-        pure
-        returns (MoveMeta memory)
-    {
-        return MoveMeta({
-            moveType: moveType(engine, battleKey),
-            moveClass: moveClass(engine, battleKey),
-            priority: priority(engine, battleKey, attackerPlayerIndex),
-            stamina: stamina(engine, battleKey, attackerPlayerIndex, attackerMonIndex),
-            basePower: 0
-        });
     }
 }

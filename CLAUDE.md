@@ -110,6 +110,7 @@ chomp/
 │   └── types/              # Type effectiveness calculator (TypeCalculator + TypeCalcLib)
 ├── test/                   # Foundry test suite
 │   ├── abstract/BattleHelper.sol  # Shared test helper (battle setup, commit-reveal)
+│   ├── abstract/SinglesHelper.sol # Shared singles test base (deployed stack, `_start`, `_turn`, `_sendIn`)
 │   ├── abstract/DoublesHelper.sol # Shared 2-slot test base (direct Engine driving)
 │   ├── mocks/              # Mock contracts for testing
 │   ├── effects/            # Effect-specific tests
@@ -485,18 +486,19 @@ Each mon lives in `src/mons/<monname>/` (lowercase). A typical directory contain
 - **1 ability contract** — `PascalCase.sol` matching the ability name (e.g., `UpOnly.sol`)
 - **Optional library files** — shared logic between moves in the same mon (e.g., `NineNineNineLib.sol`, `HeatBeaconLib.sol`)
 
-Each mon has exactly one test file at `test/mons/<MonName>Test.sol` (PascalCase + "Test", e.g., `AuroxTest.sol`). Tests extend `BattleHelper`.
+Each mon has exactly one test file at `test/mons/<MonName>Test.sol` (PascalCase + "Test", e.g., `AuroxTest.sol`). Tests extend `SinglesHelper` or `DoublesHelper`.
 
 The CSV files in `drool/` are the source of truth for mon stats, move parameters, and ability assignments. The Solidity contracts must match these values — run `processing/check.sh` to verify (it runs `validateMoves.py --check` and `validateEffectBitmaps.py`, never prompts, and exits nonzero on any mismatch; plain `python processing/validateMoves.py` offers to patch the contracts from the CSV).
 
 ### Testing Patterns
 
-- Tests extend `BattleHelper` (in `test/abstract/`) which provides:
-  - `_startBattle()`: Full battle setup with matchmaker propose/accept/confirm
-  - `_commitRevealExecuteForAliceAndBob()`: Execute a turn with commit-reveal
+- Singles tests extend `SinglesHelper` (in `test/abstract/`), which deploys the stack with
+  `_setUpSingles()` and provides:
+  - `_start(aliceTeam, bobTeam)`: start a battle; `_team(...)` and `_moves(...)` build the inputs
+  - `_sendIn(battleKey)`: turn 0 with both leads; `_turn(battleKey, m0, m1, x0, x1)`: one commit-reveal turn
   - `ALICE` = `address(0x1)`, `BOB` = `address(0x2)`
-- 2-slot (Doubles / Multi) engine tests extend `DoublesHelper` (`test/abstract/DoublesHelper.sol`): the
-  test is the matchmaker and move manager, so it picks every turn's salts; wire helpers live in `SlotWire.sol`
+- 2-slot tests extend `DoublesHelper`; sub-game tests extend `SubGameHelper`
+- Mock moves extend `MockMove`, which supplies the metadata; a mock only writes `move()`
 - Per-mon tests in `test/mons/` test specific move interactions
 - Mock contracts in `test/mocks/` for isolated testing
 - Gas benchmarks in `ProdPvPGasBenchmark.t.sol` (the production PvP flow), `FullyOptimizedInlineGasTest.sol`,

@@ -4,43 +4,19 @@ pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
-import {Test} from "forge-std/Test.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 
-import {IEngine} from "../../src/IEngine.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {BattleHelper} from "../abstract/BattleHelper.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {Angery} from "../../src/mons/gorillax/Angery.sol";
 import {RockPull} from "../../src/mons/gorillax/RockPull.sol";
 
-contract GorillaxTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    StandardAttackFactory attackFactory;
-    DefaultMatchmaker matchmaker;
-
+contract GorillaxTest is SinglesHelper {
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
-        matchmaker = new DefaultMatchmaker(engine);
+        _setUpSingles();
     }
 
     function test_angery() public {
@@ -89,23 +65,17 @@ contract GorillaxTest is Test, BattleHelper {
             ability: uint160(address(angery))
         });
 
-        Mon[] memory team = new Mon[](1);
-        team[0] = angeryMon;
-
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
+        Mon[] memory team = _team(angeryMon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice chooses to attack, Bob chooses to do nothing for CHARGE_COUNT rounds
         for (uint256 i; i < angery.CHARGE_COUNT(); i++) {
-            _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+            _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         }
 
         // Bobs's mon started with  HP = MAX_HP_DENOM * hpScale, it took 3 * hpScale damage
@@ -117,8 +87,7 @@ contract GorillaxTest is Test, BattleHelper {
 
     function test_rockPull() public {
         RockPull rockPull = new RockPull(typeCalc);
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(rockPull)));
+        uint256[] memory moves = _moves(rockPull);
 
         Mon memory gorillax = Mon({
             stats: MonStats({
@@ -154,27 +123,18 @@ contract GorillaxTest is Test, BattleHelper {
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = gorillax;
-        aliceTeam[1] = otherMon;
+        Mon[] memory aliceTeam = _team(gorillax, otherMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = otherMon;
-        bobTeam[1] = otherMon;
-
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(otherMon, otherMon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses Rock Pull, Bob switches to mon index 1
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, SWITCH_MOVE_INDEX, uint16(0), uint16(1));
+        _turn(battleKey, 0, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // Assert that Bob's mon index 0 took damage
         int32 bobMonHPDelta = -1 * engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
@@ -186,7 +146,7 @@ contract GorillaxTest is Test, BattleHelper {
         );
 
         // Alice uses Rock Pull, Bob does not switch
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Assert that Alice's mon index 0 took damage
         int32 aliceMonHPDelta = -1 * engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);

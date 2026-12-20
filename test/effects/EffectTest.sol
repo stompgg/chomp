@@ -8,17 +8,12 @@ import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
 import {Engine} from "../../src/Engine.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {IMoveSet} from "../../src/moves/IMoveSet.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
-import {BattleHelper} from "../abstract/BattleHelper.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
 // Import effects
 import {DefaultRuleset} from "../../src/DefaultRuleset.sol";
@@ -30,8 +25,6 @@ import {SleepStatus} from "../../src/effects/status/SleepStatus.sol";
 import {ZapStatus} from "../../src/effects/status/ZapStatus.sol";
 
 // Import standard attack factory and template
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 
 // Import mocks for OnUpdateMonState test
@@ -40,20 +33,12 @@ import {EffectAbility} from "../mocks/EffectAbility.sol";
 import {OnUpdateMonStateHealEffect} from "../mocks/OnUpdateMonStateHealEffect.sol";
 import {ReduceSpAtkMove} from "../mocks/ReduceSpAtkMove.sol";
 
-contract EffectTest is Test, BattleHelper {
-    DefaultCommitManager commitManager;
-    Engine engine;
-    ITypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-
-    StandardAttackFactory standardAttackFactory;
+contract EffectTest is SinglesHelper {
     FrostbiteStatus frostbiteStatus;
     SleepStatus sleepStatus;
     PanicStatus panicStatus;
     BurnStatus burnStatus;
     ZapStatus zapStatus;
-    DefaultMatchmaker matchmaker;
 
     uint256 constant TIMEOUT_DURATION = 100;
 
@@ -72,14 +57,8 @@ contract EffectTest is Test, BattleHelper {
      *   - burn degree increases over time, increasing damage
      */
     function setUp() public {
-        mockOracle = new MockRandomnessOracle();
-        engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(engine);
-        typeCalc = new TestTypeCalculator();
-        defaultRegistry = new TestTeamRegistry();
-
+        _setUpSingles();
         // Deploy StandardAttackFactory
-        standardAttackFactory = new StandardAttackFactory(typeCalc);
 
         // Deploy all effects
         frostbiteStatus = new FrostbiteStatus();
@@ -87,12 +66,11 @@ contract EffectTest is Test, BattleHelper {
         panicStatus = new PanicStatus();
         burnStatus = new BurnStatus();
         zapStatus = new ZapStatus();
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     function test_frostbite() public {
         // Deploy an attack with frostbite
-        IMoveSet frostbiteAttack = standardAttackFactory.createAttack(
+        IMoveSet frostbiteAttack = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 0,
                 STAMINA_COST: 0,
@@ -108,8 +86,7 @@ contract EffectTest is Test, BattleHelper {
             })
         );
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(frostbiteAttack)));
+        uint256[] memory moves = _moves(frostbiteAttack);
         Mon memory mon = Mon({
             stats: MonStats({
                 hp: 20,
@@ -126,22 +103,14 @@ contract EffectTest is Test, BattleHelper {
             moves: moves,
             ability: 0
         });
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
         // Register both teams
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice and Bob both select attacks, both of them are move index 0 (do frostbite damage)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Both mons carry the frostbite status; its SpAtk debuff lives in the boost store, not
         // the effect list (boost sources are no longer effect entries).
@@ -159,7 +128,7 @@ contract EffectTest is Test, BattleHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.SpecialAttack), -10);
 
         // Alice and Bob both select attacks, both of them are move index 0 (do frostbite damage)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Check that both mons still carry exactly the status entry
         (effects0,) = engine.getEffects(battleKey, 0, 0);
@@ -171,7 +140,7 @@ contract EffectTest is Test, BattleHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -2);
 
         // Alice and Bob both select to do a no op
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Check that health was reduced
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -3);
@@ -180,7 +149,7 @@ contract EffectTest is Test, BattleHelper {
 
     function test_another_frostbite() public {
         // Deploy an attack with frostbite
-        IMoveSet frostbiteAttack = standardAttackFactory.createAttack(
+        IMoveSet frostbiteAttack = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 0,
                 STAMINA_COST: 0,
@@ -196,8 +165,7 @@ contract EffectTest is Test, BattleHelper {
             })
         );
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(frostbiteAttack)));
+        uint256[] memory moves = _moves(frostbiteAttack);
         Mon memory mon = Mon({
             stats: MonStats({
                 hp: 20,
@@ -214,23 +182,14 @@ contract EffectTest is Test, BattleHelper {
             moves: moves,
             ability: 0
         });
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
         // Register both teams
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice switches to mon index 1, Bob induces frostbite
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), 0);
+        _turn(battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), 0);
 
         // Check that Alice's new mon at index 0 has taken damage
         assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Hp), -1);
@@ -238,7 +197,7 @@ contract EffectTest is Test, BattleHelper {
 
     function test_sleep() public {
         // Deploy an attack with sleep
-        IMoveSet sleepAttack = standardAttackFactory.createAttack(
+        IMoveSet sleepAttack = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 0,
                 STAMINA_COST: 1,
@@ -254,8 +213,7 @@ contract EffectTest is Test, BattleHelper {
             })
         );
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(sleepAttack)));
+        uint256[] memory moves = _moves(sleepAttack);
 
         Mon memory fastMon = _createMon();
         fastMon.moves = moves;
@@ -264,9 +222,7 @@ contract EffectTest is Test, BattleHelper {
         Mon memory slowMon = _createMon();
         slowMon.moves = moves;
         slowMon.stats.stamina = 3;
-        Mon[] memory team = new Mon[](2);
-        team[0] = fastMon;
-        team[1] = slowMon;
+        Mon[] memory team = _team(fastMon, slowMon);
 
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
@@ -285,27 +241,23 @@ contract EffectTest is Test, BattleHelper {
         - Alice is asleep, Bob does nothing, Alice switches to mon index 1, should be successful
         */
 
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        bytes32 battleKey = _start();
+        _sendIn(battleKey);
+        _turn(battleKey, 0, 0, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -1);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), 0);
         mockOracle.setRNG(1);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -1);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), 0);
         mockOracle.setRNG(2);
         // Bob wakes up, inflicts on Alice
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -1);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), -1);
         // Alice is asleep, Bob does nothing, Alice switches to mon index 1, should be successful
         mockOracle.setRNG(1);
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
         assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1);
     }
 
@@ -319,7 +271,7 @@ contract EffectTest is Test, BattleHelper {
      */
     function test_panic() public {
         // Deploy an attack with panic
-        IMoveSet panicAttack = standardAttackFactory.createAttack(
+        IMoveSet panicAttack = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 1,
                 STAMINA_COST: 1, // Does 1 damage, costs 1 stamina
@@ -334,8 +286,7 @@ contract EffectTest is Test, BattleHelper {
                 EFFECT: panicStatus
             })
         );
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(panicAttack)));
+        uint256[] memory moves = _moves(panicAttack);
 
         Mon memory fastMon = Mon({
             stats: MonStats({
@@ -370,24 +321,15 @@ contract EffectTest is Test, BattleHelper {
             moves: moves,
             ability: 0
         });
-        Mon[] memory fastTeam = new Mon[](1);
-        fastTeam[0] = fastMon;
-        Mon[] memory slowTeam = new Mon[](1);
-        slowTeam[0] = slowMon;
+        Mon[] memory fastTeam = _team(fastMon);
+        Mon[] memory slowTeam = _team(slowMon);
 
         // Register both teams
-        defaultRegistry.setTeam(ALICE, fastTeam);
-        defaultRegistry.setTeam(BOB, slowTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(fastTeam, slowTeam);
+        _sendIn(battleKey);
 
         // Alice and Bob both select attacks, both of them are move index 0 (inflict panic)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Both mons have inflicted panic
         (EffectInstance[] memory panicEffects0,) = engine.getEffects(battleKey, 0, 0);
@@ -409,10 +351,10 @@ contract EffectTest is Test, BattleHelper {
         mockOracle.setRNG(1);
 
         // Alice and Bob both select attacks, both of them are no ops (we wait a turn)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Alice and Bob both select attacks, both of them are no ops (we wait another turn)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // The panic effect should be over now
         (EffectInstance[] memory panicEffectsAfter,) = engine.getEffects(battleKey, 1, 0);
@@ -421,7 +363,7 @@ contract EffectTest is Test, BattleHelper {
 
     function test_burn() public {
         // Deploy an attack with burn status
-        IMoveSet burnAttack = standardAttackFactory.createAttack(
+        IMoveSet burnAttack = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 0,
                 STAMINA_COST: 0,
@@ -437,8 +379,7 @@ contract EffectTest is Test, BattleHelper {
             })
         );
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(burnAttack)));
+        uint256[] memory moves = _moves(burnAttack);
 
         // Create mons with HP = 256 for easy division by 16 (burn damage denominator)
         Mon memory mon = Mon({
@@ -458,22 +399,14 @@ contract EffectTest is Test, BattleHelper {
             ability: 0
         });
 
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
         // Register both teams
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice and Bob both select attacks, both of them are move index 0 (apply burn status)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Both mons carry the burn status; its attack debuff lives in the boost store, not the
         // effect list (boost sources are no longer effect entries).
@@ -491,7 +424,7 @@ contract EffectTest is Test, BattleHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -16);
 
         // Alice and Bob both select attacks again to increase burn degree
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Check that both mons still carry exactly the status entry (debuff is store-side)
         (EffectInstance[] memory effects0,) = engine.getEffects(battleKey, 0, 0);
@@ -505,7 +438,7 @@ contract EffectTest is Test, BattleHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -48);
 
         // Alice and Bob both select attacks again to increase burn degree to maximum
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Check that both mons still carry exactly the status entry
         (effects0,) = engine.getEffects(battleKey, 0, 0);
@@ -519,7 +452,7 @@ contract EffectTest is Test, BattleHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -112);
 
         // Alice and Bob both select attacks again to increase burn degree to maximum
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Check that both mons still carry exactly the status entry
         (effects0,) = engine.getEffects(battleKey, 0, 0);
@@ -535,7 +468,7 @@ contract EffectTest is Test, BattleHelper {
 
     function test_zap() public {
         // Deploy an attack with burn status
-        IMoveSet fasterThanSwapZap = standardAttackFactory.createAttack(
+        IMoveSet fasterThanSwapZap = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 0,
                 STAMINA_COST: 1,
@@ -550,7 +483,7 @@ contract EffectTest is Test, BattleHelper {
                 EFFECT: zapStatus
             })
         );
-        IMoveSet normalZap = standardAttackFactory.createAttack(
+        IMoveSet normalZap = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 0,
                 STAMINA_COST: 1,
@@ -603,27 +536,16 @@ contract EffectTest is Test, BattleHelper {
             ability: 0
         });
 
-        Mon[] memory fastTeam = new Mon[](2);
-        fastTeam[0] = fastMon;
-        fastTeam[1] = fastMon;
+        Mon[] memory fastTeam = _team(fastMon, fastMon);
 
-        Mon[] memory slowTeam = new Mon[](2);
-        slowTeam[0] = slowMon;
-        slowTeam[1] = slowMon;
+        Mon[] memory slowTeam = _team(slowMon, slowMon);
 
         // Register both teams
-        defaultRegistry.setTeam(ALICE, fastTeam);
-        defaultRegistry.setTeam(BOB, slowTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(fastTeam, slowTeam);
+        _sendIn(battleKey);
 
         // Alice and Bob both select attacks, both of them are move index 0 (apply zap status)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // But Alice should outspeed Bob, so Bob should have zero stamina delta
         // Whereas Alice should have -1 stamina delta
@@ -631,14 +553,14 @@ contract EffectTest is Test, BattleHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -1);
 
         // Alice uses Zap, Bob switches to mon index 1
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, SWITCH_MOVE_INDEX, 0, uint16(1));
+        _turn(battleKey, 0, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // The move should outspeed the swap, so the swap doesn't happen
         // So Bob's active mon index should still be 0
         assertEq(engine.getBattleContext(battleKey).p1ActiveMonIndex, 0);
 
         // Alice uses slower Zap, Bob switches to mon index 1
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, SWITCH_MOVE_INDEX, 0, uint16(1));
+        _turn(battleKey, 1, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // Bob's active mon index should be 1 (swap goes before getting Zapped)
         assertEq(engine.getBattleContext(battleKey).p1ActiveMonIndex, 1);
@@ -648,9 +570,7 @@ contract EffectTest is Test, BattleHelper {
         assertEq(zapEffects.length, 1);
 
         // Alice does nothing, Bob attempts to switch to mon index 1, which should succeed because Zap allows switches
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(0)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
 
         // Check that Bob's active mon index is now 0, and the effect is still there
         assertEq(engine.getBattleContext(battleKey).p1ActiveMonIndex, 0);
@@ -658,12 +578,10 @@ contract EffectTest is Test, BattleHelper {
         assertEq(zapEffectsAfter.length, 1);
 
         // Bob switches back to mon index 1, Alice does nothing
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // Bob tries to make a move, Alice does nothing, Zap should skip his turn
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Check that zap is now gone
         (EffectInstance[] memory zapEffectsAfterRoundEnd,) = engine.getEffects(battleKey, 1, 1);
@@ -677,7 +595,7 @@ contract EffectTest is Test, BattleHelper {
         DefaultRuleset rules = new DefaultRuleset(engine, effects);
 
         // Deploy an attack that does 0 damage but consumes 5 stamina
-        IMoveSet noDamageAttack = standardAttackFactory.createAttack(
+        IMoveSet noDamageAttack = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 0,
                 STAMINA_COST: 5,
@@ -693,8 +611,7 @@ contract EffectTest is Test, BattleHelper {
             })
         );
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(noDamageAttack)));
+        uint256[] memory moves = _moves(noDamageAttack);
         Mon memory mon = Mon({
             stats: MonStats({
                 hp: 20,
@@ -712,8 +629,7 @@ contract EffectTest is Test, BattleHelper {
             ability: 0
         });
 
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
@@ -722,13 +638,10 @@ contract EffectTest is Test, BattleHelper {
             engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), rules, address(commitManager)
         );
 
-        // First move of the game has to be selecting their mons (both index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses NoDamage, Bob does as well
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Both should have -4 stamina delta because of end of turn regen
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -4);
@@ -736,7 +649,7 @@ contract EffectTest is Test, BattleHelper {
 
         // Both players No Op, and this should heal them by an extra 1 stamina
         // So at end of turn, both players should have -2 stamina delta
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -2);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), -2);
     }
@@ -748,8 +661,7 @@ contract EffectTest is Test, BattleHelper {
         ReduceSpAtkMove reduceSpAtkMove = new ReduceSpAtkMove();
 
         // Create a mon with the ReduceSpAtkMove for Alice
-        uint256[] memory aliceMoves = new uint256[](1);
-        aliceMoves[0] = uint256(uint160(address(reduceSpAtkMove)));
+        uint256[] memory aliceMoves = _moves(reduceSpAtkMove);
         Mon memory aliceMon = Mon({
             stats: MonStats({
                 hp: 20,
@@ -769,8 +681,7 @@ contract EffectTest is Test, BattleHelper {
 
         // Create a mon with the heal effect ability for Bob
         // This mon should heal when its SpecialAttack is reduced
-        uint256[] memory bobMoves = new uint256[](1);
-        bobMoves[0] = uint256(uint160(address(0))); // Bob won't attack
+        uint256[] memory bobMoves = _moves(IMoveSet(address(0))); // Bob won't attack
         Mon memory bobMon = Mon({
             stats: MonStats({
                 hp: 20,
@@ -788,21 +699,13 @@ contract EffectTest is Test, BattleHelper {
             ability: uint160(address(healAbility)) // Bob has the heal effect
         });
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon);
 
-        // Register teams
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: both switch in their mons
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Verify Bob's mon has the heal effect applied (from ability on switch in)
         (EffectInstance[] memory bobEffects,) = engine.getEffects(battleKey, 1, 0);
@@ -818,7 +721,7 @@ contract EffectTest is Test, BattleHelper {
 
         // Alice uses ReduceSpAtkMove to reduce Bob's SpecialAttack
         // Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Get Bob's state after the move
         int32 bobHpAfter = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
@@ -835,8 +738,7 @@ contract EffectTest is Test, BattleHelper {
     // (here Attack, via a move) must revert so it can't silently clobber the boost aggregation.
     function test_directStatWriteIsRejected() public {
         DirectStatWriteMove badMove = new DirectStatWriteMove();
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(badMove)));
+        uint256[] memory moves = _moves(badMove);
         Mon memory mon = Mon({
             stats: MonStats({
                 hp: 20,
@@ -853,17 +755,11 @@ contract EffectTest is Test, BattleHelper {
             moves: moves,
             ability: 0
         });
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
 
         // Switch both mons in (turnId 0 -> 1).
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Move turn (turnId 1, odd): BOB commits, ALICE reveals, then BOB's reveal auto-executes —
         // the move's direct stat write makes execute revert with StatRequiresStatBoost.
@@ -898,7 +794,7 @@ contract EffectTest is Test, BattleHelper {
     }
 
     function _makeSleepAttack() internal returns (IMoveSet) {
-        return standardAttackFactory.createAttack(
+        return attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 0,
                 STAMINA_COST: 0,
@@ -919,7 +815,7 @@ contract EffectTest is Test, BattleHelper {
     ///      Every mon carries [sleepAttack, koAttack] so tests can also KO (validator allows 2 moves).
     function _setupSleepGateBattle() internal returns (bytes32 battleKey) {
         IMoveSet sleepAttack = _makeSleepAttack();
-        IMoveSet koAttack = standardAttackFactory.createAttack(
+        IMoveSet koAttack = attackFactory.createAttack(
             ATTACK_PARAMS({
                 BASE_POWER: 100,
                 STAMINA_COST: 0,
@@ -946,35 +842,26 @@ contract EffectTest is Test, BattleHelper {
         slowMon.moves = moves;
         slowMon.stats.stamina = 5;
 
-        Mon[] memory fastTeam = new Mon[](2);
-        fastTeam[0] = fastMon;
-        fastTeam[1] = fastMon;
-        Mon[] memory slowTeam = new Mon[](2);
-        slowTeam[0] = slowMon;
-        slowTeam[1] = slowMon;
-        defaultRegistry.setTeam(ALICE, fastTeam);
-        defaultRegistry.setTeam(BOB, slowTeam);
-
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        Mon[] memory fastTeam = _team(fastMon, fastMon);
+        Mon[] memory slowTeam = _team(slowMon, slowMon);
+        battleKey = _start(fastTeam, slowTeam);
+        _sendIn(battleKey);
     }
 
     function test_sleepOnePerPlayer_blocksSecondSleeper() public {
         bytes32 battleKey = _setupSleepGateBattle();
 
         // Turn 1: Alice sleeps Bob's mon 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         (EffectInstance[] memory bobMon0Effects,) = engine.getEffects(battleKey, 1, 0);
         assertEq(bobMon0Effects.length, 1, "Bob's mon 0 should be asleep");
 
         // Turn 2: Bob switches to mon 1 (mon 0 stays asleep on the bench)
         mockOracle.setRNG(_sleepRngFor(false, 1, 0));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 1);
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 1);
 
         // Turn 3: Alice tries to sleep Bob's mon 1 — blocked, only one sleeper per player
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         (EffectInstance[] memory bobMon1Effects,) = engine.getEffects(battleKey, 1, 1);
         assertEq(bobMon1Effects.length, 0, "second sleeper on the same player should be blocked");
     }
@@ -983,16 +870,16 @@ contract EffectTest is Test, BattleHelper {
         bytes32 battleKey = _setupSleepGateBattle();
 
         // Turn 1: Alice sleeps Bob's mon 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Turn 2: Bob's mon wakes early (rng chosen to trigger the wake roll)
         mockOracle.setRNG(_sleepRngFor(true, 1, 0));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 1, 0);
         assertEq(effects.length, 0, "mon 0 should have woken");
 
         // Turn 3: Alice sleeps Bob's mon 0 again — allowed now that the previous sleep ended
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         (effects,) = engine.getEffects(battleKey, 1, 0);
         assertEq(effects.length, 1, "re-sleep after wake should apply");
     }
@@ -1001,11 +888,11 @@ contract EffectTest is Test, BattleHelper {
         bytes32 battleKey = _setupSleepGateBattle();
 
         // Turn 1: Alice sleeps Bob's mon 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Turn 2: Alice KOs the sleeping mon 0 (no early wake)
         mockOracle.setRNG(_sleepRngFor(false, 1, 0));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.IsKnockedOut), 1);
 
         // Turn 3 (single-player): Bob switches in mon 1
@@ -1013,7 +900,7 @@ contract EffectTest is Test, BattleHelper {
         _revealMoveAndReset(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, 1);
 
         // Turn 4: Alice sleeps mon 1 — allowed because the registered sleeper (mon 0) is KO'd
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         (EffectInstance[] memory bobMon1Effects,) = engine.getEffects(battleKey, 1, 1);
         assertEq(bobMon1Effects.length, 1, "gate should release when the registered sleeper is KO'd");
     }
