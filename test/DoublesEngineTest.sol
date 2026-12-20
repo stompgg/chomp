@@ -17,8 +17,9 @@ import {IRandomnessOracle} from "../src/rng/IRandomnessOracle.sol";
 import {IEngine} from "../src/IEngine.sol";
 
 import {DoublesHelper} from "./abstract/DoublesHelper.sol";
-import {defaultBattle, targetBits} from "./abstract/SlotWire.sol";
+import {defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
+import {EntryStrikeAbility} from "./mocks/EntryStrikeAbility.sol";
 import {OrderRecorderAbility} from "./mocks/OrderRecorderAbility.sol";
 import {StatBoostsMove} from "./mocks/StatBoostsMove.sol";
 
@@ -59,11 +60,7 @@ contract FastAllySpeedBoost is IMoveSet {
 
     function getMeta(IEngine, bytes32, uint256, uint256) external pure returns (MoveMeta memory) {
         return MoveMeta({
-            moveType: Type.Air,
-            moveClass: MoveClass.Self,
-            priority: DEFAULT_PRIORITY + 2,
-            stamina: 0,
-            basePower: 0
+            moveType: Type.Air, moveClass: MoveClass.Self, priority: DEFAULT_PRIORITY + 2, stamina: 0, basePower: 0
         });
     }
 }
@@ -75,6 +72,7 @@ contract DoublesEngineTest is DoublesHelper {
     IMoveSet killAttack; // BP 100, stamina 2, default priority
     IMoveSet fastAttack; // BP 10, stamina 2, priority +2
     StatBoostsMove boostMove;
+    EntryStrikeAbility strike;
 
     function setUp() public {
         _setUpDoubles();
@@ -98,6 +96,7 @@ contract DoublesEngineTest is DoublesHelper {
             })
         );
         boostMove = new StatBoostsMove();
+        strike = new EntryStrikeAbility();
     }
 
     /// @dev Overrides the default mon: second move is the stat-boost move, ability is the order
@@ -342,6 +341,75 @@ contract DoublesEngineTest is DoublesHelper {
 
         engine.executeWithSlotMoves(battleKey, _side(0, 0, 0, 0), _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 3));
         _assertSlots(0, 1, 2, 3);
+    }
+
+    /// @dev A1 and B1 knock out each other's slot-0 partner, then mon 2 replaces both at the given HP and speed.
+    function _replaceBothLeads(uint32 hpA, uint32 speedA, uint32 hpB, uint32 speedB, uint104 salt) internal {
+        strike.clear();
+        Mon[] memory aTeam = new Mon[](3);
+        (aTeam[0], aTeam[1], aTeam[2]) =
+        (_mkMon(100, 5, weakAttack), _mkMon(1000, 40, killAttack), _mkMon(hpA, speedA, weakAttack));
+        Mon[] memory bTeam = new Mon[](3);
+        (bTeam[0], bTeam[1], bTeam[2]) =
+        (_mkMon(100, 5, weakAttack), _mkMon(1000, 30, killAttack), _mkMon(hpB, speedB, weakAttack));
+        aTeam[2].ability = bTeam[2].ability = uint256(uint160(address(strike)));
+        _startDoubles(aTeam, bTeam);
+        _turn0(0, 1, 0, 1);
+        engine.executeWithSlotMoves(
+            battleKey, _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(B0)), _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
+        );
+        engine.executeWithSlotMoves(
+            battleKey,
+            sideWord(SWITCH_MOVE_INDEX, 2, NO_OP_MOVE_INDEX, 0, salt),
+            sideWord(SWITCH_MOVE_INDEX, 2, NO_OP_MOVE_INDEX, 0, salt)
+        );
+        _assertSlots(2, 1, 2, 1);
+    }
+
+    function test_replacements_enterTogetherThenActBySpeed() public {
+        for (uint256 fast; fast < 2; ++fast) {
+            _replaceBothLeads(1000, fast == 0 ? 20 : 10, 1000, fast == 0 ? 10 : 20, 1);
+            uint256[] memory entered = strike.entries();
+            assertEq(entered.length, 2);
+            assertEq(entered[0], fast << 8 | 2, "the faster replacement acts first");
+            assertEq(entered[1], (fast ^ 1) << 8 | 2);
+            // Both are in before either acts, so neither strike is wasted.
+            assertEq(_hp(0, 2), -10);
+            assertEq(_hp(1, 2), -10);
+        }
+    }
+
+    function test_replacements_knockedOutOnEntryDoesNotAct() public {
+        _replaceBothLeads(5, 10, 1000, 20, 1);
+        assertEq(strike.entries().length, 1);
+        assertEq(_hp(1, 2), 0);
+        assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 2, "no bench left to replace it");
+    }
+
+    function test_replacements_speedTieFollowsBothSalts() public {
+        uint256 aFirst;
+        for (uint104 salt; salt < 16; ++salt) {
+            _replaceBothLeads(1000, 10, 1000, 10, salt);
+            aFirst += strike.entries()[0] >> 8 == 0 ? 1 : 0;
+        }
+        assertGt(aFirst, 0);
+        assertLt(aFirst, 16);
+    }
+
+    function test_switchOutDropsTempBoosts() public {
+        (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
+        aTeam[0] = _mkMon(1000, 40, new FastAllySpeedBoost());
+        _startDoubles(aTeam, bTeam);
+        _turn0(0, 1, 0, 1);
+        uint256 idle = _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
+        for (uint16 slot; slot < 2; ++slot) {
+            engine.executeWithSlotMoves(battleKey, _side(0, slot, NO_OP_MOVE_INDEX, 0), idle);
+            assertGt(engine.getMonStateForBattle(battleKey, 0, slot, MonStateIndexName.Speed), 0);
+        }
+        engine.executeWithSlotMoves(battleKey, _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 3), idle);
+        for (uint256 mon; mon < 2; ++mon) {
+            assertEq(engine.getMonStateForBattle(battleKey, 0, mon, MonStateIndexName.Speed), 0);
+        }
     }
 
     function test_forcedDualKO_benchCollision_coercesDistinctFills() public {

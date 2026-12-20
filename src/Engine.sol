@@ -4951,26 +4951,23 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 flagIn = battle.playerSwitchForTurnFlag;
 
         // Forced-switch turn: only masked slots act (coerced switches), no round effects and no
-        // regen — the 2-slot analog of the singles single-switch turn, uniform for 1-4 switchers
-        // (D8 blind/simultaneous). Resolution runs in absolute-slot order; the mons being
-        // replaced are KO'd, so speed-ordering the send-ins has no gameplay surface.
+        // regen. Every replacement is in before any of them acts, as with the leads on turn 0.
         if (flagIn != 2) {
             // No fresh turn rng on a forced-switch turn; zero it explicitly (batched sub-turns
             // no longer reset it between turns).
             tempRNG = 0;
             uint256 mask = flagIn & 0x0F;
+            uint256 left = _buildActivesWord(battle);
             for (uint256 s; s < 4;) {
                 if (mask & (1 << s) != 0) {
                     _handleSlotAction(battleKey, config, battle, s, true);
-                    if (battle.winnerIndex != 2) {
-                        return 2;
-                    }
                 }
                 unchecked {
                     ++s;
                 }
             }
-            return _computeSlotEndFlag(config, battle);
+            _runReplacementArrivals(battleKey, config, battle, left);
+            return battle.winnerIndex != 2 ? 2 : _computeSlotEndFlag(config, battle);
         }
 
         // --- full turn ---
@@ -5373,7 +5370,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             if (battle.turnId != 0 && monToSwitchIndex == activeMon) {
                 return;
             }
-            _handleSlotSwitch(battleKey, config, battle, absSlot, monToSwitchIndex, activeMon);
+            if (isForcedSwitchTurn) {
+                _setSlotActive(battle, absSlot, monToSwitchIndex); // _runReplacementArrivals does the rest
+            } else {
+                _handleSlotSwitch(battleKey, config, battle, absSlot, monToSwitchIndex, activeMon);
+            }
         } else if (moveIndex == NO_OP_MOVE_INDEX) {
             // Rest — the AfterMove regen pass handles the stamina tick.
         } else {
@@ -5554,6 +5555,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     battleKey, config, battle, rng, side, side, currentActive, EffectStep.OnMonSwitchOut, "", outCount
                 );
             }
+            // After the pass, so switch-out effects still see the boosted stats.
+            if (_boostCountOf(config, side, currentActive) != 0) {
+                _inlineStatBoostSwitchOut(config, side, currentActive);
+            }
             uint256 gLen = config.globalEffectsLength;
             if (gLen > 0) {
                 _runEffectsForMon(
@@ -5563,7 +5568,18 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
 
         _setSlotActive(battle, absSlot, monToSwitchIndex);
+        _arriveInSlot(battleKey, config, battle, side, monToSwitchIndex);
+    }
 
+    /// @dev A mon that just took its lane: its own and the global switch-in effects, then its ability.
+    function _arriveInSlot(
+        bytes32 battleKey,
+        BattleConfig storage config,
+        BattleData storage battle,
+        uint256 side,
+        uint256 monToSwitchIndex
+    ) private {
+        uint256 rng = tempRNG;
         uint256 inCount = side == 0
             ? _getMonEffectCount(config.packedP0EffectsCount, monToSwitchIndex)
             : _getMonEffectCount(config.packedP1EffectsCount, monToSwitchIndex);
@@ -5583,6 +5599,60 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _activateAbility(
                 config, battleKey, _getTeamMon(config, side, monToSwitchIndex).ability, side, monToSwitchIndex
             );
+        }
+    }
+
+    /// @dev Arrivals for every lane that changed since `left`, by current speed. A speed tie is broken by the
+    ///      switching sides' salts; a mon knocked out or moved off before its turn does nothing.
+    function _runReplacementArrivals(
+        bytes32 battleKey,
+        BattleConfig storage config,
+        BattleData storage battle,
+        uint256 left
+    ) private {
+        uint256 entered = _buildActivesWord(battle);
+        uint256 pending;
+        for (uint256 s; s < 4;) {
+            if (TargetLib.activeAt(left, s) != TargetLib.activeAt(entered, s)) {
+                pending |= 1 << s;
+            }
+            unchecked {
+                ++s;
+            }
+        }
+        uint256 entering = pending;
+        uint256 speeds;
+        for (uint256 pick; pending != 0;) {
+            uint256 slot;
+            if (pending & (pending - 1) == 0) {
+                slot = TargetLib.lowestSlot(pending);
+            } else {
+                uint256 tieRng = uint256(
+                    keccak256(
+                        abi.encode(
+                            entering & 3 != 0 ? uint104(_turnP0Packed) : 0,
+                            entering & 12 != 0 ? uint104(_turnP1Packed) : 0
+                        )
+                    )
+                );
+                (slot, speeds) = _pickNextSlot(config, battle, 0, ~pending, tieRng, pick, false, speeds);
+                if (slot == NO_SLOT) {
+                    return;
+                }
+            }
+            pending &= ~(1 << slot);
+            uint256 side = slot >> 1;
+            uint256 mon = TargetLib.activeAt(entered, slot);
+            if (_slotActive(battle, slot) == mon && !_getMonState(config, side, mon).isKnockedOut) {
+                _arriveInSlot(battleKey, config, battle, side, mon);
+                koOccurredFlag = 0;
+                if (battle.winnerIndex != 2) {
+                    return;
+                }
+            }
+            unchecked {
+                ++pick;
+            }
         }
     }
 

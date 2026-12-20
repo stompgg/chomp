@@ -257,6 +257,8 @@ Every battle runs in one of three modes (a `uint8` in `BattleConfig.battleMode`,
    - **Forced switches** are encoded in `playerSwitchForTurnFlag`: singles uses `0`/`1` (that side
      switches) vs `2` (both act); 2-slot uses `0x80 | slotMask` (only the masked KO'd slots switch)
      vs `2` (full turn).
+     On a 2-slot mask turn every replacement takes its slot first; then switch-in effects and abilities run
+     by the entrants' current speed (ties broken by the switching sides' salts).
 5. **Battle End**: when a full side is KO'd, on timeout (`end()` after `MAX_BATTLE_DURATION`), or via
    `forfeit(battleKey)` (concede — the opposing side's lead is credited; grants no gacha rewards).
 
@@ -438,7 +440,7 @@ How it works:
   the stat lanes it touched, from the words) — NOT an effect-list entry, so effect passes never iterate boost sources.
   Sources are keyed by `msg.sender`, so each move/ability/effect
   stacks independently and can remove its own boost. Boosts are **multiplicative** per source; `Temp`
-  boosts are dropped on switch-out by a direct `_inlineStatBoostSwitchOut` call in `_handleSwitch`,
+  boosts are dropped on switch-out by a direct `_inlineStatBoostSwitchOut` call in `_handleSwitch` and `_handleSlotSwitch`,
   `Perm` ones persist.
 - Boosts apply only to the 5 stat deltas: `Speed`, `Attack`, `Defense`, `SpecialAttack`,
   `SpecialDefense`. There is **no globalKV snapshot** — the Engine telescopes off the live `monState`

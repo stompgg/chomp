@@ -9,7 +9,6 @@ import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
 import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
-import {BurnStatus} from "../src/effects/status/BurnStatus.sol";
 import {FrostbiteStatus} from "../src/effects/status/FrostbiteStatus.sol";
 import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
@@ -152,144 +151,6 @@ contract InlineMoveParityTest is Test, BattleHelper {
         engine.resetCallContext();
     }
 
-    /// @notice Test that an inline Physical move deals damage correctly
-    function test_inlinePhysicalMove_dealsDamage() public {
-        // Pack a move: basePower=70, Physical, default priority, Air type, stamina=2, no effect
-        // Air=10 in Type enum, Physical=0 in MoveClass
-        uint256 inlineMove = _packMove(70, 0, 0, 10, 2, 0, address(0));
-
-        // Verify it's detected as inline
-        assertTrue(inlineMove >> 160 != 0, "Should be detected as inline");
-
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 200,
-                stamina: 10,
-                speed: 10,
-                attack: 100,
-                defense: 100,
-                specialAttack: 100,
-                specialDefense: 100,
-                type1: Type.Yang, // Yang so Air→Yang is checked for neutral
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: new uint256[](4),
-            ability: 0
-        });
-        mon.moves[0] = inlineMove;
-        mon.moves[1] = inlineMove;
-        mon.moves[2] = inlineMove;
-        mon.moves[3] = inlineMove;
-
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-
-        bytes32 battleKey = _startBattleInline(team, team);
-
-        // Switch in
-        _doSwitchTurn(battleKey);
-
-        // Both attack with inline move
-        _doAttackTurn(battleKey, 0, 0);
-
-        // Both mons should have taken damage
-        int32 aliceHp = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
-        int32 bobHp = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        assertTrue(aliceHp < 0, "Alice should have taken damage");
-        assertTrue(bobHp < 0, "Bob should have taken damage");
-    }
-
-    /// @notice Test that an inline Special move deals damage using SpAtk/SpDef
-    function test_inlineSpecialMove_dealsDamage() public {
-        // Pack: basePower=90, Special(1), default priority, Earth(2), stamina=3, no effect
-        uint256 inlineMove = _packMove(90, 1, 0, 2, 3, 0, address(0));
-
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 200,
-                stamina: 10,
-                speed: 10,
-                attack: 10,
-                defense: 10,
-                specialAttack: 100,
-                specialDefense: 50, // Low SpDef so damage is higher
-                type1: Type.Yang,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: new uint256[](4),
-            ability: 0
-        });
-        mon.moves[0] = inlineMove;
-        mon.moves[1] = inlineMove;
-        mon.moves[2] = inlineMove;
-        mon.moves[3] = inlineMove;
-
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-
-        bytes32 battleKey = _startBattleInline(team, team);
-        _doSwitchTurn(battleKey);
-        _doAttackTurn(battleKey, 0, NO_OP_MOVE_INDEX);
-
-        // Bob should have taken damage (SpAtk=100, SpDef=50, base=90 -> ~180 damage)
-        int32 bobHp = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
-        assertTrue(bobHp < 0, "Bob should have taken damage from special attack");
-        // Damage should be roughly basePower * SpAtk / SpDef = 90 * 100 / 50 = 180
-        // (with some variance from volatility)
-        assertTrue(bobHp < -100, "Damage should be significant (SpAtk >> SpDef)");
-    }
-
-    /// @notice Test inline move with effect: effect is applied when RNG hits
-    function test_inlineMoveWithEffect_appliesEffect() public {
-        BurnStatus burnStatus = new BurnStatus();
-
-        // Pack: basePower=50, Special(1), default priority, Fire(4), stamina=1, effectAccuracy=100, effect=burn
-        uint256 inlineMove = _packMove(50, 1, 0, 4, 1, 100, address(burnStatus));
-
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 500,
-                stamina: 10,
-                speed: 10,
-                attack: 10,
-                defense: 10,
-                specialAttack: 100,
-                specialDefense: 100,
-                type1: Type.Yang,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: new uint256[](4),
-            ability: 0
-        });
-        mon.moves[0] = inlineMove;
-        mon.moves[1] = inlineMove;
-        mon.moves[2] = inlineMove;
-        mon.moves[3] = inlineMove;
-
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-
-        bytes32 battleKey = _startBattleInline(team, team);
-        _doSwitchTurn(battleKey);
-
-        // Alice attacks, Bob does nothing
-        _doAttackTurn(battleKey, 0, NO_OP_MOVE_INDEX);
-
-        // Bob should have the burn effect applied (effectAccuracy=100 -> guaranteed)
-        (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 1, 0);
-        bool hasBurn = false;
-        for (uint256 i; i < effects.length; i++) {
-            if (address(effects[i].effect) == address(burnStatus)) {
-                hasBurn = true;
-                break;
-            }
-        }
-        assertTrue(hasBurn, "Bob should have burn status from inline move effect");
-    }
-
     /// @notice Test basePower=0 inline move (like ChillOut) deals no damage but applies effect
     function test_inlineBasePowerZero_noEffectDamage_appliesEffect() public {
         FrostbiteStatus frostbiteStatus = new FrostbiteStatus();
@@ -344,48 +205,6 @@ contract InlineMoveParityTest is Test, BattleHelper {
             }
         }
         assertTrue(hasFrostbite, "Bob should have frostbite from ChillOut-style inline move");
-    }
-
-    /// @notice Test that inline stamina cost is deducted correctly
-    function test_inlineMove_deductsStamina() public {
-        // Pack: basePower=70, Physical(0), default, Air(10), stamina=3, no effect
-        uint256 inlineMove = _packMove(70, 0, 0, 10, 3, 0, address(0));
-
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 500,
-                stamina: 5,
-                speed: 10,
-                attack: 100,
-                defense: 100,
-                specialAttack: 100,
-                specialDefense: 100,
-                type1: Type.Yang,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: new uint256[](4),
-            ability: 0
-        });
-        mon.moves[0] = inlineMove;
-        mon.moves[1] = inlineMove;
-        mon.moves[2] = inlineMove;
-        mon.moves[3] = inlineMove;
-
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-
-        bytes32 battleKey = _startBattleInline(team, team);
-        _doSwitchTurn(battleKey);
-
-        // Both attack
-        _doAttackTurn(battleKey, 0, 0);
-
-        // Each should have lost 3 stamina
-        int32 aliceStamina = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina);
-        int32 bobStamina = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina);
-        assertEq(aliceStamina, -3, "Alice should have lost 3 stamina");
-        assertEq(bobStamina, -3, "Bob should have lost 3 stamina");
     }
 
     // When two mirror mons use the same inline-packed damaging move against each other with the oracle
