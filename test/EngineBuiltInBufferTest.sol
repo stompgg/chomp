@@ -190,6 +190,18 @@ contract EngineBuiltInBufferTest is BattleHelper, BatchHelper {
         assertEq(engine.getTurnIdForBattleState(battleKey), 2, "both buffered turns executed");
     }
 
+    function test_builtIn_drainRunsEachTurnOnItsOwnSalts() public {
+        bytes32 battleKey = _startBuiltIn();
+        _submit(battleKey, 0, SWITCH_MOVE_INDEX, 0, 111, SWITCH_MOVE_INDEX, 0, 222, false);
+        _submit(battleKey, 1, NO_OP_MOVE_INDEX, 0, 333, NO_OP_MOVE_INDEX, 0, 444, false);
+        _submit(battleKey, 2, NO_OP_MOVE_INDEX, 0, 555, NO_OP_MOVE_INDEX, 0, 666, false);
+        for (uint256 salt = 111; salt < 666; salt += 222) {
+            bytes memory call = abi.encodeCall(mockOracle.getRNG, (bytes32(salt), bytes32(salt + 111)));
+            vm.expectCall(address(mockOracle), call, 1);
+        }
+        engine.executeBuffered(battleKey);
+    }
+
     // ------------------------------ safety --------------------------------
 
     function test_builtIn_revert_submitOnExternalManagerBattle() public {
@@ -279,13 +291,9 @@ contract EngineBuiltInBufferTest is BattleHelper, BatchHelper {
         engine.executeBuffered(battleKey);
     }
 
-    function test_builtIn_legacyExecutePathsInert() public {
+    /// @dev executeWithMoves is moveManager-gated; nobody equals the sentinel.
+    function test_builtIn_revert_playersCannotExecuteMovesDirectly() public {
         bytes32 battleKey = _startBuiltIn();
-        _submit(battleKey, 0, SWITCH_MOVE_INDEX, 0, 1, SWITCH_MOVE_INDEX, 0, 2, false);
-        // Built-in submit writes the buffer, never config.pXMove → legacy execute() sees no moves set.
-        vm.expectRevert(Engine.MovesNotSet.selector);
-        engine.execute(battleKey);
-        // executeWithMoves is moveManager-gated; nobody equals the sentinel.
         vm.prank(p0);
         vm.expectRevert(Engine.WrongCaller.selector);
         engine.executeWithMoves(battleKey, 0, 0, 0, 0, 0, 0);

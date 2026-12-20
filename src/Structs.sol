@@ -165,7 +165,7 @@ struct BattleData {
 // cold read in each per-turn transaction.
 struct BattleConfig {
     // Slot 0: read by every call.
-    address moveManager; // 160 — privileged role that can set moves for players outside of execute() call
+    address moveManager; // 160 — the only caller that can play a turn
     uint8 globalEffectsLength; //   8
     uint8 teamSizes; //   8 — Packed: lower 4 bits = p0 team size, upper 4 bits = p1 team size
     uint8 engineHooksLength; //   8
@@ -197,12 +197,8 @@ struct BattleConfig {
     // consolidated reset.
     uint64 monStatusLanes; //  64
     bool slot2Keeper; // Always true once a battle has started (see slot1Keeper).
-    // Slot 3: only the legacy storage path reads the salts.
-    uint104 p0Salt;
-    uint104 p1Salt;
+    // Slot 3.
     uint40 startTimestamp; //  40 — battle start time; overflows in year ~36825
-    MoveDecision p0Move;
-    MoveDecision p1Move;
     // Stored at startBattle so Engine.getBattle can passthrough to level/exp/facet getters.
     ITeamRegistry teamRegistry;
     // Fixed lanes (8 = the Engine's team-size cap): a mon's slot is base + index, no hashing.
@@ -247,14 +243,10 @@ struct BattleConfigView {
     uint96 packedP1EffectsCount;
     uint8 teamSizes;
     uint40 startTimestamp; // Needed client-side for the getGlobalKV freshness gate
-    uint104 p0Salt;
-    uint104 p1Salt;
     uint16 p0TeamIndex;
     uint16 p1TeamIndex;
     uint64 monStatusLanes; // Per-mon exclusive-status class nibbles (see BattleConfig)
     uint256 playerEffectStepsByMon; // Exact uint16 lifecycle-step union per mon
-    MoveDecision p0Move;
-    MoveDecision p1Move;
     EffectInstance[] globalEffects;
     bytes32[][] p0StatBoosts; // Per-mon packed stat-boost source words (StatBoostLib layout)
     bytes32[][] p1StatBoosts;

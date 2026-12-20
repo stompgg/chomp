@@ -18,9 +18,8 @@ import {SinglesHelper} from "./abstract/SinglesHelper.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 
 /// @notice Regression tests for stale BattleConfig state leaking across battles via the
-///         MappingAllocator storage-key recycling scheme. Each test runs battle 1 to completion
-///         through the stored-move (setMove) path, then asserts battle 2 — which
-///         recycles battle 1's config storage — starts from a clean slate.
+///         MappingAllocator storage-key recycling scheme. Each test runs battle 1 to completion,
+///         then asserts battle 2 — which recycles battle 1's config storage — starts from a clean slate.
 contract RecycledKeyHygieneTest is SinglesHelper {
     IMoveSet koAttack; // move 0: KOs any small-hp mon
     IMoveSet staminaSink; // move 1: no damage, costs 1 stamina
@@ -72,55 +71,15 @@ contract RecycledKeyHygieneTest is SinglesHelper {
         return _startBattle(engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), ruleset);
     }
 
-    /// @dev Runs a full battle through the stored-move path: send-in turn, then a mutual
-    ///      KO-move turn (priority player wins). The final turn's moves are setMove-written, i.e.
-    ///      they land in BattleConfig storage.
+    /// @dev Runs a full battle: send-in turn, then a mutual KO-move turn (priority player wins).
     function _runBattleToGameOver(IRuleset ruleset) internal returns (bytes32 battleKey, bytes32 storageKey) {
         battleKey = _startBattleWithRuleset(ruleset);
         storageKey = engine.getStorageKey(battleKey);
-        _storedTurn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0);
+        _sendIn(battleKey);
         // A battle cannot start and end in the same block
         vm.warp(vm.getBlockTimestamp() + 1);
-        _storedTurn(battleKey, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
         assertTrue(engine.getWinner(battleKey) != address(0), "battle 1 should be over");
-    }
-
-    function test_recycledKey_staleMoves_cannotDriveNextBattle() public {
-        (, bytes32 storageKey1) = _runBattleToGameOver(IRuleset(address(0)));
-
-        // Battle 2 for the same pair recycles battle 1's config storage
-        bytes32 battleKey2 = _startBattleWithRuleset(IRuleset(address(0)));
-        assertEq(engine.getStorageKey(battleKey2), storageKey1, "expected recycled storage key");
-
-        // No moves have been set for battle 2 yet: the permissionless execute() must not be able
-        // to run battle 2's turn 0 off battle 1's leftover move slots.
-        vm.stopPrank();
-        engine.resetCallContext();
-        vm.expectRevert(Engine.MovesNotSet.selector);
-        engine.execute(battleKey2);
-    }
-
-    function test_endPath_staleMoves_cannotDriveNextBattle() public {
-        bytes32 battleKey1 = _startBattleWithRuleset(IRuleset(address(0)));
-        bytes32 storageKey1 = engine.getStorageKey(battleKey1);
-
-        // Turn 0: both moves are stored but never executed, and the battle stalls.
-        vm.stopPrank();
-        engine.setMove(battleKey1, 0, SWITCH_MOVE_INDEX, 0, 0);
-        engine.setMove(battleKey1, 1, SWITCH_MOVE_INDEX, 0, 0);
-
-        // Force-end the stalled battle past MAX_BATTLE_DURATION
-        vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
-        engine.end(battleKey1);
-        assertEq(engine.getWinner(battleKey1), ALICE);
-
-        bytes32 battleKey2 = _startBattleWithRuleset(IRuleset(address(0)));
-        assertEq(engine.getStorageKey(battleKey2), storageKey1, "expected recycled storage key");
-
-        vm.stopPrank();
-        engine.resetCallContext();
-        vm.expectRevert(Engine.MovesNotSet.selector);
-        engine.execute(battleKey2);
     }
 
     function test_recycledKey_globalEffectsLengthCleared() public {
@@ -142,25 +101,6 @@ contract RecycledKeyHygieneTest is SinglesHelper {
         _turn(battleKey2, 1, 1, 0, 0);
         assertEq(engine.getMonStateForBattle(battleKey2, 0, 0, MonStateIndexName.Stamina), -1, "p0 should not regen");
         assertEq(engine.getMonStateForBattle(battleKey2, 1, 0, MonStateIndexName.Stamina), -1, "p1 should not regen");
-    }
-
-    function test_recycledKey_saltsCleared() public {
-        bytes32 battleKey1 = _startBattleWithRuleset(IRuleset(address(0)));
-        bytes32 storageKey1 = engine.getStorageKey(battleKey1);
-
-        // Run battle 1 with a NONZERO salt so config.p0Salt/p1Salt get written via setMove.
-        uint104 salt = 42;
-        _storedTurn(battleKey1, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, salt);
-        vm.warp(vm.getBlockTimestamp() + 1);
-        _storedTurn(battleKey1, 0, 0, salt);
-        assertTrue(engine.getWinner(battleKey1) != address(0), "battle 1 should be over");
-
-        bytes32 battleKey2 = _startBattleWithRuleset(IRuleset(address(0)));
-        assertEq(engine.getStorageKey(battleKey2), storageKey1, "expected recycled storage key");
-
-        (BattleConfigView memory cfg,) = engine.getBattle(battleKey2);
-        assertEq(uint256(cfg.p0Salt), 0, "stale p0Salt leaked into battle 2");
-        assertEq(uint256(cfg.p1Salt), 0, "stale p1Salt leaked into battle 2");
     }
 
     /// @dev Engine.startBattle's team-store block is hand-unrolled to exactly 4 lanes (see the
@@ -201,14 +141,5 @@ contract RecycledKeyHygieneTest is SinglesHelper {
         assertEq(engine.getMoveForMonForBattle(battleKey2, 0, 0, 1), 0, "stale move lane leaked");
         (BattleConfigView memory cfg,) = engine.getBattle(battleKey2);
         assertEq(cfg.teams[0][0].moves.length, 1, "view should reflect the stored move count");
-    }
-
-    /// @dev A turn through `setMove` and `execute`, which keep the moves and salts in BattleConfig storage.
-    function _storedTurn(bytes32 battleKey, uint8 aliceMove, uint8 bobMove, uint104 salt) internal {
-        vm.stopPrank();
-        engine.setMove(battleKey, 0, aliceMove, salt, 0);
-        engine.setMove(battleKey, 1, bobMove, salt, 0);
-        engine.execute(battleKey);
-        engine.resetCallContext();
     }
 }

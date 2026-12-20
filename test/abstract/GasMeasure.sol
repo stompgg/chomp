@@ -31,11 +31,11 @@ abstract contract GasMeasure is CommonBase {
     uint256 internal constant MEGAETH_LOG_BYTE_EXTRA = 80;
 
     uint256 private constant ENGINE_BATTLE_CONFIG_ROOT = 7;
-    uint256 private constant CONFIG_P0_STATES_OFFSET = 103;
-    uint256 private constant CONFIG_P1_STATES_OFFSET = 111;
-    uint256 private constant CONFIG_P0_EFFECTS_OFFSET = 120;
-    uint256 private constant CONFIG_P1_EFFECTS_OFFSET = 121;
-    uint256 private constant CONFIG_STEPS_BY_MON_OFFSET = 125;
+    uint256 private constant CONFIG_P0_STATES_OFFSET = 100;
+    uint256 private constant CONFIG_P1_STATES_OFFSET = 108;
+    uint256 private constant CONFIG_P0_EFFECTS_OFFSET = 117;
+    uint256 private constant CONFIG_P1_EFFECTS_OFFSET = 118;
+    uint256 private constant CONFIG_STEPS_BY_MON_OFFSET = 122;
 
     struct Tally {
         uint256 totalSload;
@@ -270,7 +270,7 @@ abstract contract GasMeasure is CommonBase {
     }
 
     /// @notice Count reads/writes to player EffectInstance header/data slots for one Engine
-    ///         storage key. Player effect arrays are mappings at BattleConfig offsets 12/13;
+    ///         storage key. Player effect arrays are mappings at CONFIG_P0/P1_EFFECTS_OFFSET;
     ///         each EffectInstance occupies two consecutive slots.
     function _effectStorageTally(Vm.AccountAccess[] memory accesses, address engine, bytes32 storageKey)
         internal
@@ -480,7 +480,7 @@ abstract contract GasMeasure is CommonBase {
         _insertStorageCategory(slots, categories, occupied, bytes32(uint256(multiBase) + 1), STORAGE_BATTLE_DATA);
 
         bytes32 configBase = keccak256(abi.encode(storageKey, ENGINE_BATTLE_CONFIG_ROOT));
-        for (uint256 offset; offset <= 5; offset++) {
+        for (uint256 offset; offset <= 3; offset++) {
             _insertStorageCategory(
                 slots, categories, occupied, bytes32(uint256(configBase) + offset), STORAGE_CONFIG_HEADER
             );
@@ -492,7 +492,6 @@ abstract contract GasMeasure is CommonBase {
             bytes32(uint256(configBase) + CONFIG_STEPS_BY_MON_OFFSET),
             STORAGE_CONFIG_HEADER
         );
-        _insertStorageCategory(slots, categories, occupied, bytes32(uint256(configBase) + 6), STORAGE_STATIC_CATALOG);
 
         _insertTeamAndStateCategories(slots, categories, occupied, configBase);
         _insertEffectCategories(slots, categories, occupied, configBase);
@@ -543,8 +542,8 @@ abstract contract GasMeasure is CommonBase {
         bool[] memory occupied,
         bytes32 configBase
     ) private pure {
-        bytes32 p0TeamRoot = bytes32(uint256(configBase) + 7);
-        bytes32 p1TeamRoot = bytes32(uint256(configBase) + 55);
+        bytes32 p0TeamRoot = bytes32(uint256(configBase) + 4);
+        bytes32 p1TeamRoot = bytes32(uint256(configBase) + 52);
         bytes32 p0StateRoot = bytes32(uint256(configBase) + CONFIG_P0_STATES_OFFSET);
         bytes32 p1StateRoot = bytes32(uint256(configBase) + CONFIG_P1_STATES_OFFSET);
         for (uint256 mon; mon < 8; mon++) {
@@ -558,12 +557,8 @@ abstract contract GasMeasure is CommonBase {
                     slots, categories, occupied, bytes32(uint256(p1Mon) + word), STORAGE_STATIC_CATALOG
                 );
             }
-            _insertStorageCategory(
-                slots, categories, occupied, bytes32(uint256(p0StateRoot) + mon), STORAGE_MON_STATE
-            );
-            _insertStorageCategory(
-                slots, categories, occupied, bytes32(uint256(p1StateRoot) + mon), STORAGE_MON_STATE
-            );
+            _insertStorageCategory(slots, categories, occupied, bytes32(uint256(p0StateRoot) + mon), STORAGE_MON_STATE);
+            _insertStorageCategory(slots, categories, occupied, bytes32(uint256(p1StateRoot) + mon), STORAGE_MON_STATE);
         }
     }
 
@@ -573,7 +568,7 @@ abstract contract GasMeasure is CommonBase {
         bool[] memory occupied,
         bytes32 configBase
     ) private pure {
-        bytes32 globalRoot = bytes32(uint256(configBase) + 119);
+        bytes32 globalRoot = bytes32(uint256(configBase) + 116);
         bytes32 p0Root = bytes32(uint256(configBase) + CONFIG_P0_EFFECTS_OFFSET);
         bytes32 p1Root = bytes32(uint256(configBase) + CONFIG_P1_EFFECTS_OFFSET);
         for (uint256 i; i < 256; i++) {
@@ -590,7 +585,7 @@ abstract contract GasMeasure is CommonBase {
             _insertStorageCategory(slots, categories, occupied, p1Header, STORAGE_EFFECTS);
             _insertStorageCategory(slots, categories, occupied, bytes32(uint256(p1Header) + 1), STORAGE_EFFECTS);
         }
-        bytes32 hookRoot = bytes32(uint256(configBase) + 122);
+        bytes32 hookRoot = bytes32(uint256(configBase) + 119);
         for (uint256 i; i < 256; i++) {
             _insertStorageCategory(slots, categories, occupied, keccak256(abi.encode(i, hookRoot)), STORAGE_EFFECTS);
         }
@@ -602,8 +597,8 @@ abstract contract GasMeasure is CommonBase {
         bool[] memory occupied,
         bytes32 configBase
     ) private pure {
-        bytes32 p0Root = bytes32(uint256(configBase) + 123);
-        bytes32 p1Root = bytes32(uint256(configBase) + 124);
+        bytes32 p0Root = bytes32(uint256(configBase) + 120);
+        bytes32 p1Root = bytes32(uint256(configBase) + 121);
         for (uint256 i; i < 8 * 16; i++) {
             _insertStorageCategory(slots, categories, occupied, keccak256(abi.encode(i, p0Root)), STORAGE_BOOSTS);
             _insertStorageCategory(slots, categories, occupied, keccak256(abi.encode(i, p1Root)), STORAGE_BOOSTS);
