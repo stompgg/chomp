@@ -169,7 +169,6 @@
       "_packSideTurn",
       "_resolveStorageKey",
       "_setBoostCountOf",
-      "_setMoveInternal",
       "_statusLaneShift",
       "_decodeMove",
       "_lockSlotPriorities",

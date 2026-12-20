@@ -80,8 +80,6 @@ interface IEngine {
         uint256 critRate
     ) external returns (int32 totalDamage);
     function switchActiveMon(uint256 playerIndex, uint256 monToSwitchIndex) external returns (bool);
-    function setMove(bytes32 battleKey, uint256 playerIndex, uint8 moveIndex, uint104 salt, uint16 extraData) external;
-    function execute(bytes32 battleKey) external returns (address winner);
     function executeWithMoves(
         bytes32 battleKey,
         uint8 p0MoveIndex,

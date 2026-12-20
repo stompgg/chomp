@@ -6,8 +6,8 @@
 //!  - transient storage resets at every tx boundary (the TS runtime's
 //!    depth-0→1 reset) — before validation/reads AND after execution;
 //!  - hypothetical turns replicate `Engine.executeWithMoves` minus the
-//!    moveManager gate: `_setMoveInternal` + the `_turnP*Packed`
-//!    transients for acting sides only, then `_executeInternal` on a
+//!    moveManager gate: the `_turnP*Packed` transients for acting
+//!    sides only, then `_executeInternal` on a
 //!    cloned fork of the battle's storage (forward-model.ts semantics);
 //!  - the fork's storage key EQUALS the fork key (no redirect), so every
 //!    engine reader resolves the fork at `battleConfig[forkKey]`.
@@ -389,23 +389,9 @@ impl Sim {
         world.reset_transient();
         world.env.msg_sender = world.Engine.battleConfig.get_mut(&fork).moveManager;
         if let Some(m) = p0 {
-            Engine::_setMoveInternal(
-                world.Engine.battleConfig.get_mut(&fork),
-                U256::ZERO,
-                m.move_index,
-                m.salt,
-                m.extra_data,
-            );
             world.Engine._turnP0Packed = pack_turn(m.move_index, m.salt, m.extra_data);
         }
         if let Some(m) = p1 {
-            Engine::_setMoveInternal(
-                world.Engine.battleConfig.get_mut(&fork),
-                U256::from(1u64),
-                m.move_index,
-                m.salt,
-                m.extra_data,
-            );
             world.Engine._turnP1Packed = pack_turn(m.move_index, m.salt, m.extra_data);
         }
         world.Engine.storageKeyForWrite = fork;
