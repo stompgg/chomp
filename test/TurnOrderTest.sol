@@ -6,7 +6,7 @@ import "../src/Constants.sol";
 import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
-import {MoveClass, Type} from "../src/Enums.sol";
+import {MonStateIndexName, MoveClass, Type} from "../src/Enums.sol";
 import {IEngine} from "../src/IEngine.sol";
 import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../src/effects/IEffect.sol";
@@ -18,14 +18,16 @@ import {defaultBattle, sideWord} from "./abstract/SlotWire.sol";
 import {MockRandomnessOracle} from "./mocks/MockRandomnessOracle.sol";
 import {OrderLog, OrderProbeMove} from "./mocks/OrderProbeMove.sol";
 import {InstallEffectMove, SidePriorityEffect} from "./mocks/SidePriorityEffect.sol";
+import {StatBoostsMove} from "./mocks/StatBoostsMove.sol";
 import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 
-/// OnComputeOrder: an order-modifier effect ("side 0 gets +1 priority") changes who acts first.
-contract OrderHookTest is BattleHelper {
-    // Lanes: 0 probe, 1 install globally, 2 install on self, 3 probe.
+/// Who acts first: speed with its boosts, and OnComputeOrder effects ("side 0 gets +1 priority").
+contract TurnOrderTest is BattleHelper {
+    // Lanes: 0 probe, 1 install globally, 2 install on self, 3 boost own speed.
     uint8 constant PROBE = 0;
     uint8 constant GLOBAL = 1;
     uint8 constant LOCAL = 2;
+    uint8 constant BOOST = 3;
 
     Engine engine;
     DefaultCommitManager commitManager;
@@ -36,6 +38,8 @@ contract OrderHookTest is BattleHelper {
     OrderProbeMove probe;
     InstallEffectMove installGlobal;
     InstallEffectMove installLocal;
+    InstallEffectMove installIdle;
+    StatBoostsMove boost;
 
     function setUp() public {
         oracle = new MockRandomnessOracle();
@@ -48,6 +52,9 @@ contract OrderHookTest is BattleHelper {
         SidePriorityEffect side0 = new SidePriorityEffect(0);
         installGlobal = new InstallEffectMove(IEffect(address(side0)), true);
         installLocal = new InstallEffectMove(IEffect(address(side0)), false);
+        // There is no side 2: subscribed, but changes nothing.
+        installIdle = new InstallEffectMove(IEffect(address(new SidePriorityEffect(2))), false);
+        boost = new StatBoostsMove();
     }
 
     function _mon(uint32 speed) internal view returns (Mon memory m) {
@@ -55,7 +62,7 @@ contract OrderHookTest is BattleHelper {
         moves[0] = uint256(uint160(address(probe)));
         moves[1] = uint256(uint160(address(installGlobal)));
         moves[2] = uint256(uint160(address(installLocal)));
-        moves[3] = uint256(uint160(address(probe)));
+        moves[3] = uint256(uint160(address(boost)));
         m = Mon({
             stats: MonStats({
                 hp: 1000,
@@ -74,12 +81,13 @@ contract OrderHookTest is BattleHelper {
         });
     }
 
-    /// Alice (side 0) speed 10 vs Bob speed 100, two mons each.
+    /// Alice (side 0) speed 60 vs Bob speed 100, two mons each. Bob's own hook is the idle one.
     function _singles() internal returns (bytes32 k) {
         Mon[] memory a = new Mon[](2);
-        (a[0], a[1]) = (_mon(10), _mon(10));
+        (a[0], a[1]) = (_mon(60), _mon(60));
         Mon[] memory b = new Mon[](2);
         (b[0], b[1]) = (_mon(100), _mon(100));
+        b[0].moves[LOCAL] = uint256(uint160(address(installIdle)));
         registry.setTeam(ALICE, a);
         registry.setTeam(BOB, b);
         k = _startBattle(engine, oracle, registry, matchmaker, address(commitManager));
@@ -88,8 +96,26 @@ contract OrderHookTest is BattleHelper {
 
     function _turn(bytes32 k, uint8 aliceMove, uint8 bobMove, uint16 aliceExtra) internal returns (uint256 turn) {
         turn = engine.getTurnIdForBattleState(k);
-        uint16 bobExtra = bobMove == SWITCH_MOVE_INDEX ? 1 : 0;
+        uint16 bobExtra = bobMove == SWITCH_MOVE_INDEX ? 1 : bobMove == BOOST ? _speedBoost(0) : 0;
         _commitRevealExecuteForAliceAndBob(engine, commitManager, k, aliceMove, bobMove, aliceExtra, bobExtra);
+    }
+
+    /// @dev StatBoostsMove payload: +100% speed for the side's `mon`.
+    function _speedBoost(uint16 mon) internal pure returns (uint16) {
+        return (100 << 5) | (uint16(uint8(MonStateIndexName.Speed)) << 2) | mon;
+    }
+
+    function test_singlesSpeedBoostDecidesOrder() public {
+        bytes32 k = _singles();
+        _turn(k, BOOST, PROBE, _speedBoost(0));
+        assertEq(log_.firstMover(_turn(k, PROBE, PROBE, 0)), 1, "120 beats 100");
+        _turn(k, PROBE, BOOST, 0);
+        assertEq(log_.firstMover(_turn(k, PROBE, PROBE, 0)), 2, "200 beats 120");
+        // The same with an order hook subscribed.
+        _turn(k, PROBE, LOCAL, 0);
+        assertEq(log_.firstMover(_turn(k, PROBE, PROBE, 0)), 2, "200 beats 120, hooked");
+        _turn(k, BOOST, PROBE, _speedBoost(0));
+        assertEq(log_.firstMover(_turn(k, PROBE, PROBE, 0)), 1, "240 beats 200, hooked");
     }
 
     function test_singlesGlobalOrderHookRaisesSide0() public {
@@ -117,7 +143,7 @@ contract OrderHookTest is BattleHelper {
         assertEq(TargetLib.activeAt(log_.firstActives(t), 2), 1, "Alice already sees Bob's incoming mon");
     }
 
-    function test_doublesOrderHookRaisesSide0() public {
+    function test_doublesSpeedBoostAndOrderHook() public {
         address[] memory toAdd = new address[](1);
         toAdd[0] = address(this);
         vm.prank(ALICE);
@@ -140,9 +166,14 @@ contract OrderHookTest is BattleHelper {
 
         uint256[] memory normal = log_.orderOf(_slotTurn(k, PROBE, 0, PROBE, 0, PROBE, 0, PROBE, 0));
         _assertOrder(normal, [uint256(0x100), 0x101, 0x001, 0x000], "speed order");
+        // A0 10 -> 20 only ties A1, so boost B1 (30 -> 60) and A1 (20 -> 40, then 80).
+        _slotTurn(k, NO_OP_MOVE_INDEX, 0, BOOST, _speedBoost(1), NO_OP_MOVE_INDEX, 0, BOOST, _speedBoost(1));
+        _slotTurn(k, NO_OP_MOVE_INDEX, 0, BOOST, _speedBoost(1), NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
+        uint256[] memory boosted = log_.orderOf(_slotTurn(k, PROBE, 0, PROBE, 0, PROBE, 0, PROBE, 0));
+        _assertOrder(boosted, [uint256(0x001), 0x101, 0x100, 0x000], "boosted speed order");
         _slotTurn(k, GLOBAL, 0, NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
         uint256[] memory raised = log_.orderOf(_slotTurn(k, PROBE, 0, PROBE, 0, PROBE, 0, PROBE, 0));
-        _assertOrder(raised, [uint256(0x001), 0x000, 0x100, 0x101], "side 0 first, then speed order");
+        _assertOrder(raised, [uint256(0x001), 0x000, 0x101, 0x100], "side 0 first, then speed order");
     }
 
     function _slotTurn(

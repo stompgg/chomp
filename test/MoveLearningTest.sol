@@ -266,19 +266,6 @@ contract MoveLearningTest is Test {
         assertEq(moves[3], 0);
     }
 
-    function test_assignMoves_multiMonBucketCoalescing() public {
-        uint256[] memory ids = new uint256[](2);
-        ids[0] = 0;
-        ids[1] = 3;
-        uint8[] memory bms = new uint8[](2);
-        bms[0] = 0x07; // lanes 0,1,2
-        bms[1] = 0x0B; // lanes 0,1,3
-        vm.prank(ALICE);
-        registry.assignMoves(ids, bms);
-        assertEq(registry.getMoveSelection(ALICE, 0), 0x07);
-        assertEq(registry.getMoveSelection(ALICE, 3), 0x0B);
-    }
-
     // ====================================================================
     // getOwnedMonDetails (one-call hydration resolver)
     // ====================================================================

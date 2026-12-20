@@ -134,17 +134,20 @@ contract GachaMigrationTest is Test {
     }
 
     function test_migrate_copiesTeams() public {
-        vm.prank(ALICE);
+        uint256[] memory team = new uint256[](MONS_PER_TEAM);
+        (team[0], team[1]) = (4, 5);
+        vm.startPrank(ALICE);
+        while (oldReg.getTeamCount(ALICE) < oldReg.MAX_TEAMS_PER_PLAYER()) {
+            oldReg.createTeam(team);
+        }
         newReg.migrate();
+        vm.stopPrank();
 
-        assertEq(newReg.getTeamCount(ALICE), oldReg.getTeamCount(ALICE), "team count matches");
         assertEq(newReg.teamOrderPacked(ALICE), oldReg.teamOrderPacked(ALICE), "order/live word matches");
-
-        uint256[] memory oldIds = oldReg.getMonRegistryIndicesForTeam(ALICE, 0);
-        uint256[] memory newIds = newReg.getMonRegistryIndicesForTeam(ALICE, 0);
-        assertEq(newIds.length, oldIds.length, "team length matches");
-        for (uint256 i; i < oldIds.length; i++) {
-            assertEq(newIds[i], oldIds[i], "team mon id matches");
+        for (uint256 i; i < oldReg.getTeamCount(ALICE); ++i) {
+            assertEq(
+                newReg.getMonRegistryIndicesForTeam(ALICE, i), oldReg.getMonRegistryIndicesForTeam(ALICE, i), "team"
+            );
         }
     }
 

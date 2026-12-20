@@ -499,6 +499,9 @@ The CSV files in `drool/` are the source of truth for mon stats, move parameters
   - `ALICE` = `address(0x1)`, `BOB` = `address(0x2)`
 - Sub-game tests extend `SubGameHelper`
 - Mock moves extend `MockMove`, which supplies the metadata; a mock only writes `move()`
+- `BattleMirrorTest` fuzzes whole battles: sides swapped must mirror, batched must match per-turn. Cover a new Engine
+  callback by adding an op to `ChaosKit.sol`. It can't see a bug that treats both sides alike; those need a direct test
+- `RegistryRulesTest` holds the quest-opcode, facet and catalog tables; a new opcode or facet is one more row
 - Per-mon tests in `test/mons/` test specific move interactions
 - Mock contracts in `test/mocks/` for isolated testing
 - Gas benchmarks in `ProdPvPGasBenchmark.t.sol` (the production PvP flow), `FullyOptimizedInlineGasTest.sol`,

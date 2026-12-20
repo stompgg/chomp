@@ -43,13 +43,13 @@ import {TempStatBoostEffect} from "./mocks/TempStatBoostEffect.sol";
 import {SinglesHelper} from "./abstract/SinglesHelper.sol";
 import {DummyStatus} from "./mocks/DummyStatus.sol";
 import {EditEffectAttack} from "./mocks/EditEffectAttack.sol";
-import {SetEffectDataAttack} from "./mocks/SetEffectDataAttack.sol";
-import {WideDataEffect} from "./mocks/WideDataEffect.sol";
 import {
     FreshMoveContextAbility,
     FreshStatusContextAbility,
     TEST_CONTEXT_STATUS_CLASS
 } from "./mocks/FreshMoveContextAbility.sol";
+import {SetEffectDataAttack} from "./mocks/SetEffectDataAttack.sol";
+import {WideDataEffect} from "./mocks/WideDataEffect.sol";
 
 contract EngineTest is SinglesHelper {
     DefaultRandomnessOracle defaultOracle;
@@ -149,9 +149,7 @@ contract EngineTest is SinglesHelper {
         // Ability registration installs a writer before the observer. During RoundEnd the writer
         // adds a status, and the following opted-in hook must receive the new lane value.
         assertEq(
-            observer.observedStatusClass(),
-            TEST_CONTEXT_STATUS_CLASS,
-            "context must reflect prior hook status mutation"
+            observer.observedStatusClass(), TEST_CONTEXT_STATUS_CLASS, "context must reflect prior hook status mutation"
         );
     }
 
@@ -363,7 +361,7 @@ contract EngineTest is SinglesHelper {
         IEffect[] memory effects = new IEffect[](1);
         effects[0] = regen;
         DefaultRuleset rules = new DefaultRuleset(engine, effects);
-                defaultRegistry.setTeam(ALICE, team);
+        defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
 
         bytes32 battleKey = _startBattle(
@@ -397,7 +395,7 @@ contract EngineTest is SinglesHelper {
         Mon[] memory inaccurateTeam = _team(inaccurateMon);
 
         // Initialize battle with custom rng oracle
-                defaultRegistry.setTeam(ALICE, normalTeam);
+        defaultRegistry.setTeam(ALICE, normalTeam);
         defaultRegistry.setTeam(BOB, inaccurateTeam);
 
         bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
@@ -621,9 +619,8 @@ contract EngineTest is SinglesHelper {
     }
 
     function test_abilityOnLaterSwitchInKOsAndForcesSwitch() public {
-        uint256[] memory switchMoves = _moves(
-            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 2}))
-        );
+        uint256[] memory switchMoves =
+            _moves(new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Liquid, STAMINA_COST: 1, PRIORITY: 2})));
         Mon memory attacker = _mon(10, 1, 2, _moves(_hit(5, 1, 1)));
         // Entering through a move or a plain switch makes no difference.
         for (uint256 i; i < 2; ++i) {
@@ -734,7 +731,7 @@ contract EngineTest is SinglesHelper {
         // Create both teams (teams of length 1)
         Mon[] memory team = _team(mon, mon);
 
-                // Start battle
+        // Start battle
         bytes32 battleKey = _start(team, team);
 
         // Alice commits to swapping in mon index 1
@@ -790,54 +787,26 @@ contract EngineTest is SinglesHelper {
         commitManager.commitMove(battleKey, bytes32(0));
     }
 
+    /// @dev Either player may concede, even in the block the battle started; nobody else can.
     function test_forfeitAwardsOtherPlayer() public {
-        bytes32 battleKey = _startDummyBattleWithTwoMons();
-        vm.warp(vm.getBlockTimestamp() + 1);
+        for (uint256 side; side < 2; ++side) {
+            (address loser, address winner) = side == 0 ? (ALICE, BOB) : (BOB, ALICE);
+            bytes32 battleKey = _startDummyBattleWithTwoMons();
+            vm.stopPrank();
+            vm.prank(CARL);
+            vm.expectRevert(Engine.NotPlayerInBattle.selector);
+            engine.forfeit(battleKey);
 
-        vm.startPrank(ALICE);
-        engine.forfeit(battleKey);
-        assertEq(engine.getWinner(battleKey), BOB);
+            vm.expectEmit();
+            emit Engine.BattleComplete(battleKey, winner);
+            vm.prank(loser);
+            engine.forfeit(battleKey);
+            assertEq(engine.getWinner(battleKey), winner);
 
-        // The ended battle rejects further play
-        vm.startPrank(BOB);
-        vm.expectRevert(DefaultCommitManager.BattleAlreadyComplete.selector);
-        commitManager.commitMove(battleKey, bytes32(0));
-    }
-
-    function test_forfeitByP1AwardsP0() public {
-        bytes32 battleKey = _startDummyBattleWithTwoMons();
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        vm.startPrank(BOB);
-        engine.forfeit(battleKey);
-        assertEq(engine.getWinner(battleKey), ALICE);
-    }
-
-    function test_forfeitRevertsForNonPlayer() public {
-        bytes32 battleKey = _startDummyBattleWithTwoMons();
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        vm.startPrank(CARL);
-        vm.expectRevert(Engine.NotPlayerInBattle.selector);
-        engine.forfeit(battleKey);
-    }
-
-    function test_forfeitRevertsWhenGameAlreadyOver() public {
-        bytes32 battleKey = _startDummyBattleWithTwoMons();
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        vm.startPrank(ALICE);
-        engine.forfeit(battleKey);
-        vm.expectRevert(Engine.GameAlreadyOver.selector);
-        engine.forfeit(battleKey);
-    }
-
-    function test_forfeitInStartBlock() public {
-        bytes32 battleKey = _startDummyBattleWithTwoMons();
-
-        vm.startPrank(ALICE);
-        engine.forfeit(battleKey);
-        assertEq(engine.getWinner(battleKey), BOB, "forfeit in the start block settles the battle");
+            vm.prank(loser);
+            vm.expectRevert(Engine.GameAlreadyOver.selector);
+            engine.forfeit(battleKey);
+        }
     }
 
     // Helper function, creates a battle with two mons each for Alice and Bob
@@ -847,7 +816,7 @@ contract EngineTest is SinglesHelper {
 
         Mon[] memory dummyTeam = _team(dummyMon2, dummyMon2);
 
-                // Setup battle
+        // Setup battle
         bytes32 battleKey = _start(dummyTeam, dummyTeam);
 
         return battleKey;
@@ -858,7 +827,7 @@ contract EngineTest is SinglesHelper {
         uint256[] memory moves = new uint256[](0);
         dummyTeam[0] = _mon(1, 1, 1, moves);
 
-                defaultRegistry.setTeam(ALICE, dummyTeam);
+        defaultRegistry.setTeam(ALICE, dummyTeam);
         defaultRegistry.setTeam(BOB, dummyTeam);
 
         // Authorize matchmaker

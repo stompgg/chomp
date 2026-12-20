@@ -151,25 +151,21 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
     // Forfeit: either seat concedes for its whole side
     // ---------------------------------------------------------------------
 
-    function test_forfeit_secondSeatForfeitsWholeSide() public {
-        _startDirect();
-        vm.prank(p2); // side 0's second seat
-        engine.forfeit(battleKey);
-        assertEq(engine.getWinner(battleKey), p1, "side 1's lead is the winner address");
-    }
+    function test_forfeit_anySeatConcedesForItsSide() public {
+        address[4] memory seats = [p0, p2, p1, p3];
+        for (uint256 i; i < 4; ++i) {
+            _startDirect();
+            vm.prank(address(0xBEEF));
+            vm.expectRevert(Engine.NotPlayerInBattle.selector);
+            engine.forfeit(battleKey);
 
-    function test_forfeit_p3ForfeitAwardsSide0() public {
-        _startDirect();
-        vm.prank(p3); // side 1's second seat
-        engine.forfeit(battleKey);
-        assertEq(engine.getWinner(battleKey), p0);
-    }
-
-    function test_forfeit_nonSeatReverts() public {
-        _startDirect();
-        vm.prank(address(0xBEEF));
-        vm.expectRevert(Engine.NotPlayerInBattle.selector);
-        engine.forfeit(battleKey);
+            address lead = i < 2 ? p1 : p0;
+            vm.expectEmit();
+            emit Engine.BattleComplete(battleKey, lead);
+            vm.prank(seats[i]);
+            engine.forfeit(battleKey);
+            assertEq(engine.getWinner(battleKey), lead);
+        }
     }
 
     // ---------------------------------------------------------------------
