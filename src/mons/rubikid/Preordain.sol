@@ -18,6 +18,7 @@ import {IMoveSet} from "../../moves/IMoveSet.sol";
 contract Preordain is IMoveSet, BasicEffect {
     uint32 public constant BASE_POWER = 30;
     uint8 public constant DEBUFF_PERCENT = 25;
+    int32 public constant STAMINA_STEAL = 1;
 
     uint16 public constant CALL_MOVE = 0;
     uint16 public constant CALL_SWAP = 1;
@@ -93,12 +94,12 @@ contract Preordain is IMoveSet, BasicEffect {
             if (engine.getMonCurrentValue(battleKey, defSide, defMon, MonStateIndexName.Stamina) <= 0) {
                 return;
             }
-            engine.updateMonState(defSide, defMon, MonStateIndexName.Stamina, -1);
+            engine.updateMonState(defSide, defMon, MonStateIndexName.Stamina, -STAMINA_STEAL);
             if (
                 engine.getMonStateForBattle(battleKey, attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina)
                     < 0
             ) {
-                engine.updateMonState(attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina, 1);
+                engine.updateMonState(attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina, STAMINA_STEAL);
             }
         }
     }

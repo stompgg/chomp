@@ -19,6 +19,10 @@ import {MoveSlotLib} from "../../moves/MoveSlotLib.sol";
 ///         to give +1 stamina to a random living benched teammate, preferring those below base stamina.
 /// @dev extraData: [lastAttemptTurn + 1 : 248 | misses : 8]. It persists across switch-outs.
 contract Alchemize is IAbility, BasicEffect {
+    int32 public constant STAMINA_GAIN = 1;
+    uint256 public constant FIRST_CHANCE_DENOM = 3;
+    uint256 public constant SECOND_CHANCE_DENOM = 2;
+
     function activateOnSwitch(IEngine engine, bytes32 battleKey, uint256 playerIndex, uint256 monIndex) external {
         (bool exists,,) = engine.getEffectData(battleKey, playerIndex, monIndex, address(this));
         if (!exists) {
@@ -67,11 +71,11 @@ contract Alchemize is IAbility, BasicEffect {
             return (extraData, false);
         }
         uint256 roll = uint256(keccak256(abi.encode(rng, targetIndex, monIndex, "ALCHEMIZE")));
-        // Thresholds out of 6: 2 (1/3), 3 (1/2), 6 (certain).
-        uint256 threshold = misses == 0 ? 2 : misses == 1 ? 3 : 6;
+        // Thresholds out of 6; certain from the third try.
+        uint256 threshold = misses == 0 ? 6 / FIRST_CHANCE_DENOM : misses == 1 ? 6 / SECOND_CHANCE_DENOM : 6;
         if (roll % 6 < threshold) {
             uint256 mate = _pickMate(engine, battleKey, targetIndex, bench, roll >> 8);
-            engine.updateMonState(targetIndex, mate, MonStateIndexName.Stamina, 1);
+            engine.updateMonState(targetIndex, mate, MonStateIndexName.Stamina, STAMINA_GAIN);
             misses = 0;
         } else {
             misses += 1;

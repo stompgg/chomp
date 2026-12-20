@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any, Union
 from dataclasses import dataclass, field
 
-from packMoves import CLASS_MAP, TYPE_MAP, parse_constants
+from packMoves import CLASS_MAP, TYPE_MAP, contract_name_from_move, parse_constants
 
 @dataclass
 class MoveData:
@@ -572,6 +572,29 @@ class MoveValidator:
                     )
         return errors
 
+    def check_abilities(self) -> List[str]:
+        """Ability constants must match the contract, and every description token must resolve."""
+        errors: List[str] = []
+        path = os.path.join(os.path.dirname(self.csv_path), 'abilities.csv')
+        with open(path, 'r', encoding='utf-8') as file:
+            for row in csv.DictReader(file):
+                name, constants = row['Name'], parse_constants(row.get('Constants') or '')
+                for token in re.findall(r'\{(\w+)(?::\w+)?\}', row['Effect'] or ''):
+                    if token not in constants:
+                        errors.append(f"{name}: description token {{{token}}} has no matching Constants entry")
+                if not constants:
+                    continue
+                sol = os.path.join(self.src_path, 'mons', row['Mon'].lower().replace(' ', ''), f"{contract_name_from_move(name)}.sol")
+                if not os.path.exists(sol):
+                    errors.append(f"{name}: no contract at {sol}")
+                    continue
+                with open(sol, 'r', encoding='utf-8') as contract:
+                    actual = self._extract_all_constants(contract.read())
+                for cname, cval in constants.items():
+                    if actual.get(cname) != cval:
+                        errors.append(f"{name}: constant {cname} is {actual.get(cname)} in the contract, {cval} in the csv")
+        return errors
+
     def run_validation(self, check: bool = False) -> tuple[bool, bool]:
         """
         Run validation for all moves. With check=True, never prompt and never patch contracts.
@@ -592,6 +615,14 @@ class MoveValidator:
             print("UNLOCK CURVE ERRORS")
             print("=" * 80)
             for err in curve_errors:
+                print(f"  • {err}")
+            return (False, False)
+        ability_errors = self.check_abilities()
+        if ability_errors:
+            print("\n" + "=" * 80)
+            print("ABILITY ERRORS")
+            print("=" * 80)
+            for err in ability_errors:
                 print(f"  • {err}")
             return (False, False)
         found_contracts = 0

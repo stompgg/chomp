@@ -37,10 +37,11 @@ def _format_percent(value: float) -> str:
 def substitute_description(
     description: str, constants: Dict[str, int], allow_unknown: bool = False
 ) -> str:
-    """Replace {NAME} / {NAME:frac} tokens with percentage strings.
+    """Replace {NAME} / {NAME:frac} / {NAME:num} tokens with their constant's value.
 
-    A token is a fraction (converted 100/value) when it carries the :frac modifier or its
-    name ends in _DENOM; otherwise the constant is treated as an already-percent value.
+    {NAME:num} renders the plain number (turns, stamina, power). Everything else renders as a
+    percentage: a fraction (100/value) when it carries :frac or its name ends in _DENOM,
+    otherwise the constant is already a percent.
     Unknown tokens pass through raw; with allow_unknown they do so silently — a battle
     template intentionally leaves live tokens for MoveDynamic resolvers to fill at runtime.
     """
@@ -52,6 +53,8 @@ def substitute_description(
                 print(f"⚠ description token {{{name}}} has no matching Constants entry — left raw")
             return m.group(0)
         value = constants[name]
+        if modifier == "num":
+            return str(value)
         is_frac = modifier == "frac" or name.endswith("_DENOM")
         return _format_percent(100.0 / value if is_frac else float(value))
 
@@ -440,7 +443,7 @@ def read_abilities_data(file_path: str) -> Dict[str, Dict[str, str]]:
         row["Mon"]: {
             "address": f"Address.{to_address_key(row['Name'])}",
             "name": row["Name"],
-            "effect": row["Effect"],
+            "effect": substitute_description(row["Effect"], parse_constants(row.get("Constants") or "")),
         }
         for row in read_csv(file_path)
     }
