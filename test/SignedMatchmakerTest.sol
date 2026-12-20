@@ -8,7 +8,6 @@ import {IRuleset} from "../src/IRuleset.sol";
 import {Battle, BattleData, BattleOffer, Mon, MonStats, Type} from "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
 import {BattleOfferLib} from "../src/matchmaker/BattleOfferLib.sol";
 import {SignedMatchmaker} from "../src/matchmaker/SignedMatchmaker.sol";
 import {DefaultRandomnessOracle} from "../src/rng/DefaultRandomnessOracle.sol";
@@ -20,7 +19,6 @@ import "src/Constants.sol";
 contract SignedMatchmakerTest is Test, BattleHelper {
     Engine engine;
     DefaultRandomnessOracle rngOracle;
-    DefaultCommitManager commitManager;
     SignedMatchmaker matchmaker;
     TestTeamRegistry teamRegistry;
 
@@ -38,7 +36,6 @@ contract SignedMatchmakerTest is Test, BattleHelper {
         // Deploy contracts
         engine = new Engine(GAME_MOVES_PER_MON);
         rngOracle = new DefaultRandomnessOracle();
-        commitManager = new DefaultCommitManager(engine);
         teamRegistry = new TestTeamRegistry();
         matchmaker = new SignedMatchmaker(engine);
 
@@ -64,7 +61,7 @@ contract SignedMatchmakerTest is Test, BattleHelper {
         view
         returns (BattleOffer memory)
     {
-        Battle memory battle = defaultBattle(p0, p1, teamRegistry, address(commitManager), matchmaker);
+        Battle memory battle = defaultBattle(p0, p1, teamRegistry, address(this), matchmaker);
         battle.p0TeamIndex = p0TeamIndex;
         battle.p1TeamIndex = p1TeamIndex;
         battle.rngOracle = rngOracle;
@@ -267,7 +264,7 @@ contract SignedMatchmakerTest is Test, BattleHelper {
                 teamRegistry: teamRegistry,
                 rngOracle: rngOracle,
                 ruleset: IRuleset(address(0)),
-                moveManager: address(commitManager),
+                moveManager: address(this),
                 matchmaker: matchmaker,
                 engineHooks: new IEngineHook[](0)
             }),
@@ -305,7 +302,7 @@ contract SignedMatchmakerTest is Test, BattleHelper {
                 teamRegistry: teamRegistry,
                 rngOracle: rngOracle,
                 ruleset: IRuleset(address(0)),
-                moveManager: address(commitManager),
+                moveManager: address(this),
                 matchmaker: matchmaker,
                 engineHooks: new IEngineHook[](0)
             }),
@@ -348,7 +345,7 @@ contract SignedMatchmakerTest is Test, BattleHelper {
                 teamRegistry: teamRegistry,
                 rngOracle: rngOracle,
                 ruleset: IRuleset(address(0)),
-                moveManager: address(commitManager),
+                moveManager: address(this),
                 matchmaker: matchmaker,
                 engineHooks: new IEngineHook[](0)
             }),

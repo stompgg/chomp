@@ -78,7 +78,7 @@ class TypeConverter(BaseGenerator):
         name = type_name.name
         ts_type = 'any'
 
-        # Handle Library.Struct pattern (e.g., SignedCommitLib.SignedCommit)
+        # Handle Library.Struct pattern (e.g., SignedCommitLib.DualSignedReveal)
         # In TypeScript, the struct is exported as a top-level interface
         if '.' in name:
             parts = name.split('.')

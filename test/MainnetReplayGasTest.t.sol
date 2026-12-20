@@ -36,16 +36,15 @@ import {TypeCalculator} from "../src/types/TypeCalculator.sol";
 
 import {IEngineHook} from "../src/IEngineHook.sol";
 import {IRuleset} from "../src/IRuleset.sol";
-import {SignedCommitManager} from "../src/commit-manager/SignedCommitManager.sol";
 import {BattleOfferLib} from "../src/matchmaker/BattleOfferLib.sol";
 import {SignedMatchmaker} from "../src/matchmaker/SignedMatchmaker.sol";
-import {IRandomnessOracle} from "../src/rng/IRandomnessOracle.sol";
 import {IMoveResolver} from "../src/moves/IMoveResolver.sol";
+import {IRandomnessOracle} from "../src/rng/IRandomnessOracle.sol";
 
 import {GasMeasure} from "./abstract/GasMeasure.sol";
 import {sideWord} from "./abstract/SlotWire.sol";
-import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 import {SeedableTeamRegistry} from "./mocks/SeedableTeamRegistry.sol";
+import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 
 /// @notice Bit-faithful replay of the first real mainnet game we captured — MegaETH tx
 ///         0x5c5daa0edaaa79ac05a6915c36c393c03b172f0336a25917d96b811a5f1283e9 (CPU::executeGame,
@@ -77,7 +76,7 @@ contract MainnetReplayGasTest is
     address p1;
 
     Engine engine;
-    SignedCommitManager mgr;
+    address mgr = makeAddr("move manager");
     uint256 lastMegaEthGas; // MegaETH-priced gas of the latest _measuredTx
     SignedMatchmaker maker;
     SeedableTeamRegistry gachaReg;
@@ -131,8 +130,7 @@ contract MainnetReplayGasTest is
         BurnStatus burn = new BurnStatus();
         ZapStatus zap = new ZapStatus();
         BlessedStatus blessed = new BlessedStatus();
-        gachaReg =
-            new SeedableTeamRegistry(4, 4, IEngine(address(engine)), IGachaRNG(address(0)));
+        gachaReg = new SeedableTeamRegistry(4, 4, IEngine(address(engine)), IGachaRNG(address(0)));
         vm.setEnv("TYPE_CALCULATOR", vm.toString(address(tc)));
         vm.setEnv("OVERCLOCK", vm.toString(address(oc)));
         vm.setEnv("SLEEP_STATUS", vm.toString(address(sleepStatus)));
@@ -155,7 +153,6 @@ contract MainnetReplayGasTest is
         deployXmon(gachaReg);
         (,, uint256[] memory embursaAbilities) = gachaReg.getMonData(EMBURSA_ID);
         vm.etch(MAINNET_TINDERCLAWS, address(uint160(embursaAbilities[0])).code);
-        mgr = new SignedCommitManager(IEngine(address(engine)));
         maker = new SignedMatchmaker(engine);
         registry = new TestTeamRegistry();
     }
@@ -264,7 +261,7 @@ contract MainnetReplayGasTest is
                 teamRegistry: registry,
                 rngOracle: IRandomnessOracle(address(0)),
                 ruleset: IRuleset(INLINE_STAMINA_REGEN_RULESET),
-                moveManager: address(mgr),
+                moveManager: mgr,
                 matchmaker: maker,
                 engineHooks: new IEngineHook[](0)
             }),
@@ -287,7 +284,7 @@ contract MainnetReplayGasTest is
             vm.cool(address(engine));
         }
         vm.recordLogs();
-        vm.prank(address(mgr));
+        vm.prank(mgr);
         uint256 g0 = gasleft();
         (bool ok,) = address(engine).call(cd);
         execGas = g0 - gasleft();
@@ -307,7 +304,7 @@ contract MainnetReplayGasTest is
         bytes memory cd = abi.encodeCall(engine.executeBatchedTurns, (battleKey, entries));
         vm.cool(address(engine));
         vm.startStateDiffRecording();
-        vm.prank(address(mgr));
+        vm.prank(mgr);
         (bool ok,) = address(engine).call(cd);
         require(ok, "recorded replay reverted");
         accesses = vm.stopAndReturnStateDiff();
@@ -323,7 +320,7 @@ contract MainnetReplayGasTest is
     ) internal returns (ReplayCensus memory c) {
         c.effectStorage = _effectStorageTally(accesses, address(engine), storageKey);
         c.engineWorkingSet = _storageWorkingSet(accesses, address(engine));
-        c.callBoundaryStorage = _callBoundaryStorageTally(accesses, address(engine), address(mgr));
+        c.callBoundaryStorage = _callBoundaryStorageTally(accesses, address(engine), mgr);
         c.storageCategories = _engineStorageCategoryTally(accesses, address(engine), battleKey, storageKey);
         c.monStateStorage = _monStateStorageTally(accesses, address(engine), storageKey);
         require(
@@ -345,9 +342,8 @@ contract MainnetReplayGasTest is
         c.nonHookHeaderReadUpperBound =
             c.effectStorage.headerReads > c.lifecycleCalls ? c.effectStorage.headerReads - c.lifecycleCalls : 0;
         c.moveResolverCalls = _countCalls(accesses, address(engine), address(0), IMoveResolver.resolveMove.selector);
-        c.moveResolverContinuations = _countCallsWithNonzeroFirstArg(
-            accesses, address(engine), address(0), IMoveResolver.resolveMove.selector
-        );
+        c.moveResolverContinuations =
+            _countCallsWithNonzeroFirstArg(accesses, address(engine), address(0), IMoveResolver.resolveMove.selector);
         c.effectResolverCalls =
             _countCalls(accesses, address(engine), address(0), IEffectResolver.resolveEffect.selector);
 
@@ -358,25 +354,13 @@ contract MainnetReplayGasTest is
         vm.snapshotValue(string.concat(name, "_effectDataWrites"), c.effectStorage.dataWrites);
         vm.snapshotValue(string.concat(name, "_engineStorageReads"), c.engineWorkingSet.reads);
         vm.snapshotValue(string.concat(name, "_engineStorageWrites"), c.engineWorkingSet.writes);
-        vm.snapshotValue(
-            string.concat(name, "_engineStorageUniqueTouchedSlots"), c.engineWorkingSet.uniqueTouchedSlots
-        );
-        vm.snapshotValue(
-            string.concat(name, "_engineStorageUniqueWrittenSlots"), c.engineWorkingSet.uniqueWrittenSlots
-        );
-        vm.snapshotValue(
-            string.concat(name, "_engineStorageLoadCommitFloorOps"), c.engineWorkingSet.loadCommitFloorOps
-        );
+        vm.snapshotValue(string.concat(name, "_engineStorageUniqueTouchedSlots"), c.engineWorkingSet.uniqueTouchedSlots);
+        vm.snapshotValue(string.concat(name, "_engineStorageUniqueWrittenSlots"), c.engineWorkingSet.uniqueWrittenSlots);
+        vm.snapshotValue(string.concat(name, "_engineStorageLoadCommitFloorOps"), c.engineWorkingSet.loadCommitFloorOps);
         vm.snapshotValue(string.concat(name, "_engineStorageRemovableOps"), c.engineWorkingSet.removableOps);
-        vm.snapshotValue(
-            string.concat(name, "_engineRootStorageReads"), c.callBoundaryStorage.engineRootReads
-        );
-        vm.snapshotValue(
-            string.concat(name, "_engineRootStorageWrites"), c.callBoundaryStorage.engineRootWrites
-        );
-        vm.snapshotValue(
-            string.concat(name, "_engineCallbackStorageReads"), c.callBoundaryStorage.engineCallbackReads
-        );
+        vm.snapshotValue(string.concat(name, "_engineRootStorageReads"), c.callBoundaryStorage.engineRootReads);
+        vm.snapshotValue(string.concat(name, "_engineRootStorageWrites"), c.callBoundaryStorage.engineRootWrites);
+        vm.snapshotValue(string.concat(name, "_engineCallbackStorageReads"), c.callBoundaryStorage.engineCallbackReads);
         vm.snapshotValue(
             string.concat(name, "_engineCallbackStorageWrites"), c.callBoundaryStorage.engineCallbackWrites
         );
@@ -389,9 +373,7 @@ contract MainnetReplayGasTest is
             vm.snapshotValue(string.concat(prefix, "UniqueTouched"), c.storageCategories.uniqueTouched[category]);
             vm.snapshotValue(string.concat(prefix, "UniqueWritten"), c.storageCategories.uniqueWritten[category]);
         }
-        vm.snapshotValue(
-            string.concat(name, "_storage_firstOtherSlot"), uint256(c.storageCategories.firstOtherSlot)
-        );
+        vm.snapshotValue(string.concat(name, "_storage_firstOtherSlot"), uint256(c.storageCategories.firstOtherSlot));
         vm.snapshotValue(string.concat(name, "_roundStartCalls"), c.roundStartCalls);
         vm.snapshotValue(string.concat(name, "_roundEndCalls"), c.roundEndCalls);
         vm.snapshotValue(string.concat(name, "_afterMoveCalls"), c.afterMoveCalls);
@@ -497,14 +479,30 @@ contract MainnetReplayGasTest is
     }
 
     function _storageCategoryName(uint256 category) private pure returns (string memory) {
-        if (category == STORAGE_SHELL) return "shell";
-        if (category == STORAGE_BATTLE_DATA) return "battleData";
-        if (category == STORAGE_CONFIG_HEADER) return "configHeader";
-        if (category == STORAGE_STATIC_CATALOG) return "staticCatalog";
-        if (category == STORAGE_MON_STATE) return "monState";
-        if (category == STORAGE_EFFECTS) return "effects";
-        if (category == STORAGE_BOOSTS) return "boosts";
-        if (category == STORAGE_GLOBAL_KV) return "globalKV";
+        if (category == STORAGE_SHELL) {
+            return "shell";
+        }
+        if (category == STORAGE_BATTLE_DATA) {
+            return "battleData";
+        }
+        if (category == STORAGE_CONFIG_HEADER) {
+            return "configHeader";
+        }
+        if (category == STORAGE_STATIC_CATALOG) {
+            return "staticCatalog";
+        }
+        if (category == STORAGE_MON_STATE) {
+            return "monState";
+        }
+        if (category == STORAGE_EFFECTS) {
+            return "effects";
+        }
+        if (category == STORAGE_BOOSTS) {
+            return "boosts";
+        }
+        if (category == STORAGE_GLOBAL_KV) {
+            return "globalKV";
+        }
         return "other";
     }
 
@@ -550,7 +548,7 @@ contract MainnetReplayGasTest is
                 teamRegistry: gachaReg,
                 rngOracle: IRandomnessOracle(address(0)),
                 ruleset: IRuleset(INLINE_STAMINA_REGEN_RULESET),
-                moveManager: address(mgr),
+                moveManager: mgr,
                 matchmaker: maker,
                 engineHooks: new IEngineHook[](0)
             }),
@@ -599,7 +597,7 @@ contract MainnetReplayGasTest is
         bytes memory cd = abi.encodeCall(engine.executeBatchedSlotTurns, (battleKey, entries));
         vm.cool(address(engine));
         vm.startStateDiffRecording();
-        vm.prank(address(mgr));
+        vm.prank(mgr);
         (bool ok,) = address(engine).call(cd);
         require(ok, "recorded doubles replay reverted");
         accesses = vm.stopAndReturnStateDiff();

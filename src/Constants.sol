@@ -72,7 +72,7 @@ uint256 constant SINGLES_ALL_SLOTS_ACTED = 0x5;
 
 // Sentinel moveManager address: when a battle's moveManager is set to this, the battle uses the
 // Engine's built-in dual-signed buffer flow (submitTurnMoves / executeBuffered) instead of an
-// external ICommitManager contract. The built-in submit/drain entrypoints require this sentinel.
+// external move manager contract. The built-in submit/drain entrypoints require this sentinel.
 address constant BUILTIN_DUAL_SIGNED_MANAGER = address(0x5165); // "SIGS" - built-in dual-signed
 
 // Opponent of a self-play sub-game (Engine.playSubGame): the caller supplies both teams and both sides'

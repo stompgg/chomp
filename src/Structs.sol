@@ -337,20 +337,6 @@ struct MonState {
     bool shouldSkipTurn; // Used for effects to skip turn, or when moves become invalid (outside of user control)
 }
 
-// Used for Commit manager
-struct PlayerDecisionData {
-    uint16 numMovesRevealed;
-    uint16 lastCommitmentTurnId;
-    uint96 lastMoveTimestamp;
-    bytes32 moveHash;
-}
-
-struct RevealedMove {
-    uint8 moveIndex;
-    uint16 extraData;
-    uint104 salt;
-}
-
 // Used for StatBoosts
 struct StatBoostToApply {
     MonStateIndexName stat;

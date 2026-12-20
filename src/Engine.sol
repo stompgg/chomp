@@ -9,7 +9,6 @@ import "./moves/IMoveSet.sol";
 
 import {IEngine} from "./IEngine.sol";
 import {IAbility} from "./abilities/IAbility.sol";
-import {SignedCommitLib} from "./commit-manager/SignedCommitLib.sol";
 import {EffectCommandLib} from "./effects/EffectCommandLib.sol";
 import {IEffectResolver} from "./effects/IEffectResolver.sol";
 import {IStatusEffect} from "./effects/status/IStatusEffect.sol";
@@ -18,6 +17,7 @@ import {ECDSA} from "./lib/ECDSA.sol";
 import {EIP712} from "./lib/EIP712.sol";
 import {MappingAllocator} from "./lib/MappingAllocator.sol";
 import {MoveStreamLib} from "./lib/MoveStreamLib.sol";
+import {SignedCommitLib} from "./lib/SignedCommitLib.sol";
 import {StaminaRegenLogic} from "./lib/StaminaRegenLogic.sol";
 import {StatBoostLib} from "./lib/StatBoostLib.sol";
 import {SubGameLib} from "./lib/SubGameLib.sol";
@@ -176,9 +176,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     /// @inheritdoc EIP712
-    /// @dev Domain for the built-in dual-signed buffer flow. NOTE: this differs from
-    ///      SignedCommitManager's domain, so signatures for the built-in flow must target the Engine
-    ///      address (off-chain signers in belch/munch re-target here).
+    /// @dev Domain for the built-in dual-signed buffer flow; off-chain signers target the Engine address.
     function _domainNameAndVersion() internal pure override returns (string memory name, string memory version) {
         name = "ChompEngine";
         version = "1";
@@ -1505,10 +1503,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (block.timestamp > uint256(config.startTimestamp) + MAX_BATTLE_DURATION) {
             // Award p0, matching the BattleComplete(p0) event _handleGameOver emits. Setting
             // winnerIndex is required: _handleGameOver itself never writes it, so without this the
-            // battle would stay winnerIndex==2 (commit manager would never see it as complete).
+            // battle would stay winnerIndex==2 (a move manager would never see it as complete).
             data.winnerIndex = 0;
             // Clear any storage-written move slots (e.g. a lone revealed move on a stalled
-            // commit-reveal battle) so the freed key cannot be recycled with a live
+            // stored-move battle) so the freed key cannot be recycled with a live
             // IS_REAL_TURN_BIT — same hygiene as the game-over path in _executeInternal. Rare
             // cold path; the writes are cheap no-ops when the slots are already clear.
             config.p0Move.packedMoveIndex = 0;

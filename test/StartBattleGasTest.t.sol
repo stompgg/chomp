@@ -11,7 +11,6 @@ import "../src/Structs.sol";
 import {Engine} from "../src/Engine.sol";
 import {IEngineHook} from "../src/IEngineHook.sol";
 import {IRuleset} from "../src/IRuleset.sol";
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
 import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
 import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 
@@ -40,7 +39,6 @@ contract StartBattleGasTest is Test, GasMeasure {
     GachaTeamRegistry registry;
     MockGachaRNG mockRNG;
     MockRandomnessOracle mockOracle;
-    DefaultCommitManager commitManager;
     DefaultMatchmaker matchmaker;
 
     uint256[] aliceTeam;
@@ -53,7 +51,6 @@ contract StartBattleGasTest is Test, GasMeasure {
         mockOracle = new MockRandomnessOracle();
         mockRNG = new MockGachaRNG();
         registry = new GachaTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));
-        commitManager = new DefaultCommitManager(engine);
         matchmaker = new DefaultMatchmaker(engine);
 
         while (registry.getQuestPoolLength() > 0) {
@@ -158,7 +155,7 @@ contract StartBattleGasTest is Test, GasMeasure {
             teamRegistry: registry,
             rngOracle: mockOracle,
             ruleset: IRuleset(address(0)),
-            moveManager: address(commitManager),
+            moveManager: address(this),
             matchmaker: matchmaker,
             engineHooks: new IEngineHook[](0)
         });
@@ -173,7 +170,6 @@ contract StartBattleGasTest is Test, GasMeasure {
         vm.cool(address(engine));
         vm.cool(address(registry));
         vm.cool(address(matchmaker));
-        vm.cool(address(commitManager));
     }
 
     function _accountTally(Vm.AccountAccess[] memory acc, address who)

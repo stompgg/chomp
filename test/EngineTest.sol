@@ -7,14 +7,11 @@ import "../src/Constants.sol";
 import "../src/Enums.sol";
 import "../src/Structs.sol";
 
-import {DefaultRuleset} from "../src/DefaultRuleset.sol";
 
 import {Engine} from "../src/Engine.sol";
 import {IAbility} from "../src/abilities/IAbility.sol";
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
 
 import {IEffect} from "../src/effects/IEffect.sol";
-import {StaminaRegen} from "../src/effects/StaminaRegen.sol";
 
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 import {DefaultRandomnessOracle} from "../src/rng/DefaultRandomnessOracle.sol";
@@ -166,8 +163,7 @@ contract EngineTest is SinglesHelper {
         defaultRegistry.setTeam(BOB, _team(dummyMon));
         defaultRegistry.setRoster(ALICE, 0xFFF0A07);
         defaultRegistry.setRoster(BOB, 0xFFF0B08);
-        Battle memory battle =
-            defaultBattle(ALICE, BOB, defaultRegistry, address(commitManager), IMatchmaker(address(this)));
+        Battle memory battle = defaultBattle(ALICE, BOB, defaultRegistry, address(this), IMatchmaker(address(this)));
         (battle.p0TeamIndex, battle.p1TeamIndex) = (3, 0x1234);
         battle.ruleset = IRuleset(INLINE_STAMINA_REGEN_RULESET);
         (bytes32 key,) = engine.computeBattleKey(ALICE, BOB);
@@ -205,7 +201,6 @@ contract EngineTest is SinglesHelper {
         bytes32 battleKey = _start(fastTeam, slowTeam);
         _sendIn(battleKey);
 
-        // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
         // (Alice should win because her mon is faster)
         _turn(battleKey, 0, 0, 0, 0);
 
@@ -268,7 +263,6 @@ contract EngineTest is SinglesHelper {
         bytes32 battleKey = _start(fastTeam, slowTeam);
         _sendIn(battleKey);
 
-        // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
         _turn(battleKey, 0, 0, 0, 0);
 
         // Assert Bob wins as he has faster priority on a slower mon
@@ -292,7 +286,6 @@ contract EngineTest is SinglesHelper {
         bytes32 battleKey = _start(fastTeam, slowTeam);
         _sendIn(battleKey);
 
-        // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
         _turn(battleKey, 0, 0, 0, 0);
 
         // End result is Bob KO's Alice's mon (wins on priority even though lower speed), so Alice now needs to switch
@@ -307,19 +300,8 @@ contract EngineTest is SinglesHelper {
         (, BattleData memory state) = engine.getBattle(battleKey);
         assertEq(state.playerSwitchForTurnFlag, 0);
 
-        // Assert that Bob cannot commit anything because of the turn flag
-        // (we just reuse Alice's move hash bc it doesn't matter)
-        vm.startPrank(BOB);
-        vm.expectRevert(DefaultCommitManager.PlayerNotAllowed.selector);
-        commitManager.commitMove(battleKey, bytes32(0));
+        _playForcedSwitch(engine, battleKey, 1);
 
-        // Reveal Alice's move, and advance game state
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(1), false);
-        engine.execute(battleKey);
-        engine.resetCallContext();
-
-        // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
         _turn(battleKey, 0, 0, 0, 0);
 
         // Assert Bob wins as he has faster priority on a slower mon
@@ -359,32 +341,6 @@ contract EngineTest is SinglesHelper {
         assertEq(state.playerSwitchForTurnFlag, 0);
     }
 
-    function test_defaultStaminaRegenEffect() public {
-        IMoveSet superFastAttack = _hit(5, 1, 7);
-        uint256[] memory moves = _moves(superFastAttack);
-        Mon memory normalMon = _mon(10, 2, 2, moves);
-        Mon[] memory team = _team(normalMon, normalMon);
-        StaminaRegen regen = new StaminaRegen();
-        IEffect[] memory effects = new IEffect[](1);
-        effects[0] = regen;
-        DefaultRuleset rules = new DefaultRuleset(engine, effects);
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(
-            engine, defaultOracle, defaultRegistry, matchmaker, new IEngineHook[](0), rules, address(commitManager)
-        );
-
-        _sendIn(battleKey);
-
-        // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
-        // (No mons are knocked out yet)
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Assert that the staminaDelta was set correctly (now back to 0)
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), 0);
-    }
-
     function test_accuracyWorksAsExpectedWithRNG() public {
         // Deploy a custom RNG oracle that returns a fixed value
         MockRandomnessOracle mockOracle = new MockRandomnessOracle();
@@ -405,11 +361,10 @@ contract EngineTest is SinglesHelper {
         defaultRegistry.setTeam(ALICE, normalTeam);
         defaultRegistry.setTeam(BOB, inaccurateTeam);
 
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
 
         _sendIn(battleKey);
 
-        // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
         _turn(battleKey, 0, 0, 0, 0);
 
         // Assert that Bob's move missed (did no damage)
@@ -467,10 +422,8 @@ contract EngineTest is SinglesHelper {
 
     function test_effectAppliedByAttackCanKOAndForceSwitch() public {
         bytes32 battleKey = _attackIntoDeathTouch(2, 5, 7);
-        // Only Alice acts: she can reveal without a commit.
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(1), false);
-        engine.execute(battleKey);
+        // Only Alice acts.
+        _playForcedSwitch(engine, battleKey, 1);
         assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1);
     }
 
@@ -731,71 +684,6 @@ contract EngineTest is SinglesHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0);
     }
 
-    function test_doubleCommitOrDoubleRevealReverts() public {
-        uint256[] memory moves = new uint256[](0);
-        Mon memory mon = _mon(10, 2, 2, moves);
-
-        // Create both teams (teams of length 1)
-        Mon[] memory team = _team(mon, mon);
-
-        // Start battle
-        bytes32 battleKey = _start(team, team);
-
-        // Alice commits to swapping in mon index 1
-        uint104 salt = 0;
-        bytes32 aliceMoveHash = keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, salt, uint16(1)));
-        vm.startPrank(ALICE);
-        commitManager.commitMove(battleKey, aliceMoveHash);
-
-        // Alice cannot commit again
-        vm.expectRevert(DefaultCommitManager.AlreadyCommited.selector);
-        commitManager.commitMove(battleKey, aliceMoveHash);
-
-        // Bob reveals
-        vm.startPrank(BOB);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, uint16(1), false);
-
-        // Bob cannot reveal twice
-        vm.expectRevert(DefaultCommitManager.AlreadyRevealed.selector);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, uint16(1), false);
-
-        // Alice reveals but does not execute
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, uint16(1), false);
-
-        // Second reveal should also fail
-        vm.expectRevert(DefaultCommitManager.AlreadyRevealed.selector);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, uint16(1), false);
-    }
-
-    function test_cannotCommitToEndedBattle() public {
-        uint256[] memory empty = new uint256[](0);
-        Mon memory mon = _mon(10, 2, 2, empty);
-        Mon[] memory team = _team(mon);
-        bytes32 battleKey = _start(team, team);
-
-        // Both players send in mon index 0
-        _sendIn(battleKey);
-
-        // Bob does nothing — let the battle stall out.
-
-        // Run past MAX_BATTLE_DURATION so anyone can force-end it (awards p0 = ALICE).
-        vm.warp(block.timestamp + MAX_BATTLE_DURATION + 1);
-
-        // End the battle
-        vm.expectEmit(address(engine));
-        emit Engine.BattleComplete(battleKey, battleResult(ALICE, 0, END_TIMEOUT, 1, 0));
-        engine.end(battleKey);
-
-        // Check that ALICE wins (p0 wins the force-end)
-        assertEq(engine.getWinner(battleKey), ALICE);
-
-        // // Bob should not be able to commit to the ended battle
-        vm.startPrank(BOB);
-        vm.expectRevert(DefaultCommitManager.BattleAlreadyComplete.selector);
-        commitManager.commitMove(battleKey, bytes32(0));
-    }
-
     /// @dev Either player may concede, even in the block the battle started; nobody else can.
     function test_forfeitAwardsOtherPlayer() public {
         for (uint256 side; side < 2; ++side) {
@@ -878,126 +766,24 @@ contract EngineTest is SinglesHelper {
         assertEq(engine.getBattleContext(battleKey).p1, BOB);
     }
 
-    /*
-    Checks that:
-    - reveal for player who has to commit) correctly reverts if they haven't committed
-    - reveal for player who does not have to commit() correctly reverts if the other player hasn't committed
-    - non-players cannot commit or reveal
-    - revealing an invalid move reverts
-    - after revealing a valid move, auto-execute advances game state
-    */
-    function test_turn0DefaultCommitManagerValidPreimage() public {
-        bytes32 battleKey = _startDummyBattleWithTwoMons();
-        uint104 salt = 0;
-        uint16 extraData = uint16(0);
-        bytes32 moveHash = keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, salt, extraData));
+    /// @dev Nothing screens a submitted move before the Engine, so a bad one must not revert the turn.
+    function test_invalidMovesAreCoercedOrIgnored() public {
+        Mon memory mon = _mon(10, 2, 2, _moves(_hit(5, 0, 0)));
+        bytes32 battleKey = _start(_team(mon, mon), _team(mon, mon));
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        assertEq(engine.getTurnIdForBattleState(battleKey), 1, "turn 0 sends in mon 0 whatever was submitted");
+        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0);
 
-        // Ensure Alice cannot reveal yet because Alice has not yet committed
-        // It is turn 0, so Alice must first commit then reveal
-        // We will attempt to calculate the preimage, which will fail
-        vm.startPrank(ALICE);
-        vm.expectRevert(DefaultCommitManager.WrongPreimage.selector);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // Ensure Bob cannot commit as they only need to reveal
-        vm.startPrank(BOB);
-        vm.expectRevert(DefaultCommitManager.PlayerNotAllowed.selector);
-        commitManager.commitMove(battleKey, moveHash);
-
-        // Bob cannot reveal yet as Alice has not committed
-        vm.expectRevert(DefaultCommitManager.RevealBeforeOtherCommit.selector);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // Ensure Carl cannot commit as they are not in the battle
-        vm.startPrank(CARL);
-        vm.expectRevert(DefaultCommitManager.NotP0OrP1.selector);
-        commitManager.commitMove(battleKey, moveHash);
-
-        // Carl should also be unable to reveal
-        vm.expectRevert(DefaultCommitManager.NotP0OrP1.selector);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // Let Alice commit the first move (switching in mon index 0)
-        vm.startPrank(ALICE);
-        commitManager.commitMove(battleKey, moveHash);
-
-        // Bob reveals (reveal-time move validation is gone; illegal moves are engine-skipped)
-        vm.startPrank(BOB);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // Alice reveals her move
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // Assert that the game state executed
-        uint256 turnId = engine.getTurnIdForBattleState(battleKey);
-        assertEq(turnId, 1);
-    }
-
-    /*
-    Checks that:
-    - committing an invalid state prevents reveal
-    - advancing state has the same reverts as expected, but now for the other player index
-    */
-    function test_turn0DefaultCommitManagerInvalidPreimage() public {
-        bytes32 battleKey = _startDummyBattleWithTwoMons();
-
-        // Let Alice commit to choosing switch
-        uint104 salt = 0;
-        uint16 extraData = uint16(0);
-        bytes32 moveHash = keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, salt, extraData));
-
-        // Let Alice commit the first move (switching in mon index 0)
-        vm.startPrank(ALICE);
-        commitManager.commitMove(battleKey, moveHash);
-
-        // Let Bob reveal their invalid move index of 0
-        vm.startPrank(BOB);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // Alice reveals her move incorrectly, leading to an error
-        vm.startPrank(ALICE);
-        vm.expectRevert(DefaultCommitManager.WrongPreimage.selector);
-        commitManager.revealMove(battleKey, 0, salt, extraData, true);
-        engine.resetCallContext();
-        // Alice correctly reveals her move, advancing the game state
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // New turn, both players swap to mon index 1
-        extraData = uint16(1);
-        moveHash = keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, salt, extraData));
-
-        // Ensure Bob cannot reveal yet because Bob has not yet committed
-        // It is turn 1, so Bob must first commit then reveal
-        // We will attempt to calculate the preimage, which will fail
-        vm.startPrank(BOB);
-        vm.expectRevert(DefaultCommitManager.WrongPreimage.selector);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // Ensure Alice cannot commit as they only need to reveal
-        vm.startPrank(ALICE);
-        vm.expectRevert(DefaultCommitManager.PlayerNotAllowed.selector);
-        commitManager.commitMove(battleKey, moveHash);
-
-        // Alice cannot reveal yet as Bob has not committed
-        vm.expectRevert(DefaultCommitManager.RevealBeforeOtherCommit.selector);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // Let Bob commit the first move (switching in mon index 0)
-        vm.startPrank(BOB);
-        commitManager.commitMove(battleKey, moveHash);
-
-        // Alice reveals (reveal-time move validation is gone; illegal moves are engine-skipped)
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // Bob reveals their move
-        vm.startPrank(BOB);
-        commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, extraData, true);
-        engine.resetCallContext();
-        // Assert that the game state executed
-        uint256 turnId = engine.getTurnIdForBattleState(battleKey);
-        assertEq(turnId, 2);
+        uint8[3] memory moves = [50, uint8(SWITCH_MOVE_INDEX), uint8(SWITCH_MOVE_INDEX)];
+        uint16[3] memory extras = [uint16(0), 99, 0]; // no such move, no such mon, already in
+        for (uint256 i; i < 3; ++i) {
+            _turn(battleKey, moves[i], moves[i], extras[i], extras[i]);
+            BattleContext memory ctx = engine.getBattleContext(battleKey);
+            assertEq(ctx.turnId, i + 2);
+            assertEq(uint256(ctx.p0ActiveMonIndex) + ctx.p1ActiveMonIndex, 0);
+            assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), 0);
+            assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 0);
+        }
     }
 
     function test_secondBattleDifferentBattleKey() public {
@@ -1165,8 +951,7 @@ contract EngineTest is SinglesHelper {
             defaultRegistry,
             matchmaker,
             new IEngineHook[](0),
-            IRuleset(INLINE_STAMINA_REGEN_RULESET),
-            address(commitManager)
+            IRuleset(INLINE_STAMINA_REGEN_RULESET)
         );
 
         // Both select mon 0; Bob's ability registers the KO-on-stamina-gain effect on switch-in.

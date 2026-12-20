@@ -7,8 +7,6 @@ import "../src/Constants.sol";
 import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
-import {IEngine} from "../src/IEngine.sol";
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
 import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 
 import {BattleHelper} from "./abstract/BattleHelper.sol";
@@ -20,7 +18,6 @@ import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 /// @dev Uses MockKVWriterMove exclusively so tests aren't coupled to any real mon's behavior.
 contract EngineGlobalKVTest is Test, BattleHelper {
     Engine engine;
-    DefaultCommitManager commitManager;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
     DefaultMatchmaker matchmaker;
@@ -38,7 +35,6 @@ contract EngineGlobalKVTest is Test, BattleHelper {
         mockOracle = new MockRandomnessOracle();
         defaultRegistry = new TestTeamRegistry();
         engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
         matchmaker = new DefaultMatchmaker(engine);
         kvMove = new MockKVWriterMove();
     }
@@ -62,10 +58,8 @@ contract EngineGlobalKVTest is Test, BattleHelper {
         Mon[] memory team = _buildTeam();
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
     }
 
     /// @dev Re-run the matchmaker flow at the same storageKey to get a second battle on top of the first.
@@ -73,25 +67,23 @@ contract EngineGlobalKVTest is Test, BattleHelper {
         Mon[] memory team = _buildTeam();
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
-        battleKey2 = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey2, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        battleKey2 = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+        _playTurn(engine, battleKey2, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
     }
 
     /// @dev Both players use the mock write-move with their respective keys.
     function _bothWrite(bytes32 battleKey, uint16 aliceKey, uint16 bobKey) internal {
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, aliceKey, bobKey);
+        _playTurn(engine, battleKey, 0, 0, aliceKey, bobKey);
     }
 
     /// @dev Alice writes; Bob rests.
     function _aliceWrites(bytes32 battleKey, uint16 aliceKey) internal {
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, aliceKey, 0);
+        _playTurn(engine, battleKey, 0, NO_OP_MOVE_INDEX, aliceKey, 0);
     }
 
     /// @dev Bob writes; Alice rests.
     function _bobWrites(bytes32 battleKey, uint16 bobKey) internal {
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, bobKey);
+        _playTurn(engine, battleKey, NO_OP_MOVE_INDEX, 0, 0, bobKey);
     }
 
     // ==================== Core correctness ====================
@@ -122,7 +114,7 @@ contract EngineGlobalKVTest is Test, BattleHelper {
         // Second call re-writes via encoded value bump so we can confirm it changed.
         // Layout: bits 0..5 = key, bits 6..11 = value (12-bit payload).
         uint16 extraData = KEY_A | (uint16(42) << 6);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, extraData, 0);
+        _playTurn(engine, battleKey, 0, NO_OP_MOVE_INDEX, extraData, 0);
 
         (BattleConfigView memory view2,) = engine.getBattle(battleKey);
         assertEq(view2.globalKVEntries.length, 1, "re-write must not grow the buffer");

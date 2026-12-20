@@ -6,7 +6,6 @@ import "forge-std/Script.sol";
 
 // Fundamental entities
 import {Engine} from "../src/Engine.sol";
-import {SignedCommitManager} from "../src/commit-manager/SignedCommitManager.sol";
 import {CPU} from "../src/cpu/CPU.sol";
 import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
 import {SimplePM} from "../src/hooks/SimplePM.sol";
@@ -46,9 +45,6 @@ contract EngineAndPeriphery is Script {
 
         Engine engine = new Engine(GAME_MOVES_PER_MON);
         deployedContracts.push(DeployData({name: "ENGINE", contractAddress: address(engine)}));
-
-        SignedCommitManager commitManager = new SignedCommitManager(engine);
-        deployedContracts.push(DeployData({name: "COMMIT MANAGER", contractAddress: address(commitManager)}));
 
         // The previously-deployed registry players migrate their progression from. This is
         // network-specific, so deploy.py injects PREV_GACHA_TEAM_REGISTRY (read from munch's

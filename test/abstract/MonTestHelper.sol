@@ -113,8 +113,8 @@ abstract contract MonTestHelper is SinglesHelper {
 
     /// @dev The forced switch after a KO, played by the side that lost its mon.
     function _replace(uint256 side, uint16 mon) internal {
-        vm.startPrank(side == 0 ? ALICE : BOB);
-        _revealMoveAndReset(engine, commitManager, battleKey, SWAP, 0, mon);
+        assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, side);
+        _playForcedSwitch(engine, battleKey, mon);
     }
 
     // ---- reads (deltas from base unless named otherwise) ----

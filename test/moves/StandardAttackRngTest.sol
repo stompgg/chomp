@@ -8,7 +8,6 @@ import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
 import {Engine} from "../../src/Engine.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {IMoveSet} from "../../src/moves/IMoveSet.sol";
@@ -23,7 +22,6 @@ import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
 contract StandardAttackRngTest is Test, BattleHelper {
     Engine engine;
-    DefaultCommitManager commitManager;
     ITypeCalculator typeCalc;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
@@ -33,7 +31,6 @@ contract StandardAttackRngTest is Test, BattleHelper {
     function setUp() public {
         mockOracle = new MockRandomnessOracle();
         engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(engine);
         typeCalc = new TestTypeCalculator();
         defaultRegistry = new TestTeamRegistry();
         factory = new StandardAttackFactory(typeCalc);
@@ -84,18 +81,16 @@ contract StandardAttackRngTest is Test, BattleHelper {
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
 
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
 
         // Switch in mon 0 on both sides.
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
 
         // Oracle returns the same rng for both attackers this turn.
         mockOracle.setRNG(1);
 
         // Both players use move 0 simultaneously. Alice attacks Bob and Bob attacks Alice with the same move.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _playTurn(engine, battleKey, 0, 0, 0, 0);
 
         int32 aliceHpDelta = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);

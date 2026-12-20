@@ -15,37 +15,6 @@ abstract contract BatchHelper is SignedCommitHelper {
         return turnId % 2 == 0 ? p0 : p1;
     }
 
-    /// @notice Build a single-sig `TurnSubmission` (committer preimage + revealer sig) for the external
-    ///         SignedCommitManager domain.
-    function _buildTurnSubmission(
-        address signedCommitManagerAddr,
-        bytes32 battleKey,
-        uint64 turnId,
-        uint8 p0MoveIndex,
-        uint16 p0ExtraData,
-        uint104 p0Salt,
-        uint8 p1MoveIndex,
-        uint16 p1ExtraData,
-        uint104 p1Salt,
-        uint256 p0Pk,
-        uint256 p1Pk
-    ) internal view returns (uint256 packedMoves, bytes32 r, bytes32 vs) {
-        return _buildTurnSubmissionImpl(
-            signedCommitManagerAddr,
-            false,
-            battleKey,
-            turnId,
-            p0MoveIndex,
-            p0ExtraData,
-            p0Salt,
-            p1MoveIndex,
-            p1ExtraData,
-            p1Salt,
-            p0Pk,
-            p1Pk
-        );
-    }
-
     /// @notice Build a dual-signed SLOT turn submission for the Engine's built-in domain:
     ///         committer/revealer picked from the side wire words by turnId parity, signed
     ///         with the revealer's key.
@@ -87,36 +56,6 @@ abstract contract BatchHelper is SignedCommitHelper {
         uint256 p0Pk,
         uint256 p1Pk
     ) internal view returns (uint256 packedMoves, bytes32 r, bytes32 vs) {
-        return _buildTurnSubmissionImpl(
-            engineAddr,
-            true,
-            battleKey,
-            turnId,
-            p0MoveIndex,
-            p0ExtraData,
-            p0Salt,
-            p1MoveIndex,
-            p1ExtraData,
-            p1Salt,
-            p0Pk,
-            p1Pk
-        );
-    }
-
-    function _buildTurnSubmissionImpl(
-        address verifyingContract,
-        bool useEngineDomain,
-        bytes32 battleKey,
-        uint64 turnId,
-        uint8 p0MoveIndex,
-        uint16 p0ExtraData,
-        uint104 p0Salt,
-        uint8 p1MoveIndex,
-        uint16 p1ExtraData,
-        uint104 p1Salt,
-        uint256 p0Pk,
-        uint256 p1Pk
-    ) private view returns (uint256 packedMoves, bytes32 r, bytes32 vs) {
         uint8 cM;
         uint16 cE;
         uint104 cS;
@@ -143,9 +82,7 @@ abstract contract BatchHelper is SignedCommitHelper {
         }
         bytes32 committerMoveHash = keccak256(abi.encodePacked(cM, cS, cE));
         // turnId is signed (the revealer binds it) but NOT submitted — the Engine derives it.
-        bytes memory sig = useEngineDomain
-            ? _signDualRevealForEngine(verifyingContract, rPk, battleKey, turnId, committerMoveHash, rM, rS, rE)
-            : _signDualReveal(verifyingContract, rPk, battleKey, turnId, committerMoveHash, rM, rS, rE);
+        bytes memory sig = _signDualRevealForEngine(engineAddr, rPk, battleKey, turnId, committerMoveHash, rM, rS, rE);
         // Pack committer (low 128 bits) + revealer (high 128) into one word, matching the buffer layout.
         packedMoves = uint256(cM) | (uint256(cE) << 8) | (uint256(cS) << 24) | (uint256(rM) << 128)
             | (uint256(rE) << 136) | (uint256(rS) << 152);
