@@ -13,16 +13,15 @@ use chomp_engine::Engine;
 use chomp_engine::Structs::{Mon, MonStats};
 use chomp_rt::{Address, U256};
 
-use crate::arena::build_team_mon;
-use crate::bot::{Bot, BotConfig, DecisionCtx};
-use crate::bots;
-use crate::doubles::{self, Difficulty, DoublesEvalW, SlotMove};
-use crate::evaluator::{Weights, DEFAULT_WEIGHTS, N_FEATURES};
-use crate::jsrng::derive;
+use crate::draft::build_team_mon;
+use crate::bot::Bot;
+use crate::doubles::SlotMove;
+use crate::game::ask;
+use crate::jsrng::{derive, JsRng};
 use crate::roster::Roster;
 use crate::sim::{pack_side, Sim};
 use crate::view::{
-    capture_view, mon_current_hp, mon_current_stamina, mon_max_hp, mon_skip_turn, Mv, Seat,
+    mon_current_hp, mon_current_stamina, mon_max_hp, mon_skip_turn, Mv, Seat,
     NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP,
 };
 
@@ -288,19 +287,13 @@ pub fn replay_singles(
     assert_eq!(battle.cpu_side, 1, "replay assumes the CPU is side B (p1)");
     let (p0_team, p0_ids) = build_side(roster, &battle.team_a, "A");
     let (p1_team, p1_ids) = build_side(roster, &battle.team_b, "B");
-    let mut sim = Sim::new(p0_team, p1_team, p0_ids.clone(), p1_ids.clone(), book);
+    let mut sim = Sim::new(crate::bot::BattleMode::Singles, [p0_team, p1_team], [p0_ids.clone(), p1_ids.clone()], book, crate::sim::Field::None);
     let cpu_seat = Seat { cpu: 1 };
 
     // Candidate policies, each on its own rng stream. The heuristic's
     // move-used bitmap follows ITS OWN picks, not the logged line — a small
     // infidelity that only affects configured-setup availability.
-    let mut policies: Vec<(&str, Box<dyn Bot>)> = vec![
-        ("heuristic", bots::build(bots::HEURISTIC, singles_cfg(0, false)).unwrap()),
-        ("search-d1", bots::build(bots::SEARCH_D1, singles_cfg(1, true)).unwrap()),
-        ("search-d2", bots::build(bots::SEARCH_D2, singles_cfg(2, true)).unwrap()),
-        ("search-d3", bots::build(bots::SEARCH, singles_cfg(3, true)).unwrap()),
-    ];
-    let mut rngs: Vec<_> = (0..policies.len() as u32).map(|i| derive(0xbeef, 100 + i)).collect();
+    let mut policies = policies(&["heuristic", "search-shipped"], 100);
     let mut compared = vec![(0u32, 0u32); policies.len()];
     let mut fidelity_ok = true;
 
@@ -332,20 +325,8 @@ pub fn replay_singles(
         let mut notes = String::new();
         if p1_acts && t > 0 {
             let peek = if p0_acts { Some(mv(a_log)) } else { None };
-            for (pi, (name, bot)) in policies.iter_mut().enumerate() {
-                let saved_fc = sim.fork_counter();
-                let view = capture_view(&mut sim, cpu_seat, bk);
-                let pick = {
-                    let mut ctx = DecisionCtx {
-                        sim: &mut sim,
-                        seat: cpu_seat,
-                        view: Some(&view),
-                        peek,
-                        rng: &mut rngs[pi],
-                    };
-                    bot.decide(&mut ctx).single()
-                };
-                sim.set_fork_counter(saved_fc);
+            for (pi, (name, bot, rng)) in policies.iter_mut().enumerate() {
+                let pick = ask(&mut sim, 1, &mut **bot, peek, rng).single();
                 compared[pi].0 += 1;
                 if (pick.move_index, pick.extra_data) == (b_log.move_index, b_log.extra_data) {
                     compared[pi].1 += 1;
@@ -407,50 +388,12 @@ pub fn replay_singles(
         );
     }
 
-    finish(&mut sim, battle, compared, &policies.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(), fidelity_ok)
+    finish(&mut sim, battle, compared, &policies.iter().map(|(n, _, _)| n.to_string()).collect::<Vec<_>>(), fidelity_ok)
 }
 
-fn singles_cfg(depth: u32, peek: bool) -> BotConfig {
-    BotConfig {
-        doubles_eval: DoublesEvalW::default(),
-        weights: env_weights().unwrap_or(DEFAULT_WEIGHTS),
-        search_depth: depth,
-        search_peek: peek,
-        search_opts: env_opts(),
-    }
-}
-
-/// REPLAY_OPTS="settle=N,beam=N,int=N,intdeep=N" applies search shaping to every queried search policy.
-fn env_opts() -> crate::search::SearchOpts {
-    let mut opts = crate::search::SearchOpts::default();
-    let Ok(s) = std::env::var("REPLAY_OPTS") else { return opts };
-    for tok in s.split(',') {
-        let tok = tok.trim();
-        if let Some(n) = tok.strip_prefix("settle=") {
-            opts.settle_rounds = n.parse().unwrap_or(0);
-        } else if let Some(n) = tok.strip_prefix("beam=") {
-            opts.beam_k = n.parse().unwrap_or(0);
-        } else if let Some(n) = tok.strip_prefix("int=") {
-            opts.int_actions = n.parse().unwrap_or(0);
-        } else if let Some(n) = tok.strip_prefix("intdeep=") {
-            opts.int_actions_deep = n.parse().unwrap_or(0);
-        }
-    }
-    opts
-}
-
-/// REPLAY_WEIGHTS="1,150,..." swaps candidate eval weights into every queried
-/// policy — the counterfactual side of the loss-replay regression gate.
-fn env_weights() -> Option<Weights> {
-    let s = std::env::var("REPLAY_WEIGHTS").ok()?;
-    let vals: Vec<f64> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-    if vals.len() != N_FEATURES {
-        eprintln!("  !! REPLAY_WEIGHTS ignored: expected {N_FEATURES} comma-separated floats");
-        return None;
-    }
-    let mut w = [0.0f64; N_FEATURES];
-    w.copy_from_slice(&vals);
-    Some(w)
+/// The CPUs a replay queries, each with its own rng stream `derive(0xbeef, stream0 + i)`.
+fn policies(names: &[&'static str], stream0: u32) -> Vec<(&'static str, Box<dyn Bot>, JsRng)> {
+    names.iter().enumerate().map(|(i, &name)| (name, crate::config::Pilot::named(name).build(), derive(0xbeef, stream0 + i as u32))).collect()
 }
 
 /// Replay a DOUBLES battle (CPU = side B = p1, lanes at absolute slots 2/3).
@@ -462,14 +405,12 @@ pub fn replay_doubles(
     assert_eq!(battle.cpu_side, 1, "replay assumes the CPU is side B (p1)");
     let (p0_team, p0_ids) = build_side(roster, &battle.team_a, "A");
     let (p1_team, p1_ids) = build_side(roster, &battle.team_b, "B");
-    let mut sim = Sim::new_doubles(p0_team, p1_team, p0_ids.clone(), p1_ids.clone(), book);
+    let mut sim = Sim::new(crate::bot::BattleMode::Doubles, [p0_team, p1_team], [p0_ids.clone(), p1_ids.clone()], book, crate::sim::Field::None);
     let cpu_seat = Seat { cpu: 1 };
 
-    let names = ["slot-greedy", "search-d1", "search-d2"];
-    let mut grng = derive(0xbeef, 200);
-    let eval = DoublesEvalW::default();
-    let mut compared = vec![(0u32, 0u32); names.len()];
-    let (mut bm_d1, mut bm_d2) = (0u32, 0u32);
+    // The greedy pilot's stream is derive(0xbeef, 200); the searches draw nothing.
+    let mut policies = policies(&["doubles-hard", "doubles-search-d1", "doubles-sparse-shipped"], 200);
+    let mut compared = vec![(0u32, 0u32); policies.len()];
     let mut fidelity_ok = true;
 
     for (t, turn) in battle.turns.iter().enumerate() {
@@ -499,12 +440,8 @@ pub fn replay_doubles(
         ];
         let mut notes = String::new();
         if cpu_acts && t > 0 {
-            let picks: [(usize, (SlotMove, SlotMove)); 3] = [
-                (0, doubles::pick_side_moves(&mut sim, bk, 1, Difficulty::Hard, &mut grng)),
-                (1, doubles::search_side_moves(&mut sim, bk, 1, 1, &eval, &mut bm_d1)),
-                (2, doubles::search_side_moves(&mut sim, bk, 1, 2, &eval, &mut bm_d2)),
-            ];
-            for (pi, (s0, s1)) in picks {
+            for (pi, (name, bot, rng)) in policies.iter_mut().enumerate() {
+                let [s0, s1] = ask(&mut sim, 1, &mut **bot, None, rng).slots();
                 compared[pi].0 += 1;
                 let agree = (s0.move_index, s0.extra_data, s1.move_index, s1.extra_data)
                     == (logged[0].move_index, logged[0].extra_data, logged[1].move_index, logged[1].extra_data);
@@ -515,7 +452,7 @@ pub fn replay_doubles(
                     let m1 = LoggedAction { move_index: s1.move_index, extra_data: s1.extra_data };
                     notes.push_str(&format!(
                         "  {}→[{}, {}]",
-                        names[pi],
+                        name,
                         lane_label(&p1_ids, 2, m0),
                         lane_label(&p1_ids, 3, m1)
                     ));
@@ -564,7 +501,7 @@ pub fn replay_doubles(
         );
     }
 
-    finish(&mut sim, battle, compared, &names.iter().map(|s| s.to_string()).collect::<Vec<_>>(), fidelity_ok)
+    finish(&mut sim, battle, compared, &policies.iter().map(|(n, _, _)| n.to_string()).collect::<Vec<_>>(), fidelity_ok)
 }
 
 fn finish(

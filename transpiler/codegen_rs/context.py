@@ -25,6 +25,8 @@ class RustCodeGenerationContext:
     current_state_vars: Set[str] = field(default_factory=set)
     # Parameters passed as `&mut T` (Solidity memory reference types)
     ref_params: Set[str] = field(default_factory=set)
+    # `bytes` params borrowed as `&[u8]` (read-only; RustSymbols._compute_ro_bytes).
+    ro_bytes_params: Set[str] = field(default_factory=set)
     # Parameters passed as `&mut dyn Trait` (callable interface handles)
     dyn_params: Set[str] = field(default_factory=set)
     # Memory-alias tracking: after `local = refParam` (whole array/struct),
@@ -112,6 +114,7 @@ class RustCodeGenerationContext:
         self.current_local_vars = set()
         self.current_state_vars = set()
         self.ref_params = set()
+        self.ro_bytes_params = set()
         self.dyn_params = set()
         self.unchecked_depth = 0
         self.loop_stack = []
@@ -119,6 +122,7 @@ class RustCodeGenerationContext:
     def reset_for_function(self) -> None:
         self.current_local_vars = set()
         self.ref_params = set()
+        self.ro_bytes_params = set()
         self.dyn_params = set()
         self.alias_map = {}
         self.storage_locals = {}

@@ -310,8 +310,8 @@ pub fn decide(
     w: &Weights,
 ) -> Mv {
     // The ladder branches on the revealed move. Blind, it plays against the opponent's most
-    // threatening reply instead of a placeholder (see `nopeek::worst_reply`).
-    let pm = pm.unwrap_or_else(|| crate::nopeek::worst_reply(sim, seat, view, w));
+    // threatening reply instead of a placeholder (see `worst_reply`).
+    let pm = pm.unwrap_or_else(|| worst_reply(sim, seat, view, w));
     let mut fc = ForkCache::new(*w);
     let (mv, bitmap) = decide_inner(sim, seat, view, pm, rng, st.move_used_bitmap, &mut fc);
     fc.dispose_all(sim);
@@ -610,4 +610,33 @@ fn decide_inner(
         );
     }
     (fb_best, move_used_bitmap)
+}
+
+/// Blind stand-in for a revealed move, for the heuristic (whose ladder branches on one): the opponent's legal reply that leaves THIS seat worst off if it rests — the most
+/// threatening thing they can do, rather than an arbitrary placeholder. Enumerates on a fixed-seed
+/// local rng so the seat's own stream is untouched; ties keep the first reply. Off a two-sided
+/// turn (a forced switch) the reveal is never read, and rest is returned.
+fn worst_reply(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -> Mv {
+    let rest = Mv { move_index: NO_OP_INDEX, extra_data: 0 };
+    if view.switch_flag != 2 {
+        return rest;
+    }
+    let opp_seat = Seat { cpu: 1 - seat.cpu };
+    let mut local = JsRng::new(0x5EED);
+    let ov = calculate_valid_moves(sim, opp_seat, view.bk, &mut local);
+    let replies: Vec<Mv> = ov.moves.iter().chain(ov.switches.iter()).chain(ov.no_op.iter()).copied().collect();
+    let mut fc = crate::native::ForkCache::new(*w);
+    let mut best = rest;
+    let mut best_score = f64::INFINITY;
+    for o in replies {
+        let p0 = Some(crate::sim::HypoMove { move_index: o.move_index, salt: crate::greedy::SALT, extra_data: o.extra_data });
+        let child = fc.fork(sim, seat, p0, crate::sim::HypoMove { move_index: NO_OP_INDEX, salt: crate::greedy::SALT, extra_data: 0 });
+        let s = fc.score(sim, seat, child);
+        if s < best_score {
+            best_score = s;
+            best = o;
+        }
+    }
+    fc.dispose_all(sim);
+    best
 }

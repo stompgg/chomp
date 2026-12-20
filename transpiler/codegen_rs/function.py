@@ -50,6 +50,8 @@ class RustFunctionGenerator:
             return f'__key_{name}: {key_t}'
         if t.is_memory_ref or t.kind == 'mapping':
             return f'{name}: &mut {self._types.rust_type(t)}'
+        if getattr(p, '_ro_bytes', False):
+            return f'{name}: &[u8]'
         # Solidity freely reassigns value parameters; bind them `mut`.
         # (Trait method DECLARATIONS cannot carry patterns like `mut x`.)
         prefix = 'mut ' if allow_mut else ''
@@ -107,6 +109,8 @@ class RustFunctionGenerator:
                 }
             elif t.is_memory_ref or t.kind == 'mapping':
                 self._ctx.ref_params.add(name)
+            elif getattr(p, '_ro_bytes', False):
+                self._ctx.ro_bytes_params.add(name)
         for r in func.return_parameters:
             if r.name:
                 self._ctx.current_local_vars.add(r.name)

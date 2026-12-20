@@ -1,5 +1,5 @@
-//! Plan personas: multi-turn plans run through the tolerance band over the PEEKING shipped Hell
-//! search (`persona.rs`).
+//! The Ramp, the plan persona: multi-turn plans run through the tolerance band over the PEEKING
+//! shipped Hell search (`persona.rs`).
 //!
 //! A plan ([`PlanDef`]) is data plus small predicates: which pieces it binds on the board
 //! (`enable`), the current step's preference/forbid rule (`step`), and how a turn arms, pays off or
@@ -15,31 +15,31 @@
 //! best by (flavour, gain) starts. Selection never sees the reveal. Habits come from the
 //! opponent's past actions only ([`Habits`], fed by `Bot::observe`).
 //!
-//! With no plan running, the persona is the shipped search (the Ramp: past its opening, the
-//! Brawler's ordering).
+//! With no plan running, the Ramp is the shipped search, and past its opening the Brawler's
+//! ordering.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::LazyLock;
 
 use chomp_engine::Engine;
-use chomp_engine::Enums::Type;
+use chomp_engine::Enums::{MoveClass, Type};
 use chomp_rt::{B256, U256};
 
-use crate::bot::{Action, BotConfig, Bot, DecisionCtx};
-use crate::bots::{self, SearchBot};
+use crate::bot::{Action, Bot, DecisionCtx};
+use crate::config::Policy;
+use crate::game::rollout;
+use crate::bots::SearchBot;
 use crate::evaluator::{score_state, HELL_WEIGHTS};
-use crate::jsrng::{derive, random_salt, JsRng};
+use crate::jsrng::derive;
 use crate::archetypes::{Arch, ArchBot};
 use crate::persona::band_decide;
 use crate::roster::addr_of;
-use crate::search::{MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
-use crate::sim::{HypoMove, Sim};
+use crate::sim::Sim;
 use crate::view::{
-    capture_view, decode_meta, front_of, is_statused, mon_status_class, move_slot, skips_turn,
-    slot_is_damaging, turn_id, BattleView, Mv, Seat, NO_OP_INDEX, STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, STATUS_SLEEP,
+    capture_view, decode_meta, front_of, is_statused, mon_status_class, move_slot, probe_turn, read_team, skips_turn,
+    turn_id, BattleView, Mv, Seat, STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, STATUS_SLEEP,
     STATUS_ZAP, SWITCH_MOVE_INDEX, VCPU,
 };
 
@@ -62,8 +62,8 @@ impl Kit {
             for i in 0..4 {
                 if let Some(w) = move_slot(sim, seat, bk, VCPU, m, i) {
                     l[i] = crate::roster::move_name_of(w);
-                    d[i] = slot_is_damaging(sim, bk, w);
                     let meta = decode_meta(sim, seat, bk, VCPU, m, w);
+                    d[i] = matches!(meta.moveClass, MoveClass::Physical | MoveClass::Special);
                     (p[i], ty[i]) = (meta.basePower, meta.moveType);
                 }
             }
@@ -149,23 +149,18 @@ impl Board {
 
 #[derive(Clone, Debug, Default)]
 pub struct FieldState {
-    /// Storm: (caster side, rounds left).
-    pub storm: Option<(u8, u8)>,
     /// Overclock rounds left per side (0 = none).
     pub overclock: [u8; 2],
     /// Chain Expansion: (owner side, charges left).
     pub chain: Option<(u8, u8)>,
-    /// Hard Reset up, per caster side.
-    pub hard_reset: [bool; 2],
-    /// Battlefield effects up, the battle's defaults included.
-    pub count: usize,
 }
 
 impl FieldState {
-    /// Rounds (charges for Chain Expansion) left on the own (virtual side 1) field `f`.
+    /// Rounds (charges for Chain Expansion) left on the own (virtual side 1) field `f`. No plan runs
+    /// on Storm (its roles stay in `ROLES`), so it is not read.
     pub fn own_left(&self, f: Fld) -> u8 {
         match f {
-            Fld::Storm => self.storm.filter(|s| s.0 == 1).map_or(0, |s| s.1),
+            Fld::Storm => 0,
             Fld::Overclock => self.overclock[1],
             Fld::Chain => self.chain.filter(|c| c.0 == 1).map_or(0, |c| c.1),
         }
@@ -185,19 +180,14 @@ fn low(d: B256, shift: u32, bits: u32) -> u64 {
 pub fn read_field(sim: &mut Sim, seat: Seat, bk: B256) -> FieldState {
     let sk = sim.storage_key(bk);
     let (effects, _) = Engine::_getEffectsForTarget(&mut sim.world, sk, U256::from(2u64), U256::from(2u64));
-    let (storm, oc, chain, hr) = (addr_of("Storm"), addr_of("Overclock"), addr_of("ChainExpansion"), addr_of("HardReset"));
-    let mut f = FieldState { count: effects.len(), ..Default::default() };
+    let (oc, chain) = (addr_of("Overclock"), addr_of("ChainExpansion"));
+    let mut f = FieldState::default();
     for e in effects {
         let d = e.data;
-        if e.effect == storm {
-            f.storm = Some((virt(seat, low(d, 8, 8)), low(d, 0, 8) as u8));
-        } else if e.effect == oc {
+        if e.effect == oc {
             f.overclock[virt(seat, low(d, 0, 8)) as usize & 1] = low(d, 8, 8) as u8;
         } else if e.effect == chain {
             f.chain = Some((virt(seat, low(d, 0, 64)), low(d, 128, 64) as u8));
-        } else if e.effect == hr {
-            // Hard Reset keeps its caster's physical index in bit 0 of its data.
-            f.hard_reset[virt(seat, low(d, 0, 1)) as usize & 1] = true;
         }
     }
     f
@@ -208,21 +198,8 @@ pub fn read_field(sim: &mut Sim, seat: Seat, bk: B256) -> FieldState {
 /// turn on which the own active falls before acting reads as no: a payoff is held (and the mon free
 /// to leave) rather than thrown into a KO.
 fn lands(sim: &mut Sim, seat: Seat, bk: B256, n_opp: usize, before: i64, lane: u8, opp: Option<Mv>) -> bool {
-    let own = HypoMove { move_index: lane, salt: 1, extra_data: 0 };
-    let o = opp.unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
-    let theirs = HypoMove { move_index: o.move_index, salt: 2, extra_data: o.extra_data };
-    let (p0, p1) = if seat.cpu == 1 { (theirs, own) } else { (own, theirs) };
-    match catch_unwind(AssertUnwindSafe(|| sim.apply_hypothetical_from(bk, Some(p0), Some(p1)))) {
-        Ok(fork) => {
-            let after = opp_hp_sum(sim, seat, fork, n_opp);
-            sim.dispose_fork(fork);
-            after < before
-        }
-        Err(_) => {
-            sim.world.reset_transient();
-            true
-        }
-    }
+    let own = Mv { move_index: lane, extra_data: 0 };
+    probe_turn(sim, seat, bk, own, opp.unwrap_or(Mv::NO_OP), |sim, fork| opp_hp_sum(sim, seat, fork, n_opp) < before).unwrap_or(true)
 }
 
 /// [`Board::lands`] for each payoff lane (damaging or cash-in) of the own active; other lanes read
@@ -243,7 +220,7 @@ fn probe_lands(sim: &mut Sim, seat: Seat, bk: B256, b: &Board, opp: Option<Mv>) 
 }
 
 fn opp_hp_sum(sim: &mut Sim, seat: Seat, bk: B256, n_opp: usize) -> i64 {
-    (0..n_opp).map(|m| crate::view::mon_current_hp(sim, seat, bk, 0, m).max(0)).sum()
+    read_team(sim, bk, seat.phys(0), 0, 0).iter().take(n_opp).map(|m| m.hp.max(0)).sum()
 }
 
 /// Turns since `mon`'s Chronoffense anchor, as the move would count them this turn.
@@ -314,7 +291,7 @@ pub enum Role {
     SelfPivot,
     /// Punishes a repeated move (Invoke Taboo).
     Trap,
-    /// A curated self-setup move (the Sweeper's tool), recognised by name so a pinned loadout can
+    /// A curated self-setup move (the set-up sweep's tool), recognised by name so a pinned loadout can
     /// put it in any lane.
     Setup,
     /// Lowers the opposing mon's stats.
@@ -434,7 +411,7 @@ fn status_chance(name: &str, class: Option<u8>) -> u32 {
 /// with lower payoff).
 const PRIMER_CHANCE: u32 = 100;
 
-fn is_primer(name: &str, class: Option<u8>) -> bool {
+pub(crate) fn is_primer(name: &str, class: Option<u8>) -> bool {
     status_chance(name, class) >= PRIMER_CHANCE
 }
 
@@ -983,7 +960,7 @@ fn big_hits(b: &Board) -> Vec<Act> {
 
 /// A set-up move that only boosts (a `Setup` role and nothing else: Hard Reset and Nine Nine Nine
 /// carry other roles too).
-fn boost_setup(name: &str) -> bool {
+pub(crate) fn boost_setup(name: &str) -> bool {
     roles_of(name).any(|r| r == Role::Setup) && roles_of(name).all(|r| r == Role::Setup)
 }
 
@@ -1045,9 +1022,9 @@ pub const CHAIN: usize = 4;
 pub const CHRONO: usize = 5;
 pub const SWEEP: usize = 6;
 
-/// Every plan; personas pick theirs by index. Plans measured and dropped (Storm, the Hard Reset
-/// rest trap, Rock Pull, Nine Nine Nine, Baselight, the Rise From The Grave sacrifice) are at commit
-/// 83c4f00 on `origin/claude/intelligent-turing-uyitwz`, with results in `notes/PERSONAS.md`.
+/// Every plan, indexed by the constants above (the Ramp runs them all, `RAMP_PLANS`). Plans measured
+/// and dropped (Storm, the Hard Reset rest trap, Rock Pull, Nine Nine Nine, Baselight, the Rise From
+/// The Grave sacrifice) are in git history.
 pub static PLANS: [PlanDef; N_PLANS] = [
     // PRIME1
     PlanDef {
@@ -1126,63 +1103,28 @@ pub static PLANS: [PlanDef; N_PLANS] = [
     },
 ];
 
-// ── Personas ─────────────────────────────────────────────────────────────────────────────────
+// ── The Ramp ─────────────────────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Persona {
-    /// Read a repeated move, set Invoke Taboo.
-    Trickster,
-    /// Set a field, then cash its window (Overclock, Chain Expansion).
-    Stormcaller,
-    /// Wind up, then release (Chronoffense).
-    Clockwork,
-    /// Weak early, strong late: every plan family plus set-up sweeps, with a selection budget that
-    /// shrinks to zero over its first `RAMP_TURNS` turns (later plans must not lose to plain Hell),
-    /// and the Brawler's ordering whenever no plan runs past them.
-    Ramp,
-}
+/// The Ramp's plans, in selection order: every plan family plus set-up sweeps.
+const RAMP_PLANS: [usize; N_PLANS] = [SWEEP, PRIME1, PRIME_ANY, TABOO, OVERCLOCK, CHAIN, CHRONO];
 
-pub const PERSONAS: [(Persona, &str); 4] = [
-    (Persona::Trickster, "trickster"),
-    (Persona::Stormcaller, "stormcaller"),
-    (Persona::Clockwork, "clockwork"),
-    (Persona::Ramp, "ramp"),
-];
-
-pub fn persona_by_name(name: &str) -> Persona {
-    PERSONAS.iter().find(|(_, n)| *n == name).unwrap_or_else(|| panic!("unknown persona {name}")).0
-}
-
-impl Persona {
-    /// The persona's plans, in selection order.
-    pub fn plans(self) -> &'static [usize] {
-        match self {
-            Persona::Trickster => &[TABOO],
-            Persona::Stormcaller => &[OVERCLOCK, CHAIN],
-            Persona::Clockwork => &[CHRONO],
-            Persona::Ramp => &[SWEEP, PRIME1, PRIME_ANY, TABOO, OVERCLOCK, CHAIN, CHRONO],
-        }
-    }
-
-    /// The plans this team supports (empty = the persona plays plain Hell on it).
-    pub fn support(self, team: &[Lanes]) -> Vec<usize> {
-        self.plans().iter().copied().filter(|&d| (PLANS[d].support)(team)).collect()
-    }
+/// The plans this team supports (empty = the Ramp plays plain Hell on it).
+pub fn support(team: &[Lanes]) -> Vec<usize> {
+    RAMP_PLANS.iter().copied().filter(|&d| (PLANS[d].support)(team)).collect()
 }
 
 /// Step band below the best row (eval units) and the catastrophe margin for forbids.
 const PLAN_DELTA: f64 = 200.0;
 const PLAN_CAT: f64 = 120.0;
-/// Selection: start a plan whose rollout gives up at most this much against plain Hell. The Ramp
-/// starts with a wider budget that shrinks to 0 over its first `RAMP_TURNS` turns.
-const PLAN_EPS: f64 = 80.0;
+/// Selection: start a plan whose rollout gives up at most this much against plain Hell, a budget
+/// that shrinks to 0 over the first `RAMP_TURNS` turns (later plans must not lose to plain Hell).
 const RAMP_EPS: f64 = 200.0;
 const RAMP_TURNS: u64 = 10;
 /// Rollouts: turns played, the persona's own search depth inside them, and the blind player model.
 /// One fresh salt per rollout (two doubled the selection cost for the same strength).
 const ROLL_TURNS: u32 = 4;
 const ROLL_DEPTH: u32 = 2;
-const ROLL_MODEL: &str = bots::HEURISTIC;
+const ROLL_MODEL: Policy = Policy::Heuristic;
 
 // ── The persona bot ──────────────────────────────────────────────────────────────────────────
 
@@ -1196,8 +1138,6 @@ const MAX_BLOCKED: u32 = 2;
 
 #[derive(Clone)]
 pub struct PlanBot {
-    name: &'static str,
-    persona: Persona,
     inner: SearchBot,
     habits: Habits,
     run: Option<Run>,
@@ -1213,20 +1153,20 @@ pub struct PlanBot {
     sel_wait: u32,
     /// A rollout copy: no new plans are selected.
     rollout: bool,
-    /// The Ramp's late phase: the Brawler's ordering (`Arch::BrawlerOrder`). It keeps its own
-    /// search state, so its stall-breaker history is separate from `inner`'s.
-    late: Option<ArchBot>,
+    /// The late phase: the Brawler's ordering (`Arch::BrawlerOrder`). It keeps its own search state,
+    /// so its stall-breaker history is separate from `inner`'s.
+    late: ArchBot,
     /// Rollout copies: whether the forced plan fired its main piece, and how it ended.
     fired: bool,
     outcome: Option<End>,
 }
 
 impl PlanBot {
-    pub fn new(name: &'static str, persona: Persona) -> Self {
+    /// The Ramp over `inner` (the shipped Hell search).
+    pub fn new(inner: SearchBot) -> Self {
         PlanBot {
-            name,
-            persona,
-            inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, MUNCH_SINGLES),
+            late: ArchBot::new(inner.clone(), Arch::BrawlerOrder),
+            inner,
             habits: Habits::default(),
             run: None,
             cooldown: [0; N_PLANS],
@@ -1237,26 +1177,19 @@ impl PlanBot {
             at: (usize::MAX, usize::MAX, 0),
             sel_wait: 0,
             rollout: false,
-            late: (persona == Persona::Ramp).then(|| ArchBot::new(name, Arch::BrawlerOrder)),
             fired: false,
             outcome: None,
         }
     }
 
-    /// Selection budget (the Ramp's shrinks over its first `RAMP_TURNS` turns).
-    fn eps_now(&self, turn: u64) -> f64 {
-        match self.persona {
-            Persona::Ramp => RAMP_EPS * (1.0 - turn as f64 / RAMP_TURNS as f64).max(0.0),
-            _ => PLAN_EPS,
-        }
+    /// Selection budget: it shrinks over the first `RAMP_TURNS` turns.
+    fn eps_now(turn: u64) -> f64 {
+        RAMP_EPS * (1.0 - turn as f64 / RAMP_TURNS as f64).max(0.0)
     }
 
     fn board(&mut self, sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>) -> Board {
         let bk = view.bk;
         let n = view.p1.len();
-        if self.kit.lanes.is_empty() {
-            self.kit = Arc::new(Kit::read(sim, seat, bk, n));
-        }
         let opp_status: Vec<u8> = (0..view.p0.len()).map(|m| mon_status_class(sim, seat, bk, 0, m)).collect();
         if self.status_prev.len() != opp_status.len() {
             self.status_prev = vec![0; opp_status.len()];
@@ -1276,7 +1209,7 @@ impl PlanBot {
             .map(|m| if self.kit.lanes[m].contains(&Some("Chronoffense")) { chrono_elapsed(sim, seat, bk, VCPU, m, turn) } else { None })
             .collect();
         let front = front_of(view, peek);
-        let (d1, d2) = crate::view::mon_types(sim, seat, bk, 0, front);
+        let (d1, d2) = view.p0[front].types;
         let eff = self
             .kit
             .mtype
@@ -1291,8 +1224,8 @@ impl PlanBot {
         Board {
             own_hp: view.p1.iter().map(|m| m.hp).collect(),
             own_max: view.p1.iter().map(|m| m.max_hp).collect(),
-            me_skip: me < n && skips_turn(sim, seat, bk, VCPU, me),
-            me_boosted: me < n && crate::evaluator::stat_sat_score(sim, seat, bk, VCPU, me) > 0.05,
+            me_skip: me < n && skips_turn(mon_status_class(sim, seat, bk, VCPU, me), &view.p1[me]),
+            me_boosted: me < n && view.p1[me].stat_sat_score() > 0.05,
             field: read_field(sim, seat, bk),
             chrono,
             turn,
@@ -1344,8 +1277,10 @@ impl PlanBot {
         // is sorted by flavour). Same decisions, fewer rollouts.
         let mut base: Option<f64> = None;
         let mut best: Option<((u8, f64), usize, Inst)> = None;
+        // The fork budget (`search::EXTRA_FORKS`): no rollout starts past it.
+        let spent = |sim: &Sim| sim.decision_forks().is_some_and(|f| f >= crate::search::EXTRA_FORKS);
         for &(d, inst) in &cands {
-            if best.is_some_and(|(bk, _, _)| (PLANS[d].flavour)(b, &inst) < bk.0) {
+            if best.is_some_and(|(bk, _, _)| (PLANS[d].flavour)(b, &inst) < bk.0) || spent(sim) {
                 break;
             }
             let run = Run::new(d, inst);
@@ -1354,9 +1289,12 @@ impl PlanBot {
             if !reached {
                 continue;
             }
+            if base.is_none() && spent(sim) {
+                break;
+            }
             let base = *base.get_or_insert_with(|| self.roll(sim, seat, None, seed).0);
             let v = v - base;
-            if v < -self.eps_now(b.turn) {
+            if v < -Self::eps_now(b.turn) {
                 continue;
             }
             let key = ((PLANS[d].flavour)(b, &inst), v);
@@ -1429,9 +1367,10 @@ impl PlanBot {
             self.styled(ctx, &step)
         } else {
             let late = !self.rollout && !running && b.turn >= RAMP_TURNS;
-            match self.late.as_mut().filter(|_| late) {
-                Some(brawler) => brawler.decide(ctx).single(),
-                None => self.inner.decide(ctx).single(),
+            if late {
+                self.late.decide(ctx).single()
+            } else {
+                crate::persona::plain(&mut self.inner, ctx).single()
             }
         };
         let mut blocked = false;
@@ -1454,29 +1393,29 @@ impl PlanBot {
 }
 
 impl Bot for PlanBot {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let view = ctx.singles_view();
+        if self.usable.is_none() {
+            self.kit = Arc::new(Kit::read(ctx.sim, ctx.seat, view.bk, view.p1.len()));
+            self.usable = Some(support(&self.kit.lanes));
+        }
         if self.usable.as_ref().is_some_and(|u| u.is_empty()) {
             // No plan on this team: plain Hell, no board.
             self.at = (view.cpu_active, view.opp_active, turn_id(ctx.sim, view.bk));
-            return self.inner.decide(ctx);
+            return crate::persona::plain(&mut self.inner, ctx);
         }
         let mut b = self.board(ctx.sim, ctx.seat, view, ctx.peek);
-        if self.usable.is_none() {
-            self.usable = Some(self.persona.support(&b.kit.lanes));
+        if (view.switch_flag, b.turn) == (2, 0) {
+            self.at = (b.me, b.opp, b.turn);
+            return Action::Single(crate::solo_lead::lead_decide(&mut self.inner, ctx, crate::solo_lead::Lead::Ramp));
         }
-        let free = view.switch_flag == 2 && b.turn > 0;
         let checked = self.run.as_mut().and_then(|r| (PLANS[r.def].check)(&b, &self.habits, r));
         if let Some(e) = checked {
             self.end(e);
         }
         self.at = (b.me, b.opp, b.turn);
-        if !free || self.usable.as_ref().is_some_and(|u| u.is_empty()) {
-            return self.inner.decide(ctx); // forced replacement / lead pick / no plan: plain Hell
+        if !crate::persona::free(ctx) {
+            return crate::persona::plain(&mut self.inner, ctx); // forced replacement: plain Hell
         }
         Action::Single(self.decide_free(ctx, &mut b))
     }
@@ -1503,53 +1442,17 @@ impl Bot for PlanBot {
     }
 }
 
-/// Play `turns` turns from the live position on a scratch fork, `cpu` on `seat` against a fresh
-/// blind `model` that commits first (the CPU sees the model's move, as the live CPU sees the
-/// player's), then score the position for the CPU. State, key and fork counter are restored.
-fn rollout_value(sim: &mut Sim, seat: Seat, cpu: &mut PlanBot, model: &'static str, turns: u32, seed: u32) -> f64 {
-    let live = sim.battle_key;
-    let fc = sim.fork_counter();
-    let ts = sim.world.env.block_timestamp;
-    let fork = sim.snapshot(live);
-    sim.battle_key = fork;
-    let mut mbot = bots::build(model, BotConfig::default()).expect("model bot");
-    let opp_seat = Seat { cpu: 1 - seat.cpu };
-    let mut rng_c: JsRng = derive(seed, 0);
-    let mut rng_m: JsRng = derive(seed, 1);
-    let mut rng_s: JsRng = derive(seed, 2);
+/// Play `turns` turns from the live position on a scratch fork (`game::rollout`), `cpu` on `seat`
+/// against a fresh blind `model` that commits first (the CPU sees the model's move, as the live CPU
+/// sees the player's), then score the position for the CPU (0 if a turn panicked).
+fn rollout_value(sim: &mut Sim, seat: Seat, cpu: &mut PlanBot, model: Policy, turns: u32, seed: u32) -> f64 {
+    let mut mbot = model.build();
     let me = seat.cpu as usize;
-    let r = catch_unwind(AssertUnwindSafe(|| {
-        for _ in 0..turns {
-            if sim.world.Engine.battleData.get(&sim.battle_key).winnerIndex != 2 {
-                break;
-            }
-            let bk = sim.battle_key;
-            let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag;
-            let acts = |p: usize| flag != (1 - p as u8);
-            let m_mv = if acts(1 - me) {
-                let view = capture_view(sim, opp_seat, bk);
-                let mut c = DecisionCtx { sim, seat: opp_seat, view: Some(&view), peek: None, rng: &mut rng_m };
-                Some(mbot.decide(&mut c).single())
-            } else {
-                None
-            };
-            let c_mv = if acts(me) {
-                let view = capture_view(sim, seat, bk);
-                let mut c = DecisionCtx { sim, seat, view: Some(&view), peek: m_mv, rng: &mut rng_c };
-                Some(cpu.decide(&mut c).single())
-            } else {
-                None
-            };
-            cpu.observe(c_mv, m_mv, flag);
-            let (p0, p1) = if me == 0 { (c_mv, m_mv) } else { (m_mv, c_mv) };
-            let s0 = if p0.is_some() { random_salt(&mut rng_s) } else { 0 };
-            let s1 = if p1.is_some() { random_salt(&mut rng_s) } else { 0 };
-            sim.execute_turn(
-                p0.map_or(NO_OP_INDEX, |m| m.move_index), s0, p0.map_or(0, |m| m.extra_data),
-                p1.map_or(NO_OP_INDEX, |m| m.move_index), s1, p1.map_or(0, |m| m.extra_data),
-            );
-        }
-        let w = sim.world.Engine.battleData.get(&sim.battle_key).winnerIndex;
+    let mut seats = [derive(seed, 1); 2];
+    seats[me] = derive(seed, 0);
+    let bots: [&mut dyn Bot; 2] = if me == 0 { [cpu, &mut *mbot] } else { [&mut *mbot, cpu] };
+    let score = |sim: &mut Sim| {
+        let w = sim.winner_index();
         if w == seat.cpu {
             ROLL_TERMINAL
         } else if w != 2 {
@@ -1559,47 +1462,25 @@ fn rollout_value(sim: &mut Sim, seat: Seat, cpu: &mut PlanBot, model: &'static s
             let view = capture_view(sim, seat, bk);
             score_state(sim, seat, &view, &HELL_WEIGHTS)
         }
-    }));
-    let v = match r {
-        Ok(v) => v,
-        Err(_) => {
-            sim.world.reset_transient();
-            0.0
-        }
     };
-    sim.battle_key = live;
-    sim.world.env.block_timestamp = ts;
-    sim.dispose_fork(fork);
-    sim.set_fork_counter(fc);
-    v
+    rollout(sim, bots, Some(seat.cpu), seats, derive(seed, 2), turns, score).unwrap_or(0.0)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::arena::{build_specs_with, persona_team_set, seat_fixed_team};
-    use crate::game::play_game;
-    use crate::roster::{address_book, load_roster};
-    use std::path::PathBuf;
+    use crate::config::Pilot;
+    use crate::game::play;
 
     /// Plan steps only read payoff landing after it was probed, including on the decision a plan
-    /// starts (`Board::lands_on` panics otherwise; Stormcaller's draft 44 started a plan whose
-    /// first step read it unprobed). Each plan persona plays drafts from its team set.
+    /// starts (`Board::lands_on` panics otherwise). The Ramp plays peeking on rotated loadouts, so
+    /// its plan pieces turn up often.
     #[test]
     fn plan_steps_read_probed_landing() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
-        let root = std::env::var("CHOMP_ROOT").map(PathBuf::from).unwrap_or(root);
-        let roster = load_roster(&root);
-        let book = address_book();
-        for (persona, name) in PERSONAS {
-            let teams = persona_team_set(&roster, persona, 48, 0xbeefcafe);
-            let (specs, _) = build_specs_with(&roster, 48, 0xbeefcafe, 10_000, &[(name, bots::HEURISTIC)]);
-            for (spec, team) in specs.iter().zip(&teams) {
-                let mut spec = spec.clone();
-                spec.peek_seat = Some(1);
-                seat_fixed_team(&mut spec, 1, team);
-                play_game(&spec, &book, false);
-            }
+        let book = crate::testutil::book();
+        let pilots = [Pilot::named("heuristic"), Pilot::named("ramp")];
+        for mut m in crate::testutil::basket(crate::bot::BattleMode::Singles, 48, &[pilots], true) {
+            m.peek_seat = Some(1);
+            play(&m, book, &mut ());
         }
     }
 }

@@ -1,120 +1,78 @@
-//! GREEDY (eval) — 1-ply best response on the forward model + evaluator
-//! (salts=1, default weights). The risk-aware multi-salt mode is absent:
-//! the arena's `greedy` never enables it, and with one sample the
-//! risk-adjusted score IS the sample (mean of one, exact in f64).
+//! Greedy: the one-ply pilot over the my-action × their-action grid.
 //!
-//! Blind (no reveal): the reply is unknown, so greedy maximizes its EXPECTED 1-ply score over the
-//! opponent's legal replies — exactly the `nopeek` pilot. It used to best-respond to a fake
-//! "slot 0" reply, planning against a move the opponent never committed.
+//! It scores each own action on the forward model + evaluator against the opponent's replies: the
+//! revealed one when it has it, else the mean over every legal reply (blind). With one reply the
+//! mean is that reply's score exactly. One fixed salt (0), default weights, ties broken uniformly.
 
 use crate::evaluator::Weights;
 use crate::jsrng::JsRng;
 use crate::native::ForkCache;
 use crate::sim::{HypoMove, Sim};
-use crate::view::{calculate_valid_moves, pick_uniform, BattleView, Mv, Seat, NO_OP_INDEX};
+use crate::view::{calculate_valid_moves, pick_uniform, BattleView, Mv, Seat};
 
-pub fn decide(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Option<Mv>, rng: &mut JsRng, w: &Weights) -> Mv {
-    // The reply only matters when the opponent acts (virtual switch flag != 1).
-    let pm = match pm {
-        Some(pm) => pm,
-        None if view.switch_flag != 1 => return crate::nopeek::decide_expect(sim, seat, view, rng, w),
-        None => Mv { move_index: NO_OP_INDEX, extra_data: 0 },
-    };
+pub(crate) const SALT: u128 = 0;
+
+/// My candidates, the opponent's replies (None = opponent doesn't act this turn; `reveal` = the one
+/// it committed, else every legal reply), and the score grid[my][opp] from MY seat's perspective.
+/// Compute-heavy: |my| × |opp| forks.
+fn action_grid(
+    sim: &mut Sim,
+    seat: Seat,
+    view: &BattleView,
+    reveal: Option<Mv>,
+    rng: &mut JsRng,
+    fc: &mut ForkCache,
+) -> (Vec<Mv>, Vec<Option<Mv>>, Vec<Vec<f64>>) {
     let bk = view.bk;
-    // Candidate CPU actions — rng draws Self/Opponent-index targets in the
-    // shared enumeration order.
-    let valid = calculate_valid_moves(sim, seat, bk, rng);
-    let candidates: Vec<Mv> = valid
-        .moves
-        .iter()
-        .chain(valid.switches.iter())
-        .chain(valid.no_op.iter())
-        .copied()
-        .collect();
-    if candidates.is_empty() {
-        let mi = valid.no_op.first().map(|m| m.move_index).unwrap_or(NO_OP_INDEX);
-        return Mv { move_index: mi, extra_data: 0 };
-    }
+    let mv = calculate_valid_moves(sim, seat, bk, rng);
+    let my: Vec<Mv> = mv.moves.iter().chain(mv.switches.iter()).chain(mv.no_op.iter()).copied().collect();
 
-    // Single-sample default keeps the original fixed salt (0).
-    let salt: u128 = 0;
-
-    // On a forced-switch turn (switchFlag === 1) p0 does not act.
-    let p0_acts = view.switch_flag != 1;
-
-    let mut fc = ForkCache::new(*w);
-    let mut best: Vec<Mv> = Vec::new();
-    let mut best_score = f64::NEG_INFINITY;
-    for cand in candidates {
-        let p0_move = if p0_acts {
-            Some(HypoMove { move_index: pm.move_index, salt, extra_data: pm.extra_data })
+    // The opponent acts unless I'm on a forced-switch turn (virtual switch_flag == 1 = CPU-only).
+    let opp_options: Vec<Option<Mv>> = if view.switch_flag == 1 {
+        vec![None]
+    } else if let Some(pm) = reveal {
+        vec![Some(pm)]
+    } else {
+        let opp_seat = Seat { cpu: 1 - seat.cpu };
+        let ov = calculate_valid_moves(sim, opp_seat, bk, rng);
+        let v: Vec<Mv> = ov.moves.iter().chain(ov.switches.iter()).chain(ov.no_op.iter()).copied().collect();
+        if v.is_empty() {
+            vec![None]
         } else {
-            None
-        };
-        let child = fc.fork(
-            sim, seat,
-            p0_move,
-            HypoMove { move_index: cand.move_index, salt, extra_data: cand.extra_data },
-        );
-        let score = fc.score(sim, seat, child);
+            v.into_iter().map(Some).collect()
+        }
+    };
 
-        if score > best_score {
-            best_score = score;
-            best = vec![cand];
-        } else if score == best_score {
-            best.push(cand);
+    let mut grid = vec![vec![f64::NEG_INFINITY; opp_options.len()]; my.len()];
+    for (i, a) in my.iter().enumerate() {
+        for (j, o) in opp_options.iter().enumerate() {
+            let p0 = o.map(|m| HypoMove { move_index: m.move_index, salt: SALT, extra_data: m.extra_data });
+            let child = fc.fork(sim, seat, p0, HypoMove { move_index: a.move_index, salt: SALT, extra_data: a.extra_data });
+            grid[i][j] = fc.score(sim, seat, child);
         }
     }
-    fc.dispose_all(sim);
-
-    pick_uniform(best.len(), rng).map(|i| best[i]).unwrap_or(best[0])
+    (my, opp_options, grid)
 }
 
-/// Like `decide` (same pick, same draws), but also returns greedy's forward-model score for every
-/// candidate action — the substrate for the breadth (dominance / dead-slot margin) and close-call
-/// metrics. Blind, a candidate's score is its expectation over the opponent's replies, which is
-/// what the blind pick maximizes. Kept separate so the hot arena path stays allocation-free.
-pub fn decide_scored(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Option<Mv>, rng: &mut JsRng, w: &Weights) -> (Mv, Vec<(Mv, f64)>) {
-    let pm = match pm {
-        Some(pm) => pm,
-        None if view.switch_flag != 1 => return crate::nopeek::decide_expect_scored(sim, seat, view, rng, w),
-        None => Mv { move_index: NO_OP_INDEX, extra_data: 0 },
-    };
-    let bk = view.bk;
-    let valid = calculate_valid_moves(sim, seat, bk, rng);
-    let candidates: Vec<Mv> = valid
-        .moves
-        .iter()
-        .chain(valid.switches.iter())
-        .chain(valid.no_op.iter())
-        .copied()
-        .collect();
-    if candidates.is_empty() {
-        let mi = valid.no_op.first().map(|m| m.move_index).unwrap_or(NO_OP_INDEX);
-        return (Mv { move_index: mi, extra_data: 0 }, Vec::new());
-    }
-
-    let salt: u128 = 0;
-    let p0_acts = view.switch_flag != 1;
-
+/// Greedy: the best mean score over the opponent's replies (the revealed one, or every legal reply
+/// when blind), ties broken uniformly on `rng`.
+pub fn decide_greedy(sim: &mut Sim, seat: Seat, view: &BattleView, reveal: Option<Mv>, rng: &mut JsRng, w: &Weights) -> Mv {
     let mut fc = ForkCache::new(*w);
-    let mut scored: Vec<(Mv, f64)> = Vec::with_capacity(candidates.len());
-    for cand in &candidates {
-        let p0_move = if p0_acts {
-            Some(HypoMove { move_index: pm.move_index, salt, extra_data: pm.extra_data })
-        } else {
-            None
-        };
-        let child = fc.fork(
-            sim, seat, p0_move,
-            HypoMove { move_index: cand.move_index, salt, extra_data: cand.extra_data },
-        );
-        scored.push((*cand, fc.score(sim, seat, child)));
-    }
+    let (my, _opp, grid) = action_grid(sim, seat, view, reveal, rng, &mut fc);
     fc.dispose_all(sim);
-
-    let best_score = scored.iter().map(|(_, s)| *s).fold(f64::NEG_INFINITY, f64::max);
-    let best: Vec<Mv> = scored.iter().filter(|(_, s)| *s == best_score).map(|(m, _)| *m).collect();
-    let chosen = pick_uniform(best.len(), rng).map(|i| best[i]).unwrap_or(best[0]);
-    (chosen, scored)
+    if my.is_empty() {
+        return Mv::NO_OP;
+    }
+    let mut best: Vec<Mv> = Vec::new();
+    let mut best_score = f64::NEG_INFINITY;
+    for (&a, row) in my.iter().zip(&grid) {
+        let mean = row.iter().sum::<f64>() / row.len().max(1) as f64;
+        if mean > best_score {
+            best_score = mean;
+            best = vec![a];
+        } else if mean == best_score {
+            best.push(a);
+        }
+    }
+    pick_uniform(best.len(), rng).map(|i| best[i]).unwrap_or(best[0])
 }

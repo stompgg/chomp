@@ -23,7 +23,7 @@ fn is_deployed(contract: &str) -> bool {
     CONTRACT_NAMES.contains(&contract)
 }
 
-/// The address book run_games / Sim::new consume: every deploy_all name → its deterministic address.
+/// The address book Sim::new consumes: every deploy_all name → its deterministic address.
 pub fn address_book() -> std::collections::HashMap<String, Address> {
     CONTRACT_NAMES.iter().map(|&n| (n.to_string(), addr_of(n))).collect()
 }
@@ -98,36 +98,18 @@ fn pack_inline_move(p: &InlineParams, effect: Option<&str>) -> U256 {
         }),
         _ => U256::ZERO,
     };
-    (U256::from(p.base_power) << 248)
-        | (U256::from(class_from_name(&p.move_class)) << 246)
-        | (U256::from(p.priority) << 244)
-        | (U256::from(type_from_name(&p.move_type) as u64) << 240)
-        | (U256::from(p.stamina_cost) << 236)
-        | (U256::from(p.effect_accuracy) << 228)
-        | effect_addr
+    pack_word(p.base_power, class_from_name(&p.move_class) as u64, p.priority, type_from_name(&p.move_type) as u64, p.stamina_cost, p.effect_accuracy, effect_addr)
 }
 
-/// An inline move word from explicit fields (the same packing as a CSV-sourced inline move), for
-/// parametric what-if kits. `priority` is the 0-3 offset field; `effect` is an effect contract name.
-pub fn inline_word(
-    move_type: &str,
-    move_class: &str,
-    base_power: u64,
-    stamina_cost: u64,
-    priority: u64,
-    effect: Option<&str>,
-    effect_accuracy: u64,
-) -> U256 {
-    assert!(base_power <= 255 && stamina_cost <= 15 && priority <= 3 && effect_accuracy <= 100, "inline field out of range");
-    let p = InlineParams {
-        base_power,
-        stamina_cost,
-        move_type: move_type.to_string(),
-        move_class: move_class.to_string(),
-        priority,
-        effect_accuracy,
-    };
-    pack_inline_move(&p, effect)
+/// An inline move word from its fields (the packMoves.py layout above).
+pub fn pack_word(power: u64, class: u64, priority: u64, mtype: u64, stamina: u64, eff_acc: u64, effect: U256) -> U256 {
+    (U256::from(power) << 248)
+        | (U256::from(class) << 246)
+        | (U256::from(priority) << 244)
+        | (U256::from(mtype) << 240)
+        | (U256::from(stamina) << 236)
+        | (U256::from(eff_acc) << 228)
+        | effect
 }
 
 /// Value of a `NAME=VAL;…` entry in the moves.csv Constants column.
@@ -255,6 +237,14 @@ pub fn move_name_of(word: U256) -> Option<&'static str> {
     MOVE_NAME_BY_WORD.get().and_then(|m| m.get(&word)).map(|s| s.as_str())
 }
 
+// Move name → move class (0 Physical, 1 Special, 2 Self, 3 Other), filled once by load_roster.
+static MOVE_CLASS_BY_NAME: OnceLock<std::collections::HashMap<String, u8>> = OnceLock::new();
+
+/// The move class of a move by name (moves.csv's Class; None for names outside the roster).
+pub fn move_class_of(name: &str) -> Option<u8> {
+    MOVE_CLASS_BY_NAME.get().and_then(|m| m.get(name)).copied()
+}
+
 static TARGET_SPEC_BY_ADDR: OnceLock<std::collections::HashMap<Address, TargetSpec>> = OnceLock::new();
 
 /// The target domain for a deployed move's address (defaults to AnyOtherSlot for unknown moves —
@@ -314,7 +304,9 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
     let mut moves_by_mon: Vec<(String, Vec<(String, InlineParams)>)> = Vec::new();
     let mut input_by_addr: std::collections::HashMap<Address, InputType> = std::collections::HashMap::new();
     let mut tspec_by_addr: std::collections::HashMap<Address, TargetSpec> = std::collections::HashMap::new();
+    let mut class_by_name: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
     for r in &mrows {
+        class_by_name.insert(r[m_name].clone(), class_from_name(&r[m_class]) as u8);
         let mon = &r[m_mon];
         let entry = match moves_by_mon.iter_mut().find(|(m, _)| m == mon) {
             Some(e) => e,
@@ -340,6 +332,7 @@ pub fn load_roster(chomp_root: &Path) -> Roster {
     }
     let _ = INPUT_TYPE_BY_ADDR.set(input_by_addr); // first load wins; deterministic, so re-loads are no-ops
     let _ = TARGET_SPEC_BY_ADDR.set(tspec_by_addr);
+    let _ = MOVE_CLASS_BY_NAME.set(class_by_name);
     let moves_for = |mon: &str| moves_by_mon.iter().find(|(m, _)| m == mon).map(|(_, v)| v.clone()).unwrap_or_default();
 
     // abilities.csv → per-mon ability name.
@@ -475,11 +468,11 @@ mod tests {
 
     /// Stand up a singles battle with the given roster ids, after the turn-0 lead switch.
     fn battle(r: &Roster, p0: &[u32], p1: &[u32], patch: impl Fn(&mut chomp_engine::Structs::Mon)) -> crate::sim::Sim {
-        use crate::arena::build_team_mon;
+        use crate::draft::build_team_mon;
         let team = |ids: &[u32]| ids.iter().map(|&id| build_team_mon(r.mon_by_id(id).unwrap())).collect::<Vec<_>>();
         let mut t0 = team(p0);
         patch(&mut t0[0]);
-        let mut sim = crate::sim::Sim::new(t0, team(p1), p0.to_vec(), p1.to_vec(), &address_book());
+        let mut sim = crate::sim::Sim::new(crate::bot::BattleMode::Singles, [t0, team(p1)], [p0.to_vec(), p1.to_vec()], crate::testutil::book(), crate::sim::Field::None);
         sim.execute_turn(125, 1, 0, 125, 2, 0);
         sim
     }

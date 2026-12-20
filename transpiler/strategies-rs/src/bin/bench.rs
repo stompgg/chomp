@@ -8,31 +8,75 @@
 //! its own draft count and 95% interval, because a deep bot's row is
 //! necessarily thinner than a shallow one's.
 //!
+//! A promoted persona plays its own loadout pool (`Policy::pool`). `--pool FILE` re-equips the
+//! candidate's pooled mons from a pool file on top of its own loadouts (`draft::Pool`; the draw
+//! depends only on the seed and the draft, so a persona and the shipped search on one pool equip
+//! alike), and `--drafted-loadouts` stops every pilot equipping its own (`Policy::loadout` pins,
+//! `Policy::pool` pools).
+//!
+//! `--events FILE` also writes every game's turn-by-turn event log (one JSON line per turn, schema
+//! in `events.rs`, each game's equipped loadouts on its result line), for analyses done afterwards
+//! with a short script.
+//!
 //! Data (drool/*.csv, src/mons/*.json) is read relative to CHOMP_ROOT.
 
-use chomp_strategies::cli::{arg, arg_u, chomp_root};
-use chomp_strategies::arena::{bench_doubles, bench_singles, BenchRow};
-use chomp_strategies::bot::InfoMode;
-use chomp_strategies::bots;
-use chomp_strategies::roster::load_roster;
+use chomp_strategies::cli::arg;
+use chomp_strategies::config::{self, names, Pilot};
+use chomp_strategies::study::{bench, Study};
 
 /// The published singles ladder, weakest first.
-const SINGLES_LADDER: &[&str] = &[
-    bots::RANDOM,
-    bots::GREEDY,
-    bots::HEURISTIC,
-    bots::OVERRIDE,
-    bots::NOPEEK,
-    bots::SEARCH_D1,
-];
+const SINGLES_LADDER: &[&str] = &["random", "greedy", "heuristic", "search-shipped"];
 
 /// The published doubles ladder, weakest first.
-const DOUBLES_LADDER: &[&str] =
-    &[bots::DOUBLES_EASY, bots::DOUBLES_MEDIUM, bots::DOUBLES_HARD, bots::DOUBLES_SEARCH_D1];
+const DOUBLES_LADDER: &[&str] = &["doubles-easy", "doubles-medium", "doubles-hard", "doubles-search-d1"];
 
-fn print_rows(bot: &str, rows: &[BenchRow], elapsed: f64) {
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let st = Study::from_args(&args, 2000);
+    let resolve = |spec: &str| {
+        config::parse(spec).unwrap_or_else(|e| {
+            eprintln!("{e}\nnamed CPUs: {}", names(st.mode).join(", "));
+            std::process::exit(2)
+        })
+    };
+    let Some(cand) = arg(&args, "--bot").map(|b| resolve(&b)) else {
+        eprintln!("usage: bench --bot <name> [--mode singles|doubles] [--games N] [--info blind|rotate|cand] [--vs a,b] [--seed S] [--seed-base B] [--threads T] [--rotate] [--field F] [--pool FILE] [--drafted-loadouts] [--events FILE]");
+        eprintln!("singles CPUs: {}", names(chomp_strategies::bot::BattleMode::Singles).join(", "));
+        eprintln!("doubles CPUs: {}", names(chomp_strategies::bot::BattleMode::Doubles).join(", "));
+        eprintln!(
+            "promoted personas: singles {}; doubles {}",
+            config::promoted(chomp_strategies::bot::BattleMode::Singles).join(", "),
+            config::promoted(chomp_strategies::bot::BattleMode::Doubles).join(", ")
+        );
+        std::process::exit(2);
+    };
+    let bot = cand.name;
+    // --vs a,b replaces the published ladder with specific opponents.
+    let ladder = if st.doubles() { DOUBLES_LADDER } else { SINGLES_LADDER };
+    let opponents: Vec<Pilot> = match arg(&args, "--vs") {
+        Some(v) => v.split(',').map(resolve).collect(),
+        None => ladder.iter().map(|n| Pilot::named(n)).collect(),
+    };
+    if st.doubles() {
+        eprintln!("bench[doubles]: {bot} · {} games/opponent · seed {:#x}", st.games, st.seed);
+    } else {
+        eprintln!("bench[singles/{}]: {bot} · {} games/opponent · seed {:#x}", st.info.label(), st.games, st.seed);
+    }
+
+    let started = std::time::Instant::now();
     println!("\n{:>18}  {:>7}  {:>8}  {:>13}  {:>12}", "opponent", "drafts", "win%", "95% CI", "w-l-draw");
-    for r in rows {
+    let (mut beat, mut errors) = (Vec::new(), Vec::new());
+    let mut events = arg(&args, "--events").map(|path| {
+        let file = std::fs::File::create(&path).unwrap_or_else(|e| panic!("--events {path}: {e}"));
+        (std::io::BufWriter::new(file), 0usize)
+    });
+    for opp in opponents {
+        let mut log = String::new();
+        let r = bench(&st, cand, opp, events.as_ref().map(|(_, first)| (*first, &mut log)));
+        if let Some((out, first)) = events.as_mut() {
+            std::io::Write::write_all(out, log.as_bytes()).expect("--events: write failed");
+            *first += st.games;
+        }
         println!(
             "{:>18}  {:>7}  {:>7.1}%  ±{:>11.1}%  {:>4}-{:>3}-{:<4}",
             r.opponent,
@@ -43,54 +87,26 @@ fn print_rows(bot: &str, rows: &[BenchRow], elapsed: f64) {
             r.losses,
             r.draws
         );
+        if r.win_rate() - r.ci95() > 0.5 {
+            beat.push(r.opponent);
+        }
+        errors.extend(r.errors.iter().map(|e| format!("  vs {}: {e}", r.opponent)));
     }
-    let beat: Vec<&str> =
-        rows.iter().filter(|r| r.win_rate() - r.ci95() > 0.5).map(|r| r.opponent).collect();
+    if let Some((mut out, _)) = events {
+        std::io::Write::flush(&mut out).expect("--events: write failed");
+    }
+    // Errored games (counted with the draws), with what it takes to rerun each one.
+    if !errors.is_empty() {
+        println!("\n{} errored game(s) (scored as draws; rerun one from its seed, teams and pilots):", errors.len());
+        for e in errors {
+            println!("{e}");
+        }
+    }
     println!();
     if beat.is_empty() {
         println!("{bot} does not clear 50% against any ladder bot (beyond its interval).");
     } else {
         println!("{bot} beats: {}", beat.join(", "));
     }
-    eprintln!("\n{elapsed:.2}s");
-}
-
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let bot = arg(&args, "--bot").unwrap_or_else(|| {
-        eprintln!("usage: bench --bot <name> [--mode singles|doubles] [--games N] [--info blind|rotate]");
-        eprintln!("registered singles bots: {}", bots::NAMES.join(", "));
-        eprintln!("registered doubles bots: {}", bots::DOUBLES_NAMES.join(", "));
-        std::process::exit(2);
-    });
-    let bot = bots::parse(&bot).unwrap_or_else(|| {
-        eprintln!("unknown bot {bot:?}; registered: {}", bots::NAMES.join(", "));
-        std::process::exit(2);
-    });
-
-    let mode = arg(&args, "--mode").unwrap_or_else(|| "singles".to_string());
-    let games = arg_u(&args, "--games", 2000) as usize;
-    // --vs a,b replaces the published ladder with specific registered opponents.
-    let opponents: Option<Vec<&'static str>> = arg(&args, "--vs")
-        .map(|v| v.split(',').map(|n| bots::parse(n).expect("--vs: unknown bot")).collect());
-    let seed = arg_u(&args, "--seed", 0xbeefcafe) as u32;
-    let seed_base = arg_u(&args, "--seed-base", 10_000) as u32;
-    let default_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let threads = arg_u(&args, "--threads", default_threads as u64) as usize;
-    let info = arg(&args, "--info")
-        .map(|v| InfoMode::parse(&v).expect("--info: blind | rotate | cand"))
-        .unwrap_or(InfoMode::Blind);
-
-    let chomp_root = chomp_root();
-    let roster = load_roster(&chomp_root);
-
-    let started = std::time::Instant::now();
-    let rows = if mode == "doubles" {
-        eprintln!("bench[doubles]: {bot} · {games} games/opponent · seed {seed:#x}");
-        bench_doubles(&roster, bot, &opponents.unwrap_or_else(|| DOUBLES_LADDER.to_vec()), games, seed, seed_base, threads)
-    } else {
-        eprintln!("bench[singles/{}]: {bot} · {games} games/opponent · seed {seed:#x}", info.label());
-        bench_singles(&roster, bot, &opponents.unwrap_or_else(|| SINGLES_LADDER.to_vec()), games, seed, seed_base, threads, info)
-    };
-    print_rows(bot, &rows, started.elapsed().as_secs_f64());
+    eprintln!("\n{:.2}s", started.elapsed().as_secs_f64());
 }

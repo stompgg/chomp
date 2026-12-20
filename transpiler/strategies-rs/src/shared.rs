@@ -6,14 +6,13 @@
 //! + floor (identical results at these magnitudes).
 
 use chomp_engine::moves::AttackCalculator;
-use chomp_engine::Engine;
 use chomp_engine::Enums::{MonStateIndexName, MoveClass, Type};
 use chomp_engine::Structs::{DamageCalcContext, MoveMeta};
 use chomp_rt::{Address, B256, U256};
 
 use crate::sim::Sim;
 use crate::view::{
-    decode_meta, mon_current_hp, mon_max_hp, mon_state, mon_stats, mon_value, move_slot,
+    decode_meta, mon_current_hp, mon_max_hp, mon_state, mon_stats, mon_value, move_slot, read_team,
     slot_move_class, type_effectiveness, Mv, Seat, SWITCH_MOVE_INDEX, VCPU, VOPP,
 };
 
@@ -40,7 +39,8 @@ pub fn floor_div(a: i64, b: i64) -> i64 {
 // Damage estimation
 // ---------------------------------------------------------------------------
 
-/// The Engine's damage context for ANY attacker/defender pair (virtual indices).
+/// The damage context between two mons at `bk` (stats, stat deltas, defender types), as the
+/// engine's `getDamageCalcContext` builds it for explicit mon indices.
 pub fn build_damage_calc_context(
     sim: &mut Sim,
     seat: Seat,
@@ -50,14 +50,9 @@ pub fn build_damage_calc_context(
     defender_vp: u8,
     defender_mon: usize,
 ) -> DamageCalcContext {
-    let sk = sim.storage_key(bk);
-    Engine::_getDamageCalcContextInternal(
-        sim.world.Engine.battleConfig.get_mut(&sk),
-        seat.phys(attacker_vp),
-        U256::from(attacker_mon as u64),
-        seat.phys(defender_vp),
-        U256::from(defender_mon as u64),
-    )
+    let a = read_team(sim, bk, seat.phys(attacker_vp), 0, attacker_mon)[attacker_mon];
+    let d = read_team(sim, bk, seat.phys(defender_vp), 0, defender_mon)[defender_mon];
+    a.damage_ctx(&d)
 }
 
 /// The deterministic estimator call both `_estimateDamage` ports share:
@@ -456,4 +451,19 @@ pub fn has_momentum(
     let their_base = mon_value(sim, seat, bk, VOPP, p0_active_mon_index, MonStateIndexName::Stamina);
     let their_delta = mon_state(sim, seat, bk, VOPP, p0_active_mon_index, MonStateIndexName::Stamina);
     cpu_active_current_stamina >= their_base + their_delta
+}
+
+/// The most damage `att` (virtual side `vp` of `seat`) estimates against the other side's `def`,
+/// over its quoted damaging moves (the lead rules' threat read).
+pub(crate) fn best_damage(sim: &mut crate::sim::Sim, seat: crate::view::Seat, bk: chomp_rt::B256, vp: u8, att: usize, def: usize) -> i64 {
+    let mut best = 0;
+    for lane in 0..4 {
+        let Some(w) = crate::view::move_slot(sim, seat, bk, vp, att, lane) else { continue };
+        let meta = crate::view::decode_meta(sim, seat, bk, vp, att, w);
+        if matches!(meta.moveClass, chomp_engine::Enums::MoveClass::Physical | chomp_engine::Enums::MoveClass::Special) && meta.basePower > 0 {
+            let mut ctx = build_damage_calc_context(sim, seat, bk, vp, att, 1 - vp, def);
+            best = best.max(estimate_damage_meta(&mut ctx, &meta));
+        }
+    }
+    best
 }
