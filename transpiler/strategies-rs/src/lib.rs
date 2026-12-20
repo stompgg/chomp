@@ -52,6 +52,7 @@ pub mod study;
 #[cfg(test)]
 mod testutil;
 pub mod sim;
+pub mod sloddite;
 pub mod solo_lead;
 pub mod texture;
 pub mod turn_order;

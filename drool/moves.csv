@@ -67,7 +67,11 @@ Summon Storm,Mulong,0,4,100,0,Lightning,Other,"Summons a Storm for 5 turns that 
 Grand Respite,Mulong,120,2,100,0,Air,Special,"The next time Mulong rests, it deals damage to the target.",,,none,0,BASE_POWER=120,opponent-slot
 Thunderclap,Mulong,110,3,100,0,Lightning,Special,"Deals damage, {EFFECT_ACCURACY} chance to inflict Zap.",,,none,0,EFFECT_ACCURACY=20,opponent-slot
 Cloud Strike,Mulong,?,2,100,0,Ice,Special,"Deals damage, {EFFECT_ACCURACY} chance to inflict Frostbite. While Storm is active, power rises to {STORM_BASE_POWER} and Frostbite chance to {STORM_EFFECT_ACCURACY}.",,,none,0,BASE_POWER=70;STORM_BASE_POWER=100;EFFECT_ACCURACY=10;STORM_EFFECT_ACCURACY=30,opponent-slot
-Brain Scramble,Rubikid,80,2,100,0,Math,Physical,"Deals damage, {EFFECT_ACCURACY} chance to cause Zap.",,,none,0,EFFECT_ACCURACY=15,opponent-slot
-Color Launch,Rubikid,110,2,100,-1,Cosmic,Physical,Deals damage. Moves last.,,,none,0,,opponent-slot
-Time Flip,Rubikid,0,2,100,0,Cosmic,Other,"Starting next turn, reverses the turn order for {DURATION} turns: priority is mirrored and slower mons act first. Switches are unaffected. Using it again while active ends it.",,,none,0,DURATION=4,none
-Preordain,Rubikid,30,1,100,0,Cosmic,Physical,"Call the target's action (Move, Swap or Rest) and deal damage. If right: Move lowers its ATK and SpATK by {DEBUFF_PERCENT}% until it switches out; Swap forces the incoming mon out to a random teammate and hits the new one; Rest steals 1 stamina. Once per switch-in.",,,mode-select,0,BASE_POWER=30;DEBUFF_PERCENT=25,opponent-slot
+Brain Scramble,Rubikid,80,2,100,0,Math,Physical,"PLACEHOLDER: damage, {EFFECT_ACCURACY} Zap.",,,none,0,EFFECT_ACCURACY=15,opponent-slot
+Color Launch,Rubikid,110,2,100,-1,Cosmic,Physical,"PLACEHOLDER: damage, moves last.",,,none,0,,opponent-slot
+Time Flip,Rubikid,0,2,100,0,Cosmic,Other,"PLACEHOLDER: reverses turn order for {DURATION:num} turns. Reuse to cancel.",,,none,0,DURATION=4,none
+Preordain,Rubikid,30,1,100,0,Cosmic,Physical,"PLACEHOLDER: damage. Guess Move (-{DEBUFF_PERCENT} ATK/SpATK), Swap (random switch) or Rest (steal {STAMINA_STEAL:num} stamina). Once per switch-in.",,,mode-select,0,BASE_POWER=30;DEBUFF_PERCENT=25;STAMINA_STEAL=1,opponent-slot
+Feed The Machine,Sloddite,0,1,100,0,Metal,Self,"PLACEHOLDER: KO a benched ally, full HP and stamina.",,,self-mon,0,,none
+Thorns And Shrapnel,Sloddite,0,2,100,0,Metal,Other,"PLACEHOLDER: entry hazard, {HAZARD_DENOM} max HP ({FED_HAZARD_DENOM} if fed).",,,none,0,HAZARD_DENOM=12;FED_HAZARD_DENOM=6,none
+Beyond The Pale,Sloddite,?,2,100,0,Cosmic,Special,"PLACEHOLDER: uses the last fed ally's first move, then a {BASE_POWER:num} power hit.",,,none,0,BASE_POWER=30,opponent-slot
+Creeping Vines,Sloddite,100,2,100,0,Nature,Special,"PLACEHOLDER: damage ({FED_BASE_POWER:num} power if fed), {RECOIL_DENOM} max HP recoil.",,,none,0,RECOIL_DENOM=3;FED_BASE_POWER=125,opponent-slot

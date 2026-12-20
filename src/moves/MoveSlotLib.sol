@@ -51,6 +51,11 @@ library MoveSlotLib {
         return IMoveSet(address(uint160(raw))).moveType(engine, battleKey);
     }
 
+    /// @notice Effect trigger chance of an inline slot.
+    function inlineEffectAccuracy(uint256 raw) internal pure returns (uint8) {
+        return uint8((raw >> 228) & 0xFF);
+    }
+
     function stamina(uint256 raw, IEngine engine, bytes32 battleKey, uint256 playerIndex, uint256 monIndex)
         internal
         view

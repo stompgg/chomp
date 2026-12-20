@@ -58,7 +58,7 @@ pub fn build_damage_calc_context(
 /// The deterministic estimator call both `_estimateDamage` ports share:
 /// accuracy=100 (always hits), volatility=0, rng=50, critRate=0, clamped
 /// to 0. The zero TYPE_CALCULATOR address is fine — it resolves statically.
-fn deterministic_damage(
+pub(crate) fn deterministic_damage(
     ctx: &mut DamageCalcContext,
     base_power: u32,
     move_type: Type,
@@ -112,6 +112,9 @@ pub fn estimate_damage_meta(ctx: &mut DamageCalcContext, meta: &MoveMeta) -> i64
 
 /// Port of `_getMoveBasePower`: basePower of a raw slot, 0 for non-attacks.
 pub fn get_move_base_power(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, raw_move_slot: U256) -> i64 {
+    if crate::sloddite::is_pale(raw_move_slot) {
+        return crate::sloddite::pale_power(sim, seat, bk, vp, mon);
+    }
     decode_meta(sim, seat, bk, vp, mon, raw_move_slot).basePower as i64
 }
 

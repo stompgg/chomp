@@ -40,8 +40,8 @@ contract VolthareTest is SinglesHelper {
 
     /**
      * Test: PreemptiveShock deals damage when switching in
-     * - When a mon with PreemptiveShock ability switches in, it should deal BASE_POWER (15)
-     *   Lightning Physical damage to the opponent's active mon
+     * - When a mon with PreemptiveShock ability switches in, it should deal BASE_POWER (10)
+     *   Lightning Special damage to the opponent's active mon
      */
     function test_preemptiveShockDealsDamage() public {
         uint256[] memory moves = new uint256[](0);
@@ -52,9 +52,9 @@ contract VolthareTest is SinglesHelper {
                 hp: 100,
                 stamina: 10,
                 speed: 100,
-                attack: 10,
+                attack: 50, // Wrong stat: a Physical hit would deal 50
                 defense: 10,
-                specialAttack: 10,
+                specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Lightning,
                 type2: Type.None,
@@ -94,12 +94,12 @@ contract VolthareTest is SinglesHelper {
         _sendIn(battleKey);
 
         // Verify that Bob's mon took damage from PreemptiveShock
-        // Damage can vary due to DEFAULT_VOL (10), so check it's within expected range
+        // 100 SpAtk into 100 SpDef deals BASE_POWER, give or take DEFAULT_VOL percent
         int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         int32 basePower = int32(preemptiveShock.BASE_POWER());
         int32 volatility = int32(preemptiveShock.DEFAULT_VOL());
-        assertTrue(bobHpDelta <= -basePower + volatility, "Bob's mon should take at least min PreemptiveShock damage");
-        assertTrue(bobHpDelta >= -basePower - volatility, "Bob's mon should take at most max PreemptiveShock damage");
+        assertTrue(bobHpDelta <= -basePower * (100 - volatility) / 100, "Bob's mon should take at least min PreemptiveShock damage");
+        assertTrue(bobHpDelta >= -basePower * (100 + volatility) / 100, "Bob's mon should take at most max PreemptiveShock damage");
     }
 
     /**

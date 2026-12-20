@@ -553,11 +553,12 @@ Processing scripts, the Solidity-to-TS/Rust transpiler, deployment order, and CI
 |------|---------|
 | `drool/mons.csv` | Mon stats: Id, Name, HP, Attack, Defense, SpAtk, SpDef, Speed, Type1, Type2, Flavor |
 | `drool/moves.csv` | Move data: Name, Mon, Power, Stamina, Accuracy, Priority, Type, Class, DevDescription, UserDescription, InputType, UnlockLevel, Constants, TargetSpec |
-| `drool/abilities.csv` | Ability assignments: Name, Mon, Effect |
+| `drool/abilities.csv` | Ability assignments: Name, Mon, Effect, Constants |
 | `drool/types.csv` | Type effectiveness chart |
 
 CSV-to-code mapping notes:
 - **Priority** in `moves.csv` is a signed offset from `DEFAULT_PRIORITY` (3). So `0` = default, `1` = faster, `-1` = slower.
+- **Description tokens** (`moves.csv`, `abilities.csv`) name a `Constants` entry that the validators check against the contract: `{NAME}` renders as a percentage (`100/value` for `_DENOM` names or `{NAME:frac}`), `{NAME:num}` as the plain number. Prefer a token to a typed number
 - **Power** can be `?` for variable-power custom moves (Tier 3/4 implementations)
 - **InputType** (`none` / `self-mon` / `opponent-mon` / `mode-select`) is client-facing metadata for the move-input UI (generated into the TS `MoveInputType`); it no longer maps to any Solidity enum
 - **TargetSpec** (kebab-case: `opponent-slot` / `self-only` / `none` / `any-other-slot` / `ally-slot` / `any-subset`; blank = `any-other-slot`) is the authoritative client-facing target domain (generated into the TS `MoveTargetSpec`) — there is no Solidity enum. `validateMoves.py` validates it behaviorally: a slot-targeting spec must consume the `targetBits` nibble in `move()`, self-only/none must ignore it

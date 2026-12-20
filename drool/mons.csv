@@ -14,4 +14,5 @@ Id,Name,HP,Attack,Defense,SpecialAttack,SpecialDefense,Speed,Type1,Type2,Flavor
 12,Nirvamma,373,202,168,140,202,177,Math,NA,"Supposedly watches the entire universe."
 13,Glob,256,180,201,115,191,151,Liquid,Faith,"A very hardy creature. Found everywhere."
 14,Mulong,388,115,188,288,138,212,Air,Lightning,"One of the Cardinal Beasts."
-15,Rubikid,390,210,185,110,260,125,Math,Cosmic,"A puzzle that solves itself, eventually."
+15,Rubikid,390,210,185,110,260,125,Math,Cosmic,"PLACEHOLDER: living puzzle cube."
+16,Sloddite,351,120,175,245,175,155,Nature,Metal,"PLACEHOLDER: overgrown TV."

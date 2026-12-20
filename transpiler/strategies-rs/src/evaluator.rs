@@ -197,7 +197,11 @@ fn best_affordable_damage(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) 
         if meta.moveClass != MoveClass::Physical && meta.moveClass != MoveClass::Special {
             continue;
         }
-        let d = estimate_damage_meta(&mut ctx, &meta);
+        let d = if crate::sloddite::is_pale(slot) {
+            crate::sloddite::pale_damage(sim, seat, bk, &mut ctx, vp, atk)
+        } else {
+            estimate_damage_meta(&mut ctx, &meta)
+        };
         if d > best {
             best = d;
         }
@@ -219,7 +223,7 @@ pub fn dot(f: &[f64; N_FEATURES], w: &Weights) -> f64 {
 
 /// Weighted position score, CPU-perspective (higher = better).
 pub fn score_state(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -> f64 {
-    dot(&features_ext(sim, seat, view, w), w)
+    dot(&features_ext(sim, seat, view, w), w) + crate::sloddite::kit_value(sim, seat, view)
 }
 
 // ── Value systems: the linear evaluator plus extra proxies for winning ───────────────────────
@@ -249,7 +253,7 @@ fn hp_frac(m: &MonSnap) -> f64 {
 /// A value system's position score, CPU-perspective: the base lanes under its weights plus the
 /// √HP lane (read only when weighted).
 pub fn score_value(sim: &mut Sim, seat: Seat, view: &BattleView, v: &ValueSpec) -> f64 {
-    let base = dot(&features_ext(sim, seat, view, &v.w), &v.w);
+    let base = score_state(sim, seat, view, &v.w);
     let sqrt = |t: &crate::view::Side| t.iter().map(|m| 100.0 * hp_frac(m).sqrt()).sum::<f64>();
     let f = if v.hp_sqrt != 0.0 { sqrt(&view.p1) - sqrt(&view.p0) } else { 0.0 };
     // `+ 0.0` keeps the sign of a zero as the former lane sum (unweighted lanes added +0.0) left it.

@@ -6470,11 +6470,16 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
+    /// @notice Raw move word in a mon's lane; 0 when the lane is empty or past the last one (a submitted
+    ///         index isn't range-checked, and the turn skips such a move).
     function getMoveForMonForBattle(bytes32 battleKey, uint256 playerIndex, uint256 monIndex, uint256 moveIndex)
         external
         view
         returns (uint256)
     {
+        if (moveIndex >= MOVE_LANES_PER_MON) {
+            return 0;
+        }
         bytes32 storageKey = _resolveStorageKey(battleKey);
         BattleConfig storage config = battleConfig[storageKey];
         return _getTeamMon(config, playerIndex, monIndex).moves[moveIndex];

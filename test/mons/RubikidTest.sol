@@ -362,6 +362,19 @@ contract RubikidTest is SinglesHelper {
     }
 
     /// @dev Struck on the bench, Rubikid is not its own teammate.
+    function test_alchemizeIgnoresOutOfRangeMove() public {
+        Mon[] memory a = new Mon[](2);
+        a[0] = _rubikid(10);
+        a[0].moves[PUNCH] = uint256(uint160(address(new SelfHitMove())));
+        a[1] = _opp(10);
+        Mon[] memory b = new Mon[](1);
+        b[0] = _opp(100);
+        bytes32 k = _startAndSendIn(a, b);
+        _play(k, PUNCH, uint8(MOVE_LANES_PER_MON), 0, 0);
+        assertLt(_hpDelta(k, 0, 0), 0, "the turn ran");
+        assertEq(_staminaDelta(k, 0, 1), 0);
+    }
+
     function test_alchemizeNeverPicksRubikidItself() public {
         mockOracle.setRNG(1); // passes 1/3
         Mon[] memory a = new Mon[](2);

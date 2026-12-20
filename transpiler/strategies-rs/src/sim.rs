@@ -139,6 +139,8 @@ pub struct Sim {
     forks: u64,
     /// [`Sim::forks`] when the decision being asked began (`game::ask`; None outside one).
     decision_from: Option<u64>,
+    /// Whether either team holds Sloddite's scored moves ([`crate::sloddite::in_teams`]).
+    pub has_sloddite: bool,
 }
 
 /// executeWithMoves's transient packing (Engine.sol).
@@ -163,6 +165,7 @@ impl Sim {
     /// exported address book); when empty, no contracts are deployed (inline-only battles). The rng
     /// oracle is always zero — the engine's inline keccak(p0Salt, p1Salt) path.
     pub fn new(mode: BattleMode, teams: [Vec<Mon>; 2], ids: [Vec<u32>; 2], book: &HashMap<String, Address>, field: Field) -> Sim {
+        let has_sloddite = crate::sloddite::in_teams(&teams);
         let [p0_team, p1_team] = teams;
         let mode_byte = match mode {
             BattleMode::Singles => Constants::BATTLE_MODE_SINGLES,
@@ -210,7 +213,7 @@ impl Sim {
         let ts = world.Engine.battleConfig.get_mut(&sk).teamSizes;
         let team_sizes = ((ts & 0x0f) as usize, (ts >> 4) as usize);
         let [p0_ids, p1_ids] = ids;
-        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode: mode, fork_counter: 0, forks: 0, decision_from: None }
+        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode: mode, fork_counter: 0, forks: 0, decision_from: None, has_sloddite }
     }
 
     pub fn mode(&self) -> BattleMode {

@@ -960,6 +960,23 @@ contract XmonTest is SinglesHelper {
         assertTrue(turn2Damage > immediateOnly, "More opponent stamina spent -> more Old Vengeance hits");
     }
 
+    // A move index past the mon's lanes is skipped, so it spends nothing and the turn still runs.
+    function test_oldVengeanceIgnoresOutOfRangeMove() public {
+        OldVengeance oldVengeance = new OldVengeance(ITypeCalculator(address(typeCalc)));
+        Mon memory mon = _createMon();
+        mon.moves = _moves(oldVengeance);
+        mon.stats.hp = 100000;
+        mon.stats.stamina = 10;
+        Mon[] memory team = _team(mon);
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
+
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        int32 rested = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
+        _turn(battleKey, 0, uint8(MOVE_LANES_PER_MON), 0, 0);
+        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), 2 * rested, "immediate hit only");
+    }
+
     /// @dev Two-mon Alice (Old Vengeance first) against Bob, whose move 1 is `bobMove`. Turn 1:
     ///      Alice casts, Bob rests. Turn 2: Alice casts, Bob answers with `bobMove`. Returns Bob's
     ///      HP loss in each turn.
