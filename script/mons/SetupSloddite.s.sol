@@ -65,7 +65,7 @@ abstract contract SlodditeDeploy is Script {
         moves[2] = 0x0030200000000000000000030000000000000000000000000000000000000000 | uint256(uint160(addrs[2]));
         moves[3] = 0x0030200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[3]));
         uint256[] memory abilities = new uint256[](1);
-        abilities[0] = uint256(uint160(addrs[4]));
+        abilities[0] = (uint256(1) << 248) | uint256(uint160(addrs[4]));
         bytes32[] memory keys = new bytes32[](0);
         bytes32[] memory values = new bytes32[](0);
         registry.createMon(16, stats, moves, abilities, keys, values);

@@ -85,17 +85,19 @@ contract BeyondThePale is IMoveSet {
             return;
         }
         if (MoveSlotLib.isInline(word)) {
+            MoveMeta memory meta =
+                MoveSlotLib.decodeMeta(word, engine, battleKey, attackerPlayerIndex, attackerMonIndex);
             engine.dispatchStandardAttack(
                 attackerPlayerIndex,
                 attackerMonIndex,
                 targetBits,
-                uint32((word >> 248) & 0xFF),
+                meta.basePower,
                 DEFAULT_ACCURACY,
                 DEFAULT_VOL,
-                Type(uint8((word >> 240) & 0xF)),
-                MoveClass(uint8((word >> 246) & 0x3)),
+                meta.moveType,
+                meta.moveClass,
                 DEFAULT_CRIT_RATE,
-                uint8((word >> 228) & 0xFF),
+                MoveSlotLib.inlineEffectAccuracy(word),
                 IEffect(address(uint160(word))),
                 rng
             );

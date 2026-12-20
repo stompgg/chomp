@@ -2,6 +2,8 @@
 
 pragma solidity ^0.8.0;
 
+// @inline-ability: singleton-local
+
 import "../../Constants.sol";
 import "../../Enums.sol";
 
@@ -12,7 +14,8 @@ import {IEffect} from "../../effects/IEffect.sol";
 import {TargetLib} from "../../lib/TargetLib.sol";
 
 /// @notice At the end of every turn Sloddite is active, it loses stamina and chips an opposing mon.
-/// @dev Runs before the Engine's round-end regen, so the loss cancels that regen and stamina never drops below 0.
+/// @dev Never takes stamina below 0. The Engine's inline regen runs after it; a global round-end effect that
+///      grants stamina (StaminaRegen, FluxField) runs before it.
 contract UnceasingAura is IAbility, BasicEffect {
     uint32 public constant BASE_POWER = 20;
     int32 public constant STAMINA_LOSS = 1;

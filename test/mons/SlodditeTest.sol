@@ -27,6 +27,7 @@ import {ChosenOne} from "../../src/mons/glob/ChosenOne.sol";
 import {HolyMolt} from "../../src/mons/glob/HolyMolt.sol";
 import {RockPull} from "../../src/mons/gorillax/RockPull.sol";
 import {ChainExpansion} from "../../src/mons/inutia/ChainExpansion.sol";
+import {HitAndDip} from "../../src/mons/inutia/HitAndDip.sol";
 import {Initialize} from "../../src/mons/inutia/Initialize.sol";
 import {TripleThink} from "../../src/mons/malalien/TripleThink.sol";
 import {Adaptor} from "../../src/mons/nirvamma/Adaptor.sol";
@@ -704,7 +705,7 @@ contract SlodditeTest is DoublesHelper {
         _copySweep(_inline(80, MoveClass.Physical, Type.Math, 2, 15, address(zap)));
     }
 
-    /// @dev A mon with five moves can drop its first, which puts its second in slot 0.
+    /// @dev Loadouts can put any of a mon's moves in slot 0.
     function test_beyondThePale_realSecondMoveSweep() public {
         ITypeCalculator tc = ITypeCalculator(address(typeCalc));
         _copySweep(_a(address(new InfernalFlame(tc, new BurnStatus()))));
@@ -719,11 +720,17 @@ contract SlodditeTest is DoublesHelper {
     }
 
     /// @dev Teammate-picking moves have no teammate to pick when copied, so they pick Sloddite.
-    function test_beyondThePale_copiedTeammateMovePicksSloddite() public {
+    function test_beyondThePale_copiedPivotKeepsSlodditeIn() public {
+        ITypeCalculator tc = ITypeCalculator(address(typeCalc));
+        _copiedPivot(address(new RoundTrip(tc)));
+        _copiedPivot(address(new HitAndDip(tc)));
+    }
+
+    function _copiedPivot(address pivot) internal {
         Mon[] memory a = new Mon[](3);
         a[0] = _noFood();
         a[1] = _slod();
-        a[2] = _food(_a(address(new RoundTrip(ITypeCalculator(address(typeCalc))))), 0);
+        a[2] = _food(_a(pivot), 0);
         Mon[] memory b = new Mon[](1);
         b[0] = _plain(50000, 10, _a(address(hit30)), 0);
         _startWithMode(a, b, _regen(), BATTLE_MODE_SINGLES);

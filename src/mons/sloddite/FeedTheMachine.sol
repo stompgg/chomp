@@ -31,13 +31,12 @@ contract FeedTheMachine is IMoveSet {
         if (!_validFood(engine, battleKey, attackerPlayerIndex, attackerMonIndex, activesPacked, food)) {
             return;
         }
-        for (uint256 i; i < MAX_ATTEMPTS; ++i) {
+        bool eaten;
+        for (uint256 i; i < MAX_ATTEMPTS && !eaten; ++i) {
             engine.dealDamage(attackerPlayerIndex, food, KO_DAMAGE);
-            if ((engine.getKOBitmap(battleKey, attackerPlayerIndex) >> food) & 1 != 0) {
-                break;
-            }
+            eaten = (engine.getKOBitmap(battleKey, attackerPlayerIndex) >> food) & 1 != 0;
         }
-        if ((engine.getKOBitmap(battleKey, attackerPlayerIndex) >> food) & 1 == 0) {
+        if (!eaten) {
             return;
         }
         SlodditeLib.recordFed(engine, attackerPlayerIndex, food);
@@ -46,13 +45,10 @@ contract FeedTheMachine is IMoveSet {
         if (hpDelta < 0) {
             engine.updateMonState(attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Hp, -hpDelta);
         }
-        int32 base = int32(
-            engine.getMonValueForBattle(battleKey, attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina)
-        );
-        int32 current =
-            engine.getMonCurrentValue(battleKey, attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina);
-        if (current < base) {
-            engine.updateMonState(attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina, base - current);
+        int32 staminaDelta =
+            engine.getMonStateForBattle(battleKey, attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina);
+        if (staminaDelta < 0) {
+            engine.updateMonState(attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina, -staminaDelta);
         }
     }
 
