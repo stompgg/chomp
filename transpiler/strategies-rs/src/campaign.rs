@@ -17,7 +17,7 @@ use chomp_rt::{Address, U256};
 use crate::bot::BattleMode;
 use crate::config::{promoted, Pilot};
 use crate::doubles::{active_slots, side_ko_bitmap, EMPTY_LANE};
-use crate::draft::{build_team_mon, draw_ids, equip_pilot_loadouts, Wrand};
+use crate::draft::{build_team_mon, draw_ids, equip_seat, Wrand};
 use crate::game::{play_on, Match, Observer, Turn, MAX_TURNS};
 use crate::replay::apply_facet;
 use crate::roster::{addr_to_word, Roster};
@@ -271,7 +271,6 @@ impl Tier {
 /// One offered opponent: its CPU, its team (unbuffed, the pilot's own loadouts) and its buffs.
 #[derive(Clone)]
 pub struct Opp {
-    pub mode: BattleMode,
     pub pilot: Pilot,
     pub team: Vec<Unit>,
     pub buffs: Vec<BuffLv>,
@@ -279,14 +278,15 @@ pub struct Opp {
 
 impl Opp {
     /// A random team of `size` for `pilot`, equipped as the pilot equips a drafted team.
-    pub fn draw(roster: &Roster, pilot: Pilot, mode: BattleMode, size: usize, rng: &mut Wrand, wseed: u32, draft: usize) -> Opp {
+    pub fn draw(roster: &Roster, pilot: Pilot, size: usize, rng: &mut Wrand, wseed: u32, draft: usize) -> Opp {
         let ids = draw_ids(roster, size, rng);
-        let team: Vec<Mon> = ids.iter().map(|&id| build_team_mon(roster.mon_by_id(id).unwrap())).collect();
-        let mut m = Match { seed: 0, max_turns: 0, mode, field: crate::sim::Field::None, teams: [Vec::new(), team], ids: [Vec::new(), ids], pilots: [pilot, pilot], peek_seat: None };
-        equip_pilot_loadouts(roster, &mut m, wseed, draft);
-        let [_, team] = m.teams;
-        let [_, ids] = m.ids;
-        Opp { mode, pilot, team: ids.into_iter().zip(team).map(|(id, mon)| Unit { id, mon }).collect(), buffs: Vec::new() }
+        let mut team: Vec<Mon> = ids.iter().map(|&id| build_team_mon(roster.mon_by_id(id).unwrap())).collect();
+        equip_seat(roster, pilot, &ids, &mut team, wseed, draft);
+        Opp { pilot, team: ids.into_iter().zip(team).map(|(id, mon)| Unit { id, mon }).collect(), buffs: Vec::new() }
+    }
+
+    pub fn mode(&self) -> BattleMode {
+        self.pilot.mode()
     }
 
     fn bst(&self) -> u32 {
@@ -408,17 +408,17 @@ fn play_battle(sim: &mut Sim, zap: Address, player: Pilot, lanes: &[Lane], size:
     let fielded = &lanes[..size];
     let teams = [fielded.iter().map(|l| l.unit.mon.clone()).collect(), opp_team];
     let ids = [fielded.iter().map(|l| l.unit.id).collect(), opp.team.iter().map(|u| u.id).collect()];
-    sim.start_sub_game(header(opp.mode, reset, size, opp.team.len()), patch, &teams, ids);
+    sim.start_sub_game(header(opp.mode(), reset, size, opp.team.len()), patch, &teams, ids);
     sync_stats(sim, lanes);
     let m = Match {
         seed,
         max_turns: MAX_TURNS,
-        mode: opp.mode,
+        mode: opp.mode(),
         field: crate::sim::Field::None,
         teams,
         ids: [Vec::new(), Vec::new()],
         pilots: [player, opp.pilot],
-        peek_seat: (opp.mode == BattleMode::Singles).then_some(1),
+        peek_seat: (opp.mode() == BattleMode::Singles).then_some(1),
     };
     let mut zapper = Zapper { level: zap_level(&opp.buffs), effect: zap, seen: [EMPTY_LANE; 2] };
     play_on(sim, &m, &mut zapper).winner
@@ -698,7 +698,7 @@ pub fn play_run(cfg: &RunCfg, run_seed: u32, index: usize) -> RunLog {
             .map(|(o, mode)| {
                 let mode = mode.unwrap_or_else(|| if roll.next() < 0.5 { BattleMode::Singles } else { BattleMode::Doubles });
                 let pilot = cfg.tiers[k].pilot(mode, &mut crng);
-                let mut opp = Opp::draw(cfg.roster, pilot, mode, cfg.rules.opp_sizes[k], &mut roll, key, k * 4 + o);
+                let mut opp = Opp::draw(cfg.roster, pilot, cfg.rules.opp_sizes[k], &mut roll, key, k * 4 + o);
                 opp.buffs = cfg.schedule.roll(k, &mut brng);
                 opp
             })
@@ -724,11 +724,11 @@ pub fn play_run(cfg: &RunCfg, run_seed: u32, index: usize) -> RunLog {
             lanes.swap(w, b);
         }
 
-        let pilot = player[(opp.mode == BattleMode::Doubles) as usize];
+        let pilot = player[(opp.mode() == BattleMode::Doubles) as usize];
         let seed = run_seed.wrapping_add((index as u32).wrapping_mul(8)).wrapping_add(k as u32);
         let winner = play_battle(&mut sim, zap, pilot, &lanes, stage.size, &opp, std::mem::take(&mut ops), k == 0, seed);
         let won = winner == Some(0);
-        log.battles.push(BattleLog { mode: opp.mode, opp: opp.pilot.name, buffs: opp.buffs.clone(), won });
+        log.battles.push(BattleLog { mode: opp.mode(), opp: opp.pilot.name, buffs: opp.buffs.clone(), won });
         if !won || k + 1 == STAGES.len() {
             break;
         }
@@ -774,7 +774,7 @@ mod tests {
         let (roster, book) = (crate::testutil::roster(), crate::testutil::book());
         let mut rng = Wrand::new(7);
         let mut lanes: Vec<Lane> = starters(roster, 2, &mut rng).into_iter().map(Lane::fresh).collect();
-        let mut opp = Opp::draw(roster, Pilot::named("search-shipped"), BattleMode::Singles, 2, &mut rng, 7, 0);
+        let mut opp = Opp::draw(roster, Pilot::named("search-shipped"), 2, &mut rng, 7, 0);
         opp.buffs = ["hp2", "damage1", "stamina1", "speed1"].map(|b| BuffLv::parse(b).unwrap()).to_vec();
         let mut patch: Vec<U256> = lanes.iter().enumerate().flat_map(|(i, l)| set_mon(0, i, &l.unit.mon)).collect();
         let half = lanes[1].max_hp() - lanes[1].max_hp() / 2;

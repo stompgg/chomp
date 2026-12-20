@@ -182,7 +182,6 @@ impl Pilot {
         self.policy.build()
     }
 
-    #[cfg(test)]
     pub fn mode(&self) -> BattleMode {
         self.policy.mode()
     }
