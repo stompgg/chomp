@@ -1283,21 +1283,22 @@ export abstract class Contract {
     }
     this._storage.sstore(this._yulStorageKey(key), value);
   }
+}
 
-  /**
-   * Fork support: `dst` is a structural clone of `src`, but the word is symbol-keyed so
-   * `Object.keys` cloning drops it — without this, a fork's struct reads a ZERO packed word
-   * (lost effect compact data / monState top bits). Copy it onto the clone: reads agree,
-   * writes stay isolated from the live battle.
-   */
-  cloneYulSlotWord(src: any, dst: any): void {
-    if (src === null || typeof src !== 'object' || dst === null || typeof dst !== 'object') return;
-    const w = (src as any)[YUL_SLOT_WORD];
-    if (w !== undefined && w !== 0n) (dst as any)[YUL_SLOT_WORD] = w;
-    // A pooled/reused dst may carry a stale word from its previous life — reads treat 0n as
-    // absent, so zeroing (not deleting) keeps the clone faithful without a shape change.
-    else if ((dst as any)[YUL_SLOT_WORD] !== undefined) (dst as any)[YUL_SLOT_WORD] = 0n;
-  }
+/**
+ * Fork support: `dst` is a structural clone of `src`, but the word is symbol-keyed so
+ * `Object.keys` cloning drops it — without this, a fork's struct reads a ZERO packed word
+ * (lost effect compact data / monState top bits). Copy it onto the clone: reads agree, writes stay
+ * isolated from the live battle. A free function, not a contract method: a fork clones hundreds of
+ * objects per turn, and a method would go through a contract proxy's external-call wrapper.
+ */
+export function copyYulSlotWord(src: any, dst: any): void {
+  if (src === null || typeof src !== 'object' || dst === null || typeof dst !== 'object') return;
+  const w = (src as any)[YUL_SLOT_WORD];
+  if (w !== undefined && w !== 0n) (dst as any)[YUL_SLOT_WORD] = w;
+  // A pooled/reused dst may carry a stale word from its previous life — reads treat 0n as
+  // absent, so zeroing (not deleting) keeps the clone faithful without a shape change.
+  else if ((dst as any)[YUL_SLOT_WORD] !== undefined) (dst as any)[YUL_SLOT_WORD] = 0n;
 }
 
 /** Key for the yul slot word — a symbol, so it can't collide with a field name. */
