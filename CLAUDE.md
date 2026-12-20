@@ -257,6 +257,8 @@ Every battle runs in one of three modes (a `uint8` in `BattleConfig.battleMode`,
    - **Forced switches** are encoded in `playerSwitchForTurnFlag`: singles uses `0`/`1` (that side
      switches) vs `2` (both act); 2-slot uses `0x80 | slotMask` (only the masked KO'd slots switch)
      vs `2` (full turn).
+     On a 2-slot mask turn every replacement takes its slot first; then switch-in effects and abilities run
+     by the entrants' current speed (ties broken by the switching sides' salts).
 5. **Battle End**: when a full side is KO'd, on timeout (`end()` after `MAX_BATTLE_DURATION`), or via
    `forfeit(battleKey)` (concede — the opposing side's lead is credited; grants no gacha rewards).
 

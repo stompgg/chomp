@@ -56,9 +56,7 @@ abstract contract ChaosEffect is BasicEffect {
         returns (bytes32, bool)
     {
         engine.dealDamage(side, mon, 2);
-        // Never leaves here: which of two simultaneous replacements enters first is a matter of slot order.
-        (data,) = _tick(data);
-        return (data, false);
+        return _tick(data);
     }
 
     function onMonSwitchOut(IEngine engine, bytes32, uint256, bytes32 data, uint256 side, uint256 mon, uint256)
