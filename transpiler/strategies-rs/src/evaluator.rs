@@ -197,7 +197,11 @@ fn best_affordable_damage(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) 
         if meta.moveClass != MoveClass::Physical && meta.moveClass != MoveClass::Special {
             continue;
         }
-        let d = estimate_damage_meta(&mut ctx, &meta);
+        let d = if crate::sloddite::is_foul(slot) {
+            crate::sloddite::foul_damage(sim, seat, bk, &mut ctx, vp, atk)
+        } else {
+            estimate_damage_meta(&mut ctx, &meta)
+        };
         if d > best {
             best = d;
         }
@@ -219,7 +223,7 @@ pub fn dot(f: &[f64; N_FEATURES], w: &Weights) -> f64 {
 
 /// Weighted position score, CPU-perspective (higher = better).
 pub fn score_state(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -> f64 {
-    dot(&features_ext(sim, seat, view, w), w)
+    dot(&features_ext(sim, seat, view, w), w) + crate::sloddite::kit_value(sim, seat, view)
 }
 
 // ── Value systems: the linear evaluator plus extra proxies for winning ───────────────────────
