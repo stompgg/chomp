@@ -38,7 +38,7 @@ contract PreemptiveShock is IAbility {
             100,
             DEFAULT_VOL,
             Type.Lightning,
-            MoveClass.Physical,
+            MoveClass.Special,
             shockRng,
             0
         );

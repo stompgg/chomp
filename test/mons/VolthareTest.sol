@@ -41,7 +41,7 @@ contract VolthareTest is SinglesHelper {
     /**
      * Test: PreemptiveShock deals damage when switching in
      * - When a mon with PreemptiveShock ability switches in, it should deal BASE_POWER (15)
-     *   Lightning Physical damage to the opponent's active mon
+     *   Lightning Special damage to the opponent's active mon
      */
     function test_preemptiveShockDealsDamage() public {
         uint256[] memory moves = new uint256[](0);
@@ -52,9 +52,9 @@ contract VolthareTest is SinglesHelper {
                 hp: 100,
                 stamina: 10,
                 speed: 100,
-                attack: 10,
+                attack: 50, // Wrong stat: a Physical hit would deal 75
                 defense: 10,
-                specialAttack: 10,
+                specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Lightning,
                 type2: Type.None,
