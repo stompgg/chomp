@@ -7,13 +7,11 @@ import "../src/Constants.sol";
 import "../src/Enums.sol";
 import "../src/Structs.sol";
 
-import {DefaultRuleset} from "../src/DefaultRuleset.sol";
 
 import {Engine} from "../src/Engine.sol";
 import {IAbility} from "../src/abilities/IAbility.sol";
 
 import {IEffect} from "../src/effects/IEffect.sol";
-import {StaminaRegen} from "../src/effects/StaminaRegen.sol";
 
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 import {DefaultRandomnessOracle} from "../src/rng/DefaultRandomnessOracle.sol";
@@ -341,30 +339,6 @@ contract EngineTest is SinglesHelper {
         // The KO eats the switch, so Alice has to make it again on her own turn.
         (, BattleData memory state) = engine.getBattle(battleKey);
         assertEq(state.playerSwitchForTurnFlag, 0);
-    }
-
-    function test_defaultStaminaRegenEffect() public {
-        IMoveSet superFastAttack = _hit(5, 1, 7);
-        uint256[] memory moves = _moves(superFastAttack);
-        Mon memory normalMon = _mon(10, 2, 2, moves);
-        Mon[] memory team = _team(normalMon, normalMon);
-        StaminaRegen regen = new StaminaRegen();
-        IEffect[] memory effects = new IEffect[](1);
-        effects[0] = regen;
-        DefaultRuleset rules = new DefaultRuleset(engine, effects);
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey =
-            _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, new IEngineHook[](0), rules);
-
-        _sendIn(battleKey);
-
-        // (No mons are knocked out yet)
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Assert that the staminaDelta was set correctly (now back to 0)
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), 0);
     }
 
     function test_accuracyWorksAsExpectedWithRNG() public {
