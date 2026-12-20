@@ -11,7 +11,7 @@ import {CruelAura} from "../../src/mons/sloddite/CruelAura.sol";
 import {FeedTheMachine} from "../../src/mons/sloddite/FeedTheMachine.sol";
 import {FoulCountenance} from "../../src/mons/sloddite/FoulCountenance.sol";
 import {Neurotoxin} from "../../src/mons/sloddite/Neurotoxin.sol";
-import {ThornsandShrapnel} from "../../src/mons/sloddite/ThornsandShrapnel.sol";
+import {ThornsAndShrapnel} from "../../src/mons/sloddite/ThornsAndShrapnel.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
 abstract contract SlodditeDeploy is Script {
@@ -25,8 +25,8 @@ abstract contract SlodditeDeploy is Script {
             deployedContracts[0] = DeployData({name: "Feed The Machine", contractAddress: addrs[0]});
         }
         {
-            addrs[1] = address(new ThornsandShrapnel());
-            deployedContracts[1] = DeployData({name: "Thorns and Shrapnel", contractAddress: addrs[1]});
+            addrs[1] = address(new ThornsAndShrapnel());
+            deployedContracts[1] = DeployData({name: "Thorns And Shrapnel", contractAddress: addrs[1]});
         }
         {
             addrs[2] = address(new FoulCountenance());

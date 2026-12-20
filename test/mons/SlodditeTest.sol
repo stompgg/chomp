@@ -33,7 +33,7 @@ import {FeedTheMachine} from "../../src/mons/sloddite/FeedTheMachine.sol";
 import {FoulCountenance} from "../../src/mons/sloddite/FoulCountenance.sol";
 import {Neurotoxin} from "../../src/mons/sloddite/Neurotoxin.sol";
 import {SlodditeLib} from "../../src/mons/sloddite/SlodditeLib.sol";
-import {ThornsandShrapnel} from "../../src/mons/sloddite/ThornsandShrapnel.sol";
+import {ThornsAndShrapnel} from "../../src/mons/sloddite/ThornsAndShrapnel.sol";
 import {Gachachacha} from "../../src/mons/sofabbi/Gachachacha.sol";
 import {ContagiousSlumber} from "../../src/mons/xmon/ContagiousSlumber.sol";
 
@@ -102,7 +102,7 @@ contract SlodditeTest is DoublesHelper {
     uint104 constant S = 7;
 
     FeedTheMachine feed;
-    ThornsandShrapnel thorns;
+    ThornsAndShrapnel thorns;
     FoulCountenance foul;
     Neurotoxin neuro;
     CruelAura aura;
@@ -120,7 +120,7 @@ contract SlodditeTest is DoublesHelper {
     function setUp() public {
         _setUpDoubles();
         feed = new FeedTheMachine();
-        thorns = new ThornsandShrapnel();
+        thorns = new ThornsAndShrapnel();
         foul = new FoulCountenance();
         neuro = new Neurotoxin(ITypeCalculator(address(typeCalc)));
         aura = new CruelAura();

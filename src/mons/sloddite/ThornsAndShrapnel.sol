@@ -13,7 +13,7 @@ import {IMoveSet} from "../../moves/IMoveSet.sol";
 import {SlodditeLib} from "./SlodditeLib.sol";
 
 /// @notice One global effect instance; its data is a bitmask of the sides that own a hazard.
-contract ThornsandShrapnel is IMoveSet, BasicEffect {
+contract ThornsAndShrapnel is IMoveSet, BasicEffect {
     int32 public constant HAZARD_DENOM = 12;
     int32 public constant FED_HAZARD_DENOM = 6;
 
