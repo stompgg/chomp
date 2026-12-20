@@ -64,7 +64,8 @@ contract SofabbiTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Nature,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(carrotHarvest))
@@ -81,7 +82,8 @@ contract SofabbiTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -144,7 +146,8 @@ contract SofabbiTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Nature,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(carrotHarvest))
@@ -159,7 +162,8 @@ contract SofabbiTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -224,7 +228,8 @@ contract SofabbiTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Air,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -239,7 +244,8 @@ contract SofabbiTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Ice,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -254,7 +260,8 @@ contract SofabbiTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Earth,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -269,7 +276,8 @@ contract SofabbiTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Nature,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -343,7 +351,8 @@ contract SofabbiTest is Test, BattleHelper {
                 // Use Type.Liquid so Liquid attacker → 1x effectiveness in TypeCalcLib
                 // (Nature defender would give 0.5x, halving the bigAttack damage).
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -417,7 +426,8 @@ contract SofabbiTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Nature,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0

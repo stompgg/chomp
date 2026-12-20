@@ -78,7 +78,8 @@ contract GachaTeamRegistryTest is Test {
             specialAttack: 10,
             specialDefense: 10,
             type1: Type.Fire,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
 
         uint256[] memory moves = new uint256[](1);
@@ -835,7 +836,8 @@ contract GachaTeamRegistryTest is Test {
             specialAttack: 1,
             specialDefense: 1,
             type1: Type.None,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory empty = new uint256[](0);
         bytes32[] memory keys = new bytes32[](0);
@@ -2024,7 +2026,8 @@ contract GachaTeamRegistryTest is Test {
             specialAttack: 10,
             specialDefense: 10,
             type1: Type.Fire,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](1);
         moves[0] = uint256(uint160(MOVE_ADDRESS));

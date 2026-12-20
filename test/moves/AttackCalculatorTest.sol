@@ -52,7 +52,8 @@ contract AttackCalculatorTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 10,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](1),
             ability: 0
@@ -69,7 +70,8 @@ contract AttackCalculatorTest is Test, BattleHelper {
                 specialAttack: 20, // High special attack
                 specialDefense: 10,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](1),
             ability: 0
@@ -329,5 +331,32 @@ contract AttackCalculatorTest is Test, BattleHelper {
 
         assertGt(damageScaledUp, baseDamage, "damage should be scaled up");
         assertLt(damageScaledDown, baseDamage, "damage should be scaled down");
+    }
+
+    function test_critBonusMultipliesCritChanceExactly() public pure {
+        assertEq(_critsPer100(5, 0), 6);
+        assertEq(_critsPer100(5, 1), 12);
+        assertEq(_critsPer100(5, 2), 18);
+        assertEq(_critsPer100(90, 1), 100);
+    }
+
+    function _critsPer100(uint256 critRate, uint8 critBonus) internal pure returns (uint256 crits) {
+        DamageCalcContext memory ctx = DamageCalcContext({
+            attackerAttack: 10,
+            attackerSpAtk: 10,
+            defenderDef: 10,
+            defenderSpDef: 10,
+            attackerCritBonus: critBonus,
+            defenderType1: Type.Fire,
+            defenderType2: Type.None
+        });
+        // The crit roll is the hash's bits 128+.
+        for (uint256 roll; roll < 100; ++roll) {
+            (, bytes32 eventType) =
+                AttackCalculator._calculateDamageCore(ctx, 100, MoveClass.Physical, 0, roll << 128, critRate);
+            if (eventType == MOVE_CRIT_EVENT_TYPE) {
+                ++crits;
+            }
+        }
     }
 }

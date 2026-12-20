@@ -59,7 +59,8 @@ abstract contract IblivionDeploy is Script {
             specialAttack: 180,
             specialDefense: 168,
             type1: Type.Yang,
-            type2: Type.Air
+            type2: Type.Air,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](4);
         moves[0] = 0x0030f00000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[1]));

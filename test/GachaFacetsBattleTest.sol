@@ -68,7 +68,8 @@ contract GachaFacetsBattleTest is Test {
             specialAttack: 10,
             specialDefense: 10,
             type1: Type.Fire,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](1);
         moves[0] = uint256(uint160(address(testMove)));

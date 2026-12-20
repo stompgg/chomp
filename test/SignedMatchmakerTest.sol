@@ -217,7 +217,8 @@ contract SignedMatchmakerTest is Test, BattleHelper {
                 specialAttack: 50,
                 specialDefense: 50,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](0),
             ability: 0

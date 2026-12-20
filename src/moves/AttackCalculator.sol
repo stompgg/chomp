@@ -138,11 +138,11 @@ library AttackCalculator {
 
         // Grab the right atk/defense stats from pre-fetched context
         if (attackSupertype == MoveClass.Physical) {
-            attackStat = uint32(int32(ctx.attackerAttack) + ctx.attackerAttackDelta);
-            defenceStat = uint32(int32(ctx.defenderDef) + ctx.defenderDefDelta);
+            attackStat = ctx.attackerAttack;
+            defenceStat = ctx.defenderDef;
         } else {
-            attackStat = uint32(int32(ctx.attackerSpAtk) + ctx.attackerSpAtkDelta);
-            defenceStat = uint32(int32(ctx.defenderSpDef) + ctx.defenderSpDefDelta);
+            attackStat = ctx.attackerSpAtk;
+            defenceStat = ctx.defenderSpDef;
         }
 
         // Prevent weird stat bugs from messing up the math
@@ -169,6 +169,10 @@ library AttackCalculator {
         uint32 critNum = 1;
         uint32 critDenom = 1;
         bytes32 eventType = NONE_EVENT_TYPE;
+        unchecked {
+            // A rate r crits on r + 1 of 100 rolls, so each bonus multiple adds another r + 1.
+            critRate += ctx.attackerCritBonus * (critRate + 1);
+        }
         if ((critRoll % 100) <= critRate) {
             critNum = CRIT_NUM;
             critDenom = CRIT_DENOM;

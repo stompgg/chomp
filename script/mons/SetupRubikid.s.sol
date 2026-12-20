@@ -51,7 +51,8 @@ abstract contract RubikidDeploy is Script {
             specialAttack: 110,
             specialDefense: 260,
             type1: Type.Math,
-            type2: Type.Cosmic
+            type2: Type.Cosmic,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](4);
         moves[0] = 0x500b20f000000000000000000000000000000000000000000000000000000000 | uint256(uint160(vm.envAddress("ZAP_STATUS")));

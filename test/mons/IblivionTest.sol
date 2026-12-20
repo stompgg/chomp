@@ -83,7 +83,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -129,7 +130,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -183,7 +185,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -199,7 +202,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -264,7 +268,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0 // No Baselight ability, so no stacks
@@ -318,7 +323,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -334,7 +340,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -389,7 +396,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -405,7 +413,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -467,7 +476,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -520,7 +530,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -569,7 +580,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -641,7 +653,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -695,7 +708,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -741,7 +755,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -790,7 +805,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -844,7 +860,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -860,7 +877,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -941,7 +959,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: iblivionMoves,
             ability: uint160(address(baselight))
@@ -957,7 +976,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: opponentMoves,
             ability: 0

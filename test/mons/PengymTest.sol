@@ -110,7 +110,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMon1Moves,
             ability: uint160(address(postWorkout))
@@ -126,7 +127,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Metal,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMon2Moves,
             ability: 0
@@ -149,7 +151,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: bobMon1Moves,
             ability: 0
@@ -285,7 +288,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 10, // Higher special attack to test Frostbite effect
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMon1Moves,
             ability: uint160(address(postWorkout))
@@ -301,7 +305,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMon2Moves,
             ability: 0
@@ -324,7 +329,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Ice,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: bobMon1Moves,
             ability: 0
@@ -451,7 +457,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -529,7 +536,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -544,7 +552,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0

@@ -93,7 +93,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Faith,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMoves,
             ability: 0
@@ -108,7 +109,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: bobMoves,
             ability: 0
@@ -194,7 +196,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(interweaving))
@@ -211,7 +214,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -279,7 +283,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 128,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -397,7 +402,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Metal,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -414,7 +420,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Nature,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -431,7 +438,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Yang,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0

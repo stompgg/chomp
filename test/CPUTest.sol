@@ -45,7 +45,8 @@ contract CPUTest is Test {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: t,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](0),
             ability: 0

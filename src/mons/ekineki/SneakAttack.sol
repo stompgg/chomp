@@ -47,32 +47,10 @@ contract SneakAttack is IMoveSet, BasicEffect {
         // Get effective crit rate (checks 999 buff)
         uint32 effectiveCritRate = NineNineNineLib._getEffectiveCritRate(engine, battleKey, attackerPlayerIndex);
 
-        // Build DamageCalcContext manually to target any opponent mon (not just active)
-        MonStats memory attackerStats = engine.getMonStatsForBattle(battleKey, attackerPlayerIndex, attackerMonIndex);
-        MonStats memory defenderStats = engine.getMonStatsForBattle(battleKey, defenderPlayerIndex, targetMonIndex);
-
-        DamageCalcContext memory ctx = DamageCalcContext({
-            attackerMonIndex: uint8(attackerMonIndex),
-            defenderMonIndex: uint8(targetMonIndex),
-            attackerAttack: attackerStats.attack,
-            attackerAttackDelta: engine.getMonStateForBattle(
-                battleKey, attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Attack
-            ),
-            attackerSpAtk: attackerStats.specialAttack,
-            attackerSpAtkDelta: engine.getMonStateForBattle(
-                battleKey, attackerPlayerIndex, attackerMonIndex, MonStateIndexName.SpecialAttack
-            ),
-            defenderDef: defenderStats.defense,
-            defenderDefDelta: engine.getMonStateForBattle(
-                battleKey, defenderPlayerIndex, targetMonIndex, MonStateIndexName.Defense
-            ),
-            defenderSpDef: defenderStats.specialDefense,
-            defenderSpDefDelta: engine.getMonStateForBattle(
-                battleKey, defenderPlayerIndex, targetMonIndex, MonStateIndexName.SpecialDefense
-            ),
-            defenderType1: defenderStats.type1,
-            defenderType2: defenderStats.type2
-        });
+        // Explicit mon indices let this reach any opponent mon, not just an active one.
+        DamageCalcContext memory ctx = engine.getDamageCalcContext(
+            battleKey, attackerPlayerIndex, attackerMonIndex, defenderPlayerIndex, targetMonIndex
+        );
 
         (int32 damage,) = AttackCalculator._calculateDamageFromContext(
             TYPE_CALCULATOR,

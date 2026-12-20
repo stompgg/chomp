@@ -61,7 +61,8 @@ abstract contract EmbursaDeploy is Script {
             specialAttack: 190,
             specialDefense: 161,
             type1: Type.Fire,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](4);
         moves[0] = 0x00f0200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[0]));

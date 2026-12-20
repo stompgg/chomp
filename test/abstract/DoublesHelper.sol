@@ -65,7 +65,8 @@ abstract contract DoublesHelper is Test {
             specialAttack: 10,
             specialDefense: 10,
             type1: Type.Air,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
     }
 

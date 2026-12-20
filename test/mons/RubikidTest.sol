@@ -116,7 +116,8 @@ contract RubikidTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Math,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: ability

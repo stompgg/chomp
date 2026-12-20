@@ -82,7 +82,8 @@ contract GorillaxTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(angery))
@@ -129,7 +130,8 @@ contract GorillaxTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -145,7 +147,8 @@ contract GorillaxTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0

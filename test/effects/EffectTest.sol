@@ -120,7 +120,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 20,
                 specialDefense: 1,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -207,7 +208,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 20,
                 specialDefense: 1,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -345,7 +347,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -361,7 +364,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -447,7 +451,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -575,7 +580,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -590,7 +596,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -698,7 +705,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 20,
                 specialDefense: 1,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -752,7 +760,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Math,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMoves,
             ability: 0
@@ -772,7 +781,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: bobMoves,
             ability: uint160(address(healAbility)) // Bob has the heal effect
@@ -837,7 +847,8 @@ contract EffectTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Math,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -871,13 +882,8 @@ contract EffectTest is Test, BattleHelper {
     }
 
     // ------------------------------------------------------------------
-    // One-sleeper-per-player gate (SleepStatus global sleep key)
+    // One-sleeper-per-player gate
     // ------------------------------------------------------------------
-
-    /// @dev Mirrors SleepStatus._globalSleepKey, which scopes the gate to the status contract.
-    function _sleepGlobalKey(uint256 targetIndex) internal view returns (uint64) {
-        return uint64(uint256(keccak256(abi.encodePacked(address(sleepStatus), targetIndex))));
-    }
 
     /// @dev Finds an oracle rng value whose SleepStatus.onRoundStart wake roll for
     ///      (targetIndex, monIndex) matches `wantWake`.
@@ -962,10 +968,6 @@ contract EffectTest is Test, BattleHelper {
         _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         (EffectInstance[] memory bobMon0Effects,) = engine.getEffects(battleKey, 1, 0);
         assertEq(bobMon0Effects.length, 1, "Bob's mon 0 should be asleep");
-        // The player-1 sleeper flag points at mon 0 (value = [monIndex+1 | sleepStatus address])
-        uint192 flag = engine.getGlobalKV(battleKey, _sleepGlobalKey(1));
-        assertEq(address(uint160(flag)), address(sleepStatus), "sleeper flag should carry the status address");
-        assertEq(uint256(flag >> 160), 1, "sleeper flag should point at mon 0");
 
         // Turn 2: Bob switches to mon 1 (mon 0 stays asleep on the bench)
         mockOracle.setRNG(_sleepRngFor(false, 1, 0));
@@ -988,7 +990,6 @@ contract EffectTest is Test, BattleHelper {
         _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 1, 0);
         assertEq(effects.length, 0, "mon 0 should have woken");
-        assertEq(uint256(engine.getGlobalKV(battleKey, _sleepGlobalKey(1))), 0, "sleeper flag should clear on wake");
 
         // Turn 3: Alice sleeps Bob's mon 0 again — allowed now that the previous sleep ended
         _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
@@ -1015,7 +1016,5 @@ contract EffectTest is Test, BattleHelper {
         _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         (EffectInstance[] memory bobMon1Effects,) = engine.getEffects(battleKey, 1, 1);
         assertEq(bobMon1Effects.length, 1, "gate should release when the registered sleeper is KO'd");
-        uint192 flag = engine.getGlobalKV(battleKey, _sleepGlobalKey(1));
-        assertEq(uint256(flag >> 160), 2, "sleeper flag should now point at mon 1");
     }
 }

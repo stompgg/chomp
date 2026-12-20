@@ -137,7 +137,8 @@ contract TestTeamRegistry is ITeamRegistry {
                 specialAttack: 0,
                 specialDefense: 0,
                 type1: Type.None,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             new uint256[](0),
             new uint256[](0)
@@ -162,7 +163,8 @@ contract TestTeamRegistry is ITeamRegistry {
             specialAttack: 0,
             specialDefense: 0,
             type1: Type.None,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
     }
 

@@ -3141,7 +3141,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         bool isTargetKnockedOut = _getMonState(config, playerIndex, monToSwitchIndex).isKnockedOut;
         bool isValid = ValidatorLogic.validateSwitch(
-            battle.turnId, activeMonIndex, monToSwitchIndex, isTargetKnockedOut, DEFAULT_MONS_PER_TEAM
+            battle.turnId, activeMonIndex, monToSwitchIndex, isTargetKnockedOut, _teamSizeOf(config, playerIndex)
         );
         if (isValid) {
             _handleSwitch(battleKey, config, battle, playerIndex, monToSwitchIndex, activeMonIndex);
@@ -5426,6 +5426,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return EFFECT_SLOTS_PER_MON * monIndex + effectIndex;
     }
 
+    /// @custom:solar-inline always
+    function _teamSizeOf(BattleConfig storage config, uint256 playerIndex) private view returns (uint256) {
+        return playerIndex == 0 ? (config.teamSizes & 0x0F) : (config.teamSizes >> 4);
+    }
+
     // Helper functions for accessing team and monState mappings
     /// @custom:solar-inline always
     function _getTeamMon(BattleConfig storage config, uint256 playerIndex, uint256 monIndex)
@@ -5932,7 +5937,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             uint256 monToSwitchIndex = uint256(extraData & EXTRA_DATA_PAYLOAD_MASK);
             bool isTargetKnockedOut = _getMonState(config, playerIndex, monToSwitchIndex).isKnockedOut;
             return ValidatorLogic.validateSwitch(
-                data.turnId, activeMonIndex, monToSwitchIndex, isTargetKnockedOut, DEFAULT_MONS_PER_TEAM
+                data.turnId, activeMonIndex, monToSwitchIndex, isTargetKnockedOut, _teamSizeOf(config, playerIndex)
             );
         }
 
@@ -6171,6 +6176,18 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return (battleConfig[storageKey].monStatusLanes >> _statusLaneShift(targetIndex, monIndex)) & 0xF;
     }
 
+    /// @notice A side's status classes (one nibble per fielded mon, lane i = mon i) and KO bitmap.
+    function getSideStatus(bytes32 battleKey, uint256 playerIndex)
+        external
+        view
+        returns (uint256 statusLanes, uint256 koBitmap)
+    {
+        BattleConfig storage config = battleConfig[_resolveStorageKey(battleKey)];
+        uint256 mask = (uint256(1) << (_teamSizeOf(config, playerIndex) << 2)) - 1;
+        statusLanes = (uint256(config.monStatusLanes) >> _statusLaneShift(playerIndex, 0)) & mask;
+        koBitmap = _getKOBitmap(config, playerIndex);
+    }
+
     /// @notice Targeted single-effect lookup. Scans a mon's (or the global) effect list for
     ///         `effectAddr` and returns its slot index + data, WITHOUT materializing the full
     ///         `EffectInstance[]` array. For abilities / move-effects that only need one known
@@ -6249,32 +6266,27 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 defenderPlayerIndex,
         uint256 defenderMonIndex
     ) internal view returns (DamageCalcContext memory ctx) {
-        ctx.attackerMonIndex = uint8(attackerMonIndex);
-        ctx.defenderMonIndex = uint8(defenderMonIndex);
-
-        // Get attacker stats
         StoredMon storage attackerMon = _getTeamMon(config, attackerPlayerIndex, attackerMonIndex);
         MonState storage attackerState = _getMonState(config, attackerPlayerIndex, attackerMonIndex);
-        ctx.attackerAttack = attackerMon.stats.attack;
-        ctx.attackerAttackDelta =
-            attackerState.attackDelta == CLEARED_MON_STATE_SENTINEL ? int32(0) : attackerState.attackDelta;
-        ctx.attackerSpAtk = attackerMon.stats.specialAttack;
-        ctx.attackerSpAtkDelta = attackerState.specialAttackDelta == CLEARED_MON_STATE_SENTINEL
-            ? int32(0)
-            : attackerState.specialAttackDelta;
+        ctx.attackerAttack = _currentStat(attackerMon.stats.attack, attackerState.attackDelta);
+        ctx.attackerSpAtk = _currentStat(attackerMon.stats.specialAttack, attackerState.specialAttackDelta);
+        ctx.attackerCritBonus = attackerMon.stats.critBonus;
 
-        // Get defender stats and types
         StoredMon storage defenderMon = _getTeamMon(config, defenderPlayerIndex, defenderMonIndex);
         MonState storage defenderState = _getMonState(config, defenderPlayerIndex, defenderMonIndex);
-        ctx.defenderDef = defenderMon.stats.defense;
-        ctx.defenderDefDelta =
-            defenderState.defenceDelta == CLEARED_MON_STATE_SENTINEL ? int32(0) : defenderState.defenceDelta;
-        ctx.defenderSpDef = defenderMon.stats.specialDefense;
-        ctx.defenderSpDefDelta = defenderState.specialDefenceDelta == CLEARED_MON_STATE_SENTINEL
-            ? int32(0)
-            : defenderState.specialDefenceDelta;
+        ctx.defenderDef = _currentStat(defenderMon.stats.defense, defenderState.defenceDelta);
+        ctx.defenderSpDef = _currentStat(defenderMon.stats.specialDefense, defenderState.specialDefenceDelta);
         ctx.defenderType1 = defenderMon.stats.type1;
         ctx.defenderType2 = defenderMon.stats.type2;
+    }
+
+    /// @dev A base stat plus its live delta, treating the cleared sentinel as 0. The boost system
+    ///      clamps boosted stats to int32 max, so the sum cannot overflow.
+    /// @custom:solar-inline always
+    function _currentStat(uint32 base, int32 delta) private pure returns (uint32) {
+        unchecked {
+            return delta == CLEARED_MON_STATE_SENTINEL ? base : uint32(int32(base) + delta);
+        }
     }
 
     /// @dev Re-points an existing ctx's defender half at another slot, so a spread sweep resolves the
@@ -6289,14 +6301,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     ) private view {
         StoredMon storage defenderMon = _getTeamMon(config, defenderPlayerIndex, defenderMonIndex);
         MonState storage defenderState = _getMonState(config, defenderPlayerIndex, defenderMonIndex);
-        ctx.defenderMonIndex = uint8(defenderMonIndex);
-        ctx.defenderDef = defenderMon.stats.defense;
-        ctx.defenderDefDelta =
-            defenderState.defenceDelta == CLEARED_MON_STATE_SENTINEL ? int32(0) : defenderState.defenceDelta;
-        ctx.defenderSpDef = defenderMon.stats.specialDefense;
-        ctx.defenderSpDefDelta = defenderState.specialDefenceDelta == CLEARED_MON_STATE_SENTINEL
-            ? int32(0)
-            : defenderState.specialDefenceDelta;
+        ctx.defenderDef = _currentStat(defenderMon.stats.defense, defenderState.defenceDelta);
+        ctx.defenderSpDef = _currentStat(defenderMon.stats.specialDefense, defenderState.specialDefenceDelta);
         ctx.defenderType1 = defenderMon.stats.type1;
         ctx.defenderType2 = defenderMon.stats.type2;
     }

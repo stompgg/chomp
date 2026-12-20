@@ -186,7 +186,8 @@ contract MainnetReplayGasTest is
             specialAttack: spa,
             specialDefense: spd,
             type1: t1,
-            type2: t2
+            type2: t2,
+            critBonus: 0
         });
     }
 

@@ -172,7 +172,8 @@ contract PreDamageHookTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -253,7 +254,8 @@ contract PreDamageHookTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -323,7 +325,8 @@ contract PreDamageHookTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0

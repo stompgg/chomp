@@ -94,7 +94,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -187,7 +188,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -202,7 +204,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -262,7 +265,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -277,7 +281,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -344,7 +349,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: slowMoves,
             ability: 0
@@ -359,7 +365,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: fastMoves,
             ability: 0
@@ -418,7 +425,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: slowMoves,
             ability: 0
@@ -433,7 +441,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: fastMoves,
             ability: 0
@@ -528,7 +537,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -582,7 +592,8 @@ contract EngineTest is Test, BattleHelper {
                 specialDefense: 1,
                 type1: Type.Liquid,
                 type2: Type.None,
-                speed: 2
+                speed: 2,
+                critBonus: 0
             }),
             // need to have enough stamina for 2 moves
             moves: moves,
@@ -631,7 +642,8 @@ contract EngineTest is Test, BattleHelper {
                 specialDefense: 1,
                 type1: Type.Liquid,
                 type2: Type.None,
-                speed: 2
+                speed: 2,
+                critBonus: 0
             }),
             // need to have enough stamina for 2 moves
             moves: moves,
@@ -681,7 +693,8 @@ contract EngineTest is Test, BattleHelper {
                 specialDefense: 1,
                 type1: Type.Liquid,
                 type2: Type.None,
-                speed: 2
+                speed: 2,
+                critBonus: 0
             }),
             // need to have enough stamina for 2 moves
             moves: moves,
@@ -730,7 +743,8 @@ contract EngineTest is Test, BattleHelper {
                 specialDefense: 1,
                 type1: Type.Liquid,
                 type2: Type.None,
-                speed: 2
+                speed: 2,
+                critBonus: 0
             }),
             // need to have enough stamina for 2 moves
             moves: moves,
@@ -793,7 +807,8 @@ contract EngineTest is Test, BattleHelper {
                 specialDefense: 1,
                 type1: Type.Liquid,
                 type2: Type.None,
-                speed: 2
+                speed: 2,
+                critBonus: 0
             }),
             // need to have enough stamina for 2 moves
             moves: normalMoves,
@@ -809,7 +824,8 @@ contract EngineTest is Test, BattleHelper {
                 specialDefense: 1,
                 type1: Type.Liquid,
                 type2: Type.None,
-                speed: 2
+                speed: 2,
+                critBonus: 0
             }),
             // need to have enough stamina for 2 moves
             moves: inaccurateMoves,
@@ -882,7 +898,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -903,7 +920,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: deathMoves,
             ability: 0
@@ -955,7 +973,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -976,7 +995,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: deathMoves,
             ability: 0
@@ -1037,7 +1057,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1086,7 +1107,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1107,7 +1129,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: deathMoves,
             ability: 0
@@ -1161,7 +1184,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1182,7 +1206,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: deathMoves,
             ability: 0
@@ -1238,7 +1263,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1257,7 +1283,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: skipMoves,
             ability: 0
@@ -1310,7 +1337,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: switchMoves,
             ability: 0
@@ -1335,7 +1363,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1384,7 +1413,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: switchMoves,
             ability: 0
@@ -1404,7 +1434,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1458,7 +1489,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: switchMoves,
             ability: 0
@@ -1478,7 +1510,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1545,7 +1578,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: switchMoves,
             ability: 0
@@ -1565,7 +1599,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1632,7 +1667,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: switchMoves,
             ability: 0
@@ -1657,7 +1693,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1722,7 +1759,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1787,7 +1825,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1844,7 +1883,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(suicideAbility))
@@ -1859,7 +1899,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -1907,7 +1948,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: switchMoves,
             ability: 0
@@ -1924,7 +1966,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: switchMoves,
             ability: uint160(address(suicideAbility))
@@ -1946,7 +1989,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -2002,7 +2046,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: switchMoves,
             ability: 0
@@ -2019,7 +2064,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: switchMoves,
             ability: uint160(address(suicideAbility))
@@ -2041,7 +2087,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -2100,7 +2147,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -2155,7 +2203,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -2214,7 +2263,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -2259,7 +2309,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -2316,7 +2367,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: empty,
             ability: 0
@@ -2413,7 +2465,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -2481,7 +2534,8 @@ contract EngineTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0

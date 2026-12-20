@@ -54,7 +54,8 @@ contract GachaTest is Test, BattleHelper {
                     specialAttack: 1,
                     specialDefense: 1,
                     type1: Type.Fire,
-                    type2: Type.None
+                    type2: Type.None,
+                    critBonus: 0
                 }),
                 new uint256[](0),
                 new uint256[](0),
@@ -92,7 +93,8 @@ contract GachaTest is Test, BattleHelper {
                     specialAttack: 1,
                     specialDefense: 1,
                     type1: Type.Fire,
-                    type2: Type.None
+                    type2: Type.None,
+                    critBonus: 0
                 }),
                 new uint256[](0),
                 new uint256[](0),
@@ -125,7 +127,8 @@ contract GachaTest is Test, BattleHelper {
                     specialAttack: 1,
                     specialDefense: 1,
                     type1: Type.Fire,
-                    type2: Type.None
+                    type2: Type.None,
+                    critBonus: 0
                 }),
                 new uint256[](0),
                 new uint256[](0),
@@ -165,7 +168,8 @@ contract GachaTest is Test, BattleHelper {
                     specialAttack: 1,
                     specialDefense: 1,
                     type1: Type.Fire,
-                    type2: Type.None
+                    type2: Type.None,
+                    critBonus: 0
                 }),
                 new uint256[](0),
                 new uint256[](0),
@@ -211,7 +215,8 @@ contract GachaTest is Test, BattleHelper {
                     specialAttack: 1,
                     specialDefense: 1,
                     type1: Type.Fire,
-                    type2: Type.None
+                    type2: Type.None,
+                    critBonus: 0
                 }),
                 new uint256[](0),
                 new uint256[](0),
@@ -254,7 +259,8 @@ contract GachaTest is Test, BattleHelper {
                     specialAttack: 1,
                     specialDefense: 1,
                     type1: Type.Fire,
-                    type2: Type.None
+                    type2: Type.None,
+                    critBonus: 0
                 }),
                 new uint256[](0),
                 new uint256[](0),
@@ -275,7 +281,8 @@ contract GachaTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](0),
             ability: 0
@@ -326,7 +333,8 @@ contract GachaTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](0),
             ability: 0
@@ -371,7 +379,8 @@ contract GachaTest is Test, BattleHelper {
                     specialAttack: 1,
                     specialDefense: 1,
                     type1: Type.Fire,
-                    type2: Type.None
+                    type2: Type.None,
+                    critBonus: 0
                 }),
                 new uint256[](0),
                 new uint256[](0),
@@ -392,7 +401,8 @@ contract GachaTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](0),
             ability: 0
@@ -447,7 +457,8 @@ contract GachaTest is Test, BattleHelper {
                     specialAttack: 1,
                     specialDefense: 1,
                     type1: Type.Fire,
-                    type2: Type.None
+                    type2: Type.None,
+                    critBonus: 0
                 }),
                 new uint256[](0),
                 new uint256[](0),
@@ -467,7 +478,8 @@ contract GachaTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](0),
             ability: 0
@@ -538,7 +550,8 @@ contract GachaTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Air,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -622,7 +635,8 @@ contract GachaTest is Test, BattleHelper {
                         specialAttack: 10,
                         specialDefense: 10,
                         type1: Type.Air,
-                        type2: Type.None
+                        type2: Type.None,
+                        critBonus: 0
                     }),
                     moves: moves,
                     ability: 0
@@ -788,7 +802,8 @@ contract GachaTest is Test, BattleHelper {
                         specialAttack: 10,
                         specialDefense: 10,
                         type1: Type.Air,
-                        type2: Type.None
+                        type2: Type.None,
+                        critBonus: 0
                     }),
                     moves: moves,
                     ability: 0

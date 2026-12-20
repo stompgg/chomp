@@ -60,7 +60,8 @@ abstract contract GhouliathDeploy is Script {
             specialAttack: 151,
             specialDefense: 202,
             type1: Type.Yin,
-            type2: Type.Fire
+            type2: Type.Fire,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](5);
         moves[0] = 0x0040200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[0]));

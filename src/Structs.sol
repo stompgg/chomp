@@ -300,6 +300,7 @@ struct MonStats {
     uint32 specialDefense;
     Type type1;
     Type type2;
+    uint8 critBonus; // Extra multiples of a move's crit chance (0 = unchanged, 1 = doubled)
 }
 
 struct Mon {
@@ -377,18 +378,12 @@ struct BattleContext {
 
 // Batch context for damage calculation to reduce external calls (7 -> 1)
 struct DamageCalcContext {
-    uint8 attackerMonIndex;
-    uint8 defenderMonIndex;
-    // Attacker stats (base + delta for physical and special)
+    // Current stats: base plus the live stat-boost delta
     uint32 attackerAttack;
-    int32 attackerAttackDelta;
     uint32 attackerSpAtk;
-    int32 attackerSpAtkDelta;
-    // Defender stats (base + delta for physical and special)
     uint32 defenderDef;
-    int32 defenderDefDelta;
     uint32 defenderSpDef;
-    int32 defenderSpDefDelta;
+    uint8 attackerCritBonus; // MonStats.critBonus
     // Defender types for type effectiveness
     Type defenderType1;
     Type defenderType2;

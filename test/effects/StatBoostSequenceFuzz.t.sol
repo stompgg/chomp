@@ -66,7 +66,8 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
                 specialAttack: base[2],
                 specialDefense: base[3],
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0

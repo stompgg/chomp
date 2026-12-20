@@ -62,7 +62,8 @@ abstract contract VolthareDeploy is Script {
             specialAttack: 255,
             specialDefense: 176,
             type1: Type.Lightning,
-            type2: Type.Cyber
+            type2: Type.Cyber,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](5);
         moves[0] = 0x5a4820a000000000000000000000000000000000000000000000000000000000 | uint256(uint160(vm.envAddress("ZAP_STATUS")));

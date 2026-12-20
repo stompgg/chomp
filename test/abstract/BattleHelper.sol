@@ -161,7 +161,8 @@ abstract contract BattleHelper is Test {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](0),
             ability: 0

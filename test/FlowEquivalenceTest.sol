@@ -66,7 +66,8 @@ contract FlowEquivalenceTest is Test, BatchHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Air,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             ability: 0,
             moves: moves

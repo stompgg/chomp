@@ -65,7 +65,8 @@ abstract contract AuroxDeploy is Script {
             specialAttack: 100,
             specialDefense: 220,
             type1: Type.Metal,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](5);
         moves[0] = 0x0030300000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[0]));
