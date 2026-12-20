@@ -20,6 +20,7 @@ import {ElementalField} from "../src/effects/battlefield/ElementalField.sol";
 import {FluxField} from "../src/effects/battlefield/FluxField.sol";
 import {Overclock} from "../src/effects/battlefield/Overclock.sol";
 import {Storm} from "../src/effects/battlefield/Storm.sol";
+import {SwitchInEffect} from "../src/effects/battlefield/SwitchInEffect.sol";
 import {UnstableField} from "../src/effects/battlefield/UnstableField.sol";
 import {WitheringField} from "../src/effects/battlefield/WitheringField.sol";
 import {BlessedStatus} from "../src/effects/status/BlessedStatus.sol";
@@ -95,6 +96,9 @@ contract EngineAndPeriphery is Script {
 
         Storm storm = new Storm();
         deployedContracts.push(DeployData({name: "STORM", contractAddress: address(storm)}));
+
+        SwitchInEffect switchInEffect = new SwitchInEffect();
+        deployedContracts.push(DeployData({name: "SWITCH IN EFFECT", contractAddress: address(switchInEffect)}));
 
         SleepStatus sleepStatus = new SleepStatus();
         deployedContracts.push(DeployData({name: "SLEEP STATUS", contractAddress: address(sleepStatus)}));
