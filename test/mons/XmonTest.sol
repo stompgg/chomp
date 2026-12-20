@@ -39,8 +39,7 @@ contract XmonTest is MonTestHelper {
             defaultRegistry,
             matchmaker,
             new IEngineHook[](0),
-            IRuleset(INLINE_STAMINA_REGEN_RULESET),
-            address(commitManager)
+            IRuleset(INLINE_STAMINA_REGEN_RULESET)
         );
         _sendIn(battleKey);
     }

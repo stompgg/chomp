@@ -63,7 +63,7 @@ it; strategies that ship are hand-ported into munch and gated there against
 
 ### Deployment Order
 
-1. `EngineAndPeriphery.s.sol` - Engine, type calculator, `SignedCommitManager`, `GachaTeamRegistry`, `SignedMatchmaker`, CPU host, `SimplePM`, shared effects
+1. `EngineAndPeriphery.s.sol` - Engine, type calculator, `GachaTeamRegistry`, `SignedMatchmaker`, CPU host, `SimplePM`, shared effects
 2. `script/mons/Setup<Mon>.s.sol` - one script per mon (moves, abilities, `createMon`), broadcast in
    ascending mon-id order because `createMon` rejects non-sequential ids. `deploy.py` derives the
    list from `mons.csv`, so a failed deploy resumes by rerunning from the mon that failed rather

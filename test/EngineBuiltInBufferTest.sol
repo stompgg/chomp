@@ -6,14 +6,115 @@ import "../src/Enums.sol";
 import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
-import {SignedCommitManagerTestBase} from "./SignedCommitManager.t.sol";
+import {IEngineHook} from "../src/IEngineHook.sol";
+import {IRuleset} from "../src/IRuleset.sol";
+import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
+import {IMoveSet} from "../src/moves/IMoveSet.sol";
 import {BatchHelper} from "./abstract/BatchHelper.sol";
+import {BattleHelper} from "./abstract/BattleHelper.sol";
+import {MockRandomnessOracle} from "./mocks/MockRandomnessOracle.sol";
+import {TestMoveFactory} from "./mocks/TestMoveFactory.sol";
+import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 
 /// @notice Adversarial + functional tests for the Engine's BUILT-IN dual-signed buffer flow
 ///         (BUILTIN_DUAL_SIGNED_MANAGER battles): submitTurnMoves / executeBuffered live in the
-///         Engine, no external SignedCommitManager. Reuses SignedCommitManagerTestBase's setup
-///         (engine + validator + matchmaker + 2-mon teams) and BatchHelper's Engine-domain signing.
-contract EngineBuiltInBufferTest is SignedCommitManagerTestBase, BatchHelper {
+///         Engine.
+contract EngineBuiltInBufferTest is BattleHelper, BatchHelper {
+    Engine engine;
+    MockRandomnessOracle mockOracle;
+    TestTeamRegistry defaultRegistry;
+    DefaultMatchmaker matchmaker;
+    TestMoveFactory moveFactory;
+
+    // Private keys for signing (addresses derived via vm.addr)
+    uint256 constant P0_PK = 0xA11CE;
+    uint256 constant P1_PK = 0xB0B;
+    address p0;
+    address p1;
+
+    function setUp() public {
+        p0 = vm.addr(P0_PK);
+        p1 = vm.addr(P1_PK);
+
+        mockOracle = new MockRandomnessOracle();
+        defaultRegistry = new TestTeamRegistry();
+        engine = new Engine(GAME_MOVES_PER_MON);
+        matchmaker = new DefaultMatchmaker(engine);
+        moveFactory = new TestMoveFactory();
+
+        _setupTeams();
+    }
+
+    function _setupTeams() internal {
+        IMoveSet testMove = moveFactory.createMove(MoveClass.Physical, Type.Fire, 10, 10);
+
+        // Build on _createMon() from BattleHelper, override stats and add a move
+        Mon memory mon = _createMon();
+        mon.stats.hp = 100;
+        mon.stats.stamina = 100;
+        mon.stats.speed = 100;
+        mon.stats.attack = 100;
+        mon.stats.defense = 100;
+        mon.stats.specialAttack = 100;
+        mon.stats.specialDefense = 100;
+        mon.moves = new uint256[](1);
+        mon.moves[0] = uint256(uint160(address(testMove)));
+
+        Mon[] memory team = new Mon[](2);
+        team[0] = mon;
+        team[1] = mon;
+
+        defaultRegistry.setTeam(p0, team);
+        defaultRegistry.setTeam(p1, team);
+
+        uint256[] memory indices = new uint256[](2);
+        indices[0] = 0;
+        indices[1] = 1;
+        defaultRegistry.setIndices(indices);
+    }
+
+    function _startBattleWith(address moveManager) internal returns (bytes32) {
+        vm.startPrank(p0);
+        address[] memory makersToAdd = new address[](1);
+        makersToAdd[0] = address(matchmaker);
+        address[] memory makersToRemove = new address[](0);
+        engine.updateMatchmakers(makersToAdd, makersToRemove);
+
+        vm.startPrank(p1);
+        engine.updateMatchmakers(makersToAdd, makersToRemove);
+
+        bytes32 salt = "";
+        uint96 p0TeamIndex = 0;
+        uint256[] memory p0TeamIndices = defaultRegistry.getMonRegistryIndicesForTeam(p0, p0TeamIndex);
+        bytes32 p0TeamHash = keccak256(abi.encodePacked(salt, p0TeamIndex, p0TeamIndices));
+
+        ProposedBattle memory proposal = ProposedBattle({
+            p0: p0,
+            p0TeamIndex: 0,
+            p0TeamHash: p0TeamHash,
+            p1: p1,
+            p1TeamIndex: 0,
+            teamRegistry: defaultRegistry,
+            rngOracle: mockOracle,
+            ruleset: IRuleset(address(0)),
+            engineHooks: new IEngineHook[](0),
+            moveManager: moveManager,
+            matchmaker: matchmaker
+        });
+
+        vm.startPrank(p0);
+        bytes32 battleKey = matchmaker.proposeBattle(proposal);
+
+        bytes32 battleIntegrityHash = matchmaker.getBattleProposalIntegrityHash(proposal);
+        vm.startPrank(p1);
+        matchmaker.acceptBattle(battleKey, 0, battleIntegrityHash);
+
+        vm.startPrank(p0);
+        matchmaker.confirmBattle(battleKey, salt, p0TeamIndex);
+
+        return battleKey;
+    }
+
     function _startBuiltIn() internal returns (bytes32 battleKey) {
         battleKey = _startBattleWith(BUILTIN_DUAL_SIGNED_MANAGER);
         vm.stopPrank(); // _startBattleWith leaves an active prank on p0
@@ -62,7 +163,6 @@ contract EngineBuiltInBufferTest is SignedCommitManagerTestBase, BatchHelper {
         attacker.drainThenKO(engine, battleKey);
     }
 
-
     function test_builtIn_happyPath_bufferThenDrain() public {
         bytes32 battleKey = _startBuiltIn();
         // Turn 0: both switch in mon 0 (buffer only).
@@ -93,8 +193,7 @@ contract EngineBuiltInBufferTest is SignedCommitManagerTestBase, BatchHelper {
     // ------------------------------ safety --------------------------------
 
     function test_builtIn_revert_submitOnExternalManagerBattle() public {
-        // Battle wired to the real external manager, NOT the sentinel.
-        bytes32 battleKey = _startBattleWith(address(signedCommitManager));
+        bytes32 battleKey = _startBattleWith(address(this));
         vm.stopPrank();
         (uint256 packedMoves, bytes32 r, bytes32 vs) = _buildTurnSubmissionForEngine(
             address(engine), battleKey, 0, SWITCH_MOVE_INDEX, 0, 1, SWITCH_MOVE_INDEX, 0, 2, P0_PK, P1_PK
@@ -152,11 +251,11 @@ contract EngineBuiltInBufferTest is SignedCommitManagerTestBase, BatchHelper {
         engine.submitTurnMoves(battleKey, packedMoves, r, vs);
     }
 
-    function test_builtIn_revert_managerDomainSignatureRejected() public {
+    function test_builtIn_revert_otherDomainSignatureRejected() public {
         bytes32 battleKey = _startBuiltIn();
-        // A revealer signature for the EXTERNAL manager domain must NOT validate against the Engine.
-        (uint256 packedMoves, bytes32 r, bytes32 vs) = _buildTurnSubmission(
-            address(signedCommitManager), battleKey, 0, SWITCH_MOVE_INDEX, 0, 1, SWITCH_MOVE_INDEX, 0, 2, P0_PK, P1_PK
+        // Signed for some other contract, such as an earlier Engine.
+        (uint256 packedMoves, bytes32 r, bytes32 vs) = _buildTurnSubmissionForEngine(
+            address(0xBEEF), battleKey, 0, SWITCH_MOVE_INDEX, 0, 1, SWITCH_MOVE_INDEX, 0, 2, P0_PK, P1_PK
         );
         vm.prank(p0);
         vm.expectRevert(Engine.InvalidSignature.selector);

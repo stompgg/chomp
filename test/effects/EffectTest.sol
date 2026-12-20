@@ -586,9 +586,7 @@ contract EffectTest is SinglesHelper {
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
 
-        bytes32 battleKey = _startBattle(
-            engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), rules, address(commitManager)
-        );
+        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), rules);
 
         _sendIn(battleKey);
 
@@ -713,20 +711,8 @@ contract EffectTest is SinglesHelper {
         // Switch both mons in (turnId 0 -> 1).
         _sendIn(battleKey);
 
-        // Move turn (turnId 1, odd): BOB commits, ALICE reveals, then BOB's reveal auto-executes —
-        // the move's direct stat write makes execute revert with StatRequiresStatBoost.
-        uint8 mv = 0;
-        uint104 salt = 0;
-        uint16 ed = 0;
-        vm.startPrank(BOB);
-        commitManager.commitMove(battleKey, keccak256(abi.encodePacked(mv, salt, ed)));
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey, mv, salt, ed, true);
-        vm.startPrank(BOB);
         vm.expectRevert(Engine.StatRequiresStatBoost.selector);
-        commitManager.revealMove(battleKey, mv, salt, ed, true);
-        vm.stopPrank();
-        engine.resetCallContext();
+        engine.executeWithMoves(battleKey, 0, 0, 0, 0, 0, 0);
     }
 
     // ------------------------------------------------------------------
@@ -848,8 +834,7 @@ contract EffectTest is SinglesHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.IsKnockedOut), 1);
 
         // Turn 3 (single-player): Bob switches in mon 1
-        vm.startPrank(BOB);
-        _revealMoveAndReset(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, 1);
+        _playForcedSwitch(engine, battleKey, 1);
 
         // Turn 4: Alice sleeps mon 1 — allowed because the registered sleeper (mon 0) is KO'd
         _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);

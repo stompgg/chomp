@@ -8,7 +8,6 @@ import "../src/Enums.sol";
 import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
 import {FrostbiteStatus} from "../src/effects/status/FrostbiteStatus.sol";
 import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
@@ -19,7 +18,6 @@ import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 /// @notice Verifies that inline packed moves work correctly in the Engine
 contract InlineMoveParityTest is Test, BattleHelper {
     Engine engine;
-    DefaultCommitManager commitManager;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
     DefaultMatchmaker matchmaker;
@@ -31,7 +29,6 @@ contract InlineMoveParityTest is Test, BattleHelper {
     function setUp() public {
         mockOracle = new MockRandomnessOracle();
         engine = new Engine(MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(engine);
         defaultRegistry = new TestTeamRegistry();
         matchmaker = new DefaultMatchmaker(engine);
     }
@@ -89,7 +86,7 @@ contract InlineMoveParityTest is Test, BattleHelper {
             rngOracle: mockOracle,
             ruleset: IRuleset(address(0)),
             engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
+            moveManager: address(this),
             matchmaker: matchmaker
         });
 
@@ -102,53 +99,6 @@ contract InlineMoveParityTest is Test, BattleHelper {
         matchmaker.confirmBattle(battleKey, salt, 0);
 
         return battleKey;
-    }
-
-    function _doSwitchTurn(bytes32 battleKey) internal {
-        uint104 salt = 0;
-        uint256 turnId = engine.getTurnIdForBattleState(battleKey);
-        bytes32 moveHash = keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, salt, uint16(0)));
-        if (turnId % 2 == 0) {
-            vm.startPrank(ALICE);
-            commitManager.commitMove(battleKey, moveHash);
-            vm.startPrank(BOB);
-            commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, 0, false);
-            vm.startPrank(ALICE);
-            commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, 0, true);
-        } else {
-            vm.startPrank(BOB);
-            commitManager.commitMove(battleKey, moveHash);
-            vm.startPrank(ALICE);
-            commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, 0, false);
-            vm.startPrank(BOB);
-            commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, salt, 0, true);
-        }
-        vm.stopPrank();
-        engine.resetCallContext();
-    }
-
-    function _doAttackTurn(bytes32 battleKey, uint8 aliceMove, uint8 bobMove) internal {
-        uint104 salt = 0;
-        uint256 turnId = engine.getTurnIdForBattleState(battleKey);
-        if (turnId % 2 == 0) {
-            bytes32 moveHash = keccak256(abi.encodePacked(aliceMove, salt, uint16(0)));
-            vm.startPrank(ALICE);
-            commitManager.commitMove(battleKey, moveHash);
-            vm.startPrank(BOB);
-            commitManager.revealMove(battleKey, bobMove, salt, 0, false);
-            vm.startPrank(ALICE);
-            commitManager.revealMove(battleKey, aliceMove, salt, 0, true);
-        } else {
-            bytes32 moveHash = keccak256(abi.encodePacked(bobMove, salt, uint16(0)));
-            vm.startPrank(BOB);
-            commitManager.commitMove(battleKey, moveHash);
-            vm.startPrank(ALICE);
-            commitManager.revealMove(battleKey, aliceMove, salt, 0, false);
-            vm.startPrank(BOB);
-            commitManager.revealMove(battleKey, bobMove, salt, 0, true);
-        }
-        vm.stopPrank();
-        engine.resetCallContext();
     }
 
     /// @notice Test basePower=0 inline move (like ChillOut) deals no damage but applies effect
@@ -186,10 +136,10 @@ contract InlineMoveParityTest is Test, BattleHelper {
         team[0] = mon;
 
         bytes32 battleKey = _startBattleInline(team, team);
-        _doSwitchTurn(battleKey);
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
 
         // Alice uses ChillOut (move 0), Bob does nothing
-        _doAttackTurn(battleKey, 0, NO_OP_MOVE_INDEX);
+        _playTurn(engine, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Bob's HP damage should only be from frostbite chip (6% of 200 = 12), NOT from basePower=0 move
         int32 bobHp = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
@@ -244,13 +194,13 @@ contract InlineMoveParityTest is Test, BattleHelper {
         team[0] = mon;
 
         bytes32 battleKey = _startBattleInline(team, team);
-        _doSwitchTurn(battleKey);
+        _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
 
         // Oracle returns the same rng for both attackers this turn.
         mockOracle.setRNG(1);
 
         // Both players use move 0 simultaneously — Alice attacks Bob with the same move Bob attacks Alice with.
-        _doAttackTurn(battleKey, 0, 0);
+        _playTurn(engine, battleKey, 0, 0, 0, 0);
 
         int32 aliceHpDelta = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);

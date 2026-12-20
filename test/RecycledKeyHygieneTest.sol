@@ -19,7 +19,7 @@ import {CustomAttack} from "./mocks/CustomAttack.sol";
 
 /// @notice Regression tests for stale BattleConfig state leaking across battles via the
 ///         MappingAllocator storage-key recycling scheme. Each test runs battle 1 to completion
-///         through the legacy commit-reveal (setMove storage) path, then asserts battle 2 — which
+///         through the stored-move (setMove) path, then asserts battle 2 — which
 ///         recycles battle 1's config storage — starts from a clean slate.
 contract RecycledKeyHygieneTest is SinglesHelper {
     IMoveSet koAttack; // move 0: KOs any small-hp mon
@@ -69,21 +69,19 @@ contract RecycledKeyHygieneTest is SinglesHelper {
     }
 
     function _startBattleWithRuleset(IRuleset ruleset) internal returns (bytes32) {
-        return _startBattle(
-            engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), ruleset, address(commitManager)
-        );
+        return _startBattle(engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), ruleset);
     }
 
-    /// @dev Runs a full battle through the commit-reveal storage path: send-in turn, then a mutual
+    /// @dev Runs a full battle through the stored-move path: send-in turn, then a mutual
     ///      KO-move turn (priority player wins). The final turn's moves are setMove-written, i.e.
     ///      they land in BattleConfig storage.
     function _runBattleToGameOver(IRuleset ruleset) internal returns (bytes32 battleKey, bytes32 storageKey) {
         battleKey = _startBattleWithRuleset(ruleset);
         storageKey = engine.getStorageKey(battleKey);
-        _sendIn(battleKey);
+        _storedTurn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0);
         // A battle cannot start and end in the same block
         vm.warp(vm.getBlockTimestamp() + 1);
-        _turn(battleKey, 0, 0, 0, 0);
+        _storedTurn(battleKey, 0, 0, 0);
         assertTrue(engine.getWinner(battleKey) != address(0), "battle 1 should be over");
     }
 
@@ -106,17 +104,10 @@ contract RecycledKeyHygieneTest is SinglesHelper {
         bytes32 battleKey1 = _startBattleWithRuleset(IRuleset(address(0)));
         bytes32 storageKey1 = engine.getStorageKey(battleKey1);
 
-        // Turn 0: Alice commits, then both players reveal WITHOUT executing — both moves are now
-        // setMove-written into config storage and the battle stalls.
-        uint104 salt = 0;
-        bytes32 aliceMoveHash = keccak256(abi.encodePacked(SWITCH_MOVE_INDEX, salt, uint16(0)));
-        vm.startPrank(ALICE);
-        commitManager.commitMove(battleKey1, aliceMoveHash);
-        vm.startPrank(BOB);
-        commitManager.revealMove(battleKey1, SWITCH_MOVE_INDEX, salt, 0, false);
-        vm.startPrank(ALICE);
-        commitManager.revealMove(battleKey1, SWITCH_MOVE_INDEX, salt, 0, false);
+        // Turn 0: both moves are stored but never executed, and the battle stalls.
         vm.stopPrank();
+        engine.setMove(battleKey1, 0, SWITCH_MOVE_INDEX, 0, 0);
+        engine.setMove(battleKey1, 1, SWITCH_MOVE_INDEX, 0, 0);
 
         // Force-end the stalled battle past MAX_BATTLE_DURATION
         vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
@@ -159,9 +150,9 @@ contract RecycledKeyHygieneTest is SinglesHelper {
 
         // Run battle 1 with a NONZERO salt so config.p0Salt/p1Salt get written via setMove.
         uint104 salt = 42;
-        _commitRevealExecuteWithSalt(battleKey1, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, salt);
+        _storedTurn(battleKey1, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, salt);
         vm.warp(vm.getBlockTimestamp() + 1);
-        _commitRevealExecuteWithSalt(battleKey1, 0, 0, salt);
+        _storedTurn(battleKey1, 0, 0, salt);
         assertTrue(engine.getWinner(battleKey1) != address(0), "battle 1 should be over");
 
         bytes32 battleKey2 = _startBattleWithRuleset(IRuleset(address(0)));
@@ -204,44 +195,20 @@ contract RecycledKeyHygieneTest is SinglesHelper {
         Mon[] memory team = _team(mon);
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
-        bytes32 battleKey2 = _startBattle(
-            engine,
-            mockOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(address(0)),
-            address(commitManager)
-        );
+        bytes32 battleKey2 =
+            _startBattle(engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), IRuleset(address(0)));
         assertEq(engine.getStorageKey(battleKey2), storageKey1, "expected recycled storage key");
         assertEq(engine.getMoveForMonForBattle(battleKey2, 0, 0, 1), 0, "stale move lane leaked");
         (BattleConfigView memory cfg,) = engine.getBattle(battleKey2);
         assertEq(cfg.teams[0][0].moves.length, 1, "view should reflect the stored move count");
     }
 
-    /// @dev Same flow as BattleHelper._commitRevealExecuteForAliceAndBob but with a caller-chosen salt.
-    function _commitRevealExecuteWithSalt(bytes32 battleKey, uint8 aliceMoveIndex, uint8 bobMoveIndex, uint104 salt)
-        internal
-    {
-        bytes32 aliceMoveHash = keccak256(abi.encodePacked(aliceMoveIndex, salt, uint16(0)));
-        bytes32 bobMoveHash = keccak256(abi.encodePacked(bobMoveIndex, salt, uint16(0)));
-        uint256 turnId = engine.getTurnIdForBattleState(battleKey);
-        if (turnId % 2 == 0) {
-            vm.startPrank(ALICE);
-            commitManager.commitMove(battleKey, aliceMoveHash);
-            vm.startPrank(BOB);
-            commitManager.revealMove(battleKey, bobMoveIndex, salt, 0, true);
-            vm.startPrank(ALICE);
-            commitManager.revealMove(battleKey, aliceMoveIndex, salt, 0, true);
-        } else {
-            vm.startPrank(BOB);
-            commitManager.commitMove(battleKey, bobMoveHash);
-            vm.startPrank(ALICE);
-            commitManager.revealMove(battleKey, aliceMoveIndex, salt, 0, true);
-            vm.startPrank(BOB);
-            commitManager.revealMove(battleKey, bobMoveIndex, salt, 0, true);
-        }
+    /// @dev A turn through `setMove` and `execute`, which keep the moves and salts in BattleConfig storage.
+    function _storedTurn(bytes32 battleKey, uint8 aliceMove, uint8 bobMove, uint104 salt) internal {
         vm.stopPrank();
+        engine.setMove(battleKey, 0, aliceMove, salt, 0);
+        engine.setMove(battleKey, 1, bobMove, salt, 0);
+        engine.execute(battleKey);
         engine.resetCallContext();
     }
 }

@@ -6,7 +6,6 @@ import {Engine} from "../../src/Engine.sol";
 import {MoveClass, Type} from "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {AttackCalculator} from "../../src/moves/AttackCalculator.sol";
 
 import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
@@ -22,7 +21,6 @@ contract AttackCalculatorTest is Test, BattleHelper {
     MockRandomnessOracle defaultOracle;
     TestTeamRegistry defaultRegistry;
     MockRandomnessOracle mockOracle;
-    DefaultCommitManager commitManager;
     DefaultMatchmaker matchmaker;
 
     bytes32 battleKey;
@@ -32,7 +30,6 @@ contract AttackCalculatorTest is Test, BattleHelper {
         engine = new Engine(GAME_MOVES_PER_MON);
         typeCalc = new TypeCalculator();
         mockOracle = new MockRandomnessOracle();
-        commitManager = new DefaultCommitManager(engine);
         defaultRegistry = new TestTeamRegistry();
         matchmaker = new DefaultMatchmaker(engine);
 
@@ -86,7 +83,7 @@ contract AttackCalculatorTest is Test, BattleHelper {
         defaultRegistry.setTeam(BOB, bobTeam);
 
         // Start battle
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
         return battleKey;
     }
 

@@ -232,12 +232,11 @@ def create_abi_file(abi: List, abi_name: str, output_file: str):
 
 
 def process_abis(out_dir: Path, game_dir: Path) -> List[Tuple[str, str]]:
-    """Process ABIs for Engine, DefaultCommitManager, and DefaultMatchmaker."""
+    """Process ABIs for the contracts munch and belch call."""
 
     # Define contracts to process: (contract_name, output_filename, abi_const_name)
     contracts = [
         ("Engine", "engine.ts", "EngineABI"),
-        ("SignedCommitManager", "commit.ts", "SignedCommitManagerABI"),
         ("DefaultMatchmaker", "matchmaker.ts", "DefaultMatchmakerABI"),
         ("SignedMatchmaker", "signed-matchmaker.ts", "SignedMatchmakerABI"),
         ("SimplePM", "simple-pm.ts", "SimplePMABI"),

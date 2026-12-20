@@ -4,9 +4,9 @@ pragma solidity ^0.8.0;
 
 import "../../src/Structs.sol";
 
+import {SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
 import {Engine} from "../../src/Engine.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {ITeamRegistry} from "../../src/game-layer/ITeamRegistry.sol";
 import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {IRandomnessOracle} from "../../src/rng/IRandomnessOracle.sol";
@@ -17,57 +17,25 @@ abstract contract BattleHelper is Test {
     address constant ALICE = address(0x1);
     address constant BOB = address(0x2);
 
-    // Helper function to commit, reveal, and execute moves for both players
-    function _commitRevealExecuteForAliceAndBob(
+    /// @dev One full singles turn. This contract is every battle's move manager. Foundry runs a whole test in
+    ///      one transaction, so the Engine's transient state is cleared by hand after each call.
+    function _playTurn(
         Engine engine,
-        DefaultCommitManager commitManager,
         bytes32 battleKey,
-        uint8 aliceMoveIndex,
-        uint8 bobMoveIndex,
-        uint16 aliceExtraData,
-        uint16 bobExtraData
+        uint8 aliceMove,
+        uint8 bobMove,
+        uint16 aliceExtra,
+        uint16 bobExtra
     ) internal {
-        uint104 salt = 0;
-        bytes32 aliceMoveHash = keccak256(abi.encodePacked(aliceMoveIndex, salt, aliceExtraData));
-        bytes32 bobMoveHash = keccak256(abi.encodePacked(bobMoveIndex, salt, bobExtraData));
-        // Decide which player commits
-        uint256 turnId = engine.getTurnIdForBattleState(battleKey);
-        if (turnId % 2 == 0) {
-            vm.startPrank(ALICE);
-            commitManager.commitMove(battleKey, aliceMoveHash);
-            vm.startPrank(BOB);
-            commitManager.revealMove(battleKey, bobMoveIndex, salt, bobExtraData, true);
-            vm.startPrank(ALICE);
-            commitManager.revealMove(battleKey, aliceMoveIndex, salt, aliceExtraData, true);
-        } else {
-            vm.startPrank(BOB);
-            commitManager.commitMove(battleKey, bobMoveHash);
-            vm.startPrank(ALICE);
-            commitManager.revealMove(battleKey, aliceMoveIndex, salt, aliceExtraData, true);
-            vm.startPrank(BOB);
-            commitManager.revealMove(battleKey, bobMoveIndex, salt, bobExtraData, true);
-        }
-        // Foundry runs all calls in a test function within a single EVM tx, so Engine's transient
-        // storage (battleKeyForWrite, _turnPXMoveEncoded, etc.) persists across execute() invocations
-        // unless we explicitly clear it. Production calls each execute in a separate tx, where the
-        // EVM auto-clears transient; this helper keeps tests in sync with that invariant.
         vm.stopPrank();
+        engine.executeWithMoves(battleKey, aliceMove, 0, aliceExtra, bobMove, 0, bobExtra);
         engine.resetCallContext();
     }
 
-    /// @notice Wrapper around `commitManager.revealMove(..., autoExecute=true)` that resets the engine's
-    /// call context afterward, so a subsequent turn in the same foundry test function starts with a
-    /// clean transient slate (see note in _commitRevealExecuteForAliceAndBob).
-    function _revealMoveAndReset(
-        Engine engine,
-        DefaultCommitManager commitManager,
-        bytes32 battleKey,
-        uint8 moveIndex,
-        uint104 salt,
-        uint16 extraData
-    ) internal {
-        commitManager.revealMove(battleKey, moveIndex, salt, extraData, true);
+    /// @dev The forced switch after a KO, for whichever side the Engine is waiting on.
+    function _playForcedSwitch(Engine engine, bytes32 battleKey, uint16 mon) internal {
         vm.stopPrank();
+        engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, 0, mon);
         engine.resetCallContext();
     }
 
@@ -75,10 +43,19 @@ abstract contract BattleHelper is Test {
         Engine engine,
         IRandomnessOracle rngOracle,
         ITeamRegistry defaultRegistry,
-        DefaultMatchmaker matchmaker,
-        address moveManager
+        DefaultMatchmaker matchmaker
     ) internal returns (bytes32) {
-        return _startBattle(engine, rngOracle, defaultRegistry, matchmaker, new IEngineHook[](0), moveManager);
+        return _startBattle(engine, rngOracle, defaultRegistry, matchmaker, new IEngineHook[](0));
+    }
+
+    function _startBattle(
+        Engine engine,
+        IRandomnessOracle rngOracle,
+        ITeamRegistry defaultRegistry,
+        DefaultMatchmaker matchmaker,
+        IEngineHook[] memory engineHooks
+    ) internal returns (bytes32) {
+        return _startBattle(engine, rngOracle, defaultRegistry, matchmaker, engineHooks, IRuleset(address(0)));
     }
 
     function _startBattle(
@@ -87,21 +64,7 @@ abstract contract BattleHelper is Test {
         ITeamRegistry defaultRegistry,
         DefaultMatchmaker matchmaker,
         IEngineHook[] memory engineHooks,
-        address moveManager
-    ) internal returns (bytes32) {
-        return _startBattle(
-            engine, rngOracle, defaultRegistry, matchmaker, engineHooks, IRuleset(address(0)), moveManager
-        );
-    }
-
-    function _startBattle(
-        Engine engine,
-        IRandomnessOracle rngOracle,
-        ITeamRegistry defaultRegistry,
-        DefaultMatchmaker matchmaker,
-        IEngineHook[] memory engineHooks,
-        IRuleset ruleset,
-        address moveManager
+        IRuleset ruleset
     ) internal returns (bytes32) {
         // Both players authorize the matchmaker
         vm.startPrank(ALICE);
@@ -130,7 +93,7 @@ abstract contract BattleHelper is Test {
             rngOracle: rngOracle,
             ruleset: ruleset,
             engineHooks: engineHooks,
-            moveManager: moveManager,
+            moveManager: address(this),
             matchmaker: matchmaker
         });
 

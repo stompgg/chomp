@@ -6,9 +6,7 @@ import "../src/Constants.sol";
 import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
-import {MonStateIndexName, MoveClass, Type} from "../src/Enums.sol";
-import {IEngine} from "../src/IEngine.sol";
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
+import {MonStateIndexName, Type} from "../src/Enums.sol";
 import {IEffect} from "../src/effects/IEffect.sol";
 import {TargetLib} from "../src/lib/TargetLib.sol";
 import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
@@ -30,7 +28,6 @@ contract TurnOrderTest is BattleHelper {
     uint8 constant BOOST = 3;
 
     Engine engine;
-    DefaultCommitManager commitManager;
     MockRandomnessOracle oracle;
     TestTeamRegistry registry;
     DefaultMatchmaker matchmaker;
@@ -45,7 +42,6 @@ contract TurnOrderTest is BattleHelper {
         oracle = new MockRandomnessOracle();
         registry = new TestTeamRegistry();
         engine = new Engine(GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
         matchmaker = new DefaultMatchmaker(engine);
         log_ = new OrderLog();
         probe = new OrderProbeMove(DEFAULT_PRIORITY, log_);
@@ -90,14 +86,14 @@ contract TurnOrderTest is BattleHelper {
         b[0].moves[LOCAL] = uint256(uint160(address(installIdle)));
         registry.setTeam(ALICE, a);
         registry.setTeam(BOB, b);
-        k = _startBattle(engine, oracle, registry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, k, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
+        k = _startBattle(engine, oracle, registry, matchmaker);
+        _playTurn(engine, k, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
     }
 
     function _turn(bytes32 k, uint8 aliceMove, uint8 bobMove, uint16 aliceExtra) internal returns (uint256 turn) {
         turn = engine.getTurnIdForBattleState(k);
         uint16 bobExtra = bobMove == SWITCH_MOVE_INDEX ? 1 : bobMove == BOOST ? _speedBoost(0) : 0;
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, k, aliceMove, bobMove, aliceExtra, bobExtra);
+        _playTurn(engine, k, aliceMove, bobMove, aliceExtra, bobExtra);
     }
 
     /// @dev StatBoostsMove payload: +100% speed for the side's `mon`.
