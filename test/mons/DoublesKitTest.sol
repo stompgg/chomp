@@ -13,6 +13,7 @@ import {Q5} from "../../src/mons/embursa/Q5.sol";
 import {Angery} from "../../src/mons/gorillax/Angery.sol";
 import {RockPull} from "../../src/mons/gorillax/RockPull.sol";
 import {HitAndDip} from "../../src/mons/inutia/HitAndDip.sol";
+import {Initialize} from "../../src/mons/inutia/Initialize.sol";
 import {Interweaving} from "../../src/mons/inutia/Interweaving.sol";
 import {CarrotHarvest} from "../../src/mons/sofabbi/CarrotHarvest.sol";
 import {Somniphobia} from "../../src/mons/xmon/Somniphobia.sol";
@@ -144,5 +145,22 @@ contract DoublesKitTest is DoublesHelper {
         _begin(a, _three(IMoveSet(address(0))));
         assertLt(_atk(1, 1), 0);
         assertEq(_atk(1, 0), 0);
+    }
+
+    // ---- Initialize ----
+
+    function test_initializePassesToTheMonThatReplacesTheCaster() public {
+        Initialize initialize = new Initialize();
+        Mon[] memory team = new Mon[](4);
+        for (uint256 i; i < 4; ++i) {
+            team[i] = _mon(_stats(1000, 10), _moves(initialize), 0);
+        }
+        _begin(team, team);
+        _turn(_side(0, 0, REST, 0), _rest());
+        assertEq(_atk(0, 0), 5);
+        _turn(_side(REST, 0, SWITCH_MOVE_INDEX, 2), _rest());
+        assertEq(_atk(0, 2), 0, "its mate's replacement gets nothing");
+        _turn(_side(SWITCH_MOVE_INDEX, 3, REST, 0), _rest());
+        assertEq(_atk(0, 3), 5);
     }
 }
