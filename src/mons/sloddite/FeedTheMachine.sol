@@ -7,6 +7,7 @@ import "../../Enums.sol";
 
 import {IEngine} from "../../IEngine.sol";
 import {MoveMeta} from "../../Structs.sol";
+import {SwitchTargetLib} from "../../lib/SwitchTargetLib.sol";
 import {TargetLib} from "../../lib/TargetLib.sol";
 import {IMoveSet} from "../../moves/IMoveSet.sol";
 import {SlodditeLib} from "./SlodditeLib.sol";
@@ -65,12 +66,15 @@ contract FeedTheMachine is IMoveSet {
         if (slot == NO_SLOT || food == slodditeIndex) {
             return false;
         }
-        (uint256 lo, uint256 hi, uint256 koBitmap) = engine.getSlotSwitchWindow(battleKey, side, slot & 1);
-        if (food < lo || food >= hi || (koBitmap >> food) & 1 != 0) {
-            return false;
-        }
-        return TargetLib.activeAt(activesPacked, side << 1) != food
-            && TargetLib.activeAt(activesPacked, (side << 1) | 1) != food;
+        (uint256 bench,,) = SwitchTargetLib.benchMask(
+            engine,
+            battleKey,
+            side,
+            slot & 1,
+            TargetLib.activeAt(activesPacked, side << 1),
+            TargetLib.activeAt(activesPacked, (side << 1) | 1)
+        );
+        return (bench >> food) & 1 != 0;
     }
 
     function stamina(IEngine, bytes32, uint256, uint256) public pure returns (uint32) {
