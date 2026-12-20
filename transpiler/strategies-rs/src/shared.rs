@@ -53,24 +53,17 @@ pub fn build_damage_calc_context(
     let attacker_stats = mon_stats(sim, seat, bk, attacker_vp, attacker_mon);
     let defender_stats = mon_stats(sim, seat, bk, defender_vp, defender_mon);
 
+    let mut current = |base: u32, vp: u8, mon: usize, stat: MonStateIndexName| -> u32 {
+        (base as i32 + mon_state(sim, seat, bk, vp, mon, stat) as i32) as u32
+    };
     let mut ctx = DamageCalcContext::default();
-    ctx.attackerMonIndex = attacker_mon as u8;
-    ctx.defenderMonIndex = defender_mon as u8;
-
-    ctx.attackerAttack = attacker_stats.attack;
-    ctx.attackerAttackDelta =
-        mon_state(sim, seat, bk, attacker_vp, attacker_mon, MonStateIndexName::Attack) as i32;
-    ctx.attackerSpAtk = attacker_stats.specialAttack;
-    ctx.attackerSpAtkDelta =
-        mon_state(sim, seat, bk, attacker_vp, attacker_mon, MonStateIndexName::SpecialAttack) as i32;
-
-    ctx.defenderDef = defender_stats.defense;
-    ctx.defenderDefDelta =
-        mon_state(sim, seat, bk, defender_vp, defender_mon, MonStateIndexName::Defense) as i32;
-    ctx.defenderSpDef = defender_stats.specialDefense;
-    ctx.defenderSpDefDelta =
-        mon_state(sim, seat, bk, defender_vp, defender_mon, MonStateIndexName::SpecialDefense) as i32;
-
+    ctx.attackerAttack = current(attacker_stats.attack, attacker_vp, attacker_mon, MonStateIndexName::Attack);
+    ctx.attackerSpAtk =
+        current(attacker_stats.specialAttack, attacker_vp, attacker_mon, MonStateIndexName::SpecialAttack);
+    ctx.attackerCritBonus = attacker_stats.critBonus;
+    ctx.defenderDef = current(defender_stats.defense, defender_vp, defender_mon, MonStateIndexName::Defense);
+    ctx.defenderSpDef =
+        current(defender_stats.specialDefense, defender_vp, defender_mon, MonStateIndexName::SpecialDefense);
     ctx.defenderType1 = defender_stats.type1;
     ctx.defenderType2 = defender_stats.type2;
     ctx

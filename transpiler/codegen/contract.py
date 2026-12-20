@@ -351,6 +351,10 @@ class ContractGenerator(BaseGenerator):
                 if ret_type and ret_type.name:
                     method_return_types[func.name] = ret_type.name
         self._ctx.current_method_return_types = method_return_types
+        self._ctx.current_method_return_type_names = {
+            func.name: func.return_parameters[0].type_name
+            for func in contract.functions if func.name and len(func.return_parameters or ()) == 1
+        }
 
     def _compute_extends_clause(self, contract: ContractDefinition) -> str:
         """Compute the extends clause for a contract class."""

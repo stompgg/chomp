@@ -215,7 +215,8 @@ class YulTranspiler:
 
     def _emit_slot_write(self, target, value: str, prefix: str) -> Optional[str]:
         name, layout, member_types = target
-        tmp = '__slotWord'
+        self._slot_writes += 1
+        tmp = '__slotWord' if self._slot_writes == 1 else f'__slotWord{self._slot_writes}'
         lines = [f'{prefix}const {tmp} = BigInt({value});']
         for f in layout.fields:
             src = tmp if f.bit_offset == 0 else f'({tmp} >> {f.bit_offset}n)'
@@ -252,6 +253,7 @@ class YulTranspiler:
         """
         self._warnings = []
         self._unmodelable = False
+        self._slot_writes = 0
         self._slot_resolver = slot_resolver
         slot_vars: Dict[str, str] = {}
 

@@ -944,6 +944,9 @@ class RustExpressionGenerator:
         world-taking callees are LOWERED to their mapping keys (the callee
         re-derives the place from world — see FuncSig.param_lowered)."""
         if not sig.needs_world:
+            entries = self._aliasable_entries(sig, arguments)
+            if entries is not None:
+                return self._emit_call_copying_entries(fn_path, sig, arguments, entries)
             shared = self._shared_storage_base(arguments)
             if shared is not None:
                 return self._emit_call_with_shared_base(fn_path, sig, arguments, shared)
@@ -1002,6 +1005,37 @@ class RustExpressionGenerator:
         body = ' '.join(lines)
         args = ', '.join(['world'] + arg_names)
         return f'{{ {body} {fn_path}({args}) }}'
+
+    def _aliasable_entries(self, sig, arguments):
+        """Indices of the mapping-entry struct arguments when 2+ share a type: they may live in one
+        mapping, where two `&mut` borrows can't coexist (E0499). Otherwise None."""
+        by_type = {}
+        for i, arg in enumerate(arguments):
+            ptype = sig.param_types[i] if i < len(sig.param_types) else UNKNOWN
+            if ptype.kind != 'struct' or not self._is_storage_ref_expr(arg):
+                continue
+            place, _ = self.emit_place(arg)
+            if '.get_mut(' in place or '.at_mut(' in place:
+                by_type.setdefault(ptype.name, []).append(i)
+        return next((idxs for idxs in by_type.values() if len(idxs) > 1), None)
+
+    def _emit_call_copying_entries(self, fn_path: str, sig, arguments, entries) -> str:
+        """Copy the entries in, call, copy them back. The callee takes no `world`, so nothing else can
+        see the entries in between."""
+        copies, args, writes = [], [], []
+        for i, arg in enumerate(arguments):
+            ptype = sig.param_types[i] if i < len(sig.param_types) else UNKNOWN
+            if i not in entries:
+                args.append(self.emit_arg(arg, ptype))
+                continue
+            place, _ = self.emit_place(arg)
+            tmp = self._ctx.fresh_temp('io')
+            copies.append(f'let mut {tmp} = {place}.clone();')
+            args.append(f'&mut {tmp}')
+            writes.append(f'{place} = {tmp};')
+        ret = self._ctx.fresh_temp('r')
+        return (f'{{ {" ".join(copies)} let {ret} = {fn_path}({", ".join(args)}); '
+                f'{" ".join(writes)} {ret} }}')
 
     def _shared_storage_base(self, arguments):
         """When 2+ args read through the SAME substituted storage local

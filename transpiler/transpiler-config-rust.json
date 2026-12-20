@@ -12,6 +12,7 @@
     "rng/DefaultRandomnessOracle.sol",
     "lib/RNGLib.sol",
     "lib/StatBoostLib.sol",
+    "lib/SubGameLib.sol",
     "lib/StaminaRegenLogic.sol",
     "lib/SwitchTargetLib.sol",
     "lib/TargetLib.sol",
@@ -41,6 +42,7 @@
   },
   "externalInterfaces": [
     "ITeamRegistry",
+    "IRunRewards",
     "IMatchmaker",
     "IRuleset"
   ],
@@ -65,7 +67,8 @@
     "_executeBatchedSlotEntry",
     "_drainSlotBuffer",
     "_drainSlotBufferThenExecute",
-    "getBufferedSlotTurns"
+    "getBufferedSlotTurns",
+    "playSubGame"
   ],
   "noopCalls": [
     "_initializeOwner",

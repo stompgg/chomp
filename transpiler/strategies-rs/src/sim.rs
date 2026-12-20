@@ -113,6 +113,8 @@ impl ExternalCalls for HarnessExt {
     ) -> (Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>) {
         panic!("getExpAndLevelsForTeams not on the battle path");
     }
+
+    fn IRunRewards_settleRun(&mut self, _t: Address, _player: Address, _battles_won: U256) {}
 }
 
 /// A hypothetical (or real) move submission for one side of a turn.
