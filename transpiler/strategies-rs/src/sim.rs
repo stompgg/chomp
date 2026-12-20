@@ -17,6 +17,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use chomp_engine::world::{deploy_all, ExternalCalls, World};
 use chomp_engine::Structs::{Battle, Mon};
+use chomp_engine::lib::SubGameLib;
 use chomp_engine::{Constants, Engine};
 use chomp_rt::{Address, B256, U256};
 
@@ -108,6 +109,24 @@ impl ExternalCalls for HarnessExt {
     fn IRunRewards_settleRun(&mut self, _t: Address, _player: Address, _battles_won: U256) {}
 }
 
+pub fn book_addr(book: &HashMap<String, Address>, name: &str) -> Address {
+    *book.get(name).unwrap_or_else(|| panic!("address book missing `{name}`"))
+}
+
+/// A world with the book's contracts deployed and the Engine at its address, before any battle.
+fn deployed_world(ext: HarnessExt, book: &HashMap<String, Address>) -> (World, Address) {
+    let mut world = World::new(Box::new(ext));
+    world.Engine = Engine::construct(Constants::GAME_MOVES_PER_MON);
+    let engine_addr = book.get("Engine").copied().unwrap_or(ENGINE_ADDR);
+    if !book.is_empty() {
+        deploy_all(&mut world, &|name: &str| book_addr(book, name));
+    }
+    world.env.current_contract = engine_addr;
+    world.env.block_timestamp = U256::from(1_800_000_000u64);
+    world.env.block_number = U256::from(1u64);
+    (world, engine_addr)
+}
+
 /// A hypothetical (or real) move submission for one side of a turn.
 #[derive(Clone, Copy, Debug)]
 pub struct HypoMove {
@@ -173,18 +192,8 @@ impl Sim {
         };
         // The field's effect address comes from the same book the engine deploys against, so a
         // field battle installs the very contract the arena dispatches.
-        let addr_of = |name: &str| -> Address { *book.get(name).unwrap_or_else(|| panic!("address book missing `{name}`")) };
-        let ruleset_effects = field.contract_name().map_or(Vec::new(), |name| vec![field.regen_marker(), addr_of(name)]);
-        let mut world = World::new(Box::new(HarnessExt { p0_team, p1_team, ruleset_effects }));
-        world.Engine = Engine::construct(Constants::GAME_MOVES_PER_MON);
-        let engine_addr = book.get("Engine").copied().unwrap_or(ENGINE_ADDR);
-        if !book.is_empty() {
-            deploy_all(&mut world, &addr_of);
-        }
-
-        world.env.current_contract = engine_addr;
-        world.env.block_timestamp = U256::from(1_800_000_000u64);
-        world.env.block_number = U256::from(1u64);
+        let ruleset_effects = field.contract_name().map_or(Vec::new(), |name| vec![field.regen_marker(), book_addr(book, name)]);
+        let (mut world, engine_addr) = deployed_world(HarnessExt { p0_team, p1_team, ruleset_effects }, book);
         world.Engine.isMatchmakerFor.get_mut(&P0).set(MATCHMAKER, true);
         world.Engine.isMatchmakerFor.get_mut(&P1).set(MATCHMAKER, true);
 
@@ -214,6 +223,46 @@ impl Sim {
         let team_sizes = ((ts & 0x0f) as usize, (ts >> 4) as usize);
         let [p0_ids, p1_ids] = ids;
         Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode: mode, fork_counter: 0, forks: 0, decision_from: None, has_sloddite }
+    }
+
+    /// A world for P0's self-play run (`Engine.playSubGame`'s held key), with no battle open yet:
+    /// each battle of the run starts with [`Sim::start_sub_game`] on the state the last one left.
+    pub fn new_run(book: &HashMap<String, Address>) -> Sim {
+        let ext = HarnessExt { p0_team: Vec::new(), p1_team: Vec::new(), ruleset_effects: Vec::new() };
+        let (world, engine_addr) = deployed_world(ext, book);
+        Sim { world, battle_key: B256::ZERO, engine_addr, team_sizes: (0, 0), team_ids: (Vec::new(), Vec::new()), battle_mode: BattleMode::Singles, fork_counter: 0, forks: 0, decision_from: None, has_sloddite: false }
+    }
+
+    /// Open the run's next sub-game as `Engine._startSubGame` does (boundary rules, then `patch`
+    /// up to its late ops), from P0. `teams` and `ids` are the fielded mons as the pilots should know
+    /// them (p0 lanes below the header's p0Size, then p1's).
+    pub fn start_sub_game(&mut self, header: U256, mut patch: Vec<U256>, teams: &[Vec<Mon>; 2], ids: [Vec<u32>; 2]) {
+        let world = &mut self.world;
+        world.reset_transient();
+        world.env.block_timestamp = world.env.block_timestamp + U256::from(1u64);
+        world.env.msg_sender = P0;
+        self.battle_key = Engine::_startSubGame(world, header, &mut patch);
+        world.reset_transient();
+        let (p0, p1) = SubGameLib::sizesOf(header);
+        self.team_sizes = (p0.to::<usize>(), p1.to::<usize>());
+        self.battle_mode = if SubGameLib::modeOf(header) == Constants::BATTLE_MODE_SINGLES { BattleMode::Singles } else { BattleMode::Doubles };
+        let [p0_ids, p1_ids] = ids;
+        self.team_ids = (p0_ids, p1_ids);
+        self.has_sloddite = crate::sloddite::in_teams(teams);
+    }
+
+    /// Apply SubGameLib patch ops to the live battle between turns, as `playSubGame` applies its late
+    /// ops after the turn-0 send-in.
+    pub fn apply_ops(&mut self, mut ops: Vec<U256>) {
+        let key = self.battle_key;
+        let sk = Engine::_getStorageKey(&mut self.world, key);
+        let world = &mut self.world;
+        world.reset_transient();
+        world.Engine.storageKeyForWrite = sk;
+        world.Engine.battleKeyForWrite = key;
+        let len = U256::from(ops.len());
+        Engine::_applyPatch(world, sk, key, &mut ops, U256::ZERO, len);
+        world.reset_transient();
     }
 
     pub fn mode(&self) -> BattleMode {
@@ -331,10 +380,11 @@ impl Sim {
         p1_extra: u16,
     ) {
         let key = self.battle_key;
+        let sk = self.storage_key(key);
         let world = &mut self.world;
         world.reset_transient();
         world.env.block_timestamp = world.env.block_timestamp + U256::from(1u64);
-        world.env.msg_sender = MOVE_MANAGER;
+        world.env.msg_sender = world.Engine.battleConfig.read(&sk, |c| c.moveManager);
         Engine::executeWithMoves(world, key, p0_mi, p0_salt, p0_extra, p1_mi, p1_salt, p1_extra);
         world.reset_transient(); // tx over; subsequent reads are boundary-clean
     }
@@ -343,10 +393,11 @@ impl Sim {
     /// analogue of `execute_turn`, driving `executeWithSlotMoves`.
     pub fn execute_slot_turn(&mut self, side0_packed: U256, side1_packed: U256) {
         let key = self.battle_key;
+        let sk = self.storage_key(key);
         let world = &mut self.world;
         world.reset_transient();
         world.env.block_timestamp = world.env.block_timestamp + U256::from(1u64);
-        world.env.msg_sender = MOVE_MANAGER;
+        world.env.msg_sender = world.Engine.battleConfig.read(&sk, |c| c.moveManager);
         Engine::executeWithSlotMoves(world, key, side0_packed, side1_packed);
         world.reset_transient();
     }

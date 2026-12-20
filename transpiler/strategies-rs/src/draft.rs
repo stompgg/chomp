@@ -29,15 +29,20 @@ impl Wrand {
         self.s as f64 / 4294967296.0
     }
     /// A uniform index below `n`.
-    fn pick(&mut self, n: usize) -> usize {
+    pub fn pick(&mut self, n: usize) -> usize {
         (self.next() * n as f64) as usize
     }
 }
 
 /// Draw TEAM_SIZE distinct mon ids — port of workload.ts:drawTeam.
 pub fn draw_team(roster: &Roster, rng: &mut Wrand) -> Vec<u32> {
+    draw_ids(roster, TEAM_SIZE, rng)
+}
+
+/// Draw `n` distinct mon ids.
+pub fn draw_ids(roster: &Roster, n: usize, rng: &mut Wrand) -> Vec<u32> {
     let mut pool: Vec<u32> = roster.mons.iter().map(|m| m.id).collect();
-    (0..TEAM_SIZE).map(|_| pool.remove(rng.pick(pool.len()))).collect()
+    (0..n).map(|_| pool.remove(rng.pick(pool.len()))).collect()
 }
 
 /// Default loadout: the first up-to-4 catalog lanes (level-0 moves), padded to 4 by repeating the

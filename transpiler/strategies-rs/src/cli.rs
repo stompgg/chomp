@@ -17,6 +17,11 @@ pub fn arg_u(args: &[String], flag: &str, def: u64) -> u64 {
     }
 }
 
+/// `flag`'s comma-separated values, each through `parse` (`def` when absent); panics on a bad value.
+pub fn list<T>(args: &[String], flag: &str, def: &str, parse: impl Fn(&str) -> Option<T>) -> Vec<T> {
+    arg(args, flag).unwrap_or(def.to_string()).split(',').map(|s| parse(s.trim()).unwrap_or_else(|| panic!("{flag}: bad value {s:?}"))).collect()
+}
+
 /// Whether the bare `flag` is present.
 pub fn has(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
