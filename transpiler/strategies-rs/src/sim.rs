@@ -87,8 +87,8 @@ struct HarnessExt {
 }
 
 impl ExternalCalls for HarnessExt {
-    fn ITeamRegistry_getTeams(&mut self, _t: Address, _p0: Address, _i0: U256, _p1: Address, _i1: U256) -> (Vec<Mon>, Vec<Mon>) {
-        (self.p0_team.clone(), self.p1_team.clone())
+    fn ITeamRegistry_getTeams(&mut self, _t: Address, _p0: Address, _i0: U256, _p1: Address, _i1: U256) -> (Vec<Mon>, Vec<Mon>, U256, U256) {
+        (self.p0_team.clone(), self.p1_team.clone(), U256::ZERO, U256::ZERO)
     }
 
     fn ITeamRegistry_isWhitelistedOpponent(&mut self, _t: Address, _addr: Address) -> bool {

@@ -192,7 +192,7 @@ contract CPUTest is Test {
         cpu.executeGame(battleKey, stream);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
-        bytes32 plainSig = keccak256("BattleComplete(bytes32,address)");
+        bytes32 plainSig = Engine.BattleComplete.selector;
         bytes32 batchSig = keccak256("BattleCompleteWithBatchTurns(bytes32,bytes)");
         bytes memory payload;
         uint256 batchCount;

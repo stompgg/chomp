@@ -12,7 +12,7 @@ import {IMoveSet} from "../src/moves/IMoveSet.sol";
 
 import {BatchHelper} from "./abstract/BatchHelper.sol";
 import {DoublesHelper} from "./abstract/DoublesHelper.sol";
-import {defaultBattle, sideWord, signOffer, signSeatFill, targetBits} from "./abstract/SlotWire.sol";
+import {battleResult, defaultBattle, sideWord, signOffer, signSeatFill, targetBits} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {RandomForceOutMove} from "./mocks/RandomForceOutMove.sol";
 import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
@@ -161,7 +161,7 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
 
             address lead = i < 2 ? p1 : p0;
             vm.expectEmit();
-            emit Engine.BattleComplete(battleKey, lead);
+            emit Engine.BattleComplete(battleKey, battleResult(lead, i < 2 ? 1 : 0, END_FORFEIT, 0, 0));
             vm.prank(seats[i]);
             engine.forfeit(battleKey);
             assertEq(engine.getWinner(battleKey), lead);
@@ -228,6 +228,10 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
 
     function test_matchmaker_namedOfferAllSeatsSign() public {
         _setDefaultTeams();
+        registry.setRoster(p0, 0xA);
+        registry.setRoster(p1, 0xB);
+        registry.setRoster(p2, 0xC);
+        registry.setRoster(p3, 0xD);
         BattleOffer memory offer = _offer();
         bytes[4] memory seatSigs;
         // Canonical order [p0, p2, p1, p3]; p3 submits so its slot stays empty (msg.sender rule).
@@ -237,7 +241,9 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
 
         (bytes32 expectedKey,) = engine.computePartyKey(p0, p1, p2, p3);
         vm.expectEmit(true, false, false, true);
-        emit Engine.SlotBattleStart(expectedKey, p0, p1, BATTLE_MODE_MULTI, p2, p3);
+        emit Engine.MultiBattleStart(
+            expectedKey, p0, p1, p2, p3, uint256(BATTLE_MODE_MULTI) << 160, 0xA | (0xC << 128), 0xB | (0xD << 128)
+        );
         vm.prank(p3);
         signedMatchmaker.startGame(offer, 0, seatSigs);
     }

@@ -96,9 +96,27 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     error RunNotLive();
 
     // Events
-    event BattleStart(bytes32 indexed battleKey, address p0, address p1);
-    // 2-slot battles announce their mode; singles keeps the legacy BattleStart shape.
-    event SlotBattleStart(bytes32 indexed battleKey, address p0, address p1, uint8 battleMode, address p2, address p3);
+    //
+    // A roster word describes one side's team: 32 bits per roster index, low bits first,
+    //   [monId 8 | facet 4 | four catalog move lanes 4x4, 0xF = empty | boon 4 (sub-games only)]
+    // The ids and lanes refer to the battle's team registry.
+
+    // Singles and doubles. `info` = [ruleset 160 | battleMode 8 | p0TeamIndex 16 | p1TeamIndex 16], low bits first.
+    event BattleStart(
+        bytes32 indexed battleKey, address p0, address p1, uint256 info, uint256 p0Roster, uint256 p1Roster
+    );
+    // Multi: p0 and p2 against p1 and p3. `info` adds [p2TeamIndex 16 | p3TeamIndex 16]. Each roster holds the
+    // lead's mons at 0-3 and the ally's at 4-7.
+    event MultiBattleStart(
+        bytes32 indexed battleKey,
+        address p0,
+        address p1,
+        address p2,
+        address p3,
+        uint256 info,
+        uint256 p0Roster,
+        uint256 p1Roster
+    );
     // packedMoves layout (per-lane sentinel: lane bytes all zero == player did not submit):
     //   bits   0-  7  p0 monIndex        (uint8)
     //   bits   8- 15  p0 packedMoveIndex (uint8, 0 = not submitted)
@@ -111,7 +129,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     //   bits 104-207  p1 salt (uint104)
     event MonMoves(bytes32 indexed battleKey, uint256 packedMoves, uint256 packedSalts);
     event EngineExecute(bytes32 indexed battleKey);
-    event BattleComplete(bytes32 indexed battleKey, address winner);
+    // `result` = [winner 160 | winning side 8 | END_* reason 8 | turns played 16 | KO bitmap per side 8 + 8], low
+    // bits first. In Multi the winner is the winning side's lead.
+    event BattleComplete(bytes32 indexed battleKey, uint256 result);
     // CPU one-tx completion (executeBatchedTurns only): winner + every executed turn, for off-chain
     // replay. Replaces the plain BattleComplete on the CPU path (which emits no per-turn events, so this
     // carries the full move list). The built-in PvP drain does NOT use this — it announces moves via
@@ -127,12 +147,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     // side-0 wire word low 152 bits (19B) + side-1 word low 48 bits (6B; the CPU-side salt is
     // always 0 on the batched path, so it is dropped).
     event BattleCompleteWithBatchSlotTurns(bytes32 indexed battleKey, bytes payload);
-    // A self-play sub-game. `id` = [Run.subGames 96 | player 160], which its completion event carries too: the
-    // battle key, the same word with number 0, is shared by all of a player's sub-games.
-    // `info` = [battles already won 16 | mode 8 | p0Size 8 | p1Size 8]. Each roster word has 32 bits per lane,
-    // [monId 8 | facet 4 | four catalog move lanes 4x4 | boon 4]: supplied by the caller for display, never
-    // read on-chain.
-    event SubGameStart(bytes32 indexed id, address p0, uint256 info, uint256 p0Roster, uint256 p1Roster);
+    // A finished self-play sub-game. `id` = [player 160 | Run.subGames 96]: the battle key, the same word with
+    // number 0, is shared by all of a player's sub-games. `info` = [battles won before it 16 | mode 8 | SubGameLib
+    // flags 8 | p0Size 8 | p1Size 8]; the first battle of a run has FLAG_RESET. `payload` is
+    // BattleCompleteWithBatchTurns' in singles and BattleCompleteWithBatchSlotTurns' in doubles. The caller
+    // supplies the rosters for display and the Engine never reads them: the mons it played are in the patch.
+    event SubGameComplete(
+        bytes32 indexed id, address player, uint256 info, uint256 p0Roster, uint256 p1Roster, bytes payload
+    );
     // Emitted by the built-in dual-signed buffer flow when a turn is staged (submitTurnMoves) or
     // submitted-and-executed (submitTurnMovesAndExecute). Both players' moves are known at submit, so
     // the full per-turn move data is published here in real time and the drain emits NO per-turn events.
@@ -349,7 +371,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // side's two seat teams into one roster with a FIXED stride-4 partition (seat 0 owns
         // [0..3], seat 1 owns [4..7]) — launch shape requires exactly 4 mons per seat so the
         // side KO mask stays contiguous.
-        (Mon[] memory p0Team, Mon[] memory p1Team) =
+        (Mon[] memory p0Team, Mon[] memory p1Team, uint256 p0Roster, uint256 p1Roster) =
             battle.teamRegistry.getTeams(battle.p0, battle.p0TeamIndex, battle.p1, battle.p1TeamIndex);
         if (battleMode == BATTLE_MODE_MULTI) {
             // CPU seats (registry whitelisted opponents) shape the committer/revealer rotation:
@@ -372,13 +394,15 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 p3: battle.p3,
                 p3TeamIndex: uint16(battle.p3TeamIndex)
             });
-            (Mon[] memory p2Team, Mon[] memory p3Team) =
+            (Mon[] memory p2Team, Mon[] memory p3Team, uint256 p2Roster, uint256 p3Roster) =
                 battle.teamRegistry.getTeams(battle.p2, battle.p2TeamIndex, battle.p3, battle.p3TeamIndex);
             if (p0Team.length != 4 || p1Team.length != 4 || p2Team.length != 4 || p3Team.length != 4) {
                 revert InvalidBattleConfig();
             }
             p0Team = _concatTeams(p0Team, p2Team);
             p1Team = _concatTeams(p1Team, p3Team);
+            p0Roster |= p2Roster << 128;
+            p1Roster |= p3Roster << 128;
         }
 
         // Team sizes (packed: lower 4 bits = p0, upper 4 bits = p1) — written with the
@@ -500,10 +524,15 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
         }
 
-        if (battleMode == BATTLE_MODE_SINGLES) {
-            emit BattleStart(battleKey, battle.p0, battle.p1);
+        uint256 info = uint256(uint160(address(battle.ruleset))) | (uint256(battleMode) << 160)
+            | (uint256(uint16(battle.p0TeamIndex)) << 168) | (uint256(uint16(battle.p1TeamIndex)) << 184);
+        if (battleMode != BATTLE_MODE_MULTI) {
+            emit BattleStart(battleKey, battle.p0, battle.p1, info, p0Roster, p1Roster);
         } else {
-            emit SlotBattleStart(battleKey, battle.p0, battle.p1, battleMode, battle.p2, battle.p3);
+            info |= (uint256(uint16(battle.p2TeamIndex)) << 200) | (uint256(uint16(battle.p3TeamIndex)) << 216);
+            emit MultiBattleStart(
+                battleKey, battle.p0, battle.p1, battle.p2, battle.p3, info, p0Roster, p1Roster
+            );
         }
     }
 
@@ -1417,7 +1446,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // CPU one-tx path (emitBattleComplete=false) suppresses BattleComplete here —
             // executeBatchedTurns emits BattleCompleteWithBatchTurns after the loop with the full turn
             // list. Legacy + the PvP buffer drain (emitBattleComplete=true) emit the normal BattleComplete.
-            _handleGameOver(battleKey, winner, emitBattleComplete);
+            _handleGameOver(battleKey, winner, emitBattleComplete, END_KO);
             return winner;
         }
 
@@ -1484,7 +1513,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // cold path; the writes are cheap no-ops when the slots are already clear.
             config.p0Move.packedMoveIndex = 0;
             config.p1Move.packedMoveIndex = 0;
-            _handleGameOver(battleKey, data.p0, true);
+            _handleGameOver(battleKey, data.p0, true, END_TIMEOUT);
         }
     }
 
@@ -1515,13 +1544,13 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // Same freed-key hygiene as end(): no live IS_REAL_TURN_BIT on a recycled config.
         config.p0Move.packedMoveIndex = 0;
         config.p1Move.packedMoveIndex = 0;
-        _handleGameOver(battleKey, (forfeiterSide == 0) ? data.p1 : data.p0, true);
+        _handleGameOver(battleKey, (forfeiterSide == 0) ? data.p1 : data.p0, true, END_FORFEIT);
     }
 
     /// @param emitBattleComplete When false (batched path), the plain BattleComplete emit is
     ///        suppressed — `executeBatchedTurns` emits BattleCompleteWithBatchTurns instead so the
     ///        winner + full turn list arrive in one log. Hooks (GachaEvent) + key-free still run.
-    function _handleGameOver(bytes32 battleKey, address winner, bool emitBattleComplete) internal {
+    function _handleGameOver(bytes32 battleKey, address winner, bool emitBattleComplete, uint8 reason) internal {
         bytes32 storageKey = storageKeyForWrite;
         BattleConfig storage config = battleConfig[storageKey];
 
@@ -1541,7 +1570,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _freeStorageKey(battleKey, storageKey);
         }
         if (emitBattleComplete) {
-            emit BattleComplete(battleKey, winner);
+            BattleData storage data = battleData[battleKey];
+            // The turn that knocks a side out is never advanced past.
+            uint256 turns = reason == END_KO ? uint256(data.turnId) + 1 : data.turnId;
+            emit BattleComplete(
+                battleKey,
+                uint256(uint160(winner)) | (uint256(data.winnerIndex) << 160) | (uint256(reason) << 168)
+                    | (turns << 176) | (uint256(config.koBitmaps) << 192)
+            );
         }
     }
 
@@ -1555,7 +1591,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     /// @notice Starts the caller's next sub-game, plays it to the end and records the result.
     /// @param header SubGameLib header word.
-    /// @param rosters Display words for SubGameStart, one per side.
+    /// @param rosters Display words for SubGameComplete, one per side.
     /// @param patch SubGameLib ops, applied to the carried state.
     /// @param moves MoveStreamLib stream for the header's mode; must reach a winner.
     function playSubGame(
@@ -1568,7 +1604,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             revert SubGameInProgress();
         }
         _resetBatchedTurnTransients();
-        bytes32 battleKey = _startSubGame(header, rosters, patch);
+        bytes32 battleKey = _startSubGame(header, patch);
         uint8 mode = SubGameLib.modeOf(header);
 
         uint256 stride = mode == BATTLE_MODE_SINGLES ? MoveStreamLib.SINGLES_TURN_BYTES : MoveStreamLib.SLOT_TURN_BYTES;
@@ -1594,13 +1630,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             ++executed;
         }
 
-        bytes32 id = _subGameKey(msg.sender, runs[msg.sender].subGames);
-        bytes memory payload = abi.encodePacked(winner, moves[:executed * stride]);
-        if (mode == BATTLE_MODE_SINGLES) {
-            emit BattleCompleteWithBatchTurns(id, payload);
-        } else {
-            emit BattleCompleteWithBatchSlotTurns(id, payload);
-        }
+        emit SubGameComplete(
+            _subGameKey(msg.sender, runs[msg.sender].subGames),
+            msg.sender,
+            uint256(runs[msg.sender].battlesWon) | (uint256(uint32(header >> 160)) << 16),
+            rosters[0],
+            rosters[1],
+            abi.encodePacked(winner, moves[:executed * stride])
+        );
         _clearWriteContext();
 
         bool won = winner == msg.sender;
@@ -1631,10 +1668,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     /// @dev Opens the next sub-game on the player's held key and leaves the write context set. Separate
     ///      from the play loop so a client can apply a patch and then step turns.
-    function _startSubGame(uint256 header, uint256[2] calldata rosters, uint256[] calldata patch)
-        internal
-        returns (bytes32 battleKey)
-    {
+    function _startSubGame(uint256 header, uint256[] calldata patch) internal returns (bytes32 battleKey) {
         uint8 mode = SubGameLib.modeOf(header);
         (uint256 p0Size, uint256 p1Size) = SubGameLib.sizesOf(header);
         if (mode > BATTLE_MODE_DOUBLES || p0Size > 8 || p1Size > 8) {
@@ -1651,7 +1685,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         } else if (!run.live) {
             revert RunNotLive();
         }
-        uint256 number = ++run.subGames;
+        ++run.subGames;
 
         // The held key is outside the allocator's pool, so it serves as battle key and storage key alike.
         battleKey = _subGameKey(msg.sender, 0);
@@ -1677,14 +1711,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         // Slot 0 stands on a live mon until the send-in: a 2-slot lane holding a KO'd one can't act.
         battleData[battleKey].activeMonIndex = uint16(_firstNonKOed(config, 0) | (_firstNonKOed(config, 1) << 8));
-
-        emit SubGameStart(
-            _subGameKey(msg.sender, number),
-            msg.sender,
-            uint256(run.battlesWon) | (uint256(mode) << 16) | (p0Size << 24) | (p1Size << 32),
-            rosters[0],
-            rosters[1]
-        );
     }
 
     /// @dev The player's held key (number 0) or the event id of their `number`th sub-game. Ordinary battle keys
@@ -3594,7 +3620,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             revert InvalidBattleConfig();
         }
         partyHash = keccak256(abi.encode(seats[0], seats[1], seats[2], seats[3]));
-        battleKey = keccak256(abi.encode(partyHash, pairHashNonces[partyHash]));
+        battleKey = keccak256(abi.encode(partyHash, pairHashNonces[partyHash], address(this)));
     }
 
     /// @notice Seats in canonical rotation order [p0, p2, p1, p3] (side-major; D18). p2/p3 are
@@ -3617,7 +3643,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         (address lo, address hi) = uint256(uint160(p0)) > uint256(uint160(p1)) ? (p1, p0) : (p0, p1);
         pairHash = keccak256(abi.encode(lo, hi));
         uint256 pairHashNonce = pairHashNonces[pairHash];
-        battleKey = keccak256(abi.encode(pairHash, pairHashNonce));
+        battleKey = keccak256(abi.encode(pairHash, pairHashNonce, address(this)));
     }
 
     /// @notice Check for game over and determine which player(s) need to switch next turn
@@ -4910,7 +4936,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         if (battle.winnerIndex != 2) {
             winner = (battle.winnerIndex == 0) ? battle.p0 : battle.p1;
-            _handleGameOver(battleKey, winner, emitBattleComplete);
+            _handleGameOver(battleKey, winner, emitBattleComplete, END_KO);
             return winner;
         }
 

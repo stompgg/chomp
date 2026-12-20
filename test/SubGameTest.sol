@@ -123,7 +123,7 @@ contract SubGameTest is SubGameHelper {
     }
 
     function _partial(uint256 flags, uint256 p0Size, uint256 p1Size) internal returns (bytes32 key) {
-        key = engine.playPartial(_header(address(rewards), SINGLES, flags, p0Size, p1Size), rosters, patch, stream);
+        key = engine.playPartial(_header(address(rewards), SINGLES, flags, p0Size, p1Size), patch, stream);
         _clear();
     }
 
@@ -170,7 +170,7 @@ contract SubGameTest is SubGameHelper {
     }
 
     /// @dev Events number every sub-game, across runs, though they share a battle key.
-    function test_startAndCompletionEvents() public {
+    function test_completionEvent() public {
         for (uint256 i; i < 3; ++i) {
             bool fresh = i != 1;
             if (fresh) {
@@ -181,9 +181,14 @@ contract SubGameTest is SubGameHelper {
             _sweep(0, 1);
             bytes32 id = _eventId(i + 1);
             vm.expectEmit(address(engine));
-            emit Engine.SubGameStart(id, PLAYER, (fresh ? 0 : 1) | (2 << 24) | (1 << 32), 0xA, 0xB);
-            vm.expectEmit(address(engine));
-            emit Engine.BattleCompleteWithBatchTurns(id, abi.encodePacked(PLAYER, stream));
+            emit Engine.SubGameComplete(
+                id,
+                PLAYER,
+                (fresh ? 0 : 1) | (uint256(fresh ? RESET : 0) << 24) | (2 << 32) | (1 << 40),
+                0xA,
+                0xB,
+                abi.encodePacked(PLAYER, stream)
+            );
             _play(SINGLES, fresh ? RESET : 0, 2, 1);
         }
     }
@@ -215,7 +220,9 @@ contract SubGameTest is SubGameHelper {
         bytes memory played = stream;
         _singlesTurn(NOOP, 0, NOOP, 0);
         vm.expectEmit(address(engine));
-        emit Engine.BattleCompleteWithBatchTurns(_eventId(1), abi.encodePacked(PLAYER, played));
+        emit Engine.SubGameComplete(
+            _eventId(1), PLAYER, (RESET << 24) | (1 << 32) | (1 << 40), 0xA, 0xB, abi.encodePacked(PLAYER, played)
+        );
         _play(SINGLES, RESET, 1, 1);
     }
 
@@ -728,25 +735,25 @@ contract SubGameTest is SubGameHelper {
         _setTeams(1, 1);
         patch.push(_op(7, 0, 0, 0));
         vm.expectRevert(SubGameLib.InvalidOp.selector);
-        engine.playPartial(header, rosters, patch, "");
+        engine.playPartial(header, patch, "");
 
         _clear();
         _setTeams(1, 1);
         patch.push(_op(SubGameLib.OP_CLEAR_STATUS, 0, 8, 0));
         vm.expectRevert(Engine.InvalidBattleConfig.selector);
-        engine.playPartial(header, rosters, patch, "");
+        engine.playPartial(header, patch, "");
 
         _clear();
         _setTeams(1, 1);
         _setState(0, 0, SubGameLib.STATE_HP, -int32(HP), 0);
         vm.expectRevert(Engine.InvalidBattleConfig.selector);
-        engine.playPartial(header, rosters, patch, "");
+        engine.playPartial(header, patch, "");
 
         _clear();
         vm.expectRevert(Engine.InvalidBattleConfig.selector);
-        engine.playPartial(_header(address(0), BATTLE_MODE_MULTI, RESET, 1, 1), rosters, patch, "");
+        engine.playPartial(_header(address(0), BATTLE_MODE_MULTI, RESET, 1, 1), patch, "");
         vm.expectRevert(Engine.InvalidBattleConfig.selector);
-        engine.playPartial(_header(address(0), SINGLES, RESET, 0, 1), rosters, patch, "");
+        engine.playPartial(_header(address(0), SINGLES, RESET, 0, 1), patch, "");
     }
 
     // --- settling -----------------------------------------------------------
