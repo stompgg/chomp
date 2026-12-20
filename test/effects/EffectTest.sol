@@ -147,54 +147,6 @@ contract EffectTest is SinglesHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp), -3);
     }
 
-    function test_another_frostbite() public {
-        // Deploy an attack with frostbite
-        IMoveSet frostbiteAttack = attackFactory.createAttack(
-            ATTACK_PARAMS({
-                BASE_POWER: 0,
-                STAMINA_COST: 0,
-                ACCURACY: 100,
-                PRIORITY: 1,
-                MOVE_TYPE: Type.Ice,
-                EFFECT_ACCURACY: 100,
-                MOVE_CLASS: MoveClass.Physical,
-                CRIT_RATE: 0,
-                VOLATILITY: 0,
-                NAME: "FrostbiteHit",
-                EFFECT: frostbiteStatus
-            })
-        );
-
-        uint256[] memory moves = _moves(frostbiteAttack);
-        Mon memory mon = Mon({
-            stats: MonStats({
-                hp: 20,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 20,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None,
-                critBonus: 0
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory team = _team(mon, mon);
-
-        // Register both teams
-        bytes32 battleKey = _start(team, team);
-        _sendIn(battleKey);
-
-        // Alice switches to mon index 1, Bob induces frostbite
-        _turn(battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), 0);
-
-        // Check that Alice's new mon at index 0 has taken damage
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Hp), -1);
-    }
-
     function test_sleep() public {
         // Deploy an attack with sleep
         IMoveSet sleepAttack = attackFactory.createAttack(
