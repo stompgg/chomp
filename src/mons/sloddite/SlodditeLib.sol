@@ -4,7 +4,7 @@ pragma solidity ^0.8.0;
 
 import {IEngine} from "../../IEngine.sol";
 
-/// @notice Per-side "has fed" record shared by Feed The Machine, Thorns And Shrapnel and Foul Countenance.
+/// @notice Per-side "has fed" record shared by all four of its moves.
 library SlodditeLib {
     function fedKey(uint256 side) internal pure returns (uint64) {
         return uint64(uint256(keccak256(abi.encode("SLODDITE_FED", side))));

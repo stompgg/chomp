@@ -13,7 +13,7 @@ import {ATTACK_PARAMS} from "../../moves/StandardAttackStructs.sol";
 import {ITypeCalculator} from "../../types/ITypeCalculator.sol";
 import {SlodditeLib} from "./SlodditeLib.sol";
 
-contract Neurotoxin is StandardAttack {
+contract CreepingVines is StandardAttack {
     int32 public constant RECOIL_DENOM = 3;
     uint32 public constant FED_BASE_POWER = 125;
 
@@ -22,7 +22,7 @@ contract Neurotoxin is StandardAttack {
             address(msg.sender),
             TYPE_CALCULATOR,
             ATTACK_PARAMS({
-                NAME: "Neurotoxin",
+                NAME: "Creeping Vines",
                 BASE_POWER: 100,
                 STAMINA_COST: 2,
                 ACCURACY: 100,

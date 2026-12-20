@@ -15,7 +15,7 @@ import {IMoveSet} from "../../moves/IMoveSet.sol";
 import {MoveSlotLib} from "../../moves/MoveSlotLib.sol";
 import {SlodditeLib} from "./SlodditeLib.sol";
 
-contract FoulCountenance is IMoveSet {
+contract BeyondThePale is IMoveSet {
     uint32 public constant BASE_POWER = 30;
 
     function move(

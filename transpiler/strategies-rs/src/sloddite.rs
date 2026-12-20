@@ -1,6 +1,6 @@
 //! Piloting Sloddite: the parts of its kit `getMeta()` can't quote.
 //!
-//! Foul Countenance reports 0 power because its damage depends on the last fed mon, and feeding
+//! Beyond The Pale reports 0 power because its damage depends on the last fed mon, and feeding
 //! looks like a pure loss (a dead teammate) to an evaluator that can't see what it unlocks.
 
 use chomp_engine::moves::MoveSlotLib;
@@ -14,20 +14,21 @@ use crate::shared::{build_damage_calc_context, deterministic_damage};
 use crate::sim::Sim;
 use crate::view::{decode_meta, move_slot, BattleView, MonSnap, Seat, VCPU, VOPP};
 
-/// Foul Countenance's own hit (`FoulCountenance.BASE_POWER`).
-const FOUL_POWER: u32 = 30;
-/// Neurotoxin's power before and after the side has fed.
-const NEURO_POWER: [u32; 2] = [100, 125];
+/// Beyond The Pale's own hit (`BeyondThePale.BASE_POWER`).
+const PALE_POWER: u32 = 30;
+/// Creeping Vines' power before and after the side has fed.
+const VINES_POWER: [u32; 2] = [100, 125];
 /// Hazard damage in percent of max HP, before and after the side has fed.
 const HAZARD_PCT: [f64; 2] = [100.0 / 12.0, 100.0 / 6.0];
 
-/// The copied move and Neurotoxin's extra power each count as one future cast, and each benched opponent as one future entry. Forcing
-/// more feeds, by weight or by rule, never scored better (singles, 2,000 drafts per setting).
+/// The copied move and Creeping Vines' extra power each count as one future cast, and each benched
+/// opponent as one future entry. Forcing more feeds, by weight or by rule, never scored better
+/// (singles, 2,000 drafts per setting).
 const COPIED_CASTS: f64 = 1.0;
 const ENTRIES_PER_BENCHED: f64 = 1.0;
 
-pub fn is_foul(slot: U256) -> bool {
-    !MoveSlotLib::isInline(slot) && MoveSlotLib::toIMoveSet(slot) == crate::roster::addr_of("FoulCountenance")
+pub fn is_pale(slot: U256) -> bool {
+    !MoveSlotLib::isInline(slot) && MoveSlotLib::toIMoveSet(slot) == crate::roster::addr_of("BeyondThePale")
 }
 
 /// Slot 0 of the mon `vp`'s side fed last.
@@ -40,25 +41,25 @@ fn fed_slot(sim: &mut Sim, seat: Seat, bk: B256, vp: u8) -> Option<U256> {
 /// Damage of the copied move alone, quoted with `atk`'s stats.
 fn copied_damage(sim: &mut Sim, seat: Seat, bk: B256, ctx: &mut DamageCalcContext, vp: u8, atk: usize) -> i64 {
     let Some(slot) = fed_slot(sim, seat, bk, vp) else { return 0 };
-    if is_foul(slot) {
+    if is_pale(slot) {
         return 0;
     }
     let meta = decode_meta(sim, seat, bk, vp, atk, slot);
     if meta.basePower == 0 { 0 } else { deterministic_damage(ctx, meta.basePower, meta.moveType, meta.moveClass) }
 }
 
-/// Foul Countenance's whole damage: the copied move plus its own hit.
-pub fn foul_damage(sim: &mut Sim, seat: Seat, bk: B256, ctx: &mut DamageCalcContext, vp: u8, atk: usize) -> i64 {
-    copied_damage(sim, seat, bk, ctx, vp, atk) + deterministic_damage(ctx, FOUL_POWER, Type::Cosmic, MoveClass::Special)
+/// Beyond The Pale's whole damage: the copied move plus its own hit.
+pub fn pale_damage(sim: &mut Sim, seat: Seat, bk: B256, ctx: &mut DamageCalcContext, vp: u8, atk: usize) -> i64 {
+    copied_damage(sim, seat, bk, ctx, vp, atk) + deterministic_damage(ctx, PALE_POWER, Type::Cosmic, MoveClass::Special)
 }
 
-/// Foul Countenance's power for ranking candidate moves.
-pub fn foul_power(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, atk: usize) -> i64 {
+/// Beyond The Pale's power for ranking candidate moves.
+pub fn pale_power(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, atk: usize) -> i64 {
     let copied = match fed_slot(sim, seat, bk, vp) {
-        Some(slot) if !is_foul(slot) => decode_meta(sim, seat, bk, vp, atk, slot).basePower,
+        Some(slot) if !is_pale(slot) => decode_meta(sim, seat, bk, vp, atk, slot).basePower,
         _ => 0,
     };
-    (copied + FOUL_POWER) as i64
+    (copied + PALE_POWER) as i64
 }
 
 /// What `vp`'s kit still has coming, in HP-percent points: the average hit of what a feed unlocked
@@ -78,7 +79,7 @@ fn side_value(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) -> f64 {
     }
     if fed {
         let sloddite = (0..own.len())
-            .find(|&i| !own[i].ko && (0..4).any(|s| move_slot(sim, seat, bk, vp, i, s).is_some_and(is_foul)));
+            .find(|&i| !own[i].ko && (0..4).any(|s| move_slot(sim, seat, bk, vp, i, s).is_some_and(is_pale)));
         if let Some(atk) = sloddite {
             let (mut sum, mut n) = (0.0, 0u32);
             let foe_vp = if vp == VCPU { VOPP } else { VCPU };
@@ -86,7 +87,7 @@ fn side_value(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) -> f64 {
                 let mut ctx = build_damage_calc_context(sim, seat, bk, vp, atk, foe_vp, j);
                 let pct = |damage: i64| (damage as f64 * 100.0 / m.max_hp as f64).min(100.0);
                 sum += pct(copied_damage(sim, seat, bk, &mut ctx, vp, atk));
-                let [plain, fed] = NEURO_POWER.map(|p| pct(deterministic_damage(&mut ctx, p, Type::Nature, MoveClass::Special)));
+                let [plain, fed] = VINES_POWER.map(|p| pct(deterministic_damage(&mut ctx, p, Type::Nature, MoveClass::Special)));
                 sum += fed - plain;
                 n += 1;
             }

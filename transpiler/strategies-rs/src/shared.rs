@@ -112,8 +112,8 @@ pub fn estimate_damage_meta(ctx: &mut DamageCalcContext, meta: &MoveMeta) -> i64
 
 /// Port of `_getMoveBasePower`: basePower of a raw slot, 0 for non-attacks.
 pub fn get_move_base_power(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, raw_move_slot: U256) -> i64 {
-    if crate::sloddite::is_foul(raw_move_slot) {
-        return crate::sloddite::foul_power(sim, seat, bk, vp, mon);
+    if crate::sloddite::is_pale(raw_move_slot) {
+        return crate::sloddite::pale_power(sim, seat, bk, vp, mon);
     }
     decode_meta(sim, seat, bk, vp, mon, raw_move_slot).basePower as i64
 }

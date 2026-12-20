@@ -7,9 +7,9 @@ import {DeployData} from "../DeployData.sol";
 import {Type} from "../../src/Enums.sol";
 import {MonStats} from "../../src/Structs.sol";
 import {GachaTeamRegistry} from "../../src/game-layer/GachaTeamRegistry.sol";
+import {BeyondThePale} from "../../src/mons/sloddite/BeyondThePale.sol";
+import {CreepingVines} from "../../src/mons/sloddite/CreepingVines.sol";
 import {FeedTheMachine} from "../../src/mons/sloddite/FeedTheMachine.sol";
-import {FoulCountenance} from "../../src/mons/sloddite/FoulCountenance.sol";
-import {Neurotoxin} from "../../src/mons/sloddite/Neurotoxin.sol";
 import {ThornsAndShrapnel} from "../../src/mons/sloddite/ThornsAndShrapnel.sol";
 import {UnceasingAura} from "../../src/mons/sloddite/UnceasingAura.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
@@ -29,12 +29,12 @@ abstract contract SlodditeDeploy is Script {
             deployedContracts[1] = DeployData({name: "Thorns And Shrapnel", contractAddress: addrs[1]});
         }
         {
-            addrs[2] = address(new FoulCountenance());
-            deployedContracts[2] = DeployData({name: "Foul Countenance", contractAddress: addrs[2]});
+            addrs[2] = address(new BeyondThePale());
+            deployedContracts[2] = DeployData({name: "Beyond The Pale", contractAddress: addrs[2]});
         }
         {
-            addrs[3] = address(new Neurotoxin(ITypeCalculator(vm.envAddress("TYPE_CALCULATOR"))));
-            deployedContracts[3] = DeployData({name: "Neurotoxin", contractAddress: addrs[3]});
+            addrs[3] = address(new CreepingVines(ITypeCalculator(vm.envAddress("TYPE_CALCULATOR"))));
+            deployedContracts[3] = DeployData({name: "Creeping Vines", contractAddress: addrs[3]});
         }
         {
             addrs[4] = address(new UnceasingAura());

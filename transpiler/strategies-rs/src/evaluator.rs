@@ -197,8 +197,8 @@ fn best_affordable_damage(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) 
         if meta.moveClass != MoveClass::Physical && meta.moveClass != MoveClass::Special {
             continue;
         }
-        let d = if crate::sloddite::is_foul(slot) {
-            crate::sloddite::foul_damage(sim, seat, bk, &mut ctx, vp, atk)
+        let d = if crate::sloddite::is_pale(slot) {
+            crate::sloddite::pale_damage(sim, seat, bk, &mut ctx, vp, atk)
         } else {
             estimate_damage_meta(&mut ctx, &meta)
         };

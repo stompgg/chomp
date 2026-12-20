@@ -28,12 +28,12 @@ import {ChainExpansion} from "../../src/mons/inutia/ChainExpansion.sol";
 import {TripleThink} from "../../src/mons/malalien/TripleThink.sol";
 import {Adaptor} from "../../src/mons/nirvamma/Adaptor.sol";
 import {HardReset} from "../../src/mons/nirvamma/HardReset.sol";
-import {UnceasingAura} from "../../src/mons/sloddite/UnceasingAura.sol";
+import {BeyondThePale} from "../../src/mons/sloddite/BeyondThePale.sol";
+import {CreepingVines} from "../../src/mons/sloddite/CreepingVines.sol";
 import {FeedTheMachine} from "../../src/mons/sloddite/FeedTheMachine.sol";
-import {FoulCountenance} from "../../src/mons/sloddite/FoulCountenance.sol";
-import {Neurotoxin} from "../../src/mons/sloddite/Neurotoxin.sol";
 import {SlodditeLib} from "../../src/mons/sloddite/SlodditeLib.sol";
 import {ThornsAndShrapnel} from "../../src/mons/sloddite/ThornsAndShrapnel.sol";
+import {UnceasingAura} from "../../src/mons/sloddite/UnceasingAura.sol";
 import {Gachachacha} from "../../src/mons/sofabbi/Gachachacha.sol";
 import {ContagiousSlumber} from "../../src/mons/xmon/ContagiousSlumber.sol";
 
@@ -94,8 +94,8 @@ contract StaminaDrainMove is IMoveSet {
 contract SlodditeTest is DoublesHelper {
     uint8 constant FEED = 0;
     uint8 constant THORNS = 1;
-    uint8 constant FOUL = 2;
-    uint8 constant NEURO = 3;
+    uint8 constant PALE = 2;
+    uint8 constant VINES = 3;
     uint8 constant HIT = 0; // foe lane 0: 100 raw damage
     uint8 constant DRAIN = 1; // foe lane 1: drains 4 stamina
     uint8 constant SLOW_HIT = 2; // foe lane 2: 30 raw damage
@@ -103,8 +103,8 @@ contract SlodditeTest is DoublesHelper {
 
     FeedTheMachine feed;
     ThornsAndShrapnel thorns;
-    FoulCountenance foul;
-    Neurotoxin neuro;
+    BeyondThePale pale;
+    CreepingVines vines;
     UnceasingAura aura;
     // Off by default, so each move's exact damage and cost is tested without the aura's.
     bool withAura;
@@ -123,8 +123,8 @@ contract SlodditeTest is DoublesHelper {
         _setUpDoubles();
         feed = new FeedTheMachine();
         thorns = new ThornsAndShrapnel();
-        foul = new FoulCountenance();
-        neuro = new Neurotoxin(ITypeCalculator(address(typeCalc)));
+        pale = new BeyondThePale();
+        vines = new CreepingVines(ITypeCalculator(address(typeCalc)));
         aura = new UnceasingAura();
         hit100 = new RawDamageMove(100);
         hit30 = new RawDamageMove(30);
@@ -144,8 +144,8 @@ contract SlodditeTest is DoublesHelper {
         uint256[] memory mv = new uint256[](4);
         mv[0] = uint256(uint160(address(feed)));
         mv[1] = uint256(uint160(address(thorns)));
-        mv[2] = uint256(uint160(address(foul)));
-        mv[3] = uint256(uint160(address(neuro)));
+        mv[2] = uint256(uint160(address(pale)));
+        mv[3] = uint256(uint160(address(vines)));
         m = Mon({
             stats: MonStats({
                 hp: 351,
@@ -683,14 +683,14 @@ contract SlodditeTest is DoublesHelper {
 
     /// @dev Slot-0 moves that construct cheaply: copying never reverts, pays nothing, and the light hit lands.
     function _copySweep(uint256 word) internal {
-        _foulSetup(word);
+        _paleSetup(word);
         _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
         int32 stam = _stam(0, 0);
-        _t(FOUL, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), stam - 2 + 1, "only Foul's own cost");
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
+        assertEq(_stam(0, 0), stam - 2 + 1, "only the move's own cost");
     }
 
-    function test_foul_realSlot0Sweep() public {
+    function test_beyondThePale_realSlot0Sweep() public {
         ITypeCalculator tc = ITypeCalculator(address(typeCalc));
         _copySweep(_a(address(new RockPull(tc))));
         _copySweep(_a(address(new Gachachacha(tc))));
@@ -790,18 +790,18 @@ contract SlodditeTest is DoublesHelper {
     }
 
     // =====================================================================
-    // Neurotoxin
+    // Creeping Vines
     // =====================================================================
 
-    function test_neurotoxin_recoilIsAThirdOfMaxHp() public {
+    function test_creepingVines_recoilIsAThirdOfMaxHp() public {
         _basicSingles(50000, 10, _regen());
-        _t(NEURO, 0, NO_OP_MOVE_INDEX, 0);
+        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
         assertEq(_hp(0, 0), -117);
         assertLt(_hp(1, 0), 0);
     }
 
     /// @dev Same battle and rng either way, so only the feed separates the two hits.
-    function _neuroHit(uint256 foodIndex) internal returns (int32 damage) {
+    function _vinesHit(uint256 foodIndex) internal returns (int32 damage) {
         Mon[] memory a = new Mon[](2);
         a[0] = _slod();
         a[1] = _noFood();
@@ -810,32 +810,32 @@ contract SlodditeTest is DoublesHelper {
         _singles(a, b, _regen());
         _t(FEED, uint16(foodIndex), NO_OP_MOVE_INDEX, 0);
         uint256 quoted =
-            IMoveSet(address(neuro)).getMeta(IEngine(address(engine)), battleKey, 0, 0).basePower;
-        assertEq(quoted, foodIndex == 1 ? neuro.FED_BASE_POWER() : neuro.basePower(battleKey), "quote matches the cast");
+            IMoveSet(address(vines)).getMeta(IEngine(address(engine)), battleKey, 0, 0).basePower;
+        assertEq(quoted, foodIndex == 1 ? vines.FED_BASE_POWER() : vines.basePower(battleKey), "quote matches the cast");
         int32 hp = _hp(1, 0);
-        _t(NEURO, 0, NO_OP_MOVE_INDEX, 0);
+        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
         damage = hp - _hp(1, 0);
     }
 
-    function test_neurotoxin_hitsHarderOnceFed() public {
-        int32 plain = _neuroHit(99); // invalid feed
-        int32 fed = _neuroHit(1);
-        assertApproxEqAbs(fed * 100, plain * int32(neuro.FED_BASE_POWER()), 200, "power is the only difference");
+    function test_creepingVines_hitsHarderOnceFed() public {
+        int32 plain = _vinesHit(99); // invalid feed
+        int32 fed = _vinesHit(1);
+        assertApproxEqAbs(fed * 100, plain * int32(vines.FED_BASE_POWER()), 200, "power is the only difference");
         assertGt(fed, plain);
         assertEq(_hp(0, 0), -117, "recoil is unchanged");
     }
 
-    function test_neurotoxin_thirdUseKosSloddite() public {
+    function test_creepingVines_thirdUseKosSloddite() public {
         _basicSingles(50000, 10, _regen());
-        _t(NEURO, 0, NO_OP_MOVE_INDEX, 0);
-        _t(NEURO, 0, NO_OP_MOVE_INDEX, 0);
+        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
+        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
         assertFalse(_ko(0, 0));
         assertEq(_hp(0, 0), -234);
-        _t(NEURO, 0, NO_OP_MOVE_INDEX, 0);
+        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
         assertTrue(_ko(0, 0), "351 / 3 * 3 = 351");
     }
 
-    function test_neurotoxin_recoilOnKillingBlow() public {
+    function test_creepingVines_recoilOnKillingBlow() public {
         Mon[] memory a = new Mon[](2);
         a[0] = _slod();
         a[1] = _noFood();
@@ -843,28 +843,28 @@ contract SlodditeTest is DoublesHelper {
         b[0] = _plain(50, 10, _a(address(hit30)), 0);
         b[1] = _plain(5000, 10, _a(address(hit30)), 0);
         _singles(a, b, _regen());
-        _t(NEURO, 0, NO_OP_MOVE_INDEX, 0);
+        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
         assertTrue(_ko(1, 0));
         assertEq(_hp(0, 0), -117, "recoil still applies on a KO");
     }
 
-    function test_neurotoxin_recoilWhenBlessedAbsorbs() public {
+    function test_creepingVines_recoilWhenBlessedAbsorbs() public {
         Mon[] memory a = new Mon[](1);
         a[0] = _slod();
         Mon[] memory b = new Mon[](1);
         b[0] = _plain(5000, 10, _a(address(hit30)), _a(address(chosenOne)));
         _singles(a, b, _regen());
         assertEq(engine.getMonStatusClass(battleKey, 1, 0), 6);
-        _t(NEURO, 0, NO_OP_MOVE_INDEX, 0);
+        _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
         assertEq(_hp(1, 0), 0, "damage absorbed");
         assertEq(_hp(0, 0), -117, "recoil still paid");
     }
 
     // =====================================================================
-    // Foul Countenance
+    // Beyond The Pale
     // =====================================================================
 
-    function _foulSetup(uint256 foodMove) internal {
+    function _paleSetup(uint256 foodMove) internal {
         Mon[] memory a = new Mon[](2);
         a[0] = _slod();
         a[1] = _food(foodMove, 0);
@@ -874,59 +874,59 @@ contract SlodditeTest is DoublesHelper {
         _singles(a, b, _regen());
     }
 
-    function test_foul_withoutFeedIsOnlyTheLightHit() public {
-        _foulSetup(_a(address(bubbleBop)));
-        _t(FOUL, 0, NO_OP_MOVE_INDEX, 0);
+    function test_beyondThePale_withoutFeedIsOnlyTheLightHit() public {
+        _paleSetup(_a(address(bubbleBop)));
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
         int32 light = _hp(1, 0);
         assertLt(light, 0);
         // A second Sloddite game with feeding to compare.
-        _foulSetup(_a(address(bubbleBop)));
+        _paleSetup(_a(address(bubbleBop)));
         _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(FOUL, 0, NO_OP_MOVE_INDEX, 0);
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
         assertLt(_hp(1, 0), light, "copy adds damage on top of the light hit");
     }
 
-    function test_foul_copiesDeployedMoveWithoutItsCostAndKeepsLightHit() public {
-        _foulSetup(_a(address(bubbleBop)));
+    function test_beyondThePale_copiesDeployedMoveWithoutItsCostAndKeepsLightHit() public {
+        _paleSetup(_a(address(bubbleBop)));
         _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
         assertEq(_stam(0, 0), 5);
-        _t(FOUL, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_stam(0, 0), 4, "paid Foul's 2, not Bubble Bop's 3 (plus regen)");
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
+        assertEq(_stam(0, 0), 4, "paid Beyond The Pale's 2, not Bubble Bop's 3 (plus regen)");
         assertLt(_hp(1, 0), -50);
     }
 
-    function test_foul_copiesInlineMoveIncludingEffect() public {
+    function test_beyondThePale_copiesInlineMoveIncludingEffect() public {
         uint256 word = _inline(90, MoveClass.Special, Type.Lightning, 2, 100, address(new BurnStatus()));
-        _foulSetup(word);
+        _paleSetup(word);
         _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(FOUL, 0, NO_OP_MOVE_INDEX, 0);
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
         assertEq(engine.getMonStatusClass(battleKey, 1, 0), 1, "inline effect applied (Burn)");
         assertLt(_hp(1, 0), 0);
     }
 
-    function test_foul_copyUsesSlodditesStats() public {
+    function test_beyondThePale_copyUsesSlodditesStats() public {
         // 90-power Special copy: Sloddite's SpA 245 drives it, not the food's.
         uint256 word = _inline(90, MoveClass.Special, Type.Lightning, 2, 0, address(0));
-        _foulSetup(word);
-        _t(FOUL, 0, NO_OP_MOVE_INDEX, 0);
+        _paleSetup(word);
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
         int32 light = _hp(1, 0);
-        _foulSetup(word);
+        _paleSetup(word);
         _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(FOUL, 0, NO_OP_MOVE_INDEX, 0);
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
         // Same stats, 90 vs 30 power: the total is about 4x the light hit alone.
         assertLt(int256(_hp(1, 0)) * 10, int256(light) * 35, "copy is ~3x the light hit");
     }
 
-    function test_foul_selfKoCopySkipsLightHit() public {
-        _foulSetup(_a(address(grudge)));
+    function test_beyondThePale_selfKoCopySkipsLightHit() public {
+        _paleSetup(_a(address(grudge)));
         _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(FOUL, 0, NO_OP_MOVE_INDEX, 0);
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
         assertTrue(_ko(0, 0), "Eternal Grudge KO'd Sloddite");
         assertEq(_hp(1, 0), 0, "no light hit");
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Attack), -50, "debuff landed");
     }
 
-    function test_foul_copyThatKosTargetSkipsLightHit() public {
+    function test_beyondThePale_copyThatKosTargetSkipsLightHit() public {
         uint256 word = _inline(255, MoveClass.Special, Type.Lightning, 2, 0, address(0));
         Mon[] memory a = new Mon[](2);
         a[0] = _slod();
@@ -936,26 +936,26 @@ contract SlodditeTest is DoublesHelper {
         b[1] = _plain(5000, 10, _a(address(hit30)), 0);
         _singles(a, b, _regen());
         _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(FOUL, 0, NO_OP_MOVE_INDEX, 0);
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
         assertTrue(_ko(1, 0));
         assertEq(_hp(1, 1), 0);
     }
 
-    function test_foul_doesNotRecurseThroughItself() public {
+    function test_beyondThePale_doesNotRecurseThroughItself() public {
         Mon[] memory a = new Mon[](2);
         a[0] = _slod();
         a[1] = _slod();
-        a[1].moves[0] = _a(address(foul));
+        a[1].moves[0] = _a(address(pale));
         Mon[] memory b = new Mon[](1);
         b[0] = _foe(50000, 10);
         _singles(a, b, _regen());
         _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
-        _t(FOUL, 0, NO_OP_MOVE_INDEX, 0);
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
         assertLt(_hp(1, 0), 0, "only the light hit");
     }
 
-    function test_foul_reportsZeroBasePower() public view {
-        MoveMeta memory m = foul.getMeta(IEngine(address(engine)), battleKey, 0, 0);
+    function test_beyondThePale_reportsZeroBasePower() public view {
+        MoveMeta memory m = pale.getMeta(IEngine(address(engine)), battleKey, 0, 0);
         assertEq(m.basePower, 0);
         assertEq(uint256(m.moveType), uint256(Type.Cosmic));
         assertEq(uint256(m.moveClass), uint256(MoveClass.Special));
