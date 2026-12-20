@@ -114,12 +114,12 @@ contract SubGameTest is SubGameHelper {
 
     /// @dev The one battle key all of a player's sub-games are played on.
     function _heldKey(address player) internal pure returns (bytes32) {
-        return keccak256(abi.encode(keccak256("chomp.run"), player));
+        return bytes32(uint256(uint160(player)));
     }
 
     /// @dev The id events give PLAYER's `number`th sub-game.
     function _eventId(uint256 number) internal pure returns (bytes32) {
-        return keccak256(abi.encode(_heldKey(PLAYER), number));
+        return bytes32((number << 160) | uint256(uint160(PLAYER)));
     }
 
     function _partial(uint256 flags, uint256 p0Size, uint256 p1Size) internal returns (bytes32 key) {

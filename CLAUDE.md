@@ -269,11 +269,11 @@ against `SELF_PLAY` in a single transaction. A *run* is a sequence of them whose
 caller supplies both teams and both sides' moves, so nothing about the matchup is checked; what a run can
 earn is bounded by the registry's daily limit.
 
-- **Storage**: each player has one held key outside the `MappingAllocator` pool,
-  `keccak256(abi.encode(keccak256("chomp.run"), player))`, which is the battle key and the storage key of all
-  their sub-games. A finished sub-game stays readable there until the next one starts.
-- **Events**: `SubGameStart` and the completion event carry `keccak256(abi.encode(heldKey, Run.subGames))`, a
-  different id for every sub-game. Index by that id and read state by the held key.
+- **Storage**: each player has one held key outside the `MappingAllocator` pool, their address as a `bytes32`,
+  which is the battle key and the storage key of all their sub-games. A finished sub-game stays readable there
+  until the next one starts.
+- **Events**: `SubGameStart` and the completion event carry `[Run.subGames 96 | player 160]`, a different id for
+  every sub-game. Index by that id and read state by the held key.
 - **Boundary**: HP, stamina, KOs and statuses (with the boosts they own) carry. Every other effect and
   boost, the opponent side, global effects and the KV store are dropped, without hooks.
 - **Patch** (`SubGameLib`): ordered ops that set mons, HP/stamina, effects, statuses and boosts, or swap
