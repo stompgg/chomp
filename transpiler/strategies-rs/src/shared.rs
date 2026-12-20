@@ -52,7 +52,7 @@ pub fn build_damage_calc_context(
 ) -> DamageCalcContext {
     let a = read_team(sim, bk, seat.phys(attacker_vp), 0, attacker_mon)[attacker_mon];
     let d = read_team(sim, bk, seat.phys(defender_vp), 0, defender_mon)[defender_mon];
-    a.damage_ctx(attacker_mon, &d, defender_mon)
+    a.damage_ctx(&d)
 }
 
 /// The deterministic estimator call both `_estimateDamage` ports share:

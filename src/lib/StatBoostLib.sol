@@ -11,7 +11,7 @@ import {StatBoostToApply} from "../Structs.sol";
  *         layout and multiplicative aggregation/clamp semantics are identical to the legacy effect.
  *
  *  Per-source packed boost data (bytes32):
- *  [8 bits isPerm | 168 bits key | 80 bits stat data]
+ *  [8 bits isPerm | 160 bits source address | 8 unused | 80 bits stat data]
  *  stat data = 5 stats × 16 bits: [8 boostPercent | 7 boostCount | 1 isMultiply]
  *
  *  The legacy aggregated globalKV snapshot is gone: the Engine telescopes off the live monState
@@ -27,8 +27,7 @@ library StatBoostLib {
     uint32 internal constant MAX_BOOSTED_STAT = uint32(type(int32).max);
 
     uint256 private constant PERM_FLAG_OFFSET = 248; // 256 - 8
-    uint256 private constant KEY_OFFSET = 80;
-    uint256 private constant KEY_MASK = (1 << 168) - 1;
+    uint256 private constant SOURCE_OFFSET = 88; // 80 bits of stat data, then 8 unused
 
     function isPerm(bytes32 data) internal pure returns (bool) {
         return uint8(uint256(data) >> PERM_FLAG_OFFSET) != 0;
@@ -96,15 +95,27 @@ library StatBoostLib {
         return raw == 0 ? 1 : uint32(raw);
     }
 
+    /// @dev A source word from its 80 bits of stat data.
+    function packWord(address source, bool perm, uint256 statData) internal pure returns (bytes32) {
+        return bytes32(
+            (perm ? (uint256(1) << PERM_FLAG_OFFSET) : 0) | (uint256(uint160(source)) << SOURCE_OFFSET)
+                | uint256(uint80(statData))
+        );
+    }
+
     /// @dev Packs a fresh source word (count 1 per boosted lane) straight from calldata.
-    function packFreshWord(uint168 key, bool perm, StatBoostToApply[] calldata boosts) internal pure returns (bytes32) {
-        uint256 packed = (perm ? (uint256(1) << PERM_FLAG_OFFSET) : 0) | (uint256(key) << KEY_OFFSET);
+    function packFreshWord(address source, bool perm, StatBoostToApply[] calldata boosts)
+        internal
+        pure
+        returns (bytes32)
+    {
+        uint256 packed;
         for (uint256 i; i < boosts.length; ++i) {
             uint256 boostInstance = (uint256(boosts[i].boostPercent) << 8) | 2
                 | (boosts[i].boostType == StatBoostType.Multiply ? 1 : 0);
             packed |= boostInstance << (monStateIndexToStatBoostIndex(boosts[i].stat) * 16);
         }
-        return bytes32(packed);
+        return packWord(source, perm, packed);
     }
 
     /// @dev Merges boosts into an existing source word in place: a boosted lane gains a stack, up to
@@ -127,15 +138,10 @@ library StatBoostLib {
         return bytes32(packed);
     }
 
-    function unpackBoostHeader(bytes32 data) internal pure returns (bool perm, uint168 key) {
+    function unpackBoostHeader(bytes32 data) internal pure returns (bool perm, address source) {
         uint256 packed = uint256(data);
         perm = uint8(packed >> PERM_FLAG_OFFSET) != 0;
-        key = uint168((packed >> KEY_OFFSET) & KEY_MASK);
-    }
-
-    function generateKeyNoSalt(uint256 targetIndex, uint256 monIndex, address caller) internal pure returns (uint168) {
-        // Layout: [160 bits address | 7 bits monIndex | 1 bit targetIndex]
-        return uint168((uint256(uint160(caller)) << 8) | (monIndex << 1) | targetIndex);
+        source = address(uint160(packed >> SOURCE_OFFSET));
     }
 
     function denomPower(uint256 exp) internal pure returns (uint256) {

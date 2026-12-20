@@ -7,13 +7,14 @@ import "../../src/Structs.sol";
 
 import {IEngine} from "../../src/IEngine.sol";
 import {TargetLib} from "../../src/lib/TargetLib.sol";
-import {IMoveSet} from "../../src/moves/IMoveSet.sol";
+
+import {MockMove} from "./MockMove.sol";
 
 /**
  * Mock move that removes an effect from a target mon.
  * The effect's slot index is passed as extraData. Targets the opponent's active mon.
  */
-contract MockEffectRemover is IMoveSet {
+contract MockEffectRemover is MockMove(Type.None, MoveClass.Other, 0, DEFAULT_PRIORITY) {
     function move(
         IEngine engine,
         bytes32 battleKey,
@@ -42,35 +43,5 @@ contract MockEffectRemover is IMoveSet {
                 break;
             }
         }
-    }
-
-    function stamina(IEngine, bytes32, uint256, uint256) public pure returns (uint32) {
-        return 0;
-    }
-
-    function priority(IEngine, bytes32, uint256) public pure returns (uint32) {
-        return DEFAULT_PRIORITY;
-    }
-
-    function moveType(IEngine, bytes32) public pure returns (Type) {
-        return Type.None;
-    }
-
-    function moveClass(IEngine, bytes32) public pure returns (MoveClass) {
-        return MoveClass.Other;
-    }
-
-    function getMeta(IEngine engine, bytes32 battleKey, uint256 attackerPlayerIndex, uint256 attackerMonIndex)
-        external
-        pure
-        returns (MoveMeta memory)
-    {
-        return MoveMeta({
-            moveType: moveType(engine, battleKey),
-            moveClass: moveClass(engine, battleKey),
-            priority: priority(engine, battleKey, attackerPlayerIndex),
-            stamina: stamina(engine, battleKey, attackerPlayerIndex, attackerMonIndex),
-            basePower: 0
-        });
     }
 }

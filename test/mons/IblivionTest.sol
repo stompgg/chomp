@@ -4,23 +4,15 @@ pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
-import {Test} from "forge-std/Test.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, Type} from "../../src/Enums.sol";
 import {IEngine} from "../../src/IEngine.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {BattleHelper} from "../abstract/BattleHelper.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
 import {MoveClass} from "../../src/Enums.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {BurnStatus} from "../../src/effects/status/BurnStatus.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {Baselight} from "../../src/mons/iblivion/Baselight.sol";
 import {Brightback} from "../../src/mons/iblivion/Brightback.sol";
 import {Loop} from "../../src/mons/iblivion/Loop.sol";
@@ -30,15 +22,7 @@ import {StandardAttack} from "../../src/moves/StandardAttack.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 import {MockEffectRemover} from "../mocks/MockEffectRemover.sol";
 
-contract IblivionTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    StandardAttackFactory attackFactory;
-    DefaultMatchmaker matchmaker;
-
+contract IblivionTest is SinglesHelper {
     // Iblivion contracts
     Baselight baselight;
     Brightback brightback;
@@ -47,14 +31,7 @@ contract IblivionTest is Test, BattleHelper {
     Renormalize renormalize;
 
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
-        matchmaker = new DefaultMatchmaker(engine);
-
+        _setUpSingles();
         // Deploy Iblivion contracts
         baselight = new Baselight();
         brightback = new Brightback(ITypeCalculator(address(typeCalc)), baselight);
@@ -83,29 +60,21 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = mon;
-        aliceTeam[1] = mon;
+        Mon[] memory aliceTeam = _team(mon, mon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = mon;
-        bobTeam[1] = mon;
+        Mon[] memory bobTeam = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // Switch in mons
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Baselight seeds at 1 on switch-in; it no longer gains at round end (gains on damage).
         uint256 baselightLevel = baselight.getBaselightLevel(engine, battleKey, 0, 0);
@@ -129,38 +98,31 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
         });
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Seeds at 1; no round-end gain.
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 1, "Should seed at 1 after switch-in");
 
         // Each time Iblivion takes damage it gains 1 (Bob attacks with move 0). 1 -> 2.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 2, "Should be 2 after taking a hit");
 
         // 2 -> 3 (max).
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 3, "Should be 3 (max) after another hit");
 
         // Capped at 3.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 3, "Should stay at 3 (max)");
     }
 
@@ -183,7 +145,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -199,34 +162,25 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMon;
+        Mon[] memory aliceTeam = _team(aliceMon, aliceMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
         // Alice seeds at 1 Baselight stack.
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 1, "Should seed with 1 stack");
 
         // Bob damages Alice first -> Alice gains a Baselight stack (1 -> 2).
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Get Alice's HP before Brightback
         int32 aliceHpBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
@@ -236,7 +190,7 @@ contract IblivionTest is Test, BattleHelper {
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 2, "Should be 2 after taking a hit");
 
         // Alice uses Brightback - should consume 1 stack and heal
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Consumed 1 (2 -> 1); no round-end gain.
         uint256 afterBrightback = baselight.getBaselightLevel(engine, battleKey, 0, 0);
@@ -264,36 +218,29 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0 // No Baselight ability, so no stacks
         });
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // No Baselight stacks
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 0, "Should have 0 stacks without ability");
 
         // Bob damages Alice
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         int32 aliceHpBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertTrue(aliceHpBefore < 0, "Alice should have taken damage");
 
         // Alice uses Brightback - should NOT heal (no stacks)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 aliceHpAfter = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         assertEq(aliceHpAfter, aliceHpBefore, "Alice should not have healed without stacks");
@@ -318,7 +265,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -334,34 +282,25 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMon;
+        Mon[] memory aliceTeam = _team(aliceMon, aliceMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
         // Alice has 1 stack (not 3), so normal power (80).
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 1, "Should have 1 stack");
 
         // Alice uses Unbounded Strike
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         assertTrue(bobHpDelta < 0, "Bob should have taken damage");
@@ -389,7 +328,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -405,32 +345,23 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMon;
+        Mon[] memory aliceTeam = _team(aliceMon, aliceMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
         // Accrue to 3 stacks: Iblivion gains 1 per hit (seed 1 -> 2 -> 3). Bob attacks with move 0.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 3, "Should have 3 stacks");
 
@@ -438,7 +369,7 @@ contract IblivionTest is Test, BattleHelper {
         int32 bobHpBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
 
         // Alice uses Unbounded Strike at 3 stacks - empowered (130 power)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 bobHpAfter = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         int32 damageDealt = bobHpBefore - bobHpAfter;
@@ -467,24 +398,17 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
         });
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // At Baselight 1 (seed), Loop should give a % boost.
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 1, "Should have 1 stack");
@@ -493,7 +417,7 @@ contract IblivionTest is Test, BattleHelper {
         int32 attackBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
 
         // Alice uses Loop
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
 
         // Check stats are boosted
         int32 attackAfter = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
@@ -520,33 +444,26 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
         });
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice uses Loop first time
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 attackAfterFirst = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
         assertTrue(loop.isLoopActive(engine, battleKey, 0, 0), "Loop should be active");
 
         // Alice uses Loop second time - should fail
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 attackAfterSecond = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
         assertEq(attackAfterSecond, attackAfterFirst, "Attack should not change when Loop fails");
@@ -569,37 +486,29 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
         });
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both switch in mon 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses Loop on mon 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
         assertTrue(loop.isLoopActive(engine, battleKey, 0, 0), "Loop should be active after first use");
         assertTrue(
             engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack) > 0, "Attack should be boosted"
         );
 
         // Alice switches out mon 0 -> mon 1: the marker re-arms and the Temp boost is dropped
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), uint16(0)
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
         assertFalse(loop.isLoopActive(engine, battleKey, 0, 0), "Loop should re-arm after switch-out");
         assertEq(
             engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack),
@@ -608,12 +517,10 @@ contract IblivionTest is Test, BattleHelper {
         );
 
         // Alice switches back mon 1 -> mon 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Loop fires again on the fresh switch-in
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
         assertTrue(loop.isLoopActive(engine, battleKey, 0, 0), "Loop should be active again after switching back in");
         assertTrue(
             engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack) > 0,
@@ -641,28 +548,21 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
         });
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Accrue to 3 stacks: 1 per hit (seed 1 -> 2 -> 3). Bob attacks with move 0.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 3, "Should have 3 stacks");
 
@@ -670,7 +570,7 @@ contract IblivionTest is Test, BattleHelper {
         int32 attackBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
 
         // Alice uses Loop at level 3 - should get 60% boost
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 attackAfter = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
         assertEq(attackAfter - attackBefore, 60, "Attack should be boosted by 60% at level 3");
@@ -695,30 +595,23 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
         });
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Seeds at 1 stack.
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 1, "Should seed at 1 stack");
 
         // Alice uses Renormalize
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 3, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 3, NO_OP_MOVE_INDEX, 0, 0);
 
         // Should be at 3 stacks (Renormalize sets it to 3).
         assertEq(baselight.getBaselightLevel(engine, battleKey, 0, 0), 3, "Baselight should be set to 3");
@@ -741,33 +634,26 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
         });
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice uses Loop to get stat boosts
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 attackBoosted = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
         assertTrue(attackBoosted > 0, "Attack should be boosted");
 
         // Alice uses Renormalize - should clear stat boosts
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 3, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 3, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 attackAfterRenormalize = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
         assertEq(attackAfterRenormalize, 0, "Attack boost should be cleared");
@@ -790,37 +676,30 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
         });
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice uses Loop
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
 
         assertTrue(loop.isLoopActive(engine, battleKey, 0, 0), "Loop should be active");
 
         // Alice uses Renormalize
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 3, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 3, NO_OP_MOVE_INDEX, 0, 0);
 
         assertFalse(loop.isLoopActive(engine, battleKey, 0, 0), "Loop should no longer be active");
 
         // Alice can use Loop again
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 2, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 attackBoosted = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
         assertTrue(attackBoosted > 0, "Attack should be boosted again after Renormalize");
@@ -844,7 +723,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
@@ -860,28 +740,19 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(baselight))
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = fastMon;
-        aliceTeam[1] = fastMon;
+        Mon[] memory aliceTeam = _team(fastMon, fastMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = slowMon;
-        bobTeam[1] = slowMon;
+        Mon[] memory bobTeam = _team(slowMon, slowMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
         // Check priority
         uint32 renomalPriority = renormalize.priority(IEngine(address(engine)), battleKey, 0);
@@ -941,7 +812,8 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: iblivionMoves,
             ability: uint160(address(baselight))
@@ -957,36 +829,28 @@ contract IblivionTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: opponentMoves,
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = iblivionMon;
-        aliceTeam[1] = iblivionMon;
+        Mon[] memory aliceTeam = _team(iblivionMon, iblivionMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = opponentMon;
-        bobTeam[1] = opponentMon;
+        Mon[] memory bobTeam = _team(opponentMon, opponentMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // Switch in mons
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Verify Alice's attack starts at base (0 delta)
         int32 aliceAttackBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
         assertEq(aliceAttackBefore, 0, "Alice's attack delta should start at 0");
 
         // Bob inflicts burn on Alice (move index 0), Alice does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Verify Alice has burn effect and attack debuff applied
         (EffectInstance[] memory effectsAfterBurn,) = engine.getEffects(battleKey, 0, 0);
@@ -1006,7 +870,7 @@ contract IblivionTest is Test, BattleHelper {
         assertEq(aliceAttackAfterBurn, -1 * int32(baseAttack) / 2, "Attack debuff should be -50%");
 
         // Alice uses Renormalize (move index 3), Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 3, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 3, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify Alice's attack is reset to base (0 delta) after Renormalize
         int32 aliceAttackAfterRenormalize = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack);
@@ -1035,7 +899,7 @@ contract IblivionTest is Test, BattleHelper {
                 }
             }
         }
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, burnSlot);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, burnSlot);
 
         // Verify burn effect is removed
         (EffectInstance[] memory effectsAfterRemove,) = engine.getEffects(battleKey, 0, 0);

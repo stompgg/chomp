@@ -49,7 +49,7 @@ contract StartBattleGasTest is Test, GasMeasure {
     function setUp() public {
         vm.warp(2 days); // gacha day-bucketed logic needs a non-zero day
 
-        engine = new Engine(MONS_PER_TEAM, MOVES_PER_MON);
+        engine = new Engine(MOVES_PER_MON);
         mockOracle = new MockRandomnessOracle();
         mockRNG = new MockGachaRNG();
         registry = new GachaTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));
@@ -77,7 +77,8 @@ contract StartBattleGasTest is Test, GasMeasure {
                 specialAttack: uint32(45 + i),
                 specialDefense: uint32(42 + i),
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             });
             uint256[] memory mvs = new uint256[](MOVES_PER_MON);
             for (uint256 j; j < MOVES_PER_MON; ++j) {

@@ -30,38 +30,54 @@ contract GachaTest is Test, BattleHelper {
 
     function setUp() public {
         defaultOracle = new DefaultRandomnessOracle();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         commitManager = new DefaultCommitManager(engine);
         defaultRegistry = new TestTeamRegistry();
         mockRNG = new MockGachaRNG();
         matchmaker = new DefaultMatchmaker(engine);
     }
 
-    function test_firstRoll() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
+    function _newRegistry(uint256 monsPerTeam, uint256 movesPerMon) internal returns (GachaTeamRegistry) {
+        return new GachaTeamRegistry(monsPerTeam, movesPerMon, engine, mockRNG, GachaTeamRegistry(address(0)));
+    }
 
-        // Need NUM_STARTERS starters + (INITIAL_ROLLS - 1) non-starters = 6 mons minimum.
-        uint256 poolSize = gachaRegistry.NUM_STARTERS() + gachaRegistry.INITIAL_ROLLS() - 1;
-        for (uint256 i = 0; i < poolSize; i++) {
+    function _fireStats() internal pure returns (MonStats memory) {
+        return MonStats({
+            hp: 10,
+            stamina: 2,
+            speed: 2,
+            attack: 1,
+            defense: 1,
+            specialAttack: 1,
+            specialDefense: 1,
+            type1: Type.Fire,
+            type2: Type.None,
+            critBonus: 0
+        });
+    }
+
+    function _fireMon() internal pure returns (Mon memory) {
+        return Mon({stats: _fireStats(), moves: new uint256[](0), ability: 0});
+    }
+
+    /// @dev Adds `count` moveless mons to a fresh catalog.
+    function _stock(GachaTeamRegistry gachaRegistry, uint256 count) internal {
+        for (uint256 i; i < count; ++i) {
             gachaRegistry.createMon(
-                i,
-                MonStats({
-                    hp: 10,
-                    stamina: 2,
-                    speed: 2,
-                    attack: 1,
-                    defense: 1,
-                    specialAttack: 1,
-                    specialDefense: 1,
-                    type1: Type.Fire,
-                    type2: Type.None
-                }),
-                new uint256[](0),
-                new uint256[](0),
-                new bytes32[](0),
-                new bytes32[](0)
+                i, _fireStats(), new uint256[](0), new uint256[](0), new bytes32[](0), new bytes32[](0)
             );
         }
+    }
+
+    /// @dev The smallest catalog firstRoll works with: the starters plus enough for the other rolls.
+    function _stock(GachaTeamRegistry gachaRegistry) internal {
+        _stock(gachaRegistry, gachaRegistry.NUM_STARTERS() + gachaRegistry.INITIAL_ROLLS() - 1);
+    }
+
+    function test_firstRoll() public {
+        GachaTeamRegistry gachaRegistry = _newRegistry(0, 0);
+
+        _stock(gachaRegistry);
 
         vm.prank(ALICE);
         uint256[] memory monIds = gachaRegistry.firstRoll(0);
@@ -78,28 +94,8 @@ contract GachaTest is Test, BattleHelper {
     }
 
     function test_firstRoll_invalidStarter_reverts() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
-        uint256 poolSize = gachaRegistry.NUM_STARTERS() + gachaRegistry.INITIAL_ROLLS() - 1;
-        for (uint256 i = 0; i < poolSize; i++) {
-            gachaRegistry.createMon(
-                i,
-                MonStats({
-                    hp: 10,
-                    stamina: 2,
-                    speed: 2,
-                    attack: 1,
-                    defense: 1,
-                    specialAttack: 1,
-                    specialDefense: 1,
-                    type1: Type.Fire,
-                    type2: Type.None
-                }),
-                new uint256[](0),
-                new uint256[](0),
-                new bytes32[](0),
-                new bytes32[](0)
-            );
-        }
+        GachaTeamRegistry gachaRegistry = _newRegistry(0, 0);
+        _stock(gachaRegistry);
 
         // Read NUM_STARTERS first so prank applies to firstRoll, not the constant getter.
         uint256 invalidStarter = gachaRegistry.NUM_STARTERS();
@@ -111,28 +107,8 @@ contract GachaTest is Test, BattleHelper {
     // Granted points must not let an account roll straight past onboarding: it would
     // end up owning mons with no starter and no team, which nothing downstream repairs.
     function test_roll_beforeFirstRoll_reverts() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
-        uint256 poolSize = gachaRegistry.NUM_STARTERS() + gachaRegistry.INITIAL_ROLLS() - 1;
-        for (uint256 i = 0; i < poolSize; i++) {
-            gachaRegistry.createMon(
-                i,
-                MonStats({
-                    hp: 10,
-                    stamina: 2,
-                    speed: 2,
-                    attack: 1,
-                    defense: 1,
-                    specialAttack: 1,
-                    specialDefense: 1,
-                    type1: Type.Fire,
-                    type2: Type.None
-                }),
-                new uint256[](0),
-                new uint256[](0),
-                new bytes32[](0),
-                new bytes32[](0)
-            );
-        }
+        GachaTeamRegistry gachaRegistry = _newRegistry(0, 0);
+        _stock(gachaRegistry);
         // Fund the roll so the guard is what reverts, not the points underflow.
         address[] memory selfList = new address[](1);
         selfList[0] = address(this);
@@ -151,28 +127,8 @@ contract GachaTest is Test, BattleHelper {
     }
 
     function test_firstRoll_emitsRollWithZeroSpend() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
-        uint256 poolSize = gachaRegistry.NUM_STARTERS() + gachaRegistry.INITIAL_ROLLS() - 1;
-        for (uint256 i = 0; i < poolSize; i++) {
-            gachaRegistry.createMon(
-                i,
-                MonStats({
-                    hp: 10,
-                    stamina: 2,
-                    speed: 2,
-                    attack: 1,
-                    defense: 1,
-                    specialAttack: 1,
-                    specialDefense: 1,
-                    type1: Type.Fire,
-                    type2: Type.None
-                }),
-                new uint256[](0),
-                new uint256[](0),
-                new bytes32[](0),
-                new bytes32[](0)
-            );
-        }
+        GachaTeamRegistry gachaRegistry = _newRegistry(0, 0);
+        _stock(gachaRegistry);
 
         // Don't try to match the monIds[] payload — just assert the spend is 0.
         // (Prank-aware emitter; topic is the player.)
@@ -195,30 +151,8 @@ contract GachaTest is Test, BattleHelper {
     }
 
     function test_firstRoll_createsStarterTeam() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(
-            GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0))
-        );
-        uint256 poolSize = gachaRegistry.NUM_STARTERS() + gachaRegistry.INITIAL_ROLLS() - 1;
-        for (uint256 i = 0; i < poolSize; i++) {
-            gachaRegistry.createMon(
-                i,
-                MonStats({
-                    hp: 10,
-                    stamina: 2,
-                    speed: 2,
-                    attack: 1,
-                    defense: 1,
-                    specialAttack: 1,
-                    specialDefense: 1,
-                    type1: Type.Fire,
-                    type2: Type.None
-                }),
-                new uint256[](0),
-                new uint256[](0),
-                new bytes32[](0),
-                new bytes32[](0)
-            );
-        }
+        GachaTeamRegistry gachaRegistry = _newRegistry(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        _stock(gachaRegistry);
 
         vm.prank(ALICE);
         uint256[] memory monIds = gachaRegistry.firstRoll(0);
@@ -232,54 +166,21 @@ contract GachaTest is Test, BattleHelper {
     }
 
     function test_firstRoll_revertsWhenMonsPerTeamExceedsInitialRolls() public {
-        GachaTeamRegistry probe = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
+        GachaTeamRegistry probe = _newRegistry(0, 0);
         uint256 tooMany = probe.INITIAL_ROLLS() + 1;
         vm.expectRevert(GachaTeamRegistry.MonsPerTeamExceedsInitialRolls.selector);
         new GachaTeamRegistry(tooMany, GAME_MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));
     }
 
     function test_assignPoints() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
+        GachaTeamRegistry gachaRegistry = _newRegistry(0, 0);
 
         // Set up mon IDs 0 to INITIAL ROLLS
-        for (uint256 i = 0; i < gachaRegistry.INITIAL_ROLLS(); i++) {
-            gachaRegistry.createMon(
-                i,
-                MonStats({
-                    hp: 10,
-                    stamina: 2,
-                    speed: 2,
-                    attack: 1,
-                    defense: 1,
-                    specialAttack: 1,
-                    specialDefense: 1,
-                    type1: Type.Fire,
-                    type2: Type.None
-                }),
-                new uint256[](0),
-                new uint256[](0),
-                new bytes32[](0),
-                new bytes32[](0)
-            );
-        }
+        _stock(gachaRegistry, gachaRegistry.INITIAL_ROLLS());
 
         // Start battle
         Mon[] memory team = new Mon[](1);
-        team[0] = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None
-            }),
-            moves: new uint256[](0),
-            ability: 0
-        });
+        team[0] = _fireMon();
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
         IEngineHook[] memory hooks = new IEngineHook[](1);
@@ -313,24 +214,10 @@ contract GachaTest is Test, BattleHelper {
     // Forfeit ends the battle with neither side fully KO'd, so the reward gate pays nothing.
     // (MONS_PER_TEAM = 1 here so the full-KO gate is real, unlike the 0-mon registries above.)
     function test_noRewardsOnForfeit() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(1, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
+        GachaTeamRegistry gachaRegistry = _newRegistry(1, 0);
 
         Mon[] memory team = new Mon[](1);
-        team[0] = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None
-            }),
-            moves: new uint256[](0),
-            ability: 0
-        });
+        team[0] = _fireMon();
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
         IEngineHook[] memory hooks = new IEngineHook[](1);
@@ -355,48 +242,14 @@ contract GachaTest is Test, BattleHelper {
     }
 
     function test_spendPoints() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
+        GachaTeamRegistry gachaRegistry = _newRegistry(0, 0);
 
         // Minimum pool for firstRoll: NUM_STARTERS + INITIAL_ROLLS - 1 = 6.
-        uint256 poolSize = gachaRegistry.NUM_STARTERS() + gachaRegistry.INITIAL_ROLLS() - 1;
-        for (uint256 i = 0; i < poolSize; i++) {
-            gachaRegistry.createMon(
-                i,
-                MonStats({
-                    hp: 10,
-                    stamina: 2,
-                    speed: 2,
-                    attack: 1,
-                    defense: 1,
-                    specialAttack: 1,
-                    specialDefense: 1,
-                    type1: Type.Fire,
-                    type2: Type.None
-                }),
-                new uint256[](0),
-                new uint256[](0),
-                new bytes32[](0),
-                new bytes32[](0)
-            );
-        }
+        _stock(gachaRegistry);
 
         // Start battle - with first-game bonus, one battle is enough to roll
         Mon[] memory team = new Mon[](1);
-        team[0] = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None
-            }),
-            moves: new uint256[](0),
-            ability: 0
-        });
+        team[0] = _fireMon();
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
         IEngineHook[] memory hooks = new IEngineHook[](1);
@@ -431,47 +284,13 @@ contract GachaTest is Test, BattleHelper {
     function test_firstGameBonusNotReawardedAfterRoll() public {
         // Repro: first battle → roll → second battle. The ROLL_COST first-game
         // bonus must only fire once, even though a roll happens in between.
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
+        GachaTeamRegistry gachaRegistry = _newRegistry(0, 0);
 
         // roll() requires prior ownership, so the pool has to cover a firstRoll too.
-        uint256 poolSize = gachaRegistry.NUM_STARTERS() + gachaRegistry.INITIAL_ROLLS() - 1;
-        for (uint256 i = 0; i < poolSize; i++) {
-            gachaRegistry.createMon(
-                i,
-                MonStats({
-                    hp: 10,
-                    stamina: 2,
-                    speed: 2,
-                    attack: 1,
-                    defense: 1,
-                    specialAttack: 1,
-                    specialDefense: 1,
-                    type1: Type.Fire,
-                    type2: Type.None
-                }),
-                new uint256[](0),
-                new uint256[](0),
-                new bytes32[](0),
-                new bytes32[](0)
-            );
-        }
+        _stock(gachaRegistry);
 
         Mon[] memory team = new Mon[](1);
-        team[0] = Mon({
-            stats: MonStats({
-                hp: 10,
-                stamina: 2,
-                speed: 2,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None
-            }),
-            moves: new uint256[](0),
-            ability: 0
-        });
+        team[0] = _fireMon();
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
         IEngineHook[] memory hooks = new IEngineHook[](1);
@@ -520,7 +339,7 @@ contract GachaTest is Test, BattleHelper {
     /// @dev D24: doubles battles pay the same default rewards through the same gacha hook —
     ///      driven to a real win so onBattleEnd reads doubles KO bitmaps, not a timeout.
     function test_doublesBattlePaysSameDefaultRewards() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
+        GachaTeamRegistry gachaRegistry = _newRegistry(0, 0);
         TestTypeCalculator typeCalc = new TestTypeCalculator();
         CustomAttack killAttack = new CustomAttack(
             typeCalc, CustomAttack.Args({TYPE: Type.Fire, BASE_POWER: 100, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 3})
@@ -538,7 +357,8 @@ contract GachaTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Air,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -622,7 +442,8 @@ contract GachaTest is Test, BattleHelper {
                         specialAttack: 10,
                         specialDefense: 10,
                         type1: Type.Air,
-                        type2: Type.None
+                        type2: Type.None,
+                        critBonus: 0
                     }),
                     moves: moves,
                     ability: 0
@@ -714,7 +535,7 @@ contract GachaTest is Test, BattleHelper {
     /// @dev D24: every human seat gets the singles formulas; KO/exp slices come from the
     ///      seat's quarter. Exact GachaMultiEvent lanes pinned (exp lanes empty: 0-mon walk).
     function test_multiBattlePaysPerSeatRewards() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
+        GachaTeamRegistry gachaRegistry = _newRegistry(0, 0);
         bytes32 battleKey = _startMultiWithGachaHook(gachaRegistry);
 
         // Lane = points | bonus(FIRST_ROLL|FIRST_GAME = 3) << 176 | expMult(2) << 184
@@ -737,7 +558,7 @@ contract GachaTest is Test, BattleHelper {
     /// @dev CPU seats short-circuit: no playerData writes, zero event lane; human teammates
     ///      and opponents settle normally.
     function test_multiBattleCpuSeatGetsNothing() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(0, 0, engine, mockRNG, GachaTeamRegistry(address(0)));
+        GachaTeamRegistry gachaRegistry = _newRegistry(0, 0);
         address[] memory cpus = new address[](1);
         cpus[0] = DAVE;
         gachaRegistry.setWhitelistedOpponents(cpus, new address[](0));
@@ -763,7 +584,7 @@ contract GachaTest is Test, BattleHelper {
     ///      cannot catch a wrong slice (both loser quarters read 0xF either way). Facet-draw
     ///      lane bits [80,176) are masked (exp on the shared unregistered mon crosses levels).
     function test_multiBattleExpSlicesPerSeatQuarter() public {
-        GachaTeamRegistry gachaRegistry = new GachaTeamRegistry(4, 4, engine, mockRNG, GachaTeamRegistry(address(0)));
+        GachaTeamRegistry gachaRegistry = _newRegistry(4, 4);
         TestTypeCalculator typeCalc = new TestTypeCalculator();
         CustomAttack killAttack = new CustomAttack(
             typeCalc, CustomAttack.Args({TYPE: Type.Fire, BASE_POWER: 100, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 3})
@@ -788,7 +609,8 @@ contract GachaTest is Test, BattleHelper {
                         specialAttack: 10,
                         specialDefense: 10,
                         type1: Type.Air,
-                        type2: Type.None
+                        type2: Type.None,
+                        critBonus: 0
                     }),
                     moves: moves,
                     ability: 0

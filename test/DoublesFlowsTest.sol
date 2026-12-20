@@ -30,7 +30,7 @@ contract DoublesFlowsTest is BatchHelper, DoublesHelper {
     function setUp() public {
         p0 = vm.addr(P0_PK);
         p1 = vm.addr(P1_PK);
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         signedMatchmaker = new SignedMatchmaker(engine);
         registry = new TestTeamRegistry();
         typeCalc = new TestTypeCalculator();
@@ -186,16 +186,6 @@ contract DoublesFlowsTest is BatchHelper, DoublesHelper {
         assertEq(engine.getTurnIdForBattleState(battleKey), 2, "both buffered turns executed");
         // Turn 1's kill landed: B slot 0's mon is KO'd.
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.IsKnockedOut), 1);
-    }
-
-    function test_forfeit_doublesP1ForfeitAwardsP0() public {
-        (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
-        _startDoublesViaOffer(aTeam, bTeam);
-        _sendInLeads(0);
-
-        vm.prank(p1);
-        engine.forfeit(battleKey);
-        assertEq(engine.getWinner(battleKey), p0);
     }
 
     function test_reverts_modeAndRoleGuards() public {

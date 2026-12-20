@@ -41,6 +41,15 @@ abstract contract MappingAllocator {
         return freeKey;
     }
 
+    /// @dev Points a battle at a storage key outside the pool, owned by the caller of this function.
+    function _bindStorageKey(bytes32 battleKey, bytes32 storageKey) internal {
+        battleKeyToStorageKey[battleKey] = storageKey;
+    }
+
+    function _unbindStorageKey(bytes32 battleKey) internal {
+        delete battleKeyToStorageKey[battleKey];
+    }
+
     function _getStorageKey(bytes32 battleKey) internal view returns (bytes32) {
         bytes32 storageKey = battleKeyToStorageKey[battleKey];
         if (storageKey == bytes32(0)) {

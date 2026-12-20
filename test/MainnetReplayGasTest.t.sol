@@ -23,7 +23,6 @@ import {Engine} from "../src/Engine.sol";
 import {IEngine} from "../src/IEngine.sol";
 import {IEffect} from "../src/effects/IEffect.sol";
 import {IEffectResolver} from "../src/effects/IEffectResolver.sol";
-import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
 import {IGachaRNG} from "../src/rng/IGachaRNG.sol";
 
 import {Overclock} from "../src/effects/battlefield/Overclock.sol";
@@ -46,6 +45,7 @@ import {IMoveResolver} from "../src/moves/IMoveResolver.sol";
 import {GasMeasure} from "./abstract/GasMeasure.sol";
 import {sideWord} from "./abstract/SlotWire.sol";
 import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
+import {SeedableTeamRegistry} from "./mocks/SeedableTeamRegistry.sol";
 
 /// @notice Bit-faithful replay of the first real mainnet game we captured — MegaETH tx
 ///         0x5c5daa0edaaa79ac05a6915c36c393c03b172f0336a25917d96b811a5f1283e9 (CPU::executeGame,
@@ -80,7 +80,7 @@ contract MainnetReplayGasTest is
     SignedCommitManager mgr;
     uint256 lastMegaEthGas; // MegaETH-priced gas of the latest _measuredTx
     SignedMatchmaker maker;
-    GachaTeamRegistry gachaReg;
+    SeedableTeamRegistry gachaReg;
     TestTeamRegistry registry;
 
     struct ReplayCensus {
@@ -122,7 +122,7 @@ contract MainnetReplayGasTest is
     }
 
     function _deployStack() internal {
-        engine = new Engine(4, 4);
+        engine = new Engine(4);
         TypeCalculator tc = new TypeCalculator();
         Overclock oc = new Overclock();
         SleepStatus sleepStatus = new SleepStatus();
@@ -132,7 +132,7 @@ contract MainnetReplayGasTest is
         ZapStatus zap = new ZapStatus();
         BlessedStatus blessed = new BlessedStatus();
         gachaReg =
-            new GachaTeamRegistry(4, 4, IEngine(address(engine)), IGachaRNG(address(0)), GachaTeamRegistry(address(0)));
+            new SeedableTeamRegistry(4, 4, IEngine(address(engine)), IGachaRNG(address(0)));
         vm.setEnv("TYPE_CALCULATOR", vm.toString(address(tc)));
         vm.setEnv("OVERCLOCK", vm.toString(address(oc)));
         vm.setEnv("SLEEP_STATUS", vm.toString(address(sleepStatus)));
@@ -186,7 +186,8 @@ contract MainnetReplayGasTest is
             specialAttack: spa,
             specialDefense: spd,
             type1: t1,
-            type2: t2
+            type2: t2,
+            critBonus: 0
         });
     }
 
@@ -523,8 +524,8 @@ contract MainnetReplayGasTest is
         for (uint256 i; i < 4; i++) {
             p0Facets[i] = 6;
         }
-        gachaReg.setTeamForUser(p0, 0, p0Ids, p0Facets);
-        gachaReg.setTeamForUser(p1, 0, p1Ids, p1Facets);
+        gachaReg.seedTeam(p0, p0Ids, p0Facets);
+        gachaReg.seedTeam(p1, p1Ids, p1Facets);
     }
 
     function _startDoublesBattle() private returns (bytes32 key) {

@@ -128,7 +128,7 @@ fn damaging_options(sim: &mut Sim, bk: B256, cpu_side: u8, my_mon: u32) -> Vec<(
 
     let mut options: Vec<(SlotMove, i64)> = Vec::new();
     for &(t_abs, t_mon) in &targets {
-        let mut ctx = me[my_mon as usize].damage_ctx(my_mon as usize, &them[t_mon], t_mon);
+        let mut ctx = me[my_mon as usize].damage_ctx(&them[t_mon]);
         for (mi, meta) in &metas {
             if meta.stamina as i64 > stamina {
                 continue; // unaffordable

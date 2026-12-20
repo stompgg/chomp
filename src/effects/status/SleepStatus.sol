@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {MOVE_INDEX_MASK, NO_OP_MOVE_INDEX, NO_SLOT, STATUS_CLASS_SHIFT, SWITCH_MOVE_INDEX} from "../../Constants.sol";
-import {MonStateIndexName} from "../../Enums.sol";
+import {
+    MOVE_INDEX_MASK,
+    NO_OP_MOVE_INDEX,
+    NO_SLOT,
+    STATUS_CLASS_MASK,
+    STATUS_CLASS_SHIFT,
+    SWITCH_MOVE_INDEX
+} from "../../Constants.sol";
 import {IEngine} from "../../IEngine.sol";
 import {MoveDecision} from "../../Structs.sol";
 
@@ -14,33 +20,29 @@ contract SleepStatus is StatusEffect {
 
     uint256 constant DURATION = 3;
 
-    // Steps: OnApply, RoundStart, RoundEnd, OnRemove
+    // Steps: OnApply, RoundStart, RoundEnd
     function getStepsBitmap() external pure override returns (uint32) {
-        return 0x0F | uint16(STATUS_CLASS << STATUS_CLASS_SHIFT);
-    }
-
-    function _globalSleepKey(uint256 targetIndex) internal view returns (uint64) {
-        return uint64(uint256(keccak256(abi.encodePacked(address(this), targetIndex))));
+        return 0x07 | uint16(STATUS_CLASS << STATUS_CLASS_SHIFT);
     }
 
     // Extra apply condition beyond the Engine's lane gate (which already guarantees the mon is
     // status-free before this is called — hence no ALWAYS_APPLIES_BIT on this status).
-    // Enforces one sleeper per player: the global sleep key stores
-    // [monIndex+1 (bits 160+) | status address (lower 160 bits)] for the player's current sleeper.
+    // Enforces one sleeper per side. A KO'd sleeper doesn't count: its Sleep can never tick down.
     function shouldApply(IEngine engine, bytes32 battleKey, bytes32, uint256 targetIndex, uint256)
         public
         view
         override
         returns (bool)
     {
-        uint192 sleeperFlag = engine.getGlobalKV(battleKey, _globalSleepKey(targetIndex));
-        if (sleeperFlag == 0) {
-            return true;
+        (uint256 statusLanes, uint256 koBitmap) = engine.getSideStatus(battleKey, targetIndex);
+        while (statusLanes != 0) {
+            if (statusLanes & STATUS_CLASS_MASK == STATUS_CLASS && koBitmap & 1 == 0) {
+                return false;
+            }
+            statusLanes >>= 4;
+            koBitmap >>= 1;
         }
-        // A KO'd sleeper releases the gate: its frozen Sleep effect can never tick down or be
-        // removed, so without this check one KO'd sleeper would lock the gate for the whole battle.
-        uint256 sleeperMonIndex = uint256(sleeperFlag >> 160) - 1;
-        return engine.getMonStateForBattle(battleKey, targetIndex, sleeperMonIndex, MonStateIndexName.IsKnockedOut) != 0;
+        return true;
     }
 
     function _applySleep(
@@ -81,7 +83,7 @@ contract SleepStatus is StatusEffect {
         return (extraData, wakeEarly);
     }
 
-    // On apply, checks to apply the sleep flag, and then sets the extraData to be the duration
+    // On apply, cancels the target's pending move and sets the extraData to be the duration
     function onApply(
         IEngine engine,
         bytes32 battleKey,
@@ -91,10 +93,6 @@ contract SleepStatus is StatusEffect {
         uint256 monIndex,
         uint256 activesPacked
     ) public override returns (bytes32 updatedExtraData, bool removeAfterRun) {
-        // Register this mon as the player's single sleeper (read by the shouldApply gate).
-        engine.setGlobalKV(
-            _globalSleepKey(targetIndex), uint192(uint160(address(this))) | (uint192(monIndex + 1) << 160)
-        );
         // If the target hasn't acted yet this turn, also cancel its pending move.
         uint256 slot = TargetLib.slotOfMon(activesPacked, targetIndex, monIndex);
         if (slot != NO_SLOT && !engine.hasSlotActedThisTurn(slot)) {
@@ -114,18 +112,6 @@ contract SleepStatus is StatusEffect {
             return (extraData, true);
         } else {
             return (bytes32(turnsLeft - 1), false);
-        }
-    }
-
-    function onRemove(IEngine engine, bytes32 battleKey, bytes32, uint256 targetIndex, uint256 monIndex, uint256)
-        public
-        override
-    {
-        // Clear the sleeper flag only if it still points at this mon: after a KO'd sleeper
-        // releases the gate, a successor sleeper owns the flag and must keep it.
-        uint192 sleeperFlag = engine.getGlobalKV(battleKey, _globalSleepKey(targetIndex));
-        if (uint256(sleeperFlag >> 160) == monIndex + 1) {
-            engine.setGlobalKV(_globalSleepKey(targetIndex), 0);
         }
     }
 }

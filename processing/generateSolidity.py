@@ -495,7 +495,8 @@ def generate_deploy_function_for_mon(mon: MonData, base_path: str, include_color
         f"            specialAttack: {mon.special_attack},",
         f"            specialDefense: {mon.special_defense},",
         f"            type1: {type1},",
-        f"            type2: {type2}",
+        f"            type2: {type2},",
+        "            critBonus: 0",
         "        });"
     ])
 

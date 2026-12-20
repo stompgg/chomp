@@ -4,50 +4,26 @@ pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
-import {Test} from "forge-std/Test.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 
 import {IEngine} from "../../src/IEngine.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 import {MoveSlotLib} from "../../src/moves/MoveSlotLib.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
-import {BattleHelper} from "../abstract/BattleHelper.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
-
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 
 import {BurnStatus} from "../../src/effects/status/BurnStatus.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {HeatBeacon} from "../../src/mons/embursa/HeatBeacon.sol";
 import {Q5} from "../../src/mons/embursa/Q5.sol";
 import {Tinderclaws} from "../../src/mons/embursa/Tinderclaws.sol";
 
-contract EmbursaTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    StandardAttackFactory attackFactory;
-    DefaultMatchmaker matchmaker;
-
+contract EmbursaTest is SinglesHelper {
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
-        matchmaker = new DefaultMatchmaker(engine);
+        _setUpSingles();
     }
 
     function test_q5() public {
@@ -64,28 +40,23 @@ contract EmbursaTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
         });
 
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
+        Mon[] memory team = _team(mon);
 
         // Start battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses Q5, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify no damage occurred
         assertEq(
@@ -94,9 +65,7 @@ contract EmbursaTest is Test, BattleHelper {
 
         // Wait 4 turns
         for (uint256 i = 0; i < 4; i++) {
-            _commitRevealExecuteForAliceAndBob(
-                engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), uint16(0)
-            );
+            _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         }
         // Verify no damage occurred
         assertEq(
@@ -107,9 +76,7 @@ contract EmbursaTest is Test, BattleHelper {
         mockOracle.setRNG(28);
 
         // Alice and Bob both do nothing
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify damage occurred
         // Real type chart (TypeCalcLib) resolves this matchup at 0.5x — custom attacks no longer
@@ -154,7 +121,8 @@ contract EmbursaTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -169,35 +137,31 @@ contract EmbursaTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
         });
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon);
         defaultRegistry.setTeam(ALICE, aliceTeam);
         defaultRegistry.setTeam(BOB, bobTeam);
 
         // Heat Beacon now costs 0 stamina.
         assertEq(heatBeacon.stamina(IEngine(address(0)), bytes32(0), 0, 0), 0, "Heat Beacon should cost 0 stamina");
 
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        vm.warp(vm.getBlockTimestamp() + 1);
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start();
+        _sendIn(battleKey);
 
         // Turn 1: Alice (not burned) uses Heat Beacon -> no burn spreads, but +1 priority is granted.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         (EffectInstance[] memory bobEffects,) = engine.getEffects(battleKey, 1, 0);
         assertEq(bobEffects.length, 0, "Heat Beacon must not burn the opponent while Embursa is unburned");
         assertEq(heatBeacon.priority(engine, battleKey, 0), DEFAULT_PRIORITY + 1, "Heat Beacon grants +1 priority");
 
         // Turn 2: Bob burns Alice; Alice rests.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
         {
             (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
             bool aliceBurned = false;
@@ -208,7 +172,7 @@ contract EmbursaTest is Test, BattleHelper {
         }
 
         // Turn 3: Alice (now burned) uses Heat Beacon -> the burn spreads to Bob.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         {
             (EffectInstance[] memory bobEffectsAfter,) = engine.getEffects(battleKey, 1, 0);
             bool bobBurned = false;
@@ -224,8 +188,7 @@ contract EmbursaTest is Test, BattleHelper {
     function test_q5_ko_prevents_attack() public {
         Q5 q5 = new Q5(typeCalc);
 
-        uint256[] memory q5Moves = new uint256[](1);
-        q5Moves[0] = uint256(uint160(address(q5)));
+        uint256[] memory q5Moves = _moves(q5);
 
         IMoveSet bobAttack = attackFactory.createAttack(
             ATTACK_PARAMS({
@@ -243,8 +206,7 @@ contract EmbursaTest is Test, BattleHelper {
             })
         );
 
-        uint256[] memory attackMoves = new uint256[](1);
-        attackMoves[0] = uint256(uint160(address(bobAttack)));
+        uint256[] memory attackMoves = _moves(bobAttack);
 
         Mon memory aliceMon = _createMon();
         aliceMon.moves = q5Moves;
@@ -261,39 +223,28 @@ contract EmbursaTest is Test, BattleHelper {
         bobMon.stats.stamina = 10;
 
         // 2v2: each side has a second mon (identical to first)
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon, aliceMon);
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         vm.warp(vm.getBlockTimestamp() + 1);
 
         // Both switch in
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses Q5, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Wait 4 turns (Q5 counter ticks from 1 to 5)
         for (uint256 i = 0; i < 4; i++) {
-            _commitRevealExecuteForAliceAndBob(
-                engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), uint16(0)
-            );
+            _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         }
 
         // On the firing turn: Alice does nothing, Bob tries to attack
         // Q5 fires during RoundStart and should KO Bob's active mon before Bob's move executes
         mockOracle.setRNG(2);
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Q5 should have KO'd Bob's active mon
         assertEq(
@@ -317,8 +268,7 @@ contract EmbursaTest is Test, BattleHelper {
     function test_q5_ko_with_concurrent_switches() public {
         Q5 q5 = new Q5(typeCalc);
 
-        uint256[] memory q5Moves = new uint256[](1);
-        q5Moves[0] = uint256(uint160(address(q5)));
+        uint256[] memory q5Moves = _moves(q5);
 
         // Bob doesn't need a real attack move — both players will submit switches on the firing turn.
         IMoveSet bobAttack = attackFactory.createAttack(
@@ -337,8 +287,7 @@ contract EmbursaTest is Test, BattleHelper {
             })
         );
 
-        uint256[] memory attackMoves = new uint256[](1);
-        attackMoves[0] = uint256(uint160(address(bobAttack)));
+        uint256[] memory attackMoves = _moves(bobAttack);
 
         Mon memory aliceMon = _createMon();
         aliceMon.moves = q5Moves;
@@ -356,33 +305,22 @@ contract EmbursaTest is Test, BattleHelper {
         bobMon.stats.stamina = 10;
         bobMon.stats.speed = 5;
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon, aliceMon);
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         vm.warp(vm.getBlockTimestamp() + 1);
 
         // Turn 0: both pick mon 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Turn 1: Alice uses Q5
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Turns 2..5: idle so Q5's tick counter advances 1 -> 5
         for (uint256 i = 0; i < 4; i++) {
-            _commitRevealExecuteForAliceAndBob(
-                engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), uint16(0)
-            );
+            _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
         }
 
         // Sanity: pre-firing turn, both active mons are slot 0 with no KO
@@ -396,9 +334,7 @@ contract EmbursaTest is Test, BattleHelper {
 
         // Firing turn: BOTH players queue a switch to their slot-1 mon. Q5 ticks at RoundStart
         // and KOs Bob's slot-0 active mon BEFORE the Q-priority switch moves run.
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(1), uint16(1)
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(1), uint16(1));
 
         // Q5 ticked and KO'd Bob's slot 0
         assertEq(
@@ -481,27 +417,17 @@ contract EmbursaTest is Test, BattleHelper {
         bobMon.stats.hp = 1000; // High HP so Bob doesn't get KO'd before AfterMove runs
         bobMon.stats.speed = 5;
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        vm.warp(vm.getBlockTimestamp() + 1);
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
         // Set RNG so that burn triggers (rng % 3 == 2)
         mockOracle.setRNG(2);
 
         // Alice uses attack, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Check if Alice's mon got burned (the RNG may or may not trigger burn depending on hash)
         (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 0, 0);
@@ -571,22 +497,15 @@ contract EmbursaTest is Test, BattleHelper {
         bobMon.stats.hp = 100;
         bobMon.stats.speed = 10; // Faster than Alice
 
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon);
+        Mon[] memory bobTeam = _team(bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
         // Bob (faster) burns Alice. Alice attacks rather than rests so the burn survives the turn —
         // a rest here would resolve after the burn and cleanse it on the spot.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Verify Alice is burned and has SpATK boost
         (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 0, 0);
@@ -602,7 +521,7 @@ contract EmbursaTest is Test, BattleHelper {
         assertEq(spAtkDelta, 5, "SpATK should be boosted by 50%");
 
         // Alice rests (NO_OP), which should remove burn
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify burn is removed
         (effects,) = engine.getEffects(battleKey, 0, 0);

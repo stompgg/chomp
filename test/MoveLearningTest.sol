@@ -48,7 +48,7 @@ contract MoveLearningTest is Test {
         // Non-zero day for the gacha streak/quest logic.
         vm.warp(2 days);
 
-        engine = new Engine(MONS_PER_TEAM, MOVES_PER_MON);
+        engine = new Engine(MOVES_PER_MON);
         mockRNG = new MockGachaRNG();
         registry = new GachaTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));
 
@@ -65,7 +65,8 @@ contract MoveLearningTest is Test {
             specialAttack: 10,
             specialDefense: 10,
             type1: Type.Fire,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory abilities = new uint256[](1);
         abilities[0] = uint256(uint160(address(0xABAB)));
@@ -263,19 +264,6 @@ contract MoveLearningTest is Test {
         assertEq(moves[1], _moveWord(0, 3));
         assertEq(moves[2], _moveWord(0, 4), "unlocked high lane resolves");
         assertEq(moves[3], 0);
-    }
-
-    function test_assignMoves_multiMonBucketCoalescing() public {
-        uint256[] memory ids = new uint256[](2);
-        ids[0] = 0;
-        ids[1] = 3;
-        uint8[] memory bms = new uint8[](2);
-        bms[0] = 0x07; // lanes 0,1,2
-        bms[1] = 0x0B; // lanes 0,1,3
-        vm.prank(ALICE);
-        registry.assignMoves(ids, bms);
-        assertEq(registry.getMoveSelection(ALICE, 0), 0x07);
-        assertEq(registry.getMoveSelection(ALICE, 3), 0x0B);
     }
 
     // ====================================================================

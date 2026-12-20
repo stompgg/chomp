@@ -5,57 +5,34 @@ pragma solidity ^0.8.0;
 import "../../lib/forge-std/src/Test.sol";
 
 import "../../src/Constants.sol";
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {IEngine} from "../../src/IEngine.sol";
 import "../../src/Structs.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 import {TypeCalculator} from "../../src/types/TypeCalculator.sol";
-import {BattleHelper} from "../abstract/BattleHelper.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
 import {BlessedStatus} from "../../src/effects/status/BlessedStatus.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {ChainExpansion} from "../../src/mons/inutia/ChainExpansion.sol";
 import {Initialize} from "../../src/mons/inutia/Initialize.sol";
 import {Interweaving} from "../../src/mons/inutia/Interweaving.sol";
 import {Sanctify} from "../../src/mons/inutia/Sanctify.sol";
 
-contract InutiaTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
+contract InutiaTest is SinglesHelper {
     Interweaving interweaving;
     Sanctify sanctify;
     BlessedStatus blessedStatus;
-    StandardAttackFactory attackFactory;
-    DefaultMatchmaker matchmaker;
 
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
+        _setUpSingles();
         interweaving = new Interweaving();
         blessedStatus = new BlessedStatus();
         sanctify = new Sanctify(IEffect(address(blessedStatus)));
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     // Sanctify gives Inutia the Blessed status: it absorbs the next damage source, then heals maxHp/16 when removed.
     function test_sanctifyBlessedHeals() public {
-        uint256[] memory aliceMoves = new uint256[](1);
-        aliceMoves[0] = uint256(uint160(address(sanctify)));
+        uint256[] memory aliceMoves = _moves(sanctify);
 
         // Bob carries a chip-damage move (no volatility/crit) to deterministically wound Alice first,
         // so the (overheal-capped) Blessed heal is observable.
@@ -93,7 +70,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Faith,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMoves,
             ability: 0
@@ -108,29 +86,21 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: bobMoves,
             ability: 0
         });
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = aliceMon;
-        aliceTeam[1] = aliceMon;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory aliceTeam = _team(aliceMon, aliceMon);
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
+        _sendIn(battleKey);
 
         // Turn 2: Bob chips Alice; Alice no-ops.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         int32 aliceAfterDamage = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
         int32 damageTaken = -aliceAfterDamage;
         // Damage must exceed one heal tick so the heal isn't clamped by the overheal guard.
@@ -139,7 +109,7 @@ contract InutiaTest is Test, BattleHelper {
         );
 
         // Turn 3: Alice uses Sanctify; Bob no-ops. Blessed applies but does NOT heal on its own.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Alice should now carry the Blessed status, with no passive heal (HP unchanged).
         (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
@@ -158,7 +128,7 @@ contract InutiaTest is Test, BattleHelper {
 
         // Turn 4: Bob attacks Alice again. Blessed absorbs the whole hit (0 damage), then pops and
         // heals maxHp/16 on removal.
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         (EffectInstance[] memory aliceEffectsAfter,) = engine.getEffects(battleKey, 0, 0);
         bool stillBlessed = false;
@@ -194,7 +164,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: uint160(address(interweaving))
@@ -211,35 +182,27 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
         });
 
         // Set up teams with two mons each
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = regularMon;
-        aliceTeam[1] = interweavingMon;
+        Mon[] memory aliceTeam = _team(regularMon, interweavingMon);
 
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = regularMon;
-        bobTeam[1] = regularMon;
-
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
+        Mon[] memory bobTeam = _team(regularMon, regularMon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // Store Bob's mon initial Attack stat
         int32 bobInitialAttack = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Attack);
         int32 bobInitialSpecialAttack = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.SpecialAttack);
 
         // First move: Alice switches to the mon with Interweaving ability, Bob switches to the other mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(1), uint16(0)
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(1), 0);
 
         // Check that Bob's mon Attack stat has been decreased. With base stat 100, the
         // post-boost stat is 100 * (100 - P) / 100 = 100 - P, so the delta equals -P exactly.
@@ -248,9 +211,7 @@ contract InutiaTest is Test, BattleHelper {
         assertEq(bobAttackAfterSwapIn, bobInitialAttack + expectedDecrease, "Attack should be decreased after swap in");
 
         // Alice switches back to the regular mon, Bob does a No-Op
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), 0
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Check that Bob's mon SpecialAttack stat has been decreased
         int32 bobSpecialAttackAfterSwapOut =
@@ -265,8 +226,7 @@ contract InutiaTest is Test, BattleHelper {
     function test_initialize() public {
         Initialize initialize = new Initialize();
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(initialize)));
+        uint256[] memory moves = _moves(initialize);
 
         // Create mon with initialize
         Mon memory initializeMon = Mon({
@@ -279,28 +239,22 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 128,
                 specialDefense: 1,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
         });
 
-        Mon[] memory team = new Mon[](2);
-        team[0] = initializeMon;
-        team[1] = initializeMon;
+        Mon[] memory team = _team(initializeMon, initializeMon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Send in mons
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Both players select move index 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // Assert both mons have a sp atk / atk buff of 64 (half of 128) and 32 (half of 64)
         int32 aliceSpAtk = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.SpecialAttack);
@@ -323,9 +277,7 @@ contract InutiaTest is Test, BattleHelper {
         assertEq(bobAtk, 32);
 
         // Now both players swap to mon index 1
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(1), uint16(1)
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(1), uint16(1));
 
         // The stat boost should carry over
         aliceSpAtk = engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.SpecialAttack);
@@ -338,12 +290,10 @@ contract InutiaTest is Test, BattleHelper {
         assertEq(bobAtk, 32);
 
         // Now both players swap back to mon index 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Both players select move index 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 0, 0, 0);
+        _turn(battleKey, 0, 0, 0, 0);
 
         // It should do something again, as the global effect is cleared
         aliceSpAtk = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.SpecialAttack);
@@ -397,7 +347,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Metal,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -414,7 +365,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Nature,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -431,7 +383,8 @@ contract InutiaTest is Test, BattleHelper {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: Type.Yang,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -442,54 +395,40 @@ contract InutiaTest is Test, BattleHelper {
         team[1] = m2;
         team[2] = m3;
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice uses CE, Bob does nothing (turn 1)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Using Chain Expansion twice will not lead to two global effects (turn 2)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 2, 0);
         assertEq(effects.length, 1, "Chain Expansion should only be applied once");
 
         // Bob swaps to mon index 1 (turn 3)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // Verify damage dealt to Bob's mon index 1 is 1/16 of max HP (charge 1)
         int32 damageToBobMon1 = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
         assertEq(damageToBobMon1, -64, "Damage dealt to Bob's mon index 1 should be 1/16 of max HP");
 
         // Bob swaps to mon index 2 (turn 4)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(2)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(2));
 
         // Verify damage dealt to Bob's mon index 2 is 1/4 of max HP (charge 2)
         int32 damageToBobMon2 = engine.getMonStateForBattle(battleKey, 1, 2, MonStateIndexName.Hp);
         assertEq(damageToBobMon2, -256, "Damage dealt to Bob's mon index 2 should be 1/4 of max HP");
 
         // Bob swaps back to mon index 0 (turn 5)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(0)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
 
         // Verify damage dealt to Bob's mon index 0 is 1/8 of max HP (charge 3)
         int32 damageToBobMon0 = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         assertEq(damageToBobMon0, -128, "Damage dealt to Bob's mon index 0 should be 1/8 of max HP");
 
         // Bob swaps to mon index 1
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(1));
 
         // Verify damage dealt to Bob's mon index 1 is 1/16 of max HP (charge 4)
         damageToBobMon1 = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
@@ -503,7 +442,7 @@ contract InutiaTest is Test, BattleHelper {
 
         // Test the heal
         // Alice uses CE, Bob deals damage
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, 0, 0);
+        _turn(battleKey, 0, 1, 0, 0);
 
         // Verify that CE is back in global effects
         (effects,) = engine.getEffects(battleKey, 2, 0);
@@ -514,14 +453,10 @@ contract InutiaTest is Test, BattleHelper {
         assertEq(aliceDamageBeforeHeal, -64, "Alice's mon index 0 should take 1/16 of max HP");
 
         // Alice swaps to mon index 1, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
 
         // Alice swaps back to mon index 0, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), 0
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify Alice's mon index 0 is healed by 1/16 of max HP
         int32 aliceDamageAfterHeal = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);

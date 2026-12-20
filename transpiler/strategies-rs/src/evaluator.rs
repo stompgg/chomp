@@ -184,7 +184,7 @@ fn best_affordable_damage(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) 
     let (side, d) = if vp == VCPU { (&view.p1, &view.p0[def]) } else { (&view.p0, &view.p1[def]) };
     let a = &side[atk];
     let stamina = a.stamina();
-    let mut ctx = a.damage_ctx(atk, d, def);
+    let mut ctx = a.damage_ctx(d);
     let mut best = 0i64;
     for &slot in &side.active_moves {
         if slot == U256::ZERO {

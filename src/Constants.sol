@@ -75,6 +75,10 @@ uint256 constant SINGLES_ALL_SLOTS_ACTED = 0x5;
 // external ICommitManager contract. The built-in submit/drain entrypoints require this sentinel.
 address constant BUILTIN_DUAL_SIGNED_MANAGER = address(0x5165); // "SIGS" - built-in dual-signed
 
+// Opponent of a self-play sub-game (Engine.playSubGame): the caller supplies both teams and both sides'
+// moves. It can approve no matchmaker, so ordinary battles can't name it.
+address constant SELF_PLAY = address(0x5E1F); // "SELF"
+
 // Bit 15 of stepsBitmap: when set, Engine skips the external shouldApply() call
 uint16 constant ALWAYS_APPLIES_BIT = 0x8000;
 

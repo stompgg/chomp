@@ -362,6 +362,7 @@ pub struct MonSnap {
     pub delta: [i32; 7],
     pub skip: bool,
     pub types: (Type, Type),
+    pub crit_bonus: u8,
 }
 
 /// [`MonSnap::base`] / [`MonSnap::delta`] lanes.
@@ -374,7 +375,7 @@ pub const I_SP_ATTACK: usize = 5;
 pub const I_SP_DEFENSE: usize = 6;
 
 const SNAP_NONE: MonSnap =
-    MonSnap { hp: 0, max_hp: 0, ko: false, base: [0; 7], delta: [0; 7], skip: false, types: (Type::None, Type::None) };
+    MonSnap { hp: 0, max_hp: 0, ko: false, base: [0; 7], delta: [0; 7], skip: false, types: (Type::None, Type::None), crit_bonus: 0 };
 
 impl MonSnap {
     pub fn stamina(&self) -> i64 {
@@ -401,20 +402,16 @@ impl MonSnap {
         score
     }
 
-    /// [`crate::shared::build_damage_calc_context`] for this mon (slot `atk`) attacking `def` (slot
-    /// `def_idx`), from the snapshots.
-    pub fn damage_ctx(&self, atk: usize, def: &MonSnap, def_idx: usize) -> DamageCalcContext {
+    /// [`crate::shared::build_damage_calc_context`] for this mon attacking `def`, from the
+    /// snapshots.
+    pub fn damage_ctx(&self, def: &MonSnap) -> DamageCalcContext {
+        let current = |m: &MonSnap, i: usize| (m.base[i] as i32 + m.delta[i]) as u32;
         DamageCalcContext {
-            attackerMonIndex: atk as u8,
-            defenderMonIndex: def_idx as u8,
-            attackerAttack: self.base[I_ATTACK],
-            attackerAttackDelta: self.delta[I_ATTACK],
-            attackerSpAtk: self.base[I_SP_ATTACK],
-            attackerSpAtkDelta: self.delta[I_SP_ATTACK],
-            defenderDef: def.base[I_DEFENSE],
-            defenderDefDelta: def.delta[I_DEFENSE],
-            defenderSpDef: def.base[I_SP_DEFENSE],
-            defenderSpDefDelta: def.delta[I_SP_DEFENSE],
+            attackerAttack: current(self, I_ATTACK),
+            attackerSpAtk: current(self, I_SP_ATTACK),
+            defenderDef: current(def, I_DEFENSE),
+            defenderSpDef: current(def, I_SP_DEFENSE),
+            attackerCritBonus: self.crit_bonus,
             defenderType1: def.types.0,
             defenderType2: def.types.1,
         }
@@ -472,6 +469,7 @@ pub fn read_team(sim: &mut Sim, bk: B256, phys: U256, ko: u32, active: usize) ->
             delta,
             skip: st.shouldSkipTurn,
             types: (s.type1, s.type2),
+            crit_bonus: s.critBonus,
         };
     }
     side

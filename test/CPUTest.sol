@@ -30,7 +30,7 @@ contract CPUTest is Test {
 
     function setUp() public {
         defaultOracle = new DefaultRandomnessOracle();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         teamRegistry = new TestTeamRegistry();
     }
 
@@ -45,7 +45,8 @@ contract CPUTest is Test {
                 specialAttack: 1,
                 specialDefense: 1,
                 type1: t,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](0),
             ability: 0
@@ -72,26 +73,25 @@ contract CPUTest is Test {
         CPU cpu = new CPU(engine, new address[](0));
         teamRegistry.setTeam(address(cpu), team);
         teamRegistry.setTeam(ALICE, team);
-        ProposedBattle memory proposal = ProposedBattle({
+        CustomBattleProposal memory proposal = CustomBattleProposal({
             p0: ALICE,
             p0TeamIndex: 0,
-            p0TeamHash: keccak256(
-                abi.encodePacked(bytes32(""), uint256(0), teamRegistry.getMonRegistryIndicesForTeam(ALICE, 0))
-            ),
-            p1: address(cpu),
-            p1TeamIndex: 0,
+            monIndices: new uint256[](0),
+            facetIds: new uint8[](0),
+            moveSelections: new uint8[](0),
             rngOracle: defaultOracle,
             ruleset: IRuleset(address(0)),
             teamRegistry: teamRegistry,
             engineHooks: new IEngineHook[](0),
             moveManager: address(cpu),
-            matchmaker: cpu
+            matchmaker: cpu,
+            battleMode: BATTLE_MODE_SINGLES
         });
         vm.startPrank(ALICE);
         address[] memory makersToAdd = new address[](1);
         makersToAdd[0] = address(cpu);
         engine.updateMatchmakers(makersToAdd, new address[](0));
-        bytes32 battleKey = cpu.startBattle(proposal);
+        bytes32 battleKey = cpu.startCustomBattle(proposal);
         vm.stopPrank();
 
         // Turn plan: [switch-to-0, attack, attack] with distinct player salts; CPU salt always 0.
@@ -153,26 +153,25 @@ contract CPUTest is Test {
         CPU cpu = new CPU(engine, new address[](0));
         teamRegistry.setTeam(address(cpu), cpuTeam);
         teamRegistry.setTeam(ALICE, aliceTeam);
-        ProposedBattle memory proposal = ProposedBattle({
+        CustomBattleProposal memory proposal = CustomBattleProposal({
             p0: ALICE,
             p0TeamIndex: 0,
-            p0TeamHash: keccak256(
-                abi.encodePacked(bytes32(""), uint256(0), teamRegistry.getMonRegistryIndicesForTeam(ALICE, 0))
-            ),
-            p1: address(cpu),
-            p1TeamIndex: 0,
+            monIndices: new uint256[](0),
+            facetIds: new uint8[](0),
+            moveSelections: new uint8[](0),
             rngOracle: defaultOracle,
             ruleset: IRuleset(address(0)),
             teamRegistry: teamRegistry,
             engineHooks: new IEngineHook[](0),
             moveManager: address(cpu),
-            matchmaker: cpu
+            matchmaker: cpu,
+            battleMode: BATTLE_MODE_SINGLES
         });
         vm.startPrank(ALICE);
         address[] memory makersToAdd = new address[](1);
         makersToAdd[0] = address(cpu);
         engine.updateMatchmakers(makersToAdd, new address[](0));
-        bytes32 battleKey = cpu.startBattle(proposal);
+        bytes32 battleKey = cpu.startCustomBattle(proposal);
         vm.stopPrank();
 
         // Game must not start and end in the same block (Engine guards against it).
@@ -628,33 +627,5 @@ contract CPUTest is Test {
         vm.prank(address(0xBAD));
         vm.expectRevert(CPUMoveManager.NotP0.selector);
         cpu.startCustomBattle(p);
-    }
-
-    /// @dev startBattle (legacy singles) gets the same guard: caller must be p0 and the
-    ///      opponent seat must be a CPU.
-    function test_startBattle_revertsForNonP0CallerOrHumanOpponent() public {
-        CPU cpu = new CPU(engine, new address[](0));
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            p0TeamHash: bytes32(0),
-            p1: address(cpu),
-            p1TeamIndex: 0,
-            teamRegistry: teamRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            moveManager: address(cpu),
-            matchmaker: cpu,
-            engineHooks: new IEngineHook[](0)
-        });
-
-        vm.prank(address(0xBAD));
-        vm.expectRevert(CPUMoveManager.NotP0.selector);
-        cpu.startBattle(proposal);
-
-        proposal.p1 = CARL;
-        vm.prank(ALICE);
-        vm.expectRevert(CPU.SeatNotCpu.selector);
-        cpu.startBattle(proposal);
     }
 }

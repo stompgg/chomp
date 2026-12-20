@@ -140,6 +140,15 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
     /// @dev Unsorted monIds work but pay extra SLOAD/SSTORE per bucket revisit.
     function assignExp(address player, uint256[] calldata monIds_, uint256[] calldata amounts) external override {
         _assertExpAssigner();
+        _addExp(player, monIds_, amounts);
+    }
+
+    /// @dev Adds exp per mon up to its cap, drawing facets for each level crossed.
+    /// @return credited Total exp added: less than the sum of `amounts` when a mon hit its cap.
+    function _addExp(address player, uint256[] calldata monIds_, uint256[] calldata amounts)
+        internal
+        returns (uint256 credited)
+    {
         if (monIds_.length != amounts.length) {
             revert LengthMismatch();
         }
@@ -177,6 +186,7 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
             if (newExp > EXP_PER_MON_CAP) {
                 newExp = EXP_PER_MON_CAP;
             }
+            credited += newExp - oldExp;
             expSlot =
                 (expSlot & ~(EXP_PER_MON_MASK << (lane * EXP_BITS_PER_MON))) | (newExp << (lane * EXP_BITS_PER_MON));
 

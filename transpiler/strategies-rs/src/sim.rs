@@ -104,6 +104,8 @@ impl ExternalCalls for HarnessExt {
     fn ITeamRegistry_getExpAndLevelsForTeams(&mut self, _t: Address, _p0: Address, _i0: U256, _p1: Address, _i1: U256) -> (Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>) {
         panic!("getExpAndLevelsForTeams not on the battle path");
     }
+
+    fn IRunRewards_settleRun(&mut self, _t: Address, _player: Address, _battles_won: U256) {}
 }
 
 /// A hypothetical (or real) move submission for one side of a turn.
@@ -139,14 +141,9 @@ pub struct Sim {
     decision_from: Option<u64>,
 }
 
-/// executeWithMoves's transient packing (Engine.sol): storedIndex offset
-/// for real move slots, IS_REAL_TURN_BIT, extraData in bits 8+, salt via
-/// `_packTurn`.
+/// executeWithMoves's transient packing (Engine.sol).
 pub fn pack_turn(mi: u8, salt: u128, extra: u16) -> U256 {
-    let stored = if mi < Constants::SWITCH_MOVE_INDEX { mi + Constants::MOVE_INDEX_OFFSET } else { mi };
-    let encoded = U256::from(stored as u16 | Constants::IS_REAL_TURN_BIT as u16)
-        | (U256::from(extra) << 8);
-    Engine::_packTurn(encoded, salt)
+    Engine::_packRawTurn(U256::from(mi) | (U256::from(extra) << 8) | (U256::from(salt) << 24))
 }
 
 /// Build a side's raw slot-turn word for `executeWithSlotMoves`: slot-0 = (move `m0`, extraData `e0`)
@@ -166,7 +163,6 @@ impl Sim {
     /// exported address book); when empty, no contracts are deployed (inline-only battles). The rng
     /// oracle is always zero — the engine's inline keccak(p0Salt, p1Salt) path.
     pub fn new(mode: BattleMode, teams: [Vec<Mon>; 2], ids: [Vec<u32>; 2], book: &HashMap<String, Address>, field: Field) -> Sim {
-        let mons_per_team = teams[0].len();
         let [p0_team, p1_team] = teams;
         let mode_byte = match mode {
             BattleMode::Singles => Constants::BATTLE_MODE_SINGLES,
@@ -177,7 +173,7 @@ impl Sim {
         let addr_of = |name: &str| -> Address { *book.get(name).unwrap_or_else(|| panic!("address book missing `{name}`")) };
         let ruleset_effects = field.contract_name().map_or(Vec::new(), |name| vec![field.regen_marker(), addr_of(name)]);
         let mut world = World::new(Box::new(HarnessExt { p0_team, p1_team, ruleset_effects }));
-        world.Engine = Engine::construct(U256::from(mons_per_team), Constants::GAME_MOVES_PER_MON);
+        world.Engine = Engine::construct(Constants::GAME_MOVES_PER_MON);
         let engine_addr = book.get("Engine").copied().unwrap_or(ENGINE_ADDR);
         if !book.is_empty() {
             deploy_all(&mut world, &addr_of);
@@ -286,14 +282,14 @@ impl Sim {
 
     /// Run `f` with a reverting hypothetical (an Engine panic) contained: on a panic the world's
     /// transient write gates are reset (the revert escaped mid-execute, so its trailing reset never
-    /// ran), the fork counter is restored, and the result is None.
+    /// ran), the fork counter and the decision's start are restored, and the result is None.
     pub fn contained<R>(&mut self, f: impl FnOnce(&mut Sim) -> R) -> Option<R> {
-        let fc = self.fork_counter;
+        let (fc, from) = (self.fork_counter, self.decision_from);
         match catch_unwind(AssertUnwindSafe(|| f(self))) {
             Ok(r) => Some(r),
             Err(_) => {
                 self.world.reset_transient();
-                self.fork_counter = fc;
+                (self.fork_counter, self.decision_from) = (fc, from);
                 None
             }
         }
@@ -505,6 +501,21 @@ mod tests {
                 self.checked += 1;
             }
         }
+    }
+
+    /// A revert inside a nested decision (a rollout's) hands the outer decision its own fork count back.
+    #[test]
+    fn contained_restores_the_outer_decision() {
+        let team = vec![Mon::default(); 1];
+        let mut sim = Sim::new(BattleMode::Singles, [team.clone(), team], [vec![0], vec![0]], &HashMap::new(), Field::None);
+        sim.begin_decision();
+        sim.forks += 5;
+        let reverted: Option<()> = sim.contained(|sim| {
+            sim.begin_decision();
+            panic!("revert")
+        });
+        assert!(reverted.is_none());
+        assert_eq!(sim.decision_forks(), Some(5));
     }
 
     /// A pilot's search runs on forks; none of it may write through to the live battle (the

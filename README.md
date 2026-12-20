@@ -42,8 +42,7 @@ To get started:
 
 ## game data
 
-mon stats, move rows, and CPU teams live in `drool/mons.csv`, `drool/moves.csv`, and
-`script/cpu-teams.json`.
+mon stats and move rows live in `drool/mons.csv` and `drool/moves.csv`.
 
 There's a local visual editor at:
 

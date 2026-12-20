@@ -36,7 +36,7 @@ contract SignedMatchmakerTest is Test, BattleHelper {
         p1 = vm.addr(P1_PK);
 
         // Deploy contracts
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         rngOracle = new DefaultRandomnessOracle();
         commitManager = new DefaultCommitManager(engine);
         teamRegistry = new TestTeamRegistry();
@@ -217,7 +217,8 @@ contract SignedMatchmakerTest is Test, BattleHelper {
                 specialAttack: 50,
                 specialDefense: 50,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](0),
             ability: 0
@@ -468,16 +469,43 @@ contract SignedMatchmakerTest is Test, BattleHelper {
         }
     }
 
-    /*
-        Test: The offer digest binds the raw mask byte - masks that blind the same seat set
-        (0 vs 2 on a singles offer, where p2 is already vacant) produce distinct digests.
-    */
-    function test_offerDigestBindsOpenSeatsMask() public view {
-        BattleOffer memory offer = _createBattleOffer(0, 0, 0);
-        assertTrue(
-            BattleOfferLib.hashBattleOfferForSigning(offer, 0) != BattleOfferLib.hashBattleOfferForSigning(offer, 2),
-            "digest must differ across masks even when the blinded seat set is identical"
-        );
+    string constant BATTLE_TYPE =
+        "Battle(address p0,uint96 p0TeamIndex,address p1,uint96 p1TeamIndex,address p2,uint96 p2TeamIndex,address p3,uint96 p3TeamIndex,address teamRegistry,address rngOracle,address ruleset,address moveManager,address matchmaker,address[] engineHooks)";
+    string constant OFFER_TYPE =
+        "BattleOffer(Battle battle,uint256 pairHashNonce,uint8 battleMode,uint8 openSeatsMask)";
+
+    struct SignedForm {
+        Battle battle;
+        uint256 pairHashNonce;
+        uint8 battleMode;
+        uint8 openSeatsMask;
+    }
+
+    /// @dev Foundry's EIP-712 hash of the offer with team indices and open seats blanked, for every mask. The
+    ///      mask is a signed field, so masks that blank the same seats still differ.
+    function test_offerDigestMatchesEip712() public view {
+        BattleOffer memory offer = _createBattleOffer(3, 4, 5);
+        offer.battleMode = BATTLE_MODE_MULTI;
+        (offer.battle.p2, offer.battle.p2TeamIndex) = (address(0x22), 6);
+        (offer.battle.p3, offer.battle.p3TeamIndex) = (address(0x33), 7);
+        offer.battle.engineHooks = new IEngineHook[](2);
+        offer.battle.engineHooks[0] = IEngineHook(address(0x44));
+        offer.battle.engineHooks[1] = IEngineHook(address(0x55));
+        bytes32[16] memory digests;
+        for (uint8 mask; mask < 16; ++mask) {
+            digests[mask] = BattleOfferLib.hashBattleOfferForSigning(offer, mask);
+        }
+
+        Battle memory blank = offer.battle;
+        (blank.p0TeamIndex, blank.p1TeamIndex, blank.p2TeamIndex, blank.p3TeamIndex) = (0, 0, 0, 0);
+        address[4] memory seats = [blank.p0, blank.p2, blank.p1, blank.p3];
+        for (uint8 mask; mask < 16; ++mask) {
+            blank.p0 = mask & 1 != 0 ? address(0) : seats[0];
+            blank.p2 = mask & 2 != 0 ? address(0) : seats[1];
+            blank.p1 = mask & 4 != 0 ? address(0) : seats[2];
+            blank.p3 = mask & 8 != 0 ? address(0) : seats[3];
+            bytes memory data = abi.encode(SignedForm(blank, 5, BATTLE_MODE_MULTI, mask));
+            assertEq(digests[mask], vm.eip712HashStruct(string.concat(OFFER_TYPE, BATTLE_TYPE), data));
+        }
     }
 }
-

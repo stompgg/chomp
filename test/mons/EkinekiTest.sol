@@ -14,13 +14,10 @@ import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManage
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {StandardAttack} from "../../src/moves/StandardAttack.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
-import {BattleHelper} from "../abstract/BattleHelper.sol";
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
 
 // Ekineki contracts
 import {BubbleBop} from "../../src/mons/ekineki/BubbleBop.sol";
@@ -42,23 +39,9 @@ import {SneakAttack} from "../../src/mons/ekineki/SneakAttack.sol";
  *  - SaviorComplex does not trigger with 0 KOs (can trigger later) [x]
  *  - Overflow deals damage [x]
  */
-contract EkinekiTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
-    StandardAttackFactory attackFactory;
-
+contract EkinekiTest is SinglesHelper {
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-        matchmaker = new DefaultMatchmaker(engine);
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
+        _setUpSingles();
     }
 
     function test_bubbleBopHitsTwice() public {
@@ -84,46 +67,37 @@ contract EkinekiTest is Test, BattleHelper {
         );
 
         // Set up team with BubbleBop
-        uint256[] memory bubbleBopMoves = new uint256[](1);
-        bubbleBopMoves[0] = uint256(uint160(address(bubbleBop)));
+        uint256[] memory bubbleBopMoves = _moves(bubbleBop);
         Mon memory bubbleBopMon = _createMon();
         bubbleBopMon.moves = bubbleBopMoves;
         bubbleBopMon.stats.hp = maxHp;
         bubbleBopMon.stats.specialAttack = 100;
         bubbleBopMon.stats.specialDefense = 100;
-        Mon[] memory aliceTeam = new Mon[](1);
-        aliceTeam[0] = bubbleBopMon;
+        Mon[] memory aliceTeam = _team(bubbleBopMon);
 
         // Set up team with single hit for Bob (so bob takes damage, not deals it)
-        uint256[] memory singleMoves = new uint256[](1);
-        singleMoves[0] = uint256(uint160(address(singleHit)));
+        uint256[] memory singleMoves = _moves(singleHit);
         Mon memory singleMon = _createMon();
         singleMon.moves = singleMoves;
         singleMon.stats.hp = maxHp;
         singleMon.stats.specialAttack = 100;
         singleMon.stats.specialDefense = 100;
-        Mon[] memory bobTeam = new Mon[](1);
-        bobTeam[0] = singleMon;
+        Mon[] memory bobTeam = _team(singleMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses Bubble Bop, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify Bob took damage (dual hit should deal damage)
         int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         assertTrue(bobHpDelta < 0, "Bob should have taken damage from Bubble Bop");
 
         // Now do a fresh battle with single hit to compare
-        Engine engine2 = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        Engine engine2 = new Engine(GAME_MOVES_PER_MON);
         DefaultCommitManager commitManager2 = new DefaultCommitManager(IEngine(address(engine2)));
         DefaultMatchmaker matchmaker2 = new DefaultMatchmaker(engine2);
         TestTeamRegistry registry2 = new TestTeamRegistry();
@@ -153,8 +127,7 @@ contract EkinekiTest is Test, BattleHelper {
         SneakAttack sneakAttack = new SneakAttack(ITypeCalculator(address(typeCalc)));
         SaviorComplex saviorComplex = new SaviorComplex();
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(sneakAttack)));
+        uint256[] memory moves = _moves(sneakAttack);
 
         Mon memory mon = _createMon();
         mon.moves = moves;
@@ -162,22 +135,15 @@ contract EkinekiTest is Test, BattleHelper {
         mon.stats.hp = maxHp;
         mon.stats.specialAttack = 100;
         mon.stats.specialDefense = 100;
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses SneakAttack targeting Bob's non-active mon (index 1)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
 
         // Verify Bob's mon at index 1 (non-active) took damage
         int32 bobMon1HpDelta = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
@@ -194,8 +160,7 @@ contract EkinekiTest is Test, BattleHelper {
         SneakAttack sneakAttack = new SneakAttack(ITypeCalculator(address(typeCalc)));
         SaviorComplex saviorComplex = new SaviorComplex();
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(sneakAttack)));
+        uint256[] memory moves = _moves(sneakAttack);
 
         Mon memory mon = _createMon();
         mon.moves = moves;
@@ -203,28 +168,21 @@ contract EkinekiTest is Test, BattleHelper {
         mon.stats.hp = maxHp;
         mon.stats.specialAttack = 100;
         mon.stats.specialDefense = 100;
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses SneakAttack targeting Bob's non-active mon (index 1) - first use
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
 
         int32 bobMon1DamageAfterFirst = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
         assertTrue(bobMon1DamageAfterFirst < 0, "First sneak attack should deal damage");
 
         // Alice uses SneakAttack again - should do nothing (already used this switch-in)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
 
         int32 bobMon1DamageAfterSecond = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
         assertEq(
@@ -238,8 +196,7 @@ contract EkinekiTest is Test, BattleHelper {
         SneakAttack sneakAttack = new SneakAttack(ITypeCalculator(address(typeCalc)));
         SaviorComplex saviorComplex = new SaviorComplex();
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(sneakAttack)));
+        uint256[] memory moves = _moves(sneakAttack);
 
         Mon memory mon = _createMon();
         mon.moves = moves;
@@ -247,32 +204,23 @@ contract EkinekiTest is Test, BattleHelper {
         mon.stats.hp = maxHp;
         mon.stats.specialAttack = 100;
         mon.stats.specialDefense = 100;
-        Mon[] memory team = new Mon[](2);
-        team[0] = mon;
-        team[1] = mon;
+        Mon[] memory team = _team(mon, mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select mon 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice uses SneakAttack - first use works
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
         int32 damageAfterFirst = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
         assertTrue(damageAfterFirst < 0, "First sneak attack should deal damage");
 
         // Alice switches to mon 1 (sneak attack effect removed on switch-out)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
 
         // Alice (now mon 1) uses SneakAttack again - should work (reset by switch)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, uint16(1), 0);
         int32 damageAfterReset = engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Hp);
         assertTrue(damageAfterReset < damageAfterFirst, "Sneak attack should work again after switching");
     }
@@ -311,28 +259,22 @@ contract EkinekiTest is Test, BattleHelper {
         mon.stats.hp = maxHp;
         mon.stats.specialAttack = 100;
         mon.stats.specialDefense = 100;
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // Both players select their first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Bob uses test attack without 999 (baseline)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0);
         int32 aliceDamageWithoutCrit = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp);
 
         // Expected: 50 base * 100 spAtk / 100 spDef = 50 damage (no crit, no vol)
         assertEq(aliceDamageWithoutCrit, -50, "Baseline damage without crit should be 50");
 
         // Alice uses 999, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Verify the 999 KV is set for the next turn
         uint64 nineKey = NineNineNineLib._getKey(0);
@@ -365,8 +307,7 @@ contract EkinekiTest is Test, BattleHelper {
             })
         );
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(koAttack)));
+        uint256[] memory moves = _moves(koAttack);
 
         // Alice's team: 3 mons, one with savior complex
         Mon memory aliceMon = _createMon();
@@ -405,18 +346,13 @@ contract EkinekiTest is Test, BattleHelper {
         bobTeam[1] = bobMon;
         bobTeam[2] = bobMon;
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // Both select mon 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Bob attacks Alice's mon 0 (KO), Alice does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Verify Alice's mon 0 is KO'd
         assertEq(
@@ -460,8 +396,7 @@ contract EkinekiTest is Test, BattleHelper {
             })
         );
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(koAttack)));
+        uint256[] memory moves = _moves(koAttack);
 
         Mon memory aliceMon = _createMon();
         aliceMon.moves = moves;
@@ -498,18 +433,13 @@ contract EkinekiTest is Test, BattleHelper {
         bobTeam[1] = bobMon;
         bobTeam[2] = bobMon;
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // Both select mon 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Bob KOs Alice's mon 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Alice forced switch to mon 1 (savior complex triggers with 1 KO)
         vm.startPrank(ALICE);
@@ -519,7 +449,7 @@ contract EkinekiTest is Test, BattleHelper {
         assertEq(spAtkDeltaFirstSwitch, 15, "Should get 15 sp atk boost from 1 KO");
 
         // Alice switches to mon 2, Bob KOs Alice's mon 2 in the same turn (Bob is faster but switch has higher priority)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, SWITCH_MOVE_INDEX, 0, uint16(2), 0);
+        _turn(battleKey, SWITCH_MOVE_INDEX, 0, uint16(2), 0);
 
         // Verify Alice's mon 2 is KO'd
         assertEq(
@@ -563,8 +493,7 @@ contract EkinekiTest is Test, BattleHelper {
             })
         );
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(koAttack)));
+        uint256[] memory moves = _moves(koAttack);
 
         Mon memory monWithAbility = _createMon();
         monWithAbility.moves = moves;
@@ -583,9 +512,7 @@ contract EkinekiTest is Test, BattleHelper {
         normalMon.stats.specialAttack = 100;
         normalMon.stats.specialDefense = 100;
 
-        Mon[] memory aliceTeam = new Mon[](2);
-        aliceTeam[0] = monWithAbility;
-        aliceTeam[1] = normalMon;
+        Mon[] memory aliceTeam = _team(monWithAbility, normalMon);
 
         Mon memory bobMon = _createMon();
         bobMon.moves = moves;
@@ -595,26 +522,19 @@ contract EkinekiTest is Test, BattleHelper {
         bobMon.stats.specialAttack = 100;
         bobMon.stats.specialDefense = 100;
         bobMon.stats.speed = 2;
-        Mon[] memory bobTeam = new Mon[](2);
-        bobTeam[0] = bobMon;
-        bobTeam[1] = bobMon;
+        Mon[] memory bobTeam = _team(bobMon, bobMon);
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // Alice selects mon 0 (with savior complex) - no KO'd mons
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Verify no boost was applied (0 KOs)
         int32 spAtkDelta = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.SpecialAttack);
         assertEq(spAtkDelta, 0, "No sp atk boost should be applied with 0 KOs");
 
         // Now Bob KOs Alice's mon 0
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
         assertEq(
             engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.IsKnockedOut),
             1,
@@ -638,28 +558,20 @@ contract EkinekiTest is Test, BattleHelper {
 
         Overflow overflow = new Overflow(ITypeCalculator(address(typeCalc)));
 
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(address(overflow)));
+        uint256[] memory moves = _moves(overflow);
 
         Mon memory mon = _createMon();
         mon.moves = moves;
         mon.stats.hp = maxHp;
         mon.stats.specialAttack = 100;
         mon.stats.specialDefense = 100;
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
+        Mon[] memory team = _team(mon);
 
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
-
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
-
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        bytes32 battleKey = _start(team, team);
+        _sendIn(battleKey);
 
         // Alice uses Overflow, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 bobHpDelta = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         assertTrue(bobHpDelta < 0, "Bob should have taken damage from Overflow");

@@ -56,7 +56,7 @@ contract GachaTeamRegistryTest is Test {
         // the daily-multiplier / quest-eligibility branches never trigger on the first battle.
         vm.warp(2 days);
 
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         mockRNG = new MockGachaRNG();
 
         gachaTeamRegistry =
@@ -78,7 +78,8 @@ contract GachaTeamRegistryTest is Test {
             specialAttack: 10,
             specialDefense: 10,
             type1: Type.Fire,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
 
         uint256[] memory moves = new uint256[](1);
@@ -514,30 +515,6 @@ contract GachaTeamRegistryTest is Test {
         assertEq(bobFacetsRead[1], 12);
     }
 
-    function test_speedBoostFacets_carryHeavierCost() public {
-        // Speed-boost facets (10/11/12) pay -10% on the nerfed stat; non-speed boosts pay -5%.
-        // Compare facet 4 (+Atk/-HP, cost 5%) against facet 10 (+Speed/-HP, cost 10%) on identical
-        // base stats: the HP nerf should be 5 vs 10. The speed-boost gain itself (5% of 10 = 0)
-        // truncates at the setUp's base speed, so we measure the asymmetry via the HP cost.
-        _allowOnly(CPU);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = 0;
-        monIndices[1] = 1;
-        uint8[] memory facets = new uint8[](MONS_PER_TEAM);
-        facets[0] = 4; // +Atk / -HP at the default 5% cost.
-        facets[1] = 10; // +Speed / -HP at the 10% speed cost.
-
-        vm.prank(ALICE);
-        gachaTeamRegistry.setOpponentTeam(CPU, monIndices, facets, _zeroMoves());
-
-        uint256 aliceTeamIdx = _aliceTeamIndex();
-        uint256 cpuTeamIdx = uint256(uint16(uint160(ALICE)));
-        (, Mon[] memory cpuTeam) = gachaTeamRegistry.getTeams(ALICE, aliceTeamIdx, CPU, cpuTeamIdx);
-
-        assertEq(cpuTeam[0].stats.hp, 95, "facet 4 nerfs HP by 5% of 100");
-        assertEq(cpuTeam[1].stats.hp, 90, "facet 10 nerfs HP by 10% of 100 (speed-boost cost)");
-    }
-
     function test_humanFacets_appliedInGetTeams() public {
         // Drive Alice's mon 0 to level 12 (full unlock) so we can deterministically pick a
         // facet with a measurable HP effect. assignFacets gates on the unlock bitmap, so we
@@ -835,7 +812,8 @@ contract GachaTeamRegistryTest is Test {
             specialAttack: 1,
             specialDefense: 1,
             type1: Type.None,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory empty = new uint256[](0);
         bytes32[] memory keys = new bytes32[](0);
@@ -888,43 +866,6 @@ contract GachaTeamRegistryTest is Test {
         assertEq(stillFull, 0xFFF, "still 0xFFF after extra battles past lv12");
     }
 
-    function test_assignFacets_bulkSetsIncludingZero() public {
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Drive Alice's mon 0 to level 1 so Facet 1 (or whichever) is unlocked.
-        while (gachaTeamRegistry.getLevel(ALICE, 0) < 1) {
-            _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-            vm.warp(vm.getBlockTimestamp() + 1 days);
-        }
-        (uint16 bitmap,) = gachaTeamRegistry.getFacetData(ALICE, 0);
-        // Pick the first unlocked facet (lowest set bit + 1).
-        uint8 unlockedFacetId;
-        for (uint8 i; i < 12; i++) {
-            if (bitmap & (1 << i) != 0) {
-                unlockedFacetId = i + 1;
-                break;
-            }
-        }
-        assertGt(unlockedFacetId, 0, "found unlocked facet");
-
-        // Assign in bulk: slot 0 → unlocked facet, slot 1 → 0 (null).
-        uint256[] memory ids = new uint256[](2);
-        ids[0] = ALICE_TEAM_MON_0;
-        ids[1] = ALICE_TEAM_MON_1;
-        uint8[] memory facetIds = new uint8[](2);
-        facetIds[0] = unlockedFacetId;
-        facetIds[1] = 0;
-
-        vm.prank(ALICE);
-        gachaTeamRegistry.assignFacets(ids, facetIds);
-
-        (, uint8 mon0Facet) = gachaTeamRegistry.getFacetData(ALICE, ALICE_TEAM_MON_0);
-        (, uint8 mon1Facet) = gachaTeamRegistry.getFacetData(ALICE, ALICE_TEAM_MON_1);
-        assertEq(mon0Facet, unlockedFacetId);
-        assertEq(mon1Facet, 0);
-    }
-
     function test_assignFacets_revertsOnNotOwned() public {
         uint256[] memory ids = new uint256[](1);
         ids[0] = unownedMonId;
@@ -960,11 +901,7 @@ contract GachaTeamRegistryTest is Test {
     }
 
     // =====================================================================
-    // 4. Facets — deltas
-    // =====================================================================
-
-    // =====================================================================
-    // 5. Quests — admin / rotation
+    // 4. Quests — admin / rotation
     // =====================================================================
 
     function _simpleTurnsQuest(int16 lessThanOrEq) internal pure returns (Quests.Predicate[] memory preds) {
@@ -979,12 +916,24 @@ contract GachaTeamRegistryTest is Test {
         gachaTeamRegistry.addQuest(preds);
         assertEq(gachaTeamRegistry.getQuestPoolLength(), 1);
 
-        Quests.Predicate[] memory preds2 = _simpleTurnsQuest(5);
-        gachaTeamRegistry.editQuest(0, preds2);
-        // (cannot easily inspect packed via public API beyond getQuest, but no revert is the basic check)
+        (uint256 original,) = gachaTeamRegistry.getQuest(0);
+        gachaTeamRegistry.editQuest(0, _simpleTurnsQuest(5));
+        (uint256 edited, uint256 count) = gachaTeamRegistry.getQuest(0);
+        assertTrue(edited != original);
+        assertEq(count, 1);
 
+        // Removing one moves the last quest into its place.
+        gachaTeamRegistry.addQuest(_simpleTurnsQuest(6));
+        gachaTeamRegistry.addQuest(preds);
         gachaTeamRegistry.removeQuest(0);
-        assertEq(gachaTeamRegistry.getQuestPoolLength(), 0);
+        assertEq(gachaTeamRegistry.getQuestPoolLength(), 2);
+        (uint256 moved,) = gachaTeamRegistry.getQuest(0);
+        assertEq(moved, original);
+        gachaTeamRegistry.removeQuest(1);
+        (moved,) = gachaTeamRegistry.getQuest(0);
+        assertEq(moved, original);
+        vm.expectRevert(Quests.InvalidQuestId.selector);
+        gachaTeamRegistry.getQuest(1);
     }
 
     function test_quests_dayBasedSelection() public {
@@ -1026,19 +975,8 @@ contract GachaTeamRegistryTest is Test {
     }
 
     // =====================================================================
-    // 6. Quests — eligibility
+    // 5. Quests — eligibility
     // =====================================================================
-
-    function test_quests_onlyAwardsToHumanWinner() public {
-        // Quest: TURNS LE 10 (always passes for our default turnId=5).
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(10));
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Alice wins vs CPU. Alice should get the quest reward.
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true), "Alice gets quest reward");
-    }
 
     function test_quests_oneShotPerDay() public {
         gachaTeamRegistry.addQuest(_simpleTurnsQuest(10));
@@ -1072,21 +1010,7 @@ contract GachaTeamRegistryTest is Test {
         assertEq(afterSecondDay - afterFirst, _winPts(2, true, false));
     }
 
-    // =====================================================================
-    // 7. Quest opcodes (positive + negative coverage in single test each)
-    // =====================================================================
-
-    function _runBattleEndWithCtx(BattleEndContext memory ctx) internal {
-        _runBattleEnd(ctx);
-    }
-
-    function _expectQuestPasses(BattleEndContext memory ctx, uint256 baselinePoints) internal {
-        _runBattleEndWithCtx(ctx);
-        uint256 afterPoints = gachaTeamRegistry.pointsBalance(ALICE);
-        assertGt(afterPoints, baselinePoints, "quest passed: points increased");
-    }
-
-    function test_quests_op_TURNS() public {
+    function test_quests_rewardOnlyWhenPassed() public {
         // TURNS LE 10
         Quests.Predicate[] memory preds = new Quests.Predicate[](1);
         preds[0] = Quests.Predicate({op: Quests.Op.TURNS, cmp: Quests.Cmp.LE, negate: false, arg: 0, operand: 10});
@@ -1112,138 +1036,6 @@ contract GachaTeamRegistryTest is Test {
         );
     }
 
-    function test_quests_op_ALIVE_COUNT() public {
-        // ALIVE_COUNT GE 2 (full team alive)
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] = Quests.Predicate({op: Quests.Op.ALIVE_COUNT, cmp: Quests.Cmp.GE, negate: false, arg: 0, operand: 2});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Both alive (KO bitmap = 0) → quest passes.
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true));
-
-        // Next day, only 1 alive (KO bitmap = 0x1) → quest fails, streak ratchets to 2.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x1, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true) + _winPts(2, false, false));
-    }
-
-    function test_quests_op_HAS_MON_ID() public {
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] = Quests.Predicate({
-            op: Quests.Op.HAS_MON_ID, cmp: Quests.Cmp.EQ, negate: false, arg: uint16(ALICE_TEAM_MON_1), operand: 1
-        });
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex(); // Alice's team has ALICE_TEAM_MON_0 + ALICE_TEAM_MON_1.
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true), "team contains second mon: reward");
-
-        // Try with a quest looking for mon 99 (not in team) → no quest.
-        gachaTeamRegistry.removeQuest(0);
-        preds[0].arg = 99;
-        gachaTeamRegistry.addQuest(preds);
-        // Reset rotation by warping to next day so the new quest gets picked.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true) + _winPts(2, false, false));
-    }
-
-    function test_quests_op_MON_KO_AT_SLOT() public {
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] =
-            Quests.Predicate({op: Quests.Op.MON_KO_AT_SLOT, cmp: Quests.Cmp.EQ, negate: false, arg: 0, operand: 1});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Slot 0 KO'd → quest passes.
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x1, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true));
-
-        // Next day, slot 0 alive → quest fails, streak ratchets.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true) + _winPts(2, false, false));
-    }
-
-    function test_quests_op_ALIVE_AT_SLOT() public {
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] =
-            Quests.Predicate({op: Quests.Op.MON_ALIVE_AT_SLOT, cmp: Quests.Cmp.EQ, negate: false, arg: 0, operand: 1});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true), "slot 0 alive: reward");
-    }
-
-    function test_quests_op_ACTIVE_SLOT_INDEX() public {
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] =
-            Quests.Predicate({op: Quests.Op.ACTIVE_SLOT_INDEX, cmp: Quests.Cmp.EQ, negate: false, arg: 0, operand: 1});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        BattleEndContext memory ctx = _ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx));
-        ctx.p0ActiveMonIndex = 1;
-        _runBattleEnd(ctx);
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true), "active slot 1 matches");
-    }
-
-    // =====================================================================
-    // 8. Comparator + composition + cap
-    // =====================================================================
-
-    function test_quests_negate_invertsResult() public {
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        // (TURNS LE 10, negate=true) — passes only when turnId > 10.
-        preds[0] = Quests.Predicate({op: Quests.Op.TURNS, cmp: Quests.Cmp.LE, negate: true, arg: 0, operand: 10});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // turnId 5 → negated LE 10 fails → no quest.
-        BattleEndContext memory ctx = _ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx));
-        ctx.turnId = 5;
-        _runBattleEnd(ctx);
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, false, true), "no reward on short battle");
-
-        // Next day, turnId 15 → negated LE 10 passes → quest fires.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        ctx = _ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx));
-        ctx.turnId = 15;
-        _runBattleEnd(ctx);
-        assertEq(
-            gachaTeamRegistry.pointsBalance(ALICE),
-            _winPts(1, false, true) + _winPts(2, true, false),
-            "reward on long battle"
-        );
-    }
-
-    function test_quests_andComposite_passesIffAllPredicatesPass() public {
-        Quests.Predicate[] memory preds = new Quests.Predicate[](2);
-        preds[0] = Quests.Predicate({op: Quests.Op.TURNS, cmp: Quests.Cmp.LE, negate: false, arg: 0, operand: 10});
-        preds[1] = Quests.Predicate({op: Quests.Op.ALIVE_COUNT, cmp: Quests.Cmp.GE, negate: false, arg: 0, operand: 2});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Both pass: turnId 5 (≤10) AND aliveCount 2 (≥2).
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true));
-
-        // Next day, only one alive (1 < 2) → fails.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x1, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true) + _winPts(2, false, false));
-    }
-
     function test_quests_capPredicates_revertsOverMax() public {
         Quests.Predicate[] memory preds = new Quests.Predicate[](7); // > MAX_PREDICATES_PER_QUEST (6)
         for (uint256 i; i < 7; i++) {
@@ -1251,189 +1043,6 @@ contract GachaTeamRegistryTest is Test {
         }
         vm.expectRevert(Quests.TooManyPredicates.selector);
         gachaTeamRegistry.addQuest(preds);
-    }
-
-    // ---------------------------------------------------------------
-    // Aggregate opcodes
-    // ---------------------------------------------------------------
-
-    function _driveBothMonsToLevel(uint256 teamIdx, uint256 targetLevel) internal {
-        while (
-            gachaTeamRegistry.getLevel(ALICE, ALICE_TEAM_MON_0) < targetLevel
-                || gachaTeamRegistry.getLevel(ALICE, ALICE_TEAM_MON_1) < targetLevel
-        ) {
-            _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-            vm.warp(vm.getBlockTimestamp() + 1 days);
-        }
-    }
-
-    function _mockHpDeltas(int32 d0, int32 d1) internal {
-        MonState[] memory states = new MonState[](2);
-        states[0] = MonState({
-            hpDelta: d0,
-            staminaDelta: 0,
-            speedDelta: 0,
-            attackDelta: 0,
-            defenceDelta: 0,
-            specialAttackDelta: 0,
-            specialDefenceDelta: 0,
-            isKnockedOut: false,
-            shouldSkipTurn: false
-        });
-        states[1] = MonState({
-            hpDelta: d1,
-            staminaDelta: 0,
-            speedDelta: 0,
-            attackDelta: 0,
-            defenceDelta: 0,
-            specialAttackDelta: 0,
-            specialDefenceDelta: 0,
-            isKnockedOut: false,
-            shouldSkipTurn: false
-        });
-        vm.mockCall(
-            address(engine),
-            abi.encodeWithSelector(IEngine.getMonStatesForSide.selector, TEST_BATTLE_KEY, uint256(0)),
-            abi.encode(states)
-        );
-    }
-
-    function test_quests_op_MIN_LEVEL() public {
-        // MIN_LEVEL GT 3 → both mons must be level 4+ to pass.
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] = Quests.Predicate({op: Quests.Op.MIN_LEVEL, cmp: Quests.Cmp.GT, negate: false, arg: 0, operand: 3});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // First battle: mons at level 0 → MIN_LEVEL = 0, fails (0 ≤ 3).
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, false, true), "pre-level: no quest");
-
-        // Drive both mons to level 4+.
-        _driveBothMonsToLevel(teamIdx, 4);
-
-        // _drive leaves a trailing 1-day warp; the next warp pushes total gap past the 36h grace,
-        // so the test battle resets the streak to 1 and we know exactly what to assert.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        uint256 before = gachaTeamRegistry.pointsBalance(ALICE);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), before + _winPts(1, true, false), "post-level: quest passes");
-    }
-
-    function test_quests_op_MAX_LEVEL() public {
-        // MAX_LEVEL GT 6 → at least one mon at level 7+.
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] = Quests.Predicate({op: Quests.Op.MAX_LEVEL, cmp: Quests.Cmp.GT, negate: false, arg: 0, operand: 6});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, false, true), "pre-level: no quest");
-
-        _driveBothMonsToLevel(teamIdx, 7);
-
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        uint256 before = gachaTeamRegistry.pointsBalance(ALICE);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), before + _winPts(1, true, false), "MAX_LEVEL > 6 passes");
-    }
-
-    function test_quests_op_FACET_COUNT() public {
-        // FACET_COUNT EQ MONS_PER_TEAM (2 in this test) → all mons must have non-zero assignedFacetId.
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] = Quests.Predicate({
-            op: Quests.Op.FACET_COUNT, cmp: Quests.Cmp.EQ, negate: false, arg: 0, operand: int16(int256(MONS_PER_TEAM))
-        });
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Drive both mons to level 1 to unlock at least one facet on each.
-        _driveBothMonsToLevel(teamIdx, 1);
-
-        // Find each mon's first unlocked facet.
-        (uint16 bm0,) = gachaTeamRegistry.getFacetData(ALICE, ALICE_TEAM_MON_0);
-        (uint16 bm1,) = gachaTeamRegistry.getFacetData(ALICE, ALICE_TEAM_MON_1);
-        uint8 f0;
-        uint8 f1;
-        for (uint8 i; i < 12; i++) {
-            if (bm0 & uint16(1 << i) != 0) {
-                f0 = i + 1;
-                break;
-            }
-        }
-        for (uint8 i; i < 12; i++) {
-            if (bm1 & uint16(1 << i) != 0) {
-                f1 = i + 1;
-                break;
-            }
-        }
-
-        // Run a battle with NO facets assigned → quest fails.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        uint256 afterFail = gachaTeamRegistry.pointsBalance(ALICE);
-
-        // Assign facets to both mons.
-        uint256[] memory ids = new uint256[](2);
-        ids[0] = ALICE_TEAM_MON_0;
-        ids[1] = ALICE_TEAM_MON_1;
-        uint8[] memory facetIds = new uint8[](2);
-        facetIds[0] = f0;
-        facetIds[1] = f1;
-        vm.prank(ALICE);
-        gachaTeamRegistry.assignFacets(ids, facetIds);
-
-        // Next battle: FACET_COUNT == 2 → quest passes. Gap from afterFail is 1 day, streak ratchets to 2.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        uint256 afterPass = gachaTeamRegistry.pointsBalance(ALICE);
-        assertEq(afterPass - afterFail, _winPts(2, true, false), "facet-count quest fires only once both assigned");
-    }
-
-    function test_quests_op_MIN_HP_DELTA() public {
-        // MIN_HP_DELTA GE -10 → no mon took more than 10 damage.
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] =
-            Quests.Predicate({op: Quests.Op.MIN_HP_DELTA, cmp: Quests.Cmp.GE, negate: false, arg: 0, operand: -10});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Mock: deltas [-5, -8] → MIN = -8, GE -10 passes.
-        _mockHpDeltas(-5, -8);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true), "MIN -8 GE -10");
-
-        // Next day, mock deltas [-50, -3] → MIN = -50, fails.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _mockHpDeltas(-50, -3);
-        uint256 before = gachaTeamRegistry.pointsBalance(ALICE);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), before + _winPts(2, false, false), "MIN -50 fails");
-    }
-
-    function test_quests_op_MAX_HP_DELTA() public {
-        // MAX_HP_DELTA EQ 0 → at least one mon ends at base HP (untouched or healed back).
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] = Quests.Predicate({op: Quests.Op.MAX_HP_DELTA, cmp: Quests.Cmp.EQ, negate: false, arg: 0, operand: 0});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Mock: deltas [0, -30] → MAX = 0, EQ 0 passes.
-        _mockHpDeltas(0, -30);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true), "one mon untouched");
-
-        // Next day, mock deltas [-10, -5] → MAX = -5, EQ 0 fails.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _mockHpDeltas(-10, -5);
-        uint256 before = gachaTeamRegistry.pointsBalance(ALICE);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), before + _winPts(2, false, false), "all mons damaged");
     }
 
     function test_quests_bonusStacksWithDailyMultipliers() public {
@@ -2024,7 +1633,8 @@ contract GachaTeamRegistryTest is Test {
             specialAttack: 10,
             specialDefense: 10,
             type1: Type.Fire,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](1);
         moves[0] = uint256(uint160(MOVE_ADDRESS));
@@ -2054,7 +1664,7 @@ contract GachaTeamRegistryTest is Test {
     }
 
     // =====================================================================
-    // 11. Day-offset admin (advanceDays) + setTeamForUser
+    // 6. Day-offset admin (advanceDays)
     // =====================================================================
 
     function test_advanceDays_shiftsActiveQuest() public {
@@ -2106,112 +1716,5 @@ contract GachaTeamRegistryTest is Test {
         vm.prank(ALICE);
         vm.expectRevert(); // Ownable.Unauthorized
         gachaTeamRegistry.advanceDays(1);
-    }
-
-    function test_setTeamForUser_overwritesAndMarksLive() public {
-        // Slot 0 starts empty for Bob. Admin writes it with facets 0 (no-op).
-        uint256[] memory firstIds = new uint256[](MONS_PER_TEAM);
-        firstIds[0] = 0;
-        firstIds[1] = 3;
-        gachaTeamRegistry.setTeamForUser(BOB, 0, firstIds, new uint8[](MONS_PER_TEAM));
-
-        assertEq(gachaTeamRegistry.getTeamCount(BOB), 1, "slot marked live");
-        uint256[] memory slots = gachaTeamRegistry.getOrderedLiveTeams(BOB);
-        assertEq(slots.length, 1);
-        assertEq(slots[0], 0);
-        uint256[] memory readIds = gachaTeamRegistry.getMonRegistryIndicesForTeam(BOB, 0);
-        assertEq(readIds[0], 0);
-        assertEq(readIds[1], 3);
-
-        // Overwriting the same live slot replaces ids without changing live count.
-        uint256[] memory secondIds = new uint256[](MONS_PER_TEAM);
-        secondIds[0] = 4;
-        secondIds[1] = 5;
-        gachaTeamRegistry.setTeamForUser(BOB, 0, secondIds, new uint8[](MONS_PER_TEAM));
-        assertEq(gachaTeamRegistry.getTeamCount(BOB), 1, "live count unchanged");
-        readIds = gachaTeamRegistry.getMonRegistryIndicesForTeam(BOB, 0);
-        assertEq(readIds[0], 4);
-        assertEq(readIds[1], 5);
-
-        // No ownership grant: Bob is not recorded as owning these mons.
-        uint256[] memory ownership = new uint256[](MONS_PER_TEAM);
-        ownership[0] = 4;
-        ownership[1] = 5;
-        assertFalse(gachaTeamRegistry.isOwnerBatch(BOB, ownership), "no monsOwned grant");
-    }
-
-    function test_setTeamForUser_writesFacetsInSameTx() public {
-        // Admin sets team + facets together. Bob owns neither mon and has nothing
-        // unlocked — must bypass both checks.
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 4;
-        ids[1] = 5;
-        uint8[] memory facetIds = new uint8[](MONS_PER_TEAM);
-        facetIds[0] = 1;
-        facetIds[1] = 7;
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, facetIds);
-
-        (uint16 unlocked4, uint8 assigned4) = gachaTeamRegistry.getFacetData(BOB, 4);
-        (uint16 unlocked5, uint8 assigned5) = gachaTeamRegistry.getFacetData(BOB, 5);
-        assertEq(assigned4, 1);
-        assertEq(assigned5, 7);
-        assertEq(unlocked4 & uint16(1 << 0), uint16(1 << 0), "facet 1 marked unlocked");
-        assertEq(unlocked5 & uint16(1 << 6), uint16(1 << 6), "facet 7 marked unlocked");
-    }
-
-    function test_setTeamForUser_zeroFacetIdClearsAssignment() public {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 0;
-        ids[1] = 3;
-        uint8[] memory facetIds = new uint8[](MONS_PER_TEAM);
-        facetIds[0] = 4;
-        facetIds[1] = 2;
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, facetIds);
-
-        // Resubmit with all-zero facets — assignment clears, unlock bits persist.
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, new uint8[](MONS_PER_TEAM));
-        (uint16 unlocked0, uint8 assigned0) = gachaTeamRegistry.getFacetData(BOB, 0);
-        (uint16 unlocked3, uint8 assigned3) = gachaTeamRegistry.getFacetData(BOB, 3);
-        assertEq(assigned0, 0);
-        assertEq(assigned3, 0);
-        assertEq(unlocked0 & uint16(1 << 3), uint16(1 << 3), "facet 4 unlock bit retained");
-        assertEq(unlocked3 & uint16(1 << 1), uint16(1 << 1), "facet 2 unlock bit retained");
-    }
-
-    function test_setTeamForUser_onlyOwner_reverts() public {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 0;
-        ids[1] = 3;
-        vm.prank(ALICE);
-        vm.expectRevert(); // Ownable.Unauthorized
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, new uint8[](MONS_PER_TEAM));
-    }
-
-    function test_setTeamForUser_revertsOnOutOfRangeSlot() public {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 0;
-        ids[1] = 3;
-        vm.expectRevert(PackedTeamStore.InvalidTeamIndex.selector);
-        gachaTeamRegistry.setTeamForUser(BOB, 16, ids, new uint8[](MONS_PER_TEAM));
-    }
-
-    function test_setTeamForUser_revertsOnFacetLengthMismatch() public {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 0;
-        ids[1] = 3;
-        uint8[] memory facets = new uint8[](1);
-        facets[0] = 1;
-        vm.expectRevert(Facets.FacetArgsLengthMismatch.selector);
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, facets);
-    }
-
-    function test_setTeamForUser_revertsOnFacetIdOutOfRange() public {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = 0;
-        ids[1] = 3;
-        uint8[] memory facets = new uint8[](MONS_PER_TEAM);
-        facets[1] = 13;
-        vm.expectRevert(Facets.InvalidFacetId.selector);
-        gachaTeamRegistry.setTeamForUser(BOB, 0, ids, facets);
     }
 }

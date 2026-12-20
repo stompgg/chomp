@@ -169,6 +169,7 @@ class SolidityToTypeScriptTranspiler:
             number_typing_level=self.config.number_typing_level,
             bigint_methods=self.config.bigint_methods,
             copy_methods=self.config.copy_methods,
+            stub_functions=self.config.stub_functions,
         )
         return generator.generate(ast)
 

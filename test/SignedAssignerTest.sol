@@ -36,7 +36,7 @@ contract SignedAssignerTest is Test {
 
     function setUp() public {
         signer = vm.addr(SIGNER_PK);
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         mockRNG = new MockGachaRNG();
         registry = new GachaTeamRegistry(4, 1, engine, mockRNG, GachaTeamRegistry(address(0)));
         assigner = new SignedAssigner(signer, address(registry));

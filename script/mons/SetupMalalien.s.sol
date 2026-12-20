@@ -46,7 +46,8 @@ abstract contract MalalienDeploy is Script {
             specialAttack: 322,
             specialDefense: 151,
             type1: Type.Cyber,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](5);
         moves[0] = 0x0030200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[0]));

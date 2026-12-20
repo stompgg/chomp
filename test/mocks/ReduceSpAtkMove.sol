@@ -8,14 +8,15 @@ import "../../src/Structs.sol";
 
 import {IEngine} from "../../src/IEngine.sol";
 import {TargetLib} from "../../src/lib/TargetLib.sol";
-import {IMoveSet} from "../../src/moves/IMoveSet.sol";
+
+import {MockMove} from "./MockMove.sol";
 
 /**
  * @title ReduceSpAtkMove
  * @notice Simple move that reduces the opposing mon's SpecialAttack stat by 1
  * @dev Used to test the OnUpdateMonState lifecycle hook
  */
-contract ReduceSpAtkMove is IMoveSet {
+contract ReduceSpAtkMove is MockMove(Type.Math, MoveClass.Other, 0, 0) {
     function move(
         IEngine engine,
         bytes32,
@@ -38,39 +39,5 @@ contract ReduceSpAtkMove is IMoveSet {
             stat: MonStateIndexName.SpecialAttack, boostPercent: 10, boostType: StatBoostType.Divide
         });
         engine.addStatBoost(opposingPlayerIndex, defenderMonIndex, boosts, StatBoostFlag.Temp);
-    }
-
-    function priority(IEngine, bytes32, uint256) public pure returns (uint32) {
-        return 0;
-    }
-
-    function stamina(IEngine, bytes32, uint256, uint256) public pure returns (uint32) {
-        return 0;
-    }
-
-    function moveType(IEngine, bytes32) public pure returns (Type) {
-        return Type.Math;
-    }
-
-    function moveClass(IEngine, bytes32) public pure returns (MoveClass) {
-        return MoveClass.Other;
-    }
-
-    function basePower(bytes32) external pure returns (uint32) {
-        return 0;
-    }
-
-    function getMeta(IEngine engine, bytes32 battleKey, uint256 attackerPlayerIndex, uint256 attackerMonIndex)
-        external
-        pure
-        returns (MoveMeta memory)
-    {
-        return MoveMeta({
-            moveType: moveType(engine, battleKey),
-            moveClass: moveClass(engine, battleKey),
-            priority: priority(engine, battleKey, attackerPlayerIndex),
-            stamina: stamina(engine, battleKey, attackerPlayerIndex, attackerMonIndex),
-            basePower: 0
-        });
     }
 }
