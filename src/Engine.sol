@@ -127,8 +127,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     // side-0 wire word low 152 bits (19B) + side-1 word low 48 bits (6B; the CPU-side salt is
     // always 0 on the batched path, so it is dropped).
     event BattleCompleteWithBatchSlotTurns(bytes32 indexed battleKey, bytes payload);
-    // A self-play sub-game. `id` = keccak256(battle key, Run.subGames), which its completion event carries too:
-    // the battle key itself is the same for all of a player's sub-games.
+    // A self-play sub-game. `id` = [Run.subGames 96 | player 160], which its completion event carries too: the
+    // battle key, the same word with number 0, is shared by all of a player's sub-games.
     // `info` = [battles already won 16 | mode 8 | p0Size 8 | p1Size 8]. Each roster word has 32 bits per lane,
     // [monId 8 | facet 4 | four catalog move lanes 4x4 | boon 4]: supplied by the caller for display, never
     // read on-chain.
@@ -1553,8 +1553,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     // everything else. Nothing about the matchup is checked: the caller plays both sides.
     // ---------------------------------------------------------------------------------------------
 
-    bytes32 private constant RUN_STORAGE_DOMAIN = keccak256("chomp.run");
-
     /// @notice Starts the caller's next sub-game, plays it to the end and records the result.
     /// @param header SubGameLib header word.
     /// @param rosters Display words for SubGameStart, one per side.
@@ -1596,7 +1594,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             ++executed;
         }
 
-        bytes32 id = _subGameId(battleKey, runs[msg.sender].subGames);
+        bytes32 id = _subGameKey(msg.sender, runs[msg.sender].subGames);
         bytes memory payload = abi.encodePacked(winner, moves[:executed * stride]);
         if (mode == BATTLE_MODE_SINGLES) {
             emit BattleCompleteWithBatchTurns(id, payload);
@@ -1656,7 +1654,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 number = ++run.subGames;
 
         // The held key is outside the allocator's pool, so it serves as battle key and storage key alike.
-        battleKey = keccak256(abi.encode(RUN_STORAGE_DOMAIN, msg.sender));
+        battleKey = _subGameKey(msg.sender, 0);
         _initBattleData(battleKey, msg.sender, SELF_PLAY, 0, 0, false, mode);
         storageKeyForWrite = battleKey;
         battleKeyForWrite = battleKey;
@@ -1681,7 +1679,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         battleData[battleKey].activeMonIndex = uint16(_firstNonKOed(config, 0) | (_firstNonKOed(config, 1) << 8));
 
         emit SubGameStart(
-            _subGameId(battleKey, number),
+            _subGameKey(msg.sender, number),
             msg.sender,
             uint256(run.battlesWon) | (uint256(mode) << 16) | (p0Size << 24) | (p1Size << 32),
             rosters[0],
@@ -1689,8 +1687,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         );
     }
 
-    function _subGameId(bytes32 battleKey, uint256 number) private pure returns (bytes32) {
-        return keccak256(abi.encode(battleKey, number));
+    /// @dev The player's held key (number 0) or the event id of their `number`th sub-game. Ordinary battle keys
+    ///      are hashes, so neither can meet one.
+    function _subGameKey(address player, uint256 number) private pure returns (bytes32) {
+        return bytes32((number << 160) | uint160(player));
     }
 
     /// @dev The boundary between sub-games. Player mons keep their status and the boosts it owns; every
