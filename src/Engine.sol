@@ -2018,11 +2018,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    /// @dev Routes a state-change pipeline (PreDamage / AfterDamage / OnUpdateMonState) to the
-    ///      right effect loop: singles derives the mon from the side's active lane (legacy
-    ///      behavior); 2-slot battles run the state-changed mon's own list, keeping the caller's
-    ///      count gate and the iterated list consistent. Only reached when a listener exists —
-    ///      the mode read is a warm slot-0 SLOAD on that rare path.
+    /// @dev Runs a state change (PreDamage / AfterDamage / OnUpdateMonState) through the changed mon's own
+    ///      effects, on the field or the bench. Only reached when that mon has a listener.
     function _runEffectsPipeline(
         BattleConfig storage config,
         uint256 playerIndex,
@@ -2031,22 +2028,18 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         bytes memory extraEffectsData
     ) private {
         bytes32 battleKey = battleKeyForWrite;
-        if (config.battleMode != BATTLE_MODE_SINGLES) {
-            _runEffectsForMon(
-                battleKey,
-                config,
-                battleData[battleKey],
-                tempRNG,
-                playerIndex,
-                playerIndex,
-                monIndex,
-                round,
-                extraEffectsData,
-                type(uint256).max
-            );
-        } else {
-            _runEffects(battleKey, tempRNG, playerIndex, playerIndex, round, extraEffectsData, type(uint256).max);
-        }
+        _runEffectsForMon(
+            battleKey,
+            config,
+            battleData[battleKey],
+            tempRNG,
+            playerIndex,
+            playerIndex,
+            monIndex,
+            round,
+            extraEffectsData,
+            type(uint256).max
+        );
     }
 
     function updateMonState(uint256 playerIndex, uint256 monIndex, MonStateIndexName stateVarIndex, int32 valueToAdd)
@@ -2174,7 +2167,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
             // Check if we have to run an onApply state update (use bitmap instead of external call)
             if ((stepsBitmap & (1 << uint8(EffectStep.OnApply))) != 0) {
-                uint256 applyContext = _hookActivesWord(battleData[battleKey]);
+                uint256 applyContext = _hookActivesWord(config, battleData[battleKey]);
                 if ((hookContextBitmap & (1 << uint8(EffectStep.OnApply))) != 0 && targetIndex < 2) {
                     // OnApply is executed before the effect is stored, so its exact request bit is
                     // still available. Max HP is immutable for the battle and occupies bits 32..63.
@@ -2261,7 +2254,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 _effectData(e),
                 targetIndex,
                 monIndex,
-                _hookActivesWord(battleData[battleKey])
+                _hookActivesWord(config, battleData[battleKey])
             );
         if (removeAfterRun) {
             _removeEffectAtSlot(config, battleKey, targetIndex, monIndex, slot);
@@ -2549,7 +2542,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 _effectData(eff),
                 targetIndex,
                 monIndex,
-                _hookActivesWord(battleData[battleKey])
+                _hookActivesWord(config, battleData[battleKey])
             );
         }
 
@@ -3394,7 +3387,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         // Mode-gated lanes, not raw _slotActive: singles leaves activeMonExt at 0, so odd slots
         // would resolve to "mon 0" and let a full mask hit a benched mon (or the active twice).
-        uint256 actives = _hookActivesWord(battle);
+        uint256 actives = _hookActivesWord(config, battle);
 
         for (uint256 s; s < 4;) {
             if (targetBits & (1 << s) != 0) {
@@ -4009,10 +4002,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             dirtyBit = 1 << (9 + monIndex);
         }
 
-        // Callers whose resolved count is for THIS list (the active mon, or the global list) thread it
-        // in to skip the initial read; everyone else passes the sentinel and we resolve it here. Note:
-        // callers like updateMonState/dealDamage hold a count for a possibly-benched mon, so they MUST
-        // pass the sentinel — the count below is always for `monIndex` (this player's active mon).
+        // A caller that already holds this list's count passes it to skip the read; the rest pass the max.
         uint256 effectsCount = effectsCountHint;
         if (effectsCount == type(uint256).max) {
             effectsCount = _loadEffectsCount(config, effectIndex, monIndex);
@@ -4884,8 +4874,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     /// @dev Mode-gated actives word for the hook sites shared by both modes (onApply/onRemove).
-    function _hookActivesWord(BattleData storage battle) private view returns (uint256) {
-        if (battle.isTwoSlotMode) {
+    function _hookActivesWord(BattleConfig storage config, BattleData storage battle) private view returns (uint256) {
+        if (config.battleMode != BATTLE_MODE_SINGLES) {
             return _buildActivesWord(battle);
         }
         return TargetLib.singlesActives(
@@ -5703,7 +5693,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             round,
             extraEffectsData,
             effectsCountHint,
-            _buildActivesWord(battle)
+            _hookActivesWord(config, battle)
         );
     }
 
@@ -5776,6 +5766,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return (uint256(packedCounts) >> (monIndex * PLAYER_EFFECT_BITS)) & EFFECT_COUNT_MASK;
     }
 
+    /// @custom:solar-inline always
     function _setMonEffectCount(uint96 packedCounts, uint256 monIndex, uint256 count) private pure returns (uint96) {
         uint256 shift = monIndex * PLAYER_EFFECT_BITS;
         uint256 cleared = uint256(packedCounts) & ~(EFFECT_COUNT_MASK << shift);

@@ -371,7 +371,8 @@ Non-exempt priorities are clamped below `SWITCH_PRIORITY`. Keep state (countdown
 `PreDamage` runs before damage is applied — subscribed effects read the in-flight value via
 `engine.getPreDamage()` and mutate it via `engine.setPreDamage(int32)`, composing in effect-array
 order (e.g. `Adaptor` halves matching damage). `AfterDamage`, `AfterMove`, `OnUpdateMonState`, and
-`PreDamage` currently run **only on mon-local effects** (global effects skip them). Every lifecycle
+`PreDamage` currently run **only on mon-local effects** (global effects skip them), and on the mon whose
+state changed: a benched mon's own effects answer for it in every mode. Every lifecycle
 hook now receives `activesPacked` so effects can resolve slots via `TargetLib` without calling back
 into the Engine.
 
