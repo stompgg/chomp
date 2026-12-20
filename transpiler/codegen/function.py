@@ -246,7 +246,12 @@ class FunctionGenerator(BaseGenerator):
         # simulated — replace the whole body with a throwing stub (a `throw`
         # satisfies any return type). Such functions are on-chain-only paths the
         # simulation never exercises; fail loudly if one ever does.
-        if self._ctx.current_function_unmodelable:
+        if func.name in self._ctx.stub_functions:
+            del lines[body_start:]
+            lines.append(
+                f'{self.indent()}throw new Error("{method_name}: on-chain only (stubFunctions).");'
+            )
+        elif self._ctx.current_function_unmodelable:
             del lines[body_start:]
             lines.append(
                 f'{self.indent()}throw new Error('

@@ -49,7 +49,6 @@ fn main() {
                 let spec = GameSpec {
                     seed: 12345,
                     max_turns: 50,
-                    mons_per_team: 1,
                     p0_team: vec![build_team_mon(&roster.mons[j])],
                     p1_team: vec![build_team_mon(&roster.mons[i])],
                     p0_ids: vec![m.ids[j]],

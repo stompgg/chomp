@@ -32,7 +32,7 @@ class TypeConverter(BaseGenerator):
     """Solidity-to-TypeScript type conversion and type-driven semantic decisions."""
 
     # Index expressions that can be safely wrapped in Number(...) / String(...).
-    _WRAPPABLE_INDEX = (Identifier, BinaryOperation, UnaryOperation, IndexAccess, MemberAccess)
+    _WRAPPABLE_INDEX = (Identifier, BinaryOperation, UnaryOperation, IndexAccess, MemberAccess, FunctionCall)
 
     def __init__(
         self,
@@ -629,6 +629,8 @@ class TypeConverter(BaseGenerator):
         if isinstance(expr, IndexAccess):
             container = self.resolve_access_type(expr.base)
             return self.step_into_container(container)
+        if isinstance(expr, FunctionCall) and isinstance(expr.function, Identifier):
+            return self._ctx.current_method_return_type_names.get(expr.function.name)
         return None
 
     def resolve_struct_field_type(self, expr: MemberAccess) -> Optional[TypeName]:

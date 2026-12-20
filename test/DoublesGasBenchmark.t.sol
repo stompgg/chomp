@@ -155,7 +155,8 @@ contract DoublesGasBenchmark is BatchHelper, GasMeasure {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Air,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             ability: 0,
             moves: moves
@@ -218,7 +219,7 @@ contract DoublesGasBenchmark is BatchHelper, GasMeasure {
 
     /// @notice PvE shape: the full 12-turn script settled in ONE executeBatchedSlotTurns tx.
     function test_doublesBatchedReplayGas() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         bytes32 battleKey = _startDoubles(address(this));
         bytes32 storageKey = engine.getStorageKey(battleKey);
 
@@ -245,7 +246,7 @@ contract DoublesGasBenchmark is BatchHelper, GasMeasure {
     /// @notice PvP shape: the first 6 script turns staged as individual dual-signed submits,
     ///         then one permissionless drain.
     function test_doublesStageThenDrainGas() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         bytes32 battleKey = _startDoubles(BUILTIN_DUAL_SIGNED_MANAGER);
 
         _beginMeasure();
@@ -281,7 +282,7 @@ contract DoublesGasBenchmark is BatchHelper, GasMeasure {
     /// @notice Real-kit shape: a burn DOT ticking all game plus VitalSiphon's engine-read-heavy
     ///         steal path every turn — the external-call surface mock attacks hide.
     function test_doublesKitBatchGas() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         BurnStatus burn = new BurnStatus();
         StandardAttack burnDart = new StandardAttack(
             address(this),
@@ -397,7 +398,7 @@ contract DoublesGasBenchmark is BatchHelper, GasMeasure {
     /// @notice Differential 2-slot pipeline matrix on the same recycled storage key and teams.
     ///         The tails vary only action shape: four rests, one attack, or four attacks.
     function test_doublesTurnFloorMatrix() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
 
         // Seed and free the one-key pool so every measured scenario is reused-key steady state.
         bytes32 warmup = _startDoubles(address(this));

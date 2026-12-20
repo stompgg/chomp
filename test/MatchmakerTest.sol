@@ -7,86 +7,49 @@ import "../src/Constants.sol";
 import "../src/Enums.sol";
 import "../src/Structs.sol";
 
-import {Engine} from "../src/Engine.sol";
 import {IEngineHook} from "../src/IEngineHook.sol";
-import {DefaultCommitManager} from "../src/commit-manager/DefaultCommitManager.sol";
 import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
-import {DefaultRandomnessOracle} from "../src/rng/DefaultRandomnessOracle.sol";
-import {ITypeCalculator} from "../src/types/ITypeCalculator.sol";
-import {BattleHelper} from "./abstract/BattleHelper.sol";
-import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
+import {SinglesHelper} from "./abstract/SinglesHelper.sol";
 
-contract MatchmakerTest is Test, BattleHelper {
-    uint256 constant TIMEOUT = 10;
-
-    DefaultCommitManager commitManager;
-    Engine engine;
-    ITypeCalculator typeCalc;
-    DefaultRandomnessOracle defaultOracle;
-    TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
-
+contract MatchmakerTest is SinglesHelper {
     function setUp() public {
-        defaultOracle = new DefaultRandomnessOracle();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(engine);
-        typeCalc = new TestTypeCalculator();
-        defaultRegistry = new TestTeamRegistry();
-        matchmaker = new DefaultMatchmaker(engine);
-
-        address[] memory makersToAdd = new address[](1);
-        makersToAdd[0] = address(matchmaker);
-        address[] memory makersToRemove = new address[](0);
-
+        _setUpSingles();
+        address[] memory makers = new address[](1);
+        makers[0] = address(matchmaker);
         vm.startPrank(ALICE);
-        engine.updateMatchmakers(makersToAdd, makersToRemove);
+        engine.updateMatchmakers(makers, new address[](0));
         vm.startPrank(BOB);
-        engine.updateMatchmakers(makersToAdd, makersToRemove);
-        uint256[] memory moves = new uint256[](0);
-        Mon memory dummyMon = Mon({
-            stats: MonStats({
-                hp: 1,
-                stamina: 1,
-                speed: 1,
-                attack: 1,
-                defense: 1,
-                specialAttack: 1,
-                specialDefense: 1,
-                type1: Type.Fire,
-                type2: Type.None
-            }),
-            moves: moves,
-            ability: 0
-        });
-        Mon[] memory dummyTeam = new Mon[](1);
-        dummyTeam[0] = dummyMon;
-
-        // Register teams
-        defaultRegistry.setTeam(ALICE, dummyTeam);
-        defaultRegistry.setTeam(BOB, dummyTeam);
+        engine.updateMatchmakers(makers, new address[](0));
+        Mon[] memory team = _team(_createMon());
+        defaultRegistry.setTeam(ALICE, team);
+        defaultRegistry.setTeam(BOB, team);
     }
 
-    function test_P0P1SameError() public {
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        uint256[] memory p0TeamIndices = defaultRegistry.getMonRegistryIndicesForTeam(ALICE, p0TeamIndex);
-        bytes32 p0TeamHash = keccak256(abi.encodePacked(salt, p0TeamIndex, p0TeamIndices));
+    /// @dev What p0 commits to for ALICE's team 0 with an empty salt.
+    function _aliceTeamHash() internal view returns (bytes32) {
+        return keccak256(
+            abi.encodePacked(bytes32(""), uint96(0), defaultRegistry.getMonRegistryIndicesForTeam(ALICE, 0))
+        );
+    }
 
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
+    function _proposal(address p0, address p1, bytes32 p0TeamHash) internal view returns (ProposedBattle memory) {
+        return ProposedBattle({
+            p0: p0,
             p0TeamIndex: 0,
             p0TeamHash: p0TeamHash,
-            p1: ALICE,
+            p1: p1,
             p1TeamIndex: 0,
             teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
+            rngOracle: mockOracle,
             ruleset: IRuleset(address(0)),
             engineHooks: new IEngineHook[](0),
             moveManager: address(commitManager),
             matchmaker: matchmaker
         });
+    }
+
+    function test_P0P1SameError() public {
+        ProposedBattle memory proposal = _proposal(ALICE, ALICE, _aliceTeamHash());
 
         // Propose battle as Alice
         vm.startPrank(ALICE);
@@ -95,25 +58,7 @@ contract MatchmakerTest is Test, BattleHelper {
     }
 
     function test_ProposerNotP0() public {
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        uint256[] memory p0TeamIndices = defaultRegistry.getMonRegistryIndicesForTeam(ALICE, p0TeamIndex);
-        bytes32 p0TeamHash = keccak256(abi.encodePacked(salt, p0TeamIndex, p0TeamIndices));
-
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: BOB,
-            p0TeamIndex: 0,
-            p0TeamHash: p0TeamHash,
-            p1: ALICE,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
-            matchmaker: matchmaker
-        });
+        ProposedBattle memory proposal = _proposal(BOB, ALICE, _aliceTeamHash());
 
         // Propose battle as Alice
         vm.startPrank(ALICE);
@@ -122,25 +67,7 @@ contract MatchmakerTest is Test, BattleHelper {
     }
 
     function test_AcceptorNotP1() public {
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        uint256[] memory p0TeamIndices = defaultRegistry.getMonRegistryIndicesForTeam(ALICE, p0TeamIndex);
-        bytes32 p0TeamHash = keccak256(abi.encodePacked(salt, p0TeamIndex, p0TeamIndices));
-
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            p0TeamHash: p0TeamHash,
-            p1: BOB,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
-            matchmaker: matchmaker
-        });
+        ProposedBattle memory proposal = _proposal(ALICE, BOB, _aliceTeamHash());
 
         // Propose battle as Alice
         vm.startPrank(ALICE);
@@ -152,25 +79,7 @@ contract MatchmakerTest is Test, BattleHelper {
     }
 
     function test_ConfirmerNotP0() public {
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        uint256[] memory p0TeamIndices = defaultRegistry.getMonRegistryIndicesForTeam(ALICE, p0TeamIndex);
-        bytes32 p0TeamHash = keccak256(abi.encodePacked(salt, p0TeamIndex, p0TeamIndices));
-
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            p0TeamHash: p0TeamHash,
-            p1: BOB,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
-            matchmaker: matchmaker
-        });
+        ProposedBattle memory proposal = _proposal(ALICE, BOB, _aliceTeamHash());
 
         // Propose battle as Alice
         vm.startPrank(ALICE);
@@ -182,29 +91,14 @@ contract MatchmakerTest is Test, BattleHelper {
         matchmaker.acceptBattle(battleKey, 0, battleIntegrityHash);
 
         vm.expectRevert(DefaultMatchmaker.ConfirmerNotP0.selector);
-        matchmaker.confirmBattle(battleKey, salt, p0TeamIndex);
+        matchmaker.confirmBattle(battleKey, "", 0);
     }
 
     function test_BattleChangedBeforeAcceptance() public {
         bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        uint256[] memory p0TeamIndices = defaultRegistry.getMonRegistryIndicesForTeam(ALICE, p0TeamIndex);
-        bytes32 p0TeamHash = keccak256(abi.encodePacked(salt, p0TeamIndex, p0TeamIndices));
+        bytes32 p0TeamHash = _aliceTeamHash();
 
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            p0TeamHash: p0TeamHash,
-            p1: BOB,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
-            matchmaker: matchmaker
-        });
+        ProposedBattle memory proposal = _proposal(ALICE, BOB, p0TeamHash);
 
         // Propose battle as Alice
         vm.startPrank(ALICE);
@@ -219,24 +113,7 @@ contract MatchmakerTest is Test, BattleHelper {
     }
 
     function test_InvalidP0TeamHash() public {
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        bytes32 p0TeamHash = salt;
-
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            p0TeamHash: p0TeamHash,
-            p1: BOB,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
-            matchmaker: matchmaker
-        });
+        ProposedBattle memory proposal = _proposal(ALICE, BOB, "");
 
         // Propose battle as Alice
         vm.startPrank(ALICE);
@@ -250,28 +127,11 @@ contract MatchmakerTest is Test, BattleHelper {
         // Accept battle as Alice, provide wrong team index for hash
         vm.startPrank(ALICE);
         vm.expectRevert(DefaultMatchmaker.InvalidP0TeamHash.selector);
-        matchmaker.confirmBattle(battleKey, salt, p0TeamIndex);
+        matchmaker.confirmBattle(battleKey, "", 0);
     }
 
     function test_BattleNotAccepted() public {
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        bytes32 p0TeamHash = salt;
-
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            p0TeamHash: p0TeamHash,
-            p1: BOB,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
-            matchmaker: matchmaker
-        });
+        ProposedBattle memory proposal = _proposal(ALICE, BOB, "");
 
         // Propose battle as Alice
         vm.startPrank(ALICE);
@@ -279,28 +139,11 @@ contract MatchmakerTest is Test, BattleHelper {
 
         // Attempt to start the battle
         vm.expectRevert(DefaultMatchmaker.BattleNotAccepted.selector);
-        matchmaker.confirmBattle(battleKey, salt, p0TeamIndex);
+        matchmaker.confirmBattle(battleKey, "", 0);
     }
 
     function test_sameBattleKeySameTwoPlayers() public {
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        bytes32 p0TeamHash = salt;
-
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: p0TeamIndex,
-            p0TeamHash: p0TeamHash,
-            p1: BOB,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
-            matchmaker: matchmaker
-        });
+        ProposedBattle memory proposal = _proposal(ALICE, BOB, "");
 
         // Propose battle as Alice
         vm.startPrank(ALICE);
@@ -320,20 +163,7 @@ contract MatchmakerTest is Test, BattleHelper {
     function test_confirmStillFailsIfNoAcceptOnFastBattle() public {
         uint96 p0TeamIndex = 0;
 
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: p0TeamIndex,
-            p0TeamHash: matchmaker.FAST_BATTLE_SENTINAL_HASH(),
-            p1: BOB,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
-            matchmaker: matchmaker
-        });
+        ProposedBattle memory proposal = _proposal(ALICE, BOB, matchmaker.FAST_BATTLE_SENTINAL_HASH());
 
         // Propose battle as Alice
         vm.startPrank(ALICE);
@@ -345,22 +175,7 @@ contract MatchmakerTest is Test, BattleHelper {
     }
 
     function test_fastBattleSucceeds() public {
-        uint96 p0TeamIndex = 0;
-
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: p0TeamIndex,
-            p0TeamHash: matchmaker.FAST_BATTLE_SENTINAL_HASH(),
-            p1: BOB,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
-            matchmaker: matchmaker
-        });
+        ProposedBattle memory proposal = _proposal(ALICE, BOB, matchmaker.FAST_BATTLE_SENTINAL_HASH());
 
         // Propose battle as Alice
         vm.startPrank(ALICE);
@@ -377,28 +192,11 @@ contract MatchmakerTest is Test, BattleHelper {
         assertEq(battleData.p1, BOB);
 
         // Check that Alice and Bob can commit/reveal/reveal to switch to mon index 0
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
     }
 
     function test_fastBattleSucceedsAndNoSubsequentAccept() public {
-        uint96 p0TeamIndex = 0;
-
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: p0TeamIndex,
-            p0TeamHash: matchmaker.FAST_BATTLE_SENTINAL_HASH(),
-            p1: address(0),
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(commitManager),
-            matchmaker: matchmaker
-        });
+        ProposedBattle memory proposal = _proposal(ALICE, address(0), matchmaker.FAST_BATTLE_SENTINAL_HASH());
 
         // Propose battle as Alice
         vm.startPrank(ALICE);

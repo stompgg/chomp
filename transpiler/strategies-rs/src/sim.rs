@@ -113,6 +113,8 @@ impl ExternalCalls for HarnessExt {
     ) -> (Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>, Vec<U256>) {
         panic!("getExpAndLevelsForTeams not on the battle path");
     }
+
+    fn IRunRewards_settleRun(&mut self, _t: Address, _player: Address, _battles_won: U256) {}
 }
 
 /// A hypothetical (or real) move submission for one side of a turn.
@@ -144,14 +146,9 @@ pub struct Sim {
     forks_made: u64,
 }
 
-/// executeWithMoves's transient packing (Engine.sol): storedIndex offset
-/// for real move slots, IS_REAL_TURN_BIT, extraData in bits 8+, salt via
-/// `_packTurn`.
+/// executeWithMoves's transient packing (Engine.sol).
 pub fn pack_turn(mi: u8, salt: u128, extra: u16) -> U256 {
-    let stored = if mi < Constants::SWITCH_MOVE_INDEX { mi + Constants::MOVE_INDEX_OFFSET } else { mi };
-    let encoded = U256::from(stored as u16 | Constants::IS_REAL_TURN_BIT as u16)
-        | (U256::from(extra) << 8);
-    Engine::_packTurn(encoded, salt)
+    Engine::_packRawTurn(U256::from(mi) | (U256::from(extra) << 8) | (U256::from(salt) << 24))
 }
 
 /// Build a side's raw slot-turn word for `executeWithSlotMoves`: slot-0 = (move `m0`, extraData `e0`)
@@ -172,19 +169,17 @@ impl Sim {
     /// deployed (inline-only battles). The rng oracle is always zero —
     /// the engine's inline keccak(p0Salt, p1Salt) path.
     pub fn new(
-        mons_per_team: u64,
         p0_team: Vec<Mon>,
         p1_team: Vec<Mon>,
         p0_ids: Vec<u32>,
         p1_ids: Vec<u32>,
         book: &HashMap<String, Address>,
     ) -> Sim {
-        Self::new_with_mode(mons_per_team, p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_SINGLES, Field::None)
+        Self::new_with_mode(p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_SINGLES, Field::None)
     }
 
     /// Singles battle under a battlefield field's ruleset (the daily-challenge shape).
     pub fn new_with_field(
-        mons_per_team: u64,
         p0_team: Vec<Mon>,
         p1_team: Vec<Mon>,
         p0_ids: Vec<u32>,
@@ -192,24 +187,22 @@ impl Sim {
         book: &HashMap<String, Address>,
         field: Field,
     ) -> Sim {
-        Self::new_with_mode(mons_per_team, p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_SINGLES, field)
+        Self::new_with_mode(p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_SINGLES, field)
     }
 
     /// Stand up a DOUBLES battle world — two active mons per side (absolute slots 0-3), executed via
     /// packed slot moves (`execute_slot_turn`) instead of `execute_turn`.
     pub fn new_doubles(
-        mons_per_team: u64,
         p0_team: Vec<Mon>,
         p1_team: Vec<Mon>,
         p0_ids: Vec<u32>,
         p1_ids: Vec<u32>,
         book: &HashMap<String, Address>,
     ) -> Sim {
-        Self::new_with_mode(mons_per_team, p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_DOUBLES, Field::None)
+        Self::new_with_mode(p0_team, p1_team, p0_ids, p1_ids, book, Constants::BATTLE_MODE_DOUBLES, Field::None)
     }
 
     fn new_with_mode(
-        mons_per_team: u64,
         p0_team: Vec<Mon>,
         p1_team: Vec<Mon>,
         p0_ids: Vec<u32>,
@@ -232,10 +225,7 @@ impl Sim {
             p1_team,
             ruleset_effects,
         }));
-        world.Engine = Engine::construct(
-            U256::from(mons_per_team),
-            Constants::GAME_MOVES_PER_MON,
-        );
+        world.Engine = Engine::construct(Constants::GAME_MOVES_PER_MON);
 
         let engine_addr = book.get("Engine").copied().unwrap_or(ENGINE_ADDR);
         if !book.is_empty() {

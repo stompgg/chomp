@@ -466,7 +466,6 @@ mod tests {
             let spec = GameSpec {
                 seed: 7,
                 max_turns: 60,
-                mons_per_team: 4,
                 p0_team: team.clone(),
                 p1_team: team.clone(),
                 p0_ids: ids.clone(),
@@ -497,7 +496,6 @@ mod tests {
             let spec = DoublesSpec {
                 seed: 11,
                 max_turns: 60,
-                mons_per_team: 4,
                 p0_team: team.clone(),
                 p1_team: team.clone(),
                 p0_ids: ids.clone(),

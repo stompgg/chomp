@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Visual editor for chomp's game data: mon stats, move rows, and CPU teams.
+"""Visual editor for chomp's game data: mon stats and move rows.
 
-Serves a local page with three tabs:
+Serves a local page with two tabs:
   Mons      — drool/mons.csv, with live stat rankings, defensive typing and threat/KO tables
   Moves     — drool/moves.csv, badged by whether the row drives the deployed move or mirrors a .sol
-  CPU teams — script/cpu-teams.json
 
-Saving writes the file and reruns the generators it feeds, so the deploy scripts and munch's
-generated data stay in step. Contract-backed move rows are reported rather than auto-patched:
+Saving writes the file and reruns the generators it feeds, so the deploy scripts
+stay in step. Contract-backed move rows are reported rather than auto-patched:
 their .sol is the deployed artifact, so syncing it is an explicit `validateMoves.py` run.
 
 Usage:
@@ -32,7 +31,6 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).parent))
 
 from csvTable import Table
-from generateSetupCPU import load_cpu_teams, run as run_setup_cpu
 from generateSolidity import contract_name_from_move_or_ability, get_mon_directory_name, run as run_solidity
 
 
@@ -43,14 +41,6 @@ MOVE_NUMERIC_FIELDS = ("Power", "Stamina", "Accuracy", "Priority", "UnlockLevel"
 
 def chomp_dir() -> Path:
     return Path(__file__).parent.parent
-
-
-def load_team_size(base: Path) -> int:
-    """GAME_MONS_PER_TEAM from Constants.sol — the per-seat roster length the Engine enforces."""
-    match = re.search(r"GAME_MONS_PER_TEAM\s*=\s*(\d+)", (base / "src" / "Constants.sol").read_text())
-    if not match:
-        raise RuntimeError("GAME_MONS_PER_TEAM not found in src/Constants.sol")
-    return int(match.group(1))
 
 
 def move_source(base: Path, mon: str, move: str) -> tuple[str, str]:
@@ -112,24 +102,13 @@ def load_state(base: Path) -> dict[str, Any]:
             if attacker and defender:
                 chart.setdefault(attacker, {})[defender] = int(row["Multiplier"])
 
-    cpu = load_cpu_teams(base / "script" / "cpu-teams.json")
     return {
         "mons": mons,
         "moves": moves,
         "moveFields": moves_table.fields,
         "types": types,
         "chart": chart,
-        "cpuTeams": cpu["teams"],
-        "cpuPlayers": cpu["cpuPlayers"],
-        "teamSize": load_team_size(base),
     }
-
-
-def render_cpu_json(payload: dict[str, Any]) -> str:
-    """One team per line, matching the hand-authored layout so diffs stay readable."""
-    players = ", ".join(json.dumps(p) for p in payload["cpuPlayers"])
-    teams = ",\n".join("    [" + ", ".join(str(int(m)) for m in team) + "]" for team in payload["teams"])
-    return f'{{\n  "cpuPlayers": [{players}],\n  "teams": [\n{teams}\n  ]\n}}\n'
 
 
 def regenerate_deploy_scripts(base: Path) -> list[str]:
@@ -185,7 +164,6 @@ class EditorHandler(SimpleHTTPRequestHandler):
         handlers = {
             "/api/save/mons": self._save_mons,
             "/api/save/moves": self._save_moves,
-            "/api/save/cpu-teams": self._save_cpu_teams,
         }
         handler = handlers.get(self.path)
         if handler is None:
@@ -249,41 +227,6 @@ class EditorHandler(SimpleHTTPRequestHandler):
         log = ["Wrote drool/moves.csv"] + regenerate_deploy_scripts(base)
         return [], log + validate_moves_report(base)
 
-    def _save_cpu_teams(self, base: Path, payload: dict[str, Any]) -> tuple[list[str], list[str]]:
-        team_size = load_team_size(base)
-        mon_ids = {int(row["Id"]) for row in Table(base / "drool" / "mons.csv").rows}
-        errors = []
-
-        players = payload.get("cpuPlayers")
-        if not isinstance(players, list) or not players or not all(isinstance(p, str) and p for p in players):
-            errors.append("cpuPlayers must be a non-empty list of env var names.")
-
-        teams = payload.get("teams")
-        if not isinstance(teams, list) or not teams:
-            return errors + ["Need at least one team."], []
-
-        for index, team in enumerate(teams):
-            label = f"Team {index + 1}"
-            if not isinstance(team, list) or not all(isinstance(m, int) for m in team):
-                errors.append(f"{label} is not a list of mon ids.")
-                continue
-            if len(team) != team_size:
-                errors.append(f"{label} has {len(team)} mons; the Engine requires exactly {team_size}.")
-            unknown = sorted(set(team) - mon_ids)
-            if unknown:
-                errors.append(f"{label} references unknown mon id(s) {unknown}.")
-        if errors:
-            return errors, []
-
-        (base / "script" / "cpu-teams.json").write_text(render_cpu_json(payload), encoding="utf-8")
-        log = io.StringIO()
-        with contextlib.redirect_stdout(log):
-            synced = run_setup_cpu()
-        print(log.getvalue(), end="")
-        if not synced:
-            return ["generateSetupCPU failed; see the server log."], []
-        return [], ["Wrote script/cpu-teams.json"] + log.getvalue().strip().splitlines()
-
     def log_message(self, fmt, *args):
         # Static sprite fetches are noise; only report the API calls.
         if self.path.startswith("/api/"):
@@ -302,7 +245,7 @@ class EditorHandler(SimpleHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Visual editor for chomp's mon, move and CPU-team data")
+    parser = argparse.ArgumentParser(description="Visual editor for chomp's mon and move data")
     parser.add_argument("--port", type=int, default=8777, help="Port to serve on (default: 8777)")
     parser.add_argument("--no-open", action="store_true", help="Do not open a browser window")
     args = parser.parse_args()

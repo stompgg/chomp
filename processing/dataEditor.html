@@ -153,32 +153,12 @@
       .mult{font-size:9.5px;padding:1px 4px;border-radius:3px;margin-left:5px;}
       .mult.up{background:#5e2a1e;color:#ffc9ba;} .mult.dn{background:#17405a;color:#bde5f7;}
       .mult.zero{background:#24592a;color:#dcf5de;}
-
-      .teamcard{background:#141731;border-radius:var(--radius-md);padding:9px 11px 11px;margin-bottom:9px;}
-      .teamhd{display:flex;align-items:center;gap:9px;margin-bottom:7px;}
-      .teamhd .lbl{font-size:11px;letter-spacing:.06em;color:var(--text-bright);}
-      .teamhd .warn{font-size:10.5px;color:var(--text-warm);}
-      .slots{display:flex;gap:8px;flex-wrap:wrap;}
-      .slot{width:92px;height:104px;border:1px solid var(--border-soft);border-radius:5px;background:#0f1226;
-        display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;cursor:pointer;}
-      .slot.sel{border-color:var(--text-warm);border-style:dashed;}
-      .slot.dupe{border-color:var(--bad);}
-      .slot .empty{color:var(--text-dim);font-size:10.5px;}
-      .slot img{width:56px;height:56px;image-rendering:pixelated;}
-      .slot .nm{font-size:10.5px;}
-      .rosterGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:6px;}
-      .rtile{background:#141731;border-radius:5px;padding:6px 2px;text-align:center;cursor:pointer;}
-      .rtile:hover{background:#1b1f3d;}
-      .rtile.used{opacity:.5;}
-      .rtile img{width:52px;height:52px;image-rendering:pixelated;}
-      .rtile .nm{font-size:10.5px;}
     </style>
   </head>
   <body>
     <div class="tabs">
       <button class="tab on" data-tab="mons">Mons</button>
       <button class="tab" data-tab="moves">Moves</button>
-      <button class="tab" data-tab="cpu">CPU teams</button>
       <div class="savebar">
         <span class="pill" id="dirty">no changes</span>
         <button class="btn" id="revert">Revert</button>
@@ -215,15 +195,6 @@
       <div class="scroll"><table id="mv-tbl"><thead></thead><tbody></tbody></table></div>
     </div>
 
-    <div class="page" id="page-cpu" style="overflow-y:auto">
-      <div style="padding:11px 12px;">
-        <div id="c-teams"></div>
-        <button class="btn" id="c-add" style="margin:2px 0 14px">+ Add team</button>
-        <p class="ptitle">Roster</p>
-        <div class="rosterGrid" id="c-roster"></div>
-      </div>
-    </div>
-
     <script>
       const STATS = [
         {k:'HP', label:'HP'},            {k:'Attack', label:'Atk'},
@@ -237,12 +208,11 @@
       const autosize = ta => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
       const autosizeDescs = () => el('mv-tbl').querySelectorAll('textarea.desc').forEach(autosize);
       let state = null;                       // last payload from the server
-      let mons = [], moves = [], teams = [];  // working copies
+      let mons = [], moves = [];              // working copies
       let monEdits = new Set();               // "monId.Field"
       let moveEdits = new Map();              // row index -> {field: value}
-      let cpuDirty = false;
       let tab = 'mons';
-      let sel = 0, openStatKey = null, cSel = {team:0, slot:0};
+      let sel = 0, openStatKey = null;
 
       // ---------- model ----------
       const stat = (m, k) => m.stats[k];
@@ -307,13 +277,8 @@
         state = await res.json();
         mons = state.mons.map(m => ({...m, stats:{...m.stats}}));
         moves = state.moves.map(m => ({...m}));
-        teams = state.cpuTeams.map(t => {
-          const slots = t.slice(0, state.teamSize);
-          while (slots.length < state.teamSize) slots.push(null);
-          return slots;
-        });
-        monEdits = new Set(); moveEdits = new Map(); cpuDirty = false;
-        openStatKey = null; cSel = {team:0, slot:0};
+        monEdits = new Set(); moveEdits = new Map();
+        openStatKey = null;
         el('mv-mon').innerHTML = '<option value="">all mons</option>' +
           mons.map(m => `<option>${m.name}</option>`).join('');
         setStatus('');
@@ -324,17 +289,14 @@
         el('status').className = text ? `show ${kind || ''}` : '';
       }
       function dirtyCount(){
-        return tab === 'mons' ? monEdits.size : tab === 'moves' ? moveEdits.size : (cpuDirty ? 1 : 0);
+        return tab === 'mons' ? monEdits.size : moveEdits.size;
       }
       function refreshSaveBar(){
         const n = dirtyCount();
-        const label = tab === 'cpu'
-          ? (n ? 'unsaved changes' : 'no changes')
-          : (n ? `${n} edit${n === 1 ? '' : 's'}` : 'no changes');
-        el('dirty').textContent = label;
+        el('dirty').textContent = n ? `${n} edit${n === 1 ? '' : 's'}` : 'no changes';
         el('dirty').classList.toggle('dirty', n > 0);
         el('save').disabled = !n;
-        el('revert').disabled = !(monEdits.size || moveEdits.size || cpuDirty);
+        el('revert').disabled = !(monEdits.size || moveEdits.size);
       }
       async function post(url, body){
         setStatus('Saving…');
@@ -358,14 +320,8 @@
             const m = monById(id);
             return {id, stats: Object.fromEntries(STATS.map(s => [s.k, stat(m, s.k)]))};
           })});
-        } else if (tab === 'moves'){
-          post('/api/save/moves', {moves: [...moveEdits].map(([index, cells]) => ({index, cells}))});
         } else {
-          if (teams.some(t => t.some(v => v === null))){
-            setStatus(`Every team needs exactly ${state.teamSize} mons before saving.`, 'error');
-            return;
-          }
-          post('/api/save/cpu-teams', {cpuPlayers: state.cpuPlayers, teams});
+          post('/api/save/moves', {moves: [...moveEdits].map(([index, cells]) => ({index, cells}))});
         }
       };
       el('revert').onclick = load;
@@ -592,60 +548,7 @@
       }
       ['mv-q','mv-mon','mv-src','mv-desc'].forEach(id => el(id).addEventListener('input', renderMoves));
 
-      // ---------- cpu teams tab ----------
-      function renderCpu(){
-        const used = new Set(teams.flat().filter(v => v !== null));
-        el('c-teams').innerHTML = teams.map((team, ti) => {
-          const seen = new Map(), dupes = new Set();
-          team.forEach((id, si) => { if (id === null) return;
-            if (seen.has(id)) { dupes.add(si); dupes.add(seen.get(id)); } else seen.set(id, si); });
-          const empty = team.filter(v => v === null).length;
-          const warn = [empty ? `${empty} empty` : '', dupes.size ? 'duplicate mon' : ''].filter(Boolean).join(' · ');
-          return `<div class="teamcard">
-            <div class="teamhd"><span class="lbl">Team ${ti + 1}</span><span class="warn">${warn}</span>
-              <span style="flex:1"></span>
-              <button class="btn" ${teams.length === 1 ? 'disabled' : ''} data-del="${ti}">Remove team</button></div>
-            <div class="slots">${team.map((id, si) => {
-              const m = monById(id);
-              const selected = cSel.team === ti && cSel.slot === si ? 'sel' : '';
-              return `<div class="slot ${selected} ${dupes.has(si) ? 'dupe' : ''}" data-t="${ti}" data-s="${si}">${
-                m ? `<img src="${m.sprite}"/><span class="nm">${m.name}</span>
-                     <span>${chip(m.t1)} ${m.t2 ? chip(m.t2) : ''}</span>`
-                  : '<span class="empty">empty</span>'}</div>`;
-            }).join('')}</div></div>`;
-        }).join('');
-
-        el('c-roster').innerHTML = mons.map(m =>
-          `<div class="rtile ${used.has(m.id) ? 'used' : ''}" data-id="${m.id}">
-            <img src="${m.sprite}"/><div class="nm">${m.name}</div>
-            <div>${chip(m.t1)} ${m.t2 ? chip(m.t2) : ''}</div></div>`).join('');
-
-        el('c-teams').querySelectorAll('.slot').forEach(s => s.onclick = () => {
-          const t = +s.dataset.t, si = +s.dataset.s;
-          if (teams[t][si] !== null){ teams[t][si] = null; cpuDirty = true; }
-          cSel = {team:t, slot:si};
-          renderCpu(); refreshSaveBar();
-        });
-        el('c-teams').querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
-          teams.splice(+b.dataset.del, 1);
-          cSel = {team:0, slot:0}; cpuDirty = true;
-          renderCpu(); refreshSaveBar();
-        });
-        el('c-roster').querySelectorAll('.rtile').forEach(t => t.onclick = () => {
-          teams[cSel.team][cSel.slot] = +t.dataset.id;
-          const next = teams[cSel.team].indexOf(null);
-          if (next !== -1) cSel = {team:cSel.team, slot:next};
-          cpuDirty = true;
-          renderCpu(); refreshSaveBar();
-        });
-      }
-      el('c-add').onclick = () => {
-        teams.push(new Array(state.teamSize).fill(null));
-        cSel = {team:teams.length - 1, slot:0}; cpuDirty = true;
-        renderCpu(); refreshSaveBar();
-      };
-
-      function renderAll(){ renderMons(); renderMoves(); renderCpu(); refreshSaveBar(); }
+      function renderAll(){ renderMons(); renderMoves(); refreshSaveBar(); }
       load();
     </script>
   </body>

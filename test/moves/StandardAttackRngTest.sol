@@ -32,7 +32,7 @@ contract StandardAttackRngTest is Test, BattleHelper {
 
     function setUp() public {
         mockOracle = new MockRandomnessOracle();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         commitManager = new DefaultCommitManager(engine);
         typeCalc = new TestTypeCalculator();
         defaultRegistry = new TestTeamRegistry();
@@ -72,7 +72,8 @@ contract StandardAttackRngTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0

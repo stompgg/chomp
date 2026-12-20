@@ -4,58 +4,33 @@ pragma solidity ^0.8.0;
 
 import "../../src/Constants.sol";
 import "../../src/Structs.sol";
-import {Test} from "forge-std/Test.sol";
 
-import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, MoveClass, Type} from "../../src/Enums.sol";
-import {DefaultCommitManager} from "../../src/commit-manager/DefaultCommitManager.sol";
 
-import {IEngine} from "../../src/IEngine.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 
 import {FrostbiteStatus} from "../../src/effects/status/FrostbiteStatus.sol";
 import {PanicStatus} from "../../src/effects/status/PanicStatus.sol";
 import {PostWorkout} from "../../src/mons/pengym/PostWorkout.sol";
-import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
-import {BattleHelper} from "../abstract/BattleHelper.sol";
-
-import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
-import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
-import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
+import {SinglesHelper} from "../abstract/SinglesHelper.sol";
 
 import {StandardAttack} from "../../src/moves/StandardAttack.sol";
-import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
-
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 
 import {DeepFreeze} from "../../src/mons/pengym/DeepFreeze.sol";
 import {PistolSquat} from "../../src/mons/pengym/PistolSquat.sol";
 
-contract PengymTest is Test, BattleHelper {
-    Engine engine;
-    DefaultCommitManager commitManager;
-    TestTypeCalculator typeCalc;
-    MockRandomnessOracle mockOracle;
-    TestTeamRegistry defaultRegistry;
-    StandardAttackFactory attackFactory;
+contract PengymTest is SinglesHelper {
     PostWorkout postWorkout;
     PanicStatus panicStatus;
     FrostbiteStatus frostbiteStatus;
-    DefaultMatchmaker matchmaker;
 
     function setUp() public {
-        typeCalc = new TestTypeCalculator();
-        mockOracle = new MockRandomnessOracle();
-        defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        commitManager = new DefaultCommitManager(IEngine(address(engine)));
-        attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
+        _setUpSingles();
         postWorkout = new PostWorkout();
         panicStatus = new PanicStatus();
         frostbiteStatus = new FrostbiteStatus();
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     function test_postWorkoutClearsPanicStatusAndGainsStamina() public {
@@ -94,11 +69,9 @@ contract PengymTest is Test, BattleHelper {
         );
 
         // Create Alice's team: one mon with PostWorkout ability and one regular mon
-        uint256[] memory aliceMon1Moves = new uint256[](1);
-        aliceMon1Moves[0] = uint256(uint160(address(standardAttack)));
+        uint256[] memory aliceMon1Moves = _moves(standardAttack);
 
-        uint256[] memory aliceMon2Moves = new uint256[](1);
-        aliceMon2Moves[0] = uint256(uint160(address(standardAttack)));
+        uint256[] memory aliceMon2Moves = _moves(standardAttack);
 
         Mon memory postWorkoutMon = Mon({
             stats: MonStats({
@@ -110,7 +83,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMon1Moves,
             ability: uint160(address(postWorkout))
@@ -126,18 +100,17 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Metal,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMon2Moves,
             ability: 0
         });
 
         // Create Bob's team: one mon with PanicStatus attack and one regular mon
-        uint256[] memory bobMon1Moves = new uint256[](1);
-        bobMon1Moves[0] = uint256(uint160(address(panicAttack)));
+        uint256[] memory bobMon1Moves = _moves(panicAttack);
 
-        uint256[] memory bobMon2Moves = new uint256[](1);
-        bobMon2Moves[0] = uint256(uint160(address(standardAttack)));
+        uint256[] memory bobMon2Moves = _moves(standardAttack);
 
         Mon memory bobPanicMon = Mon({
             stats: MonStats({
@@ -149,7 +122,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: bobMon1Moves,
             ability: 0
@@ -164,16 +138,11 @@ contract PengymTest is Test, BattleHelper {
         bobTeam[0] = bobPanicMon; // First mon has PanicStatus attack
         bobTeam[1] = regularMon;
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Check that Alice's mon has the PostWorkout effect
         (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
@@ -187,7 +156,7 @@ contract PengymTest is Test, BattleHelper {
         assertTrue(hasPostWorkoutEffect, "Alice's mon should have PostWorkout effect");
 
         // Bob uses PanicStatus attack on Alice's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Set the rng to be 1 (so no early panic exit)
         mockOracle.setRNG(1);
@@ -207,14 +176,10 @@ contract PengymTest is Test, BattleHelper {
         int32 staminaBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina);
 
         // Alice switches to her second mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
 
         // Alice switches back to her first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), 0
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Check that Alice's mon no longer has the PanicStatus effect
         (aliceEffects,) = engine.getEffects(battleKey, 0, 0);
@@ -269,11 +234,9 @@ contract PengymTest is Test, BattleHelper {
         );
 
         // Create Alice's team: one mon with PostWorkout ability and one regular mon
-        uint256[] memory aliceMon1Moves = new uint256[](1);
-        aliceMon1Moves[0] = uint256(uint160(address(standardAttack)));
+        uint256[] memory aliceMon1Moves = _moves(standardAttack);
 
-        uint256[] memory aliceMon2Moves = new uint256[](1);
-        aliceMon2Moves[0] = uint256(uint160(address(standardAttack)));
+        uint256[] memory aliceMon2Moves = _moves(standardAttack);
 
         Mon memory postWorkoutMon = Mon({
             stats: MonStats({
@@ -285,7 +248,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 10, // Higher special attack to test Frostbite effect
                 specialDefense: 5,
                 type1: Type.Liquid,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMon1Moves,
             ability: uint160(address(postWorkout))
@@ -301,18 +265,17 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: aliceMon2Moves,
             ability: 0
         });
 
         // Create Bob's team: one mon with FrostbiteStatus attack and one regular mon
-        uint256[] memory bobMon1Moves = new uint256[](1);
-        bobMon1Moves[0] = uint256(uint160(address(frostbiteAttack)));
+        uint256[] memory bobMon1Moves = _moves(frostbiteAttack);
 
-        uint256[] memory bobMon2Moves = new uint256[](1);
-        bobMon2Moves[0] = uint256(uint160(address(standardAttack)));
+        uint256[] memory bobMon2Moves = _moves(standardAttack);
 
         Mon memory bobFrostbiteMon = Mon({
             stats: MonStats({
@@ -324,7 +287,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 5,
                 specialDefense: 5,
                 type1: Type.Ice,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: bobMon1Moves,
             ability: 0
@@ -339,16 +303,11 @@ contract PengymTest is Test, BattleHelper {
         bobTeam[0] = bobFrostbiteMon; // First mon has FrostbiteStatus attack
         bobTeam[1] = regularMon;
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Check that Alice's mon has the PostWorkout effect
         (EffectInstance[] memory aliceEffects,) = engine.getEffects(battleKey, 0, 0);
@@ -365,7 +324,7 @@ contract PengymTest is Test, BattleHelper {
         int32 specialAttackBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.SpecialAttack);
 
         // Bob uses FrostbiteStatus attack on Alice's mon
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
+        _turn(battleKey, NO_OP_MOVE_INDEX, 0, 0, 0);
 
         // Check that Alice's mon has the FrostbiteStatus effect
         (aliceEffects,) = engine.getEffects(battleKey, 0, 0);
@@ -387,14 +346,10 @@ contract PengymTest is Test, BattleHelper {
         int32 staminaBefore = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina);
 
         // Alice switches to her second mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(1), 0);
 
         // Alice switches back to her first mon
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, uint16(0), 0
-        );
+        _turn(battleKey, SWITCH_MOVE_INDEX, NO_OP_MOVE_INDEX, 0, 0);
 
         // Check that Alice's mon no longer has the FrostbiteStatus effect
         (aliceEffects,) = engine.getEffects(battleKey, 0, 0);
@@ -451,37 +406,32 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
         });
 
-        Mon[] memory team = new Mon[](1);
-        team[0] = mon;
-
-        defaultRegistry.setTeam(ALICE, team);
-        defaultRegistry.setTeam(BOB, team);
+        Mon[] memory team = _team(mon);
 
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(team, team);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice deals damage to Bob, record the damage dealt
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
         int32 deepFreezeDamage = -1 * engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
 
         // Alice inflicts frostbite on Bob, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 bobDamageBefore = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
 
         // Alice uses deep freeze, record the damage dealt
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
 
         int32 bobDamageAfter = engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Hp);
         int32 deepFreezeDoubleDamage = (-1 * bobDamageAfter) + bobDamageBefore;
@@ -529,7 +479,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -544,7 +495,8 @@ contract PengymTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Yin,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: moves,
             ability: 0
@@ -561,22 +513,17 @@ contract PengymTest is Test, BattleHelper {
         bobTeam[2] = fastMon;
         bobTeam[3] = fastMon;
 
-        defaultRegistry.setTeam(ALICE, aliceTeam);
-        defaultRegistry.setTeam(BOB, bobTeam);
-
         // Start a battle
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker, address(commitManager));
+        bytes32 battleKey = _start(aliceTeam, bobTeam);
 
         // Precomputed seed: forced-switch target walks the team in order and PistolSquat doesn't crit
         mockOracle.setRNG(5);
 
         // First move: Both players select their first mon (index 0)
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0)
-        );
+        _sendIn(battleKey);
 
         // Alice selects pistol squat, Bob selects move index 1 and outspeeds
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, 1, uint16(0), uint16(0));
+        _turn(battleKey, 0, 1, 0, 0);
 
         // Alice should be KO'ed
         int32 koFlag = engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.IsKnockedOut);
@@ -587,21 +534,21 @@ contract PengymTest is Test, BattleHelper {
         commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), true);
         engine.resetCallContext();
         // Alice selects pistol squat, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Active mon for Bob should be 1
         uint256 bobActiveMonIndex = engine.getBattleContext(battleKey).p1ActiveMonIndex;
         assertEq(bobActiveMonIndex, 1, "Swap succeeded (0 -> 1)");
 
         // Alice selects pistol squat, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Active mon for Bob should be 0
         bobActiveMonIndex = engine.getBattleContext(battleKey).p1ActiveMonIndex;
         assertEq(bobActiveMonIndex, 0, "Swap succeeded (1 -> 0)");
 
         // Alice selects pistol squat, Bob does nothing (and dies)
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         bobActiveMonIndex = engine.getBattleContext(battleKey).p1ActiveMonIndex;
         assertEq(bobActiveMonIndex, 0, "No swap because KO");
@@ -611,7 +558,7 @@ contract PengymTest is Test, BattleHelper {
         commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, 0, uint16(1), true);
         engine.resetCallContext();
         // Alice selects pistol squat, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Now Bob's mon index 1 is KOed
         // Bob sends in mon index 2
@@ -619,26 +566,24 @@ contract PengymTest is Test, BattleHelper {
         commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, 0, uint16(2), true);
         engine.resetCallContext();
         // Alice selects pistol squat, Bob does nothing
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 
         // Now Bob has mon index 2 (already took damage) and mon index 3
         bobActiveMonIndex = engine.getBattleContext(battleKey).p1ActiveMonIndex;
         assertEq(bobActiveMonIndex, 3, "Switch forced");
 
         // Bob switches back to mon index 2, Alice does nothing
-        _commitRevealExecuteForAliceAndBob(
-            engine, commitManager, battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(2)
-        );
+        _turn(battleKey, NO_OP_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, uint16(2));
 
         // Alice KOs Bob's mon index 2
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 1, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 1, NO_OP_MOVE_INDEX, 0, 0);
 
         // Bob sends in mon index 3
         vm.startPrank(BOB);
         commitManager.revealMove(battleKey, SWITCH_MOVE_INDEX, uint104(0), uint16(3), true);
         engine.resetCallContext();
         // Alice tries to force a switch, but active mon should not change
-        _commitRevealExecuteForAliceAndBob(engine, commitManager, battleKey, 0, NO_OP_MOVE_INDEX, uint16(0), uint16(0));
+        _turn(battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         bobActiveMonIndex = engine.getBattleContext(battleKey).p1ActiveMonIndex;
         assertEq(bobActiveMonIndex, 3, "No mons left");
     }

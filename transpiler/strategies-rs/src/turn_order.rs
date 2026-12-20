@@ -236,9 +236,9 @@ mod parity {
         let team = |t: &Vec<usize>| t.iter().map(|&i| p.mons[i].0.clone()).collect::<Vec<_>>();
         let ids = |t: &Vec<usize>| t.iter().map(|&i| p.mons[i].2).collect::<Vec<_>>();
         if doubles {
-            Sim::new_doubles(4, team(&teams[0]), team(&teams[1]), ids(&teams[0]), ids(&teams[1]), book)
+            Sim::new_doubles(team(&teams[0]), team(&teams[1]), ids(&teams[0]), ids(&teams[1]), book)
         } else {
-            Sim::new(4, team(&teams[0]), team(&teams[1]), ids(&teams[0]), ids(&teams[1]), book)
+            Sim::new(team(&teams[0]), team(&teams[1]), ids(&teams[0]), ids(&teams[1]), book)
         }
     }
 

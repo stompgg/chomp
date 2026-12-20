@@ -49,7 +49,8 @@ abstract contract GlobDeploy is Script {
             specialAttack: 115,
             specialDefense: 191,
             type1: Type.Liquid,
-            type2: Type.Faith
+            type2: Type.Faith,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](4);
         moves[0] = 0x0040f00000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[0]));

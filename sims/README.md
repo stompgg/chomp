@@ -5,7 +5,7 @@ specific move/mechanic claims deterministically.
 
 ## Use
 
-`src/harness.ts` exposes `makeSimContext({ monsPerTeam })`, `buildMon`, `startBattle`, `executeTurn`.
+`src/harness.ts` exposes `makeSimContext()`, `buildMon`, `startBattle`, `executeTurn`.
 Battles are **scripted** — you pass explicit move indices per side (no CPU), so there is no
 peek/prediction confound. Turn 0 is a NO_OP lead-in; turns 1+ run real moves. Supports 1v1 and 4v4.
 

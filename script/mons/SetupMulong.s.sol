@@ -56,7 +56,8 @@ abstract contract MulongDeploy is Script {
             specialAttack: 288,
             specialDefense: 138,
             type1: Type.Air,
-            type2: Type.Lightning
+            type2: Type.Lightning,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](4);
         moves[0] = 0x0030400000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[0]));

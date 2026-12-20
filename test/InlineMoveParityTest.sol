@@ -31,7 +31,7 @@ contract InlineMoveParityTest is Test, BattleHelper {
 
     function setUp() public {
         mockOracle = new MockRandomnessOracle();
-        engine = new Engine(MONS_PER_TEAM, MOVES_PER_MON);
+        engine = new Engine(MOVES_PER_MON);
         commitManager = new DefaultCommitManager(engine);
         defaultRegistry = new TestTeamRegistry();
         matchmaker = new DefaultMatchmaker(engine);
@@ -171,7 +171,8 @@ contract InlineMoveParityTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yang, // Yang so Air→Yang is checked for neutral
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](4),
             ability: 0
@@ -214,7 +215,8 @@ contract InlineMoveParityTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 50, // Low SpDef so damage is higher
                 type1: Type.Yang,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](4),
             ability: 0
@@ -256,7 +258,8 @@ contract InlineMoveParityTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yang,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](4),
             ability: 0
@@ -307,7 +310,8 @@ contract InlineMoveParityTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yang,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](4),
             ability: 0
@@ -357,7 +361,8 @@ contract InlineMoveParityTest is Test, BattleHelper {
                 specialAttack: 100,
                 specialDefense: 100,
                 type1: Type.Yang,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](4),
             ability: 0
@@ -405,7 +410,8 @@ contract InlineMoveParityTest is Test, BattleHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Fire,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             moves: new uint256[](4),
             ability: 0

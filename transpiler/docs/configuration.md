@@ -104,6 +104,12 @@ registry. The file is still parsed, and other contracts in the same file
 still transpile. Use for contracts that would otherwise be transpiled but
 you don't want in your simulator (e.g., legacy migration contracts).
 
+## Field: `stubFunctions`
+
+Names of functions the simulation never runs, usually because they parse raw
+`bytes` calldata, which the TypeScript target holds as a hex string. They keep
+their signature and throw when called.
+
 ## Field: `skipFiles`
 
 Files listed here are skipped at the filesystem level — never parsed,

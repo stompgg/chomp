@@ -57,6 +57,7 @@ class CodeGenerationContext:
     current_local_vars: Set[str] = field(default_factory=set)
     var_types: Dict[str, TypeName] = field(default_factory=dict)
     current_method_return_types: Dict[str, str] = field(default_factory=dict)
+    current_method_return_type_names: Dict[str, 'TypeName'] = field(default_factory=dict)
 
     # Struct context
     current_local_structs: Set[str] = field(default_factory=set)
@@ -78,6 +79,8 @@ class CodeGenerationContext:
     bigint_methods: Set[str] = field(default_factory=set)
     # Methods that also get a number-typed copy for call sites whose integer args are proven small
     copy_methods: Set[str] = field(default_factory=set)
+    # Functions whose bodies the simulation never runs; they throw
+    stub_functions: Set[str] = field(default_factory=set)
     current_nfunc: Optional[object] = None
 
     # Flags
@@ -152,6 +155,7 @@ class CodeGenerationContext:
         self.current_local_vars = set()
         self.var_types = {}
         self.current_method_return_types = {}
+        self.current_method_return_type_names = {}
         self.current_local_structs = set()
         self.current_inherited_structs = {}
         # Set when a function's inline assembly can't be faithfully simulated

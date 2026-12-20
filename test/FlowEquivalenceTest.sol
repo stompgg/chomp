@@ -66,7 +66,8 @@ contract FlowEquivalenceTest is Test, BatchHelper {
                 specialAttack: 10,
                 specialDefense: 10,
                 type1: Type.Air,
-                type2: Type.None
+                type2: Type.None,
+                critBonus: 0
             }),
             ability: 0,
             moves: moves
@@ -75,7 +76,7 @@ contract FlowEquivalenceTest is Test, BatchHelper {
 
     /// @dev Fresh engine + battle per flow so every run starts from identical cold state.
     function _freshBattle(address moveManager, uint8 battleMode) internal returns (Engine engine, bytes32 battleKey) {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         address[] memory toAdd = new address[](1);
         toAdd[0] = address(this);
         vm.prank(p0);

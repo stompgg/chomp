@@ -99,18 +99,13 @@ export interface SimContext {
   matchmaker: HarnessMatchmaker;
 }
 
-export interface SimContextOptions {
-  monsPerTeam?: bigint;
-}
-
-export function makeSimContext(opts: SimContextOptions = {}): SimContext {
-  const monsPerTeam = opts.monsPerTeam ?? 1n;
+export function makeSimContext(): SimContext {
   const container = new ContractContainer();
   setupContainer(container);
   // DefaultValidator is no longer transpiled — use the engine's inline validator path (startBattle
-  // passes a zero validator). Inline validation reads the engine's DEFAULT_MONS_PER_TEAM /
-  // DEFAULT_MOVES_PER_MON, which setupContainer leaves at 0, so re-register the Engine with them set.
-  container.registerLazySingleton('Engine', [], () => new Engine(monsPerTeam, Constants.GAME_MOVES_PER_MON));
+  // passes a zero validator). Inline validation reads the engine's DEFAULT_MOVES_PER_MON,
+  // which setupContainer leaves at 0, so re-register the Engine with it set.
+  container.registerLazySingleton('Engine', [], () => new Engine(Constants.GAME_MOVES_PER_MON));
   for (const name of container.getRegisteredNames()) {
     const inst = container.tryResolve<any>(name);
     if (inst && typeof inst === 'object' && '_contractAddress' in inst) {

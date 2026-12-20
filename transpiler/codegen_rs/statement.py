@@ -594,7 +594,7 @@ class RustStatementGenerator:
                 if comp is None:
                     pats.append('_')
                 else:
-                    code, _ = self._expr.emit_typed(comp)
+                    code, _ = self._expr.emit_place(comp)
                     # Skipped slots can surface as empty identifiers
                     # (`(, x) = f()`), not just None components.
                     pats.append(code if code.strip() else '_')

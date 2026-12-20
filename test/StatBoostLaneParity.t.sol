@@ -50,8 +50,8 @@ contract StatBoostLaneParity is Test {
         }
     }
 
-    function packFreshWord(uint168 key, bool perm, StatBoostToApply[] calldata boosts) external pure returns (bytes32) {
-        return StatBoostLib.packFreshWord(key, perm, boosts);
+    function packFreshWord(address source, bool perm, StatBoostToApply[] calldata boosts) external pure returns (bytes32) {
+        return StatBoostLib.packFreshWord(source, perm, boosts);
     }
 
     function mergeIntoWord(bytes32 word, StatBoostToApply[] calldata boosts) external pure returns (bytes32) {
@@ -90,9 +90,10 @@ contract StatBoostLaneParity is Test {
         }
     }
 
-    function testFuzz_packFreshWordMatchesPackBoostData(uint168 key, bool perm, uint256 seed, uint8 nRaw) public view {
+    function testFuzz_packFreshWordMatchesPackBoostData(address source, bool perm, uint256 seed, uint8 nRaw) public view {
         StatBoostToApply[] memory boosts = _mkBoosts(seed, nRaw % 8);
-        assertEq(this.packFreshWord(key, perm, boosts), StatBoostReference.packBoostData(key, perm, boosts));
+        uint168 key = uint168(uint160(source)) << 8;
+        assertEq(this.packFreshWord(source, perm, boosts), StatBoostReference.packBoostData(key, perm, boosts));
     }
 
     function testFuzz_mergeIntoWordMatchesArrayMerge(bytes32 lanes, uint168 key, bool perm, uint256 seed, uint8 nRaw)

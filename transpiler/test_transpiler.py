@@ -665,6 +665,119 @@ class TestRustSlotHandles(unittest.TestCase):
         self.assertNotIn('world.Toy.gone.slot(', out)
 
 
+class TestTsStubFunctions(unittest.TestCase):
+    """`stubFunctions` names bodies the simulation never runs: they throw instead of mis-simulating."""
+
+    def test_stubbed_body_throws_and_others_survive(self):
+        src = """
+        pragma solidity ^0.8.0;
+        contract Toy {
+            function tail(bytes calldata b) external pure returns (uint256) { return b.length; }
+            function one() external pure returns (uint256) { return 1; }
+        }
+        """
+        out = _ts(src, stub_functions={'tail'})
+        self.assertIn('tail(b: string): bigint {\n    throw new Error("tail:', out)
+        self.assertNotIn('b.length', out)
+        self.assertIn('return 1n;', out)
+
+
+class TestTsCallIndexes(unittest.TestCase):
+    """Mapping keys and containers that come from a call still get the interned string key."""
+
+    def test_call_as_key_and_as_container(self):
+        src = """
+        pragma solidity ^0.8.0;
+        contract Toy {
+            mapping(uint256 => bytes32) m;
+            function key(uint256 i) internal pure returns (uint256) { return i * 16; }
+            function words() internal view returns (mapping(uint256 => bytes32) storage) { return m; }
+            function a(uint256 i) external view returns (bytes32) { return m[key(i)]; }
+            function b(uint256 i, bytes32 w) external { words()[i * 16 + 1] = w; }
+        }
+        """
+        registry = TypeRegistry()
+        registry.discover_from_source(src)
+        out = _ts(src, registry)
+        self.assertIn('this.m[__ik(this.key(i))]', out)
+        self.assertIn('this.words()[__ik((i * 16n) + 1n)] = w;', out)
+
+
+class TestTsRepeatedSlotWrites(unittest.TestCase):
+    """Each struct-slot write scopes its temporary, so a function may hold any number of them."""
+
+    def test_temporaries_are_block_scoped(self):
+        src = """
+        pragma solidity ^0.8.0;
+        struct Eff { uint128 a; uint128 b; }
+        contract Toy {
+            mapping(uint256 => Eff) effs;
+            function flip(uint256 i, uint256 j) external {
+                Eff storage x = effs[i];
+                Eff storage y = effs[j];
+                assembly { let p := sload(x.slot) let q := sload(y.slot) sstore(x.slot, q) sstore(y.slot, p) }
+                assembly { sstore(x.slot, 0) }
+            }
+        }
+        """
+        registry = TypeRegistry()
+        registry.discover_from_source(src)
+        out = _ts(src, registry)
+        self.assertEqual(len(re.findall(r'\{\s*const __slotWord = [^}]*\}', out)), 3)
+        self.assertEqual(out.count('const __slotWord ='), 3)
+
+
+class TestRustValueArgsBeforeBorrow(unittest.TestCase):
+    """A value argument that reads storage is bound before a sibling argument borrows that storage."""
+
+    def test_computed_argument_is_hoisted(self):
+        out = _rust("""
+        pragma solidity ^0.8.0;
+        struct Cfg { uint256[4] lanes; uint256 sizes; }
+        contract Toy {
+            mapping(bytes32 => Cfg) cfgs;
+            function a(bytes32 k) external { Cfg storage c = cfgs[k]; _wipe(c.lanes, c.sizes >> 4); }
+            function _wipe(uint256[4] storage lanes, uint256 n) private { lanes[0] = n; }
+        }
+        """)
+        self.assertRegex(out, r'let __v\d+ = [^;]*sizes[^;]*; _wipe\(&mut [^;]*lanes, __v\d+\)')
+
+
+class TestRustAliasedEntries(unittest.TestCase):
+    """Two entries of one mapping in a single statement never hold overlapping borrows."""
+
+    SRC = """
+    pragma solidity ^0.8.0;
+    struct Eff { uint256 a; bytes32 data; }
+    struct Cfg { mapping(uint256 => Eff) effects; mapping(uint256 => bytes32) words; }
+    contract Toy {
+        mapping(bytes32 => Cfg) cfgs;
+        function flip(bytes32 k, uint256 x, uint256 y) external {
+            Cfg storage c = cfgs[k];
+            _swap(c.effects[x], c.effects[y]);
+            (c.words[x], c.words[y]) = (c.words[y], c.words[x]);
+        }
+        function _swap(Eff storage p, Eff storage q) private { (p.data, q.data) = (q.data, p.data); }
+    }
+    """
+
+    def test_two_storage_structs_are_copied_in_and_out(self):
+        out = _rust(self.SRC)
+        self.assertRegex(out, _shape('_swap(&mut __io1, &mut __io2); '))
+        self.assertEqual(len(re.findall(r'let mut __io\d+ = [^;]*\.clone\(\);', out)), 2)
+        self.assertEqual(len(re.findall(r'effects\.get_mut\([^;]*\)\) = __io\d+;', out)), 2)
+
+    def test_entry_keys_are_evaluated_once(self):
+        out = _rust(self.SRC.replace('c.effects[x], c.effects[y]', 'c.effects[x * 3], c.effects[y * 5]'))
+        self.assertEqual(len(re.findall(r'from_limbs\(\[3u64', out)), 1)
+        self.assertEqual(len(re.findall(r'from_limbs\(\[5u64', out)), 1)
+
+    def test_tuple_targets_are_places(self):
+        out = _rust(self.SRC)
+        self.assertRegex(out, r'words\.get_mut\(&\(x\)\)\) = __t0;')
+        self.assertRegex(out, r'words\.get_mut\(&\(y\)\)\) = __t1;')
+
+
 class TestRustStructClone(unittest.TestCase):
     """Non-Copy structs clone_from field by field so forks reuse destination storage."""
 

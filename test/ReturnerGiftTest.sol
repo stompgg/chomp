@@ -8,11 +8,11 @@ import "../src/Enums.sol";
 import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
-import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
 import {PlayerProfile} from "../src/game-layer/PlayerProfile.sol";
 import {ReturnerGift} from "../src/game-layer/ReturnerGift.sol";
 
 import {MockGachaRNG} from "./mocks/MockGachaRNG.sol";
+import {SeedableTeamRegistry} from "./mocks/SeedableTeamRegistry.sol";
 
 contract ReturnerGiftTest is Test {
     address constant ALICE = address(0xA1);
@@ -20,7 +20,7 @@ contract ReturnerGiftTest is Test {
     // CARL deliberately has no live team — used to exercise the NoLiveTeam path.
     address constant CARL = address(0xC1);
 
-    GachaTeamRegistry registry;
+    SeedableTeamRegistry registry;
     ReturnerGift gift;
     Engine engine;
     MockGachaRNG mockRNG;
@@ -31,9 +31,9 @@ contract ReturnerGiftTest is Test {
     address constant ABILITY_ADDRESS = address(222);
 
     function setUp() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         mockRNG = new MockGachaRNG();
-        registry = new GachaTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));
+        registry = new SeedableTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG);
 
         MonStats memory stats = MonStats({
             hp: 100,
@@ -44,7 +44,8 @@ contract ReturnerGiftTest is Test {
             specialAttack: 10,
             specialDefense: 10,
             type1: Type.Fire,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](1);
         moves[0] = uint160(MOVE_ADDRESS);
@@ -61,7 +62,7 @@ contract ReturnerGiftTest is Test {
         for (uint256 i; i < MONS_PER_TEAM; ++i) {
             aliceTeam[i] = i;
         }
-        registry.setTeamForUser(ALICE, 0, aliceTeam, new uint8[](MONS_PER_TEAM));
+        registry.seedTeam(ALICE, aliceTeam, new uint8[](MONS_PER_TEAM));
 
         gift = new ReturnerGift(address(registry));
 

@@ -94,7 +94,6 @@ pub fn run_team_search(
             specs.push(GameSpec {
                 seed: seed_base.wrapping_add(counter),
                 max_turns: 300,
-                mons_per_team: 4,
                 p0_team: opp.iter().map(|&id| build_team_mon(mon(id))).collect(),
                 p1_team: team_ids.iter().map(|&id| build_team_mon(mon(id))).collect(),
                 p0_ids: opp,

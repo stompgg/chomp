@@ -6,6 +6,7 @@ import {MonStateIndexName, MoveClass, StatBoostType, Type} from "./Enums.sol";
 import {IEngineHook} from "./IEngineHook.sol";
 import {IRuleset} from "./IRuleset.sol";
 import {IEffect} from "./effects/IEffect.sol";
+import {IRunRewards} from "./game-layer/IRunRewards.sol";
 import {ITeamRegistry} from "./game-layer/ITeamRegistry.sol";
 import {IMatchmaker} from "./matchmaker/IMatchmaker.sol";
 import {IRandomnessOracle} from "./rng/IRandomnessOracle.sol";
@@ -300,6 +301,7 @@ struct MonStats {
     uint32 specialDefense;
     Type type1;
     Type type2;
+    uint8 critBonus; // Extra multiples of a move's crit chance (0 = unchanged, 1 = doubled)
 }
 
 struct Mon {
@@ -377,18 +379,12 @@ struct BattleContext {
 
 // Batch context for damage calculation to reduce external calls (7 -> 1)
 struct DamageCalcContext {
-    uint8 attackerMonIndex;
-    uint8 defenderMonIndex;
-    // Attacker stats (base + delta for physical and special)
+    // Current stats: base plus the live stat-boost delta
     uint32 attackerAttack;
-    int32 attackerAttackDelta;
     uint32 attackerSpAtk;
-    int32 attackerSpAtkDelta;
-    // Defender stats (base + delta for physical and special)
     uint32 defenderDef;
-    int32 defenderDefDelta;
     uint32 defenderSpDef;
-    int32 defenderSpDefDelta;
+    uint8 attackerCritBonus; // MonStats.critBonus
     // Defender types for type effectiveness
     Type defenderType1;
     Type defenderType2;
@@ -404,6 +400,13 @@ struct MoveMeta {
     uint32 priority;
     uint32 stamina;
     uint32 basePower; // 0 for moves that don't deal damage
+}
+
+// A player's sequence of self-play sub-games (Engine.playSubGame).
+struct Run {
+    IRunRewards rewards; // Fixed when the run starts; zero = unpaid
+    uint8 battlesWon;
+    bool live; // Cleared when the run settles
 }
 
 // Batched context for the registry's onBattleEnd hook — replaces the older split of

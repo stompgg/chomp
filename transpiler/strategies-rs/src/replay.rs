@@ -288,7 +288,7 @@ pub fn replay_singles(
     assert_eq!(battle.cpu_side, 1, "replay assumes the CPU is side B (p1)");
     let (p0_team, p0_ids) = build_side(roster, &battle.team_a, "A");
     let (p1_team, p1_ids) = build_side(roster, &battle.team_b, "B");
-    let mut sim = Sim::new(4, p0_team, p1_team, p0_ids.clone(), p1_ids.clone(), book);
+    let mut sim = Sim::new(p0_team, p1_team, p0_ids.clone(), p1_ids.clone(), book);
     let cpu_seat = Seat { cpu: 1 };
 
     // Candidate policies, each on its own rng stream. The heuristic's
@@ -462,7 +462,7 @@ pub fn replay_doubles(
     assert_eq!(battle.cpu_side, 1, "replay assumes the CPU is side B (p1)");
     let (p0_team, p0_ids) = build_side(roster, &battle.team_a, "A");
     let (p1_team, p1_ids) = build_side(roster, &battle.team_b, "B");
-    let mut sim = Sim::new_doubles(4, p0_team, p1_team, p0_ids.clone(), p1_ids.clone(), book);
+    let mut sim = Sim::new_doubles(p0_team, p1_team, p0_ids.clone(), p1_ids.clone(), book);
     let cpu_seat = Seat { cpu: 1 };
 
     let names = ["slot-greedy", "search-d1", "search-d2"];

@@ -6,11 +6,12 @@ import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
 import {IEngine} from "../../src/IEngine.sol";
-import {IMoveSet} from "../../src/moves/IMoveSet.sol";
+
+import {MockMove} from "./MockMove.sol";
 
 /// @dev Routes the target nibble straight to the engine, through either the single-target or the
 ///      spread dispatch, so both paths can be driven with identical inputs.
-contract SpreadAttack is IMoveSet {
+contract SpreadAttack is MockMove {
     struct Args {
         Type TYPE;
         MoveClass MOVE_CLASS;
@@ -24,7 +25,7 @@ contract SpreadAttack is IMoveSet {
 
     Args private _a;
 
-    constructor(Args memory args) {
+    constructor(Args memory args) MockMove(args.TYPE, args.MOVE_CLASS, args.STAMINA_COST, DEFAULT_PRIORITY) {
         _a = args;
     }
 
@@ -66,35 +67,5 @@ contract SpreadAttack is IMoveSet {
                 a.CRIT_RATE
             );
         }
-    }
-
-    function priority(IEngine, bytes32, uint256) public pure returns (uint32) {
-        return DEFAULT_PRIORITY;
-    }
-
-    function stamina(IEngine, bytes32, uint256, uint256) public view returns (uint32) {
-        return _a.STAMINA_COST;
-    }
-
-    function moveType(IEngine, bytes32) public view returns (Type) {
-        return _a.TYPE;
-    }
-
-    function moveClass(IEngine, bytes32) public view returns (MoveClass) {
-        return _a.MOVE_CLASS;
-    }
-
-    function getMeta(IEngine engine, bytes32 battleKey, uint256 attackerPlayerIndex, uint256 attackerMonIndex)
-        external
-        view
-        returns (MoveMeta memory)
-    {
-        return MoveMeta({
-            moveType: moveType(engine, battleKey),
-            moveClass: moveClass(engine, battleKey),
-            priority: priority(engine, battleKey, attackerPlayerIndex),
-            stamina: stamina(engine, battleKey, attackerPlayerIndex, attackerMonIndex),
-            basePower: 0
-        });
     }
 }

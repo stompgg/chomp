@@ -55,7 +55,8 @@ abstract contract PengymDeploy is Script {
             specialAttack: 233,
             specialDefense: 172,
             type1: Type.Ice,
-            type2: Type.None
+            type2: Type.None,
+            critBonus: 0
         });
         uint256[] memory moves = new uint256[](4);
         moves[0] = 0x00c6064000000000000000000000000000000000000000000000000000000000 | uint256(uint160(vm.envAddress("FROSTBITE_STATUS")));

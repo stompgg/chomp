@@ -944,6 +944,9 @@ class RustExpressionGenerator:
         world-taking callees are LOWERED to their mapping keys (the callee
         re-derives the place from world — see FuncSig.param_lowered)."""
         if not sig.needs_world:
+            entries = self._aliasable_entries(sig, arguments)
+            if entries is not None:
+                return self._emit_call_copying_entries(fn_path, sig, arguments, entries)
             shared = self._shared_storage_base(arguments)
             if shared is not None:
                 return self._emit_call_with_shared_base(fn_path, sig, arguments, shared)
@@ -1002,6 +1005,38 @@ class RustExpressionGenerator:
         body = ' '.join(lines)
         args = ', '.join(['world'] + arg_names)
         return f'{{ {body} {fn_path}({args}) }}'
+
+    def _is_mapping_entry(self, expr: Expression) -> bool:
+        """True for `m[k]` and for a storage local bound to one."""
+        if isinstance(expr, IndexAccess):
+            return self._infer.infer(expr.base).kind == 'mapping'
+        return isinstance(expr, Identifier) and expr.name in self._ctx.storage_locals
+
+    def _aliasable_entries(self, sig, arguments):
+        """Indices of the mapping-entry struct arguments when 2+ share a type: they may live in one
+        mapping, where two `&mut` borrows can't coexist (E0499). Otherwise None."""
+        by_type = {}
+        for i, (arg, ptype) in enumerate(zip(arguments, sig.param_types)):
+            if ptype.kind == 'struct' and self._is_storage_ref_expr(arg) and self._is_mapping_entry(arg):
+                by_type.setdefault(ptype.name, []).append(i)
+        return next((idxs for idxs in by_type.values() if len(idxs) > 1), None)
+
+    def _emit_call_copying_entries(self, fn_path: str, sig, arguments, entries) -> str:
+        """Copy the entries in, call, copy them back. The callee takes no `world`, so nothing else can
+        see the entries in between."""
+        hoists, copies, args, writes = [], [], [], []
+        for i, (arg, ptype) in enumerate(zip(arguments, sig.param_types)):
+            if i not in entries:
+                args.append(self.emit_arg(arg, ptype, hoists))
+                continue
+            place, _ = self.emit_place(arg, hoists)
+            tmp = self._ctx.fresh_temp('io')
+            copies.append(f'let mut {tmp} = {place}.clone();')
+            args.append(f'&mut {tmp}')
+            writes.append(f'{place} = {tmp};')
+        ret = self._ctx.fresh_temp('r')
+        return (f'{{ {" ".join(hoists + copies)} let {ret} = {fn_path}({", ".join(args)}); '
+                f'{" ".join(writes)} {ret} }}')
 
     def _shared_storage_base(self, arguments):
         """When 2+ args read through the SAME substituted storage local
@@ -1237,9 +1272,17 @@ class RustExpressionGenerator:
     def _emit_args(self, sig, arguments: List[Expression],
                    hoists: Optional[List[str]] = None) -> str:
         parts = []
+        borrows_storage = hoists is not None and any(self._is_storage_ref_expr(a) for a in arguments)
         for i, arg in enumerate(arguments):
             ptype = sig.param_types[i] if i < len(sig.param_types) else UNKNOWN
-            parts.append(self.emit_arg(arg, ptype, hoists))
+            part = self.emit_arg(arg, ptype, hoists)
+            by_value = not (ptype.is_memory_ref or ptype.kind == 'mapping')
+            if borrows_storage and by_value and not isinstance(arg, (Identifier, Literal)):
+                # It may read the storage a sibling argument borrows; evaluate it first.
+                tmp = self._ctx.fresh_temp('v')
+                hoists.append(f'let {tmp} = {part};')
+                part = tmp
+            parts.append(part)
         return ', '.join(parts)
 
     def emit_arg(self, arg: Expression, ptype: SolType,

@@ -66,7 +66,6 @@ pub fn compute_static_matrix(roster: &Roster) -> StaticMatrix {
             }
             // Attacker i = p0 (VOPP slot 0), defender j = p1 (VCPU slot 0).
             let mut sim = Sim::new(
-                1,
                 vec![build_team_mon(&roster.mons[i])],
                 vec![build_team_mon(&roster.mons[j])],
                 vec![ids[i]],

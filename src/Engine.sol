@@ -13,11 +13,14 @@ import {SignedCommitLib} from "./commit-manager/SignedCommitLib.sol";
 import {EffectCommandLib} from "./effects/EffectCommandLib.sol";
 import {IEffectResolver} from "./effects/IEffectResolver.sol";
 import {IStatusEffect} from "./effects/status/IStatusEffect.sol";
+import {IRunRewards} from "./game-layer/IRunRewards.sol";
 import {ECDSA} from "./lib/ECDSA.sol";
 import {EIP712} from "./lib/EIP712.sol";
 import {MappingAllocator} from "./lib/MappingAllocator.sol";
+import {MoveStreamLib} from "./lib/MoveStreamLib.sol";
 import {StaminaRegenLogic} from "./lib/StaminaRegenLogic.sol";
 import {StatBoostLib} from "./lib/StatBoostLib.sol";
+import {SubGameLib} from "./lib/SubGameLib.sol";
 import {TargetLib} from "./lib/TargetLib.sol";
 import {ValidatorLogic} from "./lib/ValidatorLogic.sol";
 import {AttackCalculator} from "./moves/AttackCalculator.sol";
@@ -26,7 +29,6 @@ import {MoveCommandLib} from "./moves/MoveCommandLib.sol";
 import {TypeCalcLib} from "./types/TypeCalcLib.sol";
 
 contract Engine is IEngine, MappingAllocator, EIP712 {
-    uint256 public immutable DEFAULT_MONS_PER_TEAM;
     uint256 public immutable DEFAULT_MOVES_PER_MON;
 
     bytes32 public transient battleKeyForWrite; // intended to be used during call stack by other contracts
@@ -67,6 +69,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     // 2-slot effect-pass scan cache invalidation: set by every KO set/clear, active-lane write
     // and speed change; the pass rescans candidates/speeds only when it is nonzero.
     uint256 private transient _effectScanDirty;
+    mapping(address player => Run) public runs;
 
     // Errors
     error NoWriteAllowed();
@@ -87,6 +90,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     error NotCommitter();
     error InvalidSignature();
     error EmptyBuffer();
+    // Self-play sub-games
+    error SubGameInProgress();
+    error UnfinishedSubGame();
+    error RunNotLive();
 
     // Events
     event BattleStart(bytes32 indexed battleKey, address p0, address p1);
@@ -120,6 +127,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     // side-0 wire word low 152 bits (19B) + side-1 word low 48 bits (6B; the CPU-side salt is
     // always 0 on the batched path, so it is dropped).
     event BattleCompleteWithBatchSlotTurns(bytes32 indexed battleKey, bytes payload);
+    // A self-play sub-game. `info` = [battles already won 8 | mode 8 | p0Size 8 | p1Size 8]. Each roster word
+    // has 32 bits per lane, [monId 8 | facet 4 | four catalog move lanes 4x4 | boon 4]: supplied by the
+    // caller for display, never read on-chain.
+    event SubGameStart(
+        bytes32 indexed battleKey, address p0, uint256 info, uint256 p0Roster, uint256 p1Roster
+    );
     // Emitted by the built-in dual-signed buffer flow when a turn is staged (submitTurnMoves) or
     // submitted-and-executed (submitTurnMovesAndExecute). Both players' moves are known at submit, so
     // the full per-turn move data is published here in real time and the drain emits NO per-turn events.
@@ -135,16 +148,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     // One wire word per side, same layout executeWithSlotMoves takes and the buffer stores.
     event SlotMovesSubmitted(bytes32 indexed battleKey, uint256 side0Packed, uint256 side1Packed);
 
-    /// @notice Constructor to set default validator config for inline validation
-    /// @dev When a battle's validator is address(0), Engine uses inline validation logic with these params
-    /// @param _DEFAULT_MONS_PER_TEAM Default mons per team for inline validation
-    /// @param _DEFAULT_MOVES_PER_MON Default moves per mon for inline validation
-    constructor(uint256 _DEFAULT_MONS_PER_TEAM, uint256 _DEFAULT_MOVES_PER_MON) {
-        // Hard cap shared by koBitmaps (8 KO bits/side) and monStatusLanes (8 nibbles/side).
-        if (_DEFAULT_MONS_PER_TEAM > 8) {
-            revert InvalidBattleConfig();
-        }
-        DEFAULT_MONS_PER_TEAM = _DEFAULT_MONS_PER_TEAM;
+    /// @param _DEFAULT_MOVES_PER_MON Moves per mon for the client-facing move validation view
+    constructor(uint256 _DEFAULT_MOVES_PER_MON) {
         DEFAULT_MOVES_PER_MON = _DEFAULT_MOVES_PER_MON;
     }
 
@@ -192,20 +197,59 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         _startBattle(battle, battleMode);
     }
 
+    function _initBattleData(
+        bytes32 battleKey,
+        address p0,
+        address p1,
+        uint16 p0TeamIndex,
+        uint16 p1TeamIndex,
+        bool usesBuiltinManager,
+        uint8 battleMode
+    ) private {
+        battleData[battleKey] = BattleData({
+            p0: p0,
+            p1: p1,
+            p0TeamIndex: p0TeamIndex,
+            p1TeamIndex: p1TeamIndex,
+            usesBuiltinManager: usesBuiltinManager,
+            isTwoSlotMode: battleMode != BATTLE_MODE_SINGLES,
+            isMultiMode: battleMode == BATTLE_MODE_MULTI,
+            // Slot-1 lanes start EMPTY in 2-slot modes (turn-0 send-ins fill them); singles
+            // writes 0 and never reads the field.
+            activeMonExt: battleMode == BATTLE_MODE_SINGLES ? 0 : uint16(0xFFFF),
+            winnerIndex: 2, // Initialize to 2 (uninitialized/no winner)
+            playerSwitchForTurnFlag: 2, // Set flag to be 2 which means both players act
+            activeMonIndex: 0, // Defaults to 0 (both players start with mon index 0)
+            turnId: 0,
+            lastExecuteTimestamp: 0, // Fresh battleKey per battle, starts at 0
+            numBuffered: 0 // Built-in dual-signed buffer starts empty (auto-resets each battle here)
+        });
+    }
+
+    /// @dev Strictly increasing per storage key, even when battles reuse it within one second: the value
+    ///      also tags the battle's global key-value entries.
+    function _stampStart(BattleConfig storage config) private {
+        uint40 previousStart = config.startTimestamp;
+        config.startTimestamp = block.timestamp > previousStart ? uint40(block.timestamp) : previousStart + 1;
+    }
+
     /// @dev Sentinel-clears one side's recycled mon states.
     function _clearMonStates(MonState[8] storage states, uint256 count) private {
         for (uint256 j = 0; j < count;) {
-            MonState storage monState = states[j];
-            assembly ("memory-safe") {
-                let slot := monState.slot
-                let v := sload(slot)
-                // Clear only when dirty AND not already the sentinel (skip the same-value SSTORE).
-                if iszero(or(iszero(v), eq(v, PACKED_CLEARED_MON_STATE))) {
-                    sstore(slot, PACKED_CLEARED_MON_STATE)
-                }
-            }
+            _clearMonState(states[j]);
             unchecked {
                 ++j;
+            }
+        }
+    }
+
+    function _clearMonState(MonState storage monState) private {
+        assembly ("memory-safe") {
+            let slot := monState.slot
+            let v := sload(slot)
+            // Clear only when dirty AND not already the sentinel (skip the same-value SSTORE).
+            if iszero(or(iszero(v), eq(v, PACKED_CLEARED_MON_STATE))) {
+                sstore(slot, PACKED_CLEARED_MON_STATE)
             }
         }
     }
@@ -291,24 +335,15 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
 
         // teamIndices narrowed from Battle.uint96; phantom-team writes truncate to match.
-        battleData[battleKey] = BattleData({
-            p0: battle.p0,
-            p1: battle.p1,
-            p0TeamIndex: uint16(battle.p0TeamIndex),
-            p1TeamIndex: uint16(battle.p1TeamIndex),
-            usesBuiltinManager: battle.moveManager == BUILTIN_DUAL_SIGNED_MANAGER,
-            isTwoSlotMode: battleMode != BATTLE_MODE_SINGLES,
-            isMultiMode: battleMode == BATTLE_MODE_MULTI,
-            // Slot-1 lanes start EMPTY in 2-slot modes (turn-0 send-ins fill them); singles
-            // writes 0 and never reads the field.
-            activeMonExt: battleMode == BATTLE_MODE_SINGLES ? 0 : uint16(0xFFFF),
-            winnerIndex: 2, // Initialize to 2 (uninitialized/no winner)
-            playerSwitchForTurnFlag: 2, // Set flag to be 2 which means both players act
-            activeMonIndex: 0, // Defaults to 0 (both players start with mon index 0)
-            turnId: 0,
-            lastExecuteTimestamp: 0, // Fresh battleKey per battle, starts at 0
-            numBuffered: 0 // Built-in dual-signed buffer starts empty (auto-resets each battle here)
-        });
+        _initBattleData(
+            battleKey,
+            battle.p0,
+            battle.p1,
+            uint16(battle.p0TeamIndex),
+            uint16(battle.p1TeamIndex),
+            battle.moveManager == BUILTIN_DUAL_SIGNED_MANAGER,
+            battleMode
+        );
 
         // Set the team for p0 and p1 in the reusable config storage. Multi concatenates each
         // side's two seat teams into one roster with a FIXED stride-4 partition (seat 0 owns
@@ -440,10 +475,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             address(battle.rngOracle) == address(0) ? newRegenFlags : newRegenFlags | RNG_ORACLE_FLAG;
         config.globalEffectsLength = newGlobalEffectsLength;
         config.engineHooksLength = uint8(numHooks);
-        // Strictly increasing per storage key, even when battles reuse it within one second: the
-        // value also tags this battle's global key-value entries.
-        uint40 previousStart = config.startTimestamp;
-        config.startTimestamp = block.timestamp > previousStart ? uint40(block.timestamp) : previousStart + 1;
         // --- Salts, hook step union and mode ---
         // Salts are only written by the legacy setMove storage path and never cleared at game
         // over; reset them so a recycled key cannot leak the previous battle's salts in.
@@ -456,6 +487,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         config.slot2Keeper = true;
         config.p1BoostCounts = 0;
         config.playerEffectStepsByMon = EFFECT_STEPS_KEEPER;
+        _stampStart(config);
 
         if ((hookStepsUnion & (1 << uint8(EngineHookStep.OnBattleStart))) != 0) {
             for (uint256 i = 0; i < numHooks;) {
@@ -526,12 +558,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         // Populate transient directly. _executeInternal sees non-zero _turnP0Packed and skips the
         // mirror-from-storage step. No SSTORE happens; transient auto-clears at tx end in prod.
-        uint8 p0StoredMoveIndex = p0MoveIndex < SWITCH_MOVE_INDEX ? p0MoveIndex + MOVE_INDEX_OFFSET : p0MoveIndex;
-        uint8 p1StoredMoveIndex = p1MoveIndex < SWITCH_MOVE_INDEX ? p1MoveIndex + MOVE_INDEX_OFFSET : p1MoveIndex;
-        _turnP0Packed =
-            _packTurn((uint256(p0StoredMoveIndex) | uint256(IS_REAL_TURN_BIT)) | (uint256(p0ExtraData) << 8), p0Salt);
-        _turnP1Packed =
-            _packTurn((uint256(p1StoredMoveIndex) | uint256(IS_REAL_TURN_BIT)) | (uint256(p1ExtraData) << 8), p1Salt);
+        _turnP0Packed = _packRawTurn(uint256(p0MoveIndex) | (uint256(p0ExtraData) << 8) | (uint256(p0Salt) << 24));
+        _turnP1Packed = _packRawTurn(uint256(p1MoveIndex) | (uint256(p1ExtraData) << 8) | (uint256(p1Salt) << 24));
 
         winner = _executeInternal(battleKey, storageKey, true, true, false);
         emit EngineExecute(battleKey);
@@ -560,12 +588,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             revert NotSinglePlayerTurn();
         }
 
-        uint8 storedMoveIndex = moveIndex < SWITCH_MOVE_INDEX ? moveIndex + MOVE_INDEX_OFFSET : moveIndex;
-        uint256 encoded = (uint256(storedMoveIndex) | uint256(IS_REAL_TURN_BIT)) | (uint256(extraData) << 8);
+        uint256 packed = _packRawTurn(uint256(moveIndex) | (uint256(extraData) << 8) | (uint256(salt) << 24));
         if (playerIndex == 0) {
-            _turnP0Packed = _packTurn(encoded, salt);
+            _turnP0Packed = packed;
         } else {
-            _turnP1Packed = _packTurn(encoded, salt);
+            _turnP1Packed = packed;
         }
 
         winner = _executeInternal(battleKey, storageKey, true, true, false);
@@ -584,54 +611,13 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (msg.sender != config.moveManager) {
             revert WrongCaller();
         }
-        BattleData storage battle = battleData[battleKey];
-        for (uint256 i = 0; i < entries.length; i++) {
-            uint256 entry = entries[i];
-            uint8 p0Move = uint8(entry);
-            uint16 p0Extra = uint16(entry >> 8);
-            uint104 p0Salt = uint104(entry >> 24);
-            uint8 p1Move = uint8(entry >> 128);
-            uint16 p1Extra = uint16(entry >> 136);
-            uint104 p1Salt = uint104(entry >> 152);
-
-            // Live flag read (direct storage, warm after the first sub-turn).
-            uint8 flag = battle.playerSwitchForTurnFlag;
-            if (flag == 2) {
-                uint8 p0Stored = p0Move < SWITCH_MOVE_INDEX ? p0Move + MOVE_INDEX_OFFSET : p0Move;
-                uint8 p1Stored = p1Move < SWITCH_MOVE_INDEX ? p1Move + MOVE_INDEX_OFFSET : p1Move;
-                _turnP0Packed =
-                    _packTurn((uint256(p0Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p0Extra) << 8), p0Salt);
-                _turnP1Packed =
-                    _packTurn((uint256(p1Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p1Extra) << 8), p1Salt);
-            } else if (flag == 0) {
-                uint8 p0Stored = p0Move < SWITCH_MOVE_INDEX ? p0Move + MOVE_INDEX_OFFSET : p0Move;
-                _turnP0Packed =
-                    _packTurn((uint256(p0Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p0Extra) << 8), p0Salt);
-                // Clear the non-acting lane and the turn rng: switch-only turns have no fresh
-                // rng, and only the batched dispatch can carry stale values into them.
-                _turnP1Packed = 0;
-                tempRNG = 0;
-            } else {
-                uint8 p1Stored = p1Move < SWITCH_MOVE_INDEX ? p1Move + MOVE_INDEX_OFFSET : p1Move;
-                _turnP1Packed =
-                    _packTurn((uint256(p1Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p1Extra) << 8), p1Salt);
-                _turnP0Packed = 0;
-                tempRNG = 0;
-            }
-
-            winner = _executeInternal(battleKey, storageKey, false, false, false);
-            executed++;
+        for (uint256 i; i < entries.length; ++i) {
+            winner = _executeBatchedEntry(battleKey, storageKey, entries[i], false);
+            ++executed;
             if (winner != address(0)) {
                 break;
             }
-
-            // Between sub-turns only koOccurredFlag needs a reset: the turn lanes are (re)written
-            // by the flag dispatch above, forced-switch turns zero tempRNG themselves, the
-            // PreDamage pipeline restores tempPreDamage, and a stale dirty bit only costs a safe
-            // count re-read. Kept inline here (rather than calling _resetBatchedTurnTransients,
-            // which _drainBuffer uses) for the same inliner reason this whole loop body is
-            // inlined — see the _executeBatchedEntry note.
-            koOccurredFlag = 0;
+            _resetBatchedTurnTransients();
         }
         // The batched flow emits NO per-turn events (each sub-turn passes emitEvents=false to
         // _executeInternal: no EngineExecute, no MonMoves, and BattleComplete is suppressed in
@@ -672,49 +658,39 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    /// @dev Executes one buffered turn for the built-in PvP drain: flag-dispatch the packed entry into the
-    ///      current-turn transients (the non-acting half on a single-player turn is ignored), then
-    ///      _executeInternal with (emitMonMoves=false, emitBattleComplete=true). The drain emits NO
-    ///      per-turn events — each move was already announced by MovesSubmitted at submit time — only a
-    ///      normal BattleComplete at game over. (No per-tx EngineExecute either: the whole drain is one tx;
-    ///      EngineExecute is emitted once per legacy execute() tx at the entrypoint.) Single call site
-    ///      (_drainBuffer) so the optimizer inlines it. NOTE: executeBatchedTurns (the CPU one-tx path)
-    ///      keeps its own inlined copy of this loop body with (false, false) on purpose — CPU has one
-    ///      actor, so a single BattleCompleteWithBatchTurns is the right log there, and extracting a
-    ///      2-call-site helper stopped the inliner and added ~1M gas across a real replay.
-    function _executeBatchedEntry(bytes32 battleKey, bytes32 storageKey, uint256 entry)
+    /// @dev Executes one packed turn entry without per-turn events. Both multi-turn flows use it: the CPU
+    ///      batch suppresses BattleComplete and logs the whole game once; the PvP drain, whose moves
+    ///      were logged at submit time, keeps it. On a forced-switch turn the non-acting half is ignored
+    ///      and the rng is zero, so a batched turn never sees the previous turn's values.
+    function _executeBatchedEntry(bytes32 battleKey, bytes32 storageKey, uint256 entry, bool emitBattleComplete)
         internal
         returns (address winner)
     {
-        uint8 p0Move = uint8(entry);
-        uint16 p0Extra = uint16(entry >> 8);
-        uint104 p0Salt = uint104(entry >> 24);
-        uint8 p1Move = uint8(entry >> 128);
-        uint16 p1Extra = uint16(entry >> 136);
-        uint104 p1Salt = uint104(entry >> 152);
-
         // Live flag read (direct storage, warm after the first sub-turn).
         uint8 flag = battleData[battleKey].playerSwitchForTurnFlag;
-        if (flag == 2) {
-            uint8 p0Stored = p0Move < SWITCH_MOVE_INDEX ? p0Move + MOVE_INDEX_OFFSET : p0Move;
-            uint8 p1Stored = p1Move < SWITCH_MOVE_INDEX ? p1Move + MOVE_INDEX_OFFSET : p1Move;
-            _turnP0Packed = _packTurn((uint256(p0Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p0Extra) << 8), p0Salt);
-            _turnP1Packed = _packTurn((uint256(p1Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p1Extra) << 8), p1Salt);
-        } else if (flag == 0) {
-            uint8 p0Stored = p0Move < SWITCH_MOVE_INDEX ? p0Move + MOVE_INDEX_OFFSET : p0Move;
-            _turnP0Packed = _packTurn((uint256(p0Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p0Extra) << 8), p0Salt);
-            // Clear the non-acting lane and the turn rng: switch-only turns have no fresh
-            // rng, and only the batched dispatch can carry stale values into them.
-            _turnP1Packed = 0;
-            tempRNG = 0;
-        } else {
-            uint8 p1Stored = p1Move < SWITCH_MOVE_INDEX ? p1Move + MOVE_INDEX_OFFSET : p1Move;
-            _turnP1Packed = _packTurn((uint256(p1Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p1Extra) << 8), p1Salt);
-            _turnP0Packed = 0;
+        _turnP0Packed = flag == 1 ? 0 : _packRawTurn(entry);
+        _turnP1Packed = flag == 0 ? 0 : _packRawTurn(entry >> 128);
+        if (flag != 2) {
             tempRNG = 0;
         }
+        return _executeInternal(battleKey, storageKey, false, emitBattleComplete, false);
+    }
 
-        return _executeInternal(battleKey, storageKey, false, true, false);
+    /// @dev Half a turn entry, [raw move 8 | extra 16 | salt 104], as a current-turn word.
+    /// @custom:solar-inline always
+    function _packRawTurn(uint256 half) private pure returns (uint256) {
+        return uint256(uint104(half >> 24)) | (_encodeRawMove(half) << 104);
+    }
+
+    /// @dev A wire move, [raw index 8 | extra 16] in the low 24 bits, in its stored form: regular moves
+    ///      shift by MOVE_INDEX_OFFSET and every submitted move carries IS_REAL_TURN_BIT.
+    /// @custom:solar-inline always
+    function _encodeRawMove(uint256 wire) private pure returns (uint256) {
+        uint256 index = wire & 0xFF;
+        unchecked {
+            return (index < SWITCH_MOVE_INDEX ? index + MOVE_INDEX_OFFSET : index) | IS_REAL_TURN_BIT
+                | (wire & 0xFFFF00);
+        }
     }
 
     /// @dev Between batched sub-turns only koOccurredFlag needs a reset: the turn lanes are
@@ -841,7 +817,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // Execute directly off the buffer slot. Sub-turns emit no per-turn events (moves were
             // announced via MovesSubmitted at submit), so there's no end-of-drain batch payload to
             // assemble. BattleComplete is emitted by _handleGameOver on the winning turn.
-            winner = _executeBatchedEntry(battleKey, storageKey, moveBuffer[storageKey][startTurn + uint64(i)]);
+            winner = _executeBatchedEntry(battleKey, storageKey, moveBuffer[storageKey][startTurn + uint64(i)], true);
             executed++;
             if (winner != address(0)) {
                 break;
@@ -865,7 +841,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         for (uint256 i = 0; i < numBuffered; i++) {
             if (
-                _executeBatchedEntry(battleKey, storageKey, moveBuffer[storageKey][startTurn + uint64(i)]) != address(0)
+                _executeBatchedEntry(battleKey, storageKey, moveBuffer[storageKey][startTurn + uint64(i)], true) != address(0)
             ) {
                 data.numBuffered = 0; // game ended mid-buffer; the current entry does not execute
                 return;
@@ -873,7 +849,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _resetBatchedTurnTransients();
         }
         // Execute the just-submitted entry from memory — no buffer round-trip.
-        _executeBatchedEntry(battleKey, storageKey, currentEntry);
+        _executeBatchedEntry(battleKey, storageKey, currentEntry, true);
         // Only touch numBuffered if there was a prior buffer to clear (1-turn batch leaves it at 0).
         if (numBuffered != 0) {
             data.numBuffered = 0;
@@ -1047,13 +1023,16 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     /// @dev Both side words always land in the transients; a mask turn's non-acting lanes are
     ///      ignored by the flag, so no per-entry flag dispatch is needed (unlike the v1 drain).
-    function _executeBufferedSlotEntry(bytes32 battleKey, bytes32 storageKey, uint256 side0, uint256 side1)
-        internal
-        returns (address winner)
-    {
+    function _executeBatchedSlotEntry(
+        bytes32 battleKey,
+        bytes32 storageKey,
+        uint256 side0,
+        uint256 side1,
+        bool emitBattleComplete
+    ) internal returns (address winner) {
         _turnP0Packed = _packSideTurn(side0);
         _turnP1Packed = _packSideTurn(side1);
-        return _executeInternal(battleKey, storageKey, false, true, true);
+        return _executeInternal(battleKey, storageKey, false, emitBattleComplete, true);
     }
 
     function _drainSlotBuffer(bytes32 battleKey, bytes32 storageKey) internal {
@@ -1068,7 +1047,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         for (uint256 i = 0; i < numBuffered; i++) {
             uint256 pair = moveBuffer[storageKey][startTurn + uint64(i)];
             address winner =
-                _executeBufferedSlotEntry(battleKey, storageKey, pair & ((uint256(1) << 128) - 1), pair >> 128);
+                _executeBatchedSlotEntry(battleKey, storageKey, pair & ((uint256(1) << 128) - 1), pair >> 128, true);
             if (winner != address(0)) {
                 break;
             }
@@ -1088,7 +1067,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         for (uint256 i = 0; i < numBuffered; i++) {
             uint256 pair = moveBuffer[storageKey][startTurn + uint64(i)];
             if (
-                _executeBufferedSlotEntry(battleKey, storageKey, pair & ((uint256(1) << 128) - 1), pair >> 128)
+                _executeBatchedSlotEntry(battleKey, storageKey, pair & ((uint256(1) << 128) - 1), pair >> 128, true)
                     != address(0)
             ) {
                 data.numBuffered = 0;
@@ -1096,7 +1075,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
             _resetBatchedTurnTransients();
         }
-        _executeBufferedSlotEntry(battleKey, storageKey, side0, side1);
+        _executeBatchedSlotEntry(battleKey, storageKey, side0, side1, true);
         if (numBuffered != 0) {
             data.numBuffered = 0;
         }
@@ -1136,13 +1115,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     function _decodeMove(uint256 encoded) private pure returns (MoveDecision memory m) {
         m.packedMoveIndex = uint8(encoded & 0xFF);
         m.extraData = uint16(encoded >> 8);
-    }
-
-    /// @dev Packs a current-turn (encoded move, salt) pair into one transient word:
-    /// [salt: bits 0-103 | encoded move: bits 104-127]. Move is unpacked in
-    /// _getCurrentTurnMove; salt is unpacked inline at the reveal-hash sites.
-    function _packTurn(uint256 encoded, uint104 salt) private pure returns (uint256) {
-        return uint256(salt) | (encoded << 104);
     }
 
     /// @dev Returns the current turn's MoveDecision for `playerIndex`. During an active
@@ -1563,10 +1535,418 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
         }
 
-        // Free the key used for battle configs so other battles can use it
-        _freeStorageKey(battleKey, storageKey);
+        // Free the key used for battle configs so other battles can use it. A player's self-play key is
+        // theirs: it never enters the pool, and stays bound so the finished sub-game can be read.
+        if (battleData[battleKey].p1 != SELF_PLAY) {
+            _freeStorageKey(battleKey, storageKey);
+        }
         if (emitBattleComplete) {
             emit BattleComplete(battleKey, winner);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Self-play sub-games
+    //
+    // A run is a sequence of battles against SELF_PLAY on one storage key held by the player. Mon
+    // words, HP, stamina, KOs and statuses carry from one to the next; the caller's patch supplies
+    // everything else. Nothing about the matchup is checked: the caller plays both sides.
+    // ---------------------------------------------------------------------------------------------
+
+    bytes32 private constant RUN_STORAGE_DOMAIN = keccak256("chomp.run");
+
+    /// @notice Starts the caller's next sub-game, plays it to the end and records the result.
+    /// @param header SubGameLib header word.
+    /// @param rosters Display words for SubGameStart, one per side.
+    /// @param patch SubGameLib ops, applied to the carried state.
+    /// @param moves MoveStreamLib stream for the header's mode; must reach a winner.
+    function playSubGame(
+        uint256 header,
+        uint256[2] calldata rosters,
+        uint256[] calldata patch,
+        bytes calldata moves
+    ) external returns (address winner) {
+        if (battleKeyForWrite != bytes32(0)) {
+            revert SubGameInProgress();
+        }
+        _resetBatchedTurnTransients();
+        bytes32 battleKey = _startSubGame(header, rosters, patch);
+        bytes32 storageKey = storageKeyForWrite;
+        uint8 mode = SubGameLib.modeOf(header);
+
+        uint256 stride = mode == BATTLE_MODE_SINGLES ? MoveStreamLib.SINGLES_TURN_BYTES : MoveStreamLib.SLOT_TURN_BYTES;
+        uint256 numTurns = moves.length / stride;
+        uint256 executed;
+        while (winner == address(0)) {
+            if (executed == numTurns) {
+                revert UnfinishedSubGame();
+            }
+            if (mode == BATTLE_MODE_SINGLES) {
+                winner = _executeBatchedEntry(
+                    battleKey, storageKey, MoveStreamLib.singlesEntry(moves, executed), false
+                );
+            } else {
+                (uint256 side0, uint256 side1) = MoveStreamLib.slotEntry(moves, executed);
+                winner = _executeBatchedSlotEntry(battleKey, storageKey, side0, side1, false);
+            }
+            _resetBatchedTurnTransients();
+            if (executed == 0 && winner == address(0)) {
+                uint256 lateStart = SubGameLib.lateStart(header, patch.length);
+                _applyPatch(battleConfig[storageKey], battleKey, patch, lateStart, patch.length);
+            }
+            ++executed;
+        }
+
+        bytes memory payload = abi.encodePacked(winner, moves[:executed * stride]);
+        if (mode == BATTLE_MODE_SINGLES) {
+            emit BattleCompleteWithBatchTurns(battleKey, payload);
+        } else {
+            emit BattleCompleteWithBatchSlotTurns(battleKey, payload);
+        }
+        _clearWriteContext();
+
+        bool won = winner == msg.sender;
+        if (won) {
+            ++runs[msg.sender].battlesWon;
+        }
+        if (!won || SubGameLib.hasFlag(header, SubGameLib.FLAG_FINAL)) {
+            _settleRun(msg.sender);
+        }
+    }
+
+    /// @notice Ends the caller's run where it stands and pays it out.
+    function finishRun() external {
+        if (!runs[msg.sender].live) {
+            revert RunNotLive();
+        }
+        _settleRun(msg.sender);
+    }
+
+    function _settleRun(address player) private {
+        Run storage run = runs[player];
+        run.live = false;
+        IRunRewards rewards = run.rewards;
+        if (address(rewards) != address(0)) {
+            rewards.settleRun(player, run.battlesWon);
+        }
+    }
+
+    /// @dev Opens the next sub-game on the player's held key and leaves the write context set. Separate
+    ///      from the play loop so a client can apply a patch and then step turns.
+    function _startSubGame(uint256 header, uint256[2] calldata rosters, uint256[] calldata patch)
+        internal
+        returns (bytes32 battleKey)
+    {
+        uint8 mode = SubGameLib.modeOf(header);
+        (uint256 p0Size, uint256 p1Size) = SubGameLib.sizesOf(header);
+        if (mode > BATTLE_MODE_DOUBLES || p0Size > 8 || p1Size > 8) {
+            revert InvalidBattleConfig();
+        }
+
+        bool reset = SubGameLib.hasFlag(header, SubGameLib.FLAG_RESET);
+        if (reset) {
+            if (runs[msg.sender].live) {
+                _settleRun(msg.sender);
+            }
+            runs[msg.sender] = Run({rewards: IRunRewards(SubGameLib.rewardsOf(header)), battlesWon: 0, live: true});
+        } else if (!runs[msg.sender].live) {
+            revert RunNotLive();
+        }
+
+        bytes32 storageKey = keccak256(abi.encode(RUN_STORAGE_DOMAIN, msg.sender));
+        battleKey = _nextSubGameKey(storageKey);
+        _initBattleData(battleKey, msg.sender, SELF_PLAY, 0, 0, false, mode);
+        storageKeyForWrite = storageKey;
+        battleKeyForWrite = battleKey;
+
+        BattleConfig storage config = battleConfig[storageKey];
+        _stampStart(config);
+        config.globalKVCount = 0;
+        config.globalEffectsLength = 0;
+        _clearMonStates(config.p1States, config.teamSizes >> 4);
+        config.teamSizes = uint8(p0Size | (p1Size << 4));
+        config.inlineRegenFlags =
+            SubGameLib.hasFlag(header, SubGameLib.FLAG_REST_REGEN_ONLY) ? INLINE_REGEN_REST : INLINE_REGEN_ALL;
+        config.battleMode = mode;
+        _carryStatuses(config, reset);
+        config.koBitmaps = uint16(_fieldLanes(config.p0States, p0Size));
+
+        _applyPatch(config, battleKey, patch, 0, SubGameLib.lateStart(header, patch.length));
+        if (_getKOBitmap(config, 0) == (1 << p0Size) - 1 || _getKOBitmap(config, 1) == (1 << p1Size) - 1) {
+            revert InvalidBattleConfig(); // A side has nobody to field
+        }
+        // Slot 0 stands on a live mon until the send-in: a 2-slot lane holding a KO'd one can't act.
+        battleData[battleKey].activeMonIndex = uint16(_firstNonKOed(config, 0) | (_firstNonKOed(config, 1) << 8));
+
+        emit SubGameStart(
+            battleKey,
+            msg.sender,
+            uint256(runs[msg.sender].battlesWon) | (uint256(mode) << 8) | (p0Size << 16) | (p1Size << 24),
+            rosters[0],
+            rosters[1]
+        );
+    }
+
+    /// @dev Binds a fresh battle key to the player's storage key and releases the previous one.
+    function _nextSubGameKey(bytes32 storageKey) private returns (bytes32 battleKey) {
+        bytes32 pairHash;
+        (battleKey, pairHash) = computeBattleKey(msg.sender, SELF_PLAY);
+        uint256 nonce = pairHashNonces[pairHash];
+        if (nonce != 0) {
+            _unbindStorageKey(keccak256(abi.encode(pairHash, nonce - 1)));
+        }
+        pairHashNonces[pairHash] = nonce + 1;
+        _bindStorageKey(battleKey, storageKey);
+    }
+
+    /// @dev The boundary between sub-games. Player mons keep their status and the boosts it owns; every
+    ///      other effect and boost goes, without hooks. The opponent side keeps nothing.
+    function _carryStatuses(BattleConfig storage config, bool reset) private {
+        config.packedP1EffectsCount = 0;
+        config.p1BoostCounts = 0;
+        config.slot1Keeper = true;
+        config.slot2Keeper = true;
+        if (reset) {
+            config.packedP0EffectsCount = 0;
+            config.p0BoostCounts = 0;
+            config.monStatusLanes = 0;
+            config.playerEffectStepsByMon = EFFECT_STEPS_KEEPER;
+            return;
+        }
+        config.monStatusLanes = uint64(uint32(config.monStatusLanes));
+        config.playerEffectStepsByMon = uint256(uint128(config.playerEffectStepsByMon)) | EFFECT_STEPS_KEEPER;
+
+        uint96 effectCounts = config.packedP0EffectsCount;
+        uint256 boostCounts = config.p0BoostCounts;
+        for (uint256 lane; (effectCounts >> (lane * PLAYER_EFFECT_BITS)) | (boostCounts >> (lane * 4)) != 0; ++lane) {
+            address status;
+            if (_getMonEffectCount(effectCounts, lane) != 0) {
+                status = _keepStatusEffect(config, lane);
+            }
+            uint256 boostCount = (boostCounts >> (lane * 4)) & 0xF;
+            if (boostCount != 0) {
+                _keepBoostsOf(config, lane, boostCount, status);
+            }
+        }
+    }
+
+    /// @dev Moves a player mon's status entry, if any, to the front of its list and drops the rest.
+    function _keepStatusEffect(BattleConfig storage config, uint256 lane) private returns (address status) {
+        uint256 kept;
+        if ((config.monStatusLanes >> _statusLaneShift(0, lane)) & 0xF != 0) {
+            (, uint256 slot) = _findStatusSlot(config, 0, lane);
+            uint256 front = _getEffectSlotIndex(lane, 0);
+            if (slot != front) {
+                _copyEffectInstance(config.p0Effects[slot], config.p0Effects[front]);
+            }
+            status = address(config.p0Effects[front].effect);
+            kept = 1;
+        }
+        _setEffectCountOf(config, 0, lane, kept);
+        _rebuildMonEffectSteps(config, 0, lane);
+    }
+
+    function _keepBoostsOf(BattleConfig storage config, uint256 lane, uint256 count, address status) private {
+        uint256 baseSlot = lane * 16;
+        uint256 kept;
+        if (status != address(0)) {
+            for (uint256 i; i < count; ++i) {
+                bytes32 word = config.p0BoostWords[baseSlot + i];
+                (, address source) = StatBoostLib.unpackBoostHeader(word);
+                if (source == status) {
+                    config.p0BoostWords[baseSlot + kept] = word;
+                    ++kept;
+                }
+            }
+        }
+        if (kept != count) {
+            _setBoostCountOf(config, 0, lane, kept);
+            _applyBoostLanes(config, 0, lane, kept, ALL_BOOST_LANES);
+        }
+    }
+
+    /// @dev Readies the carried player mons that will fight and returns their KO bits. A reserve mon's KO
+    ///      stays in its own state, so it can't keep the side from being wiped out.
+    function _fieldLanes(MonState[8] storage states, uint256 size) private returns (uint256 koBits) {
+        for (uint256 lane; lane < size; ++lane) {
+            MonState storage state = states[lane];
+            if (state.isKnockedOut) {
+                koBits |= 1 << lane;
+            }
+            if (state.shouldSkipTurn) {
+                state.shouldSkipTurn = false;
+            }
+        }
+    }
+
+    /// @dev Applies the ops in patch words [from, to), in order.
+    function _applyPatch(
+        BattleConfig storage config,
+        bytes32 battleKey,
+        uint256[] calldata patch,
+        uint256 from,
+        uint256 to
+    ) internal {
+        while (from < to) {
+            uint256 next = from + SubGameLib.opWords(uint8(patch[from]));
+            _applyPatchOp(config, battleKey, patch, from);
+            from = next;
+        }
+    }
+
+    function _applyPatchOp(BattleConfig storage config, bytes32 battleKey, uint256[] calldata patch, uint256 i)
+        private
+    {
+        uint256 head = patch[i];
+        uint256 op = uint8(head);
+        uint256 side = uint8(head >> 8);
+        uint256 lane = uint8(head >> 16);
+        uint256 payload = head >> 24;
+        if (lane > 7 || side > 2 || (side == 2 && op != SubGameLib.OP_ADD_EFFECT)) {
+            revert InvalidBattleConfig();
+        }
+
+        if (op == SubGameLib.OP_SET_MON) {
+            _clearLane(config, side, lane);
+            StoredMon storage mon = _getTeamMon(config, side, lane);
+            mon.stats = SubGameLib.decodeStats(patch[i + 1]);
+            mon.ability = patch[i + 2];
+            mon.moves[0] = patch[i + 3];
+            mon.moves[1] = patch[i + 4];
+            mon.moves[2] = patch[i + 5];
+            mon.moves[3] = patch[i + 6];
+        } else if (op == SubGameLib.OP_SET_STATE) {
+            MonState storage state = _getMonState(config, side, lane);
+            if (payload & SubGameLib.STATE_HP != 0) {
+                int32 hpDelta = int32(uint32(payload >> 8));
+                state.hpDelta = hpDelta;
+                state.isKnockedOut = int32(_getTeamMon(config, side, lane).stats.hp) + hpDelta <= 0;
+                _syncLaneKO(config, side, lane);
+            }
+            if (payload & SubGameLib.STATE_STAMINA != 0) {
+                state.staminaDelta = int32(uint32(payload >> 40));
+            }
+        } else if (op == SubGameLib.OP_ADD_EFFECT) {
+            _addEffectInternal(
+                battleKey, config, side, lane, IEffect(address(uint160(payload))), bytes32(patch[i + 1])
+            );
+        } else if (op == SubGameLib.OP_CLEAR_STATUS) {
+            _clearMonStatus(side, lane, 0);
+        } else if (op == SubGameLib.OP_ADD_STAT_BOOST) {
+            bytes32 word = StatBoostLib.packWord(SELF_PLAY, uint8(payload) != 0, payload >> 8);
+            _appendBoostWord(config, side, lane, _boostCountOf(config, side, lane), word);
+        } else {
+            uint256 other = uint8(payload);
+            if (other > 7) {
+                revert InvalidBattleConfig();
+            }
+            _swapLanes(config, side, lane, other);
+        }
+    }
+
+    /// @dev Brings a lane's KO bit in line with its mon after a patch wrote the state directly.
+    function _syncLaneKO(BattleConfig storage config, uint256 side, uint256 lane) private {
+        if (lane >= _teamSizeOf(config, side)) {
+            return;
+        }
+        if (_getMonState(config, side, lane).isKnockedOut) {
+            _setMonKO(config, side, lane);
+        } else {
+            _clearMonKO(config, side, lane);
+        }
+    }
+
+    /// @dev Forgets everything a lane's previous mon left behind.
+    function _clearLane(BattleConfig storage config, uint256 side, uint256 lane) private {
+        _clearMonState(_getMonState(config, side, lane));
+        _syncLaneKO(config, side, lane);
+        if (_boostCountOf(config, side, lane) != 0) {
+            _setBoostCountOf(config, side, lane, 0);
+        }
+        if (_monEffectCountOf(config, side, lane) != 0) {
+            _setEffectCountOf(config, side, lane, 0);
+            config.monStatusLanes &= ~uint64(uint256(0xF) << _statusLaneShift(side, lane));
+            _rebuildMonEffectSteps(config, side, lane);
+        }
+    }
+
+    /// @dev Trades two of a side's lanes whole: words, state, effects, boosts and status. No hooks run.
+    function _swapLanes(BattleConfig storage config, uint256 side, uint256 a, uint256 b) private {
+        if (a == b) {
+            return;
+        }
+        StoredMon[8] storage team = side == 0 ? config.p0Team : config.p1Team;
+        StoredMon memory mon = team[a];
+        team[a] = team[b];
+        team[b] = mon;
+        MonState[8] storage states = side == 0 ? config.p0States : config.p1States;
+        MonState memory state = states[a];
+        states[a] = states[b];
+        states[b] = state;
+
+        uint256 countA = _monEffectCountOf(config, side, a);
+        uint256 countB = _monEffectCountOf(config, side, b);
+        mapping(uint256 => EffectInstance) storage effects = side == 0 ? config.p0Effects : config.p1Effects;
+        for (uint256 i; i < countA || i < countB; ++i) {
+            _swapEffectInstances(effects[_getEffectSlotIndex(a, i)], effects[_getEffectSlotIndex(b, i)]);
+        }
+        _setEffectCountOf(config, side, a, countB);
+        _setEffectCountOf(config, side, b, countA);
+
+        countA = _boostCountOf(config, side, a);
+        countB = _boostCountOf(config, side, b);
+        mapping(uint256 => bytes32) storage words = _boostWordsOf(config, side);
+        for (uint256 i; i < countA || i < countB; ++i) {
+            (words[a * 16 + i], words[b * 16 + i]) = (words[b * 16 + i], words[a * 16 + i]);
+        }
+        _setBoostCountOf(config, side, a, countB);
+        _setBoostCountOf(config, side, b, countA);
+
+        config.monStatusLanes =
+            uint64(_swapBits(config.monStatusLanes, _statusLaneShift(side, a), _statusLaneShift(side, b), 0xF));
+        config.playerEffectStepsByMon = _swapBits(
+            config.playerEffectStepsByMon,
+            _effectStepLaneShift(side, a),
+            _effectStepLaneShift(side, b),
+            type(uint16).max
+        );
+        _syncLaneKO(config, side, a);
+        _syncLaneKO(config, side, b);
+    }
+
+    /// @dev Swaps the two `mask`-wide fields of `word` at bit offsets `a` and `b`.
+    function _swapBits(uint256 word, uint256 a, uint256 b, uint256 mask) private pure returns (uint256) {
+        uint256 diff = ((word >> a) ^ (word >> b)) & mask;
+        return word ^ (diff << a) ^ (diff << b);
+    }
+
+    function _copyEffectInstance(EffectInstance storage from, EffectInstance storage to) private {
+        uint256 header;
+        assembly ("memory-safe") {
+            header := sload(from.slot)
+            sstore(to.slot, header)
+        }
+        if (!_isCompactHeader(header)) {
+            to.data = from.data;
+        }
+    }
+
+    /// @dev Whether an effect header holds the entry's data itself, leaving its data slot unused.
+    function _isCompactHeader(uint256 header) private pure returns (bool) {
+        return (header >> 176) & EFFECT_COMPACT_DATA_MASK != 0;
+    }
+
+    function _swapEffectInstances(EffectInstance storage x, EffectInstance storage y) private {
+        uint256 headerX;
+        uint256 headerY;
+        assembly ("memory-safe") {
+            headerX := sload(x.slot)
+            headerY := sload(y.slot)
+            sstore(x.slot, headerY)
+            sstore(y.slot, headerX)
+        }
+        if (!_isCompactHeader(headerX) || !_isCompactHeader(headerY)) {
+            (x.data, y.data) = (y.data, x.data);
         }
     }
 
@@ -1638,11 +2018,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    /// @dev Routes a state-change pipeline (PreDamage / AfterDamage / OnUpdateMonState) to the
-    ///      right effect loop: singles derives the mon from the side's active lane (legacy
-    ///      behavior); 2-slot battles run the state-changed mon's own list, keeping the caller's
-    ///      count gate and the iterated list consistent. Only reached when a listener exists —
-    ///      the mode read is a warm slot-0 SLOAD on that rare path.
+    /// @dev Runs a state change (PreDamage / AfterDamage / OnUpdateMonState) through the changed mon's own
+    ///      effects, on the field or the bench. Only reached when that mon has a listener.
     function _runEffectsPipeline(
         BattleConfig storage config,
         uint256 playerIndex,
@@ -1651,22 +2028,18 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         bytes memory extraEffectsData
     ) private {
         bytes32 battleKey = battleKeyForWrite;
-        if (config.battleMode != BATTLE_MODE_SINGLES) {
-            _runEffectsForMon(
-                battleKey,
-                config,
-                battleData[battleKey],
-                tempRNG,
-                playerIndex,
-                playerIndex,
-                monIndex,
-                round,
-                extraEffectsData,
-                type(uint256).max
-            );
-        } else {
-            _runEffects(battleKey, tempRNG, playerIndex, playerIndex, round, extraEffectsData, type(uint256).max);
-        }
+        _runEffectsForMon(
+            battleKey,
+            config,
+            battleData[battleKey],
+            tempRNG,
+            playerIndex,
+            playerIndex,
+            monIndex,
+            round,
+            extraEffectsData,
+            type(uint256).max
+        );
     }
 
     function updateMonState(uint256 playerIndex, uint256 monIndex, MonStateIndexName stateVarIndex, int32 valueToAdd)
@@ -1773,7 +2146,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 uint256 lane = (config.monStatusLanes >> _statusLaneShift(targetIndex, monIndex)) & 0xF;
                 if (lane != 0) {
                     if (lane == statusClass && (stepsBitmap & HAS_REAPPLY_BIT) != 0) {
-                        _reapplyStatus(config, battleKey, targetIndex, monIndex, statusClass);
+                        _reapplyStatus(config, battleKey, targetIndex, monIndex);
                     }
                     return;
                 }
@@ -1794,7 +2167,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
             // Check if we have to run an onApply state update (use bitmap instead of external call)
             if ((stepsBitmap & (1 << uint8(EffectStep.OnApply))) != 0) {
-                uint256 applyContext = _hookActivesWord(battleData[battleKey]);
+                uint256 applyContext = _hookActivesWord(config, battleData[battleKey]);
                 if ((hookContextBitmap & (1 << uint8(EffectStep.OnApply))) != 0 && targetIndex < 2) {
                     // OnApply is executed before the effect is stored, so its exact request bit is
                     // still available. Max HP is immutable for the battle and occupies bits 32..63.
@@ -1820,8 +2193,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 if (targetIndex != 2) {
                     uint256 stepLaneShift = _effectStepLaneShift(targetIndex, monIndex);
                     config.playerEffectStepsByMon |= uint256(storedSteps) << stepLaneShift;
-                    // INVARIANT: status lane nonzero ⇔ exactly one class-bearing entry on the
-                    // mon; the only clears are _removeEffectAtSlot + startBattle's reset.
+                    // INVARIANT: status lane nonzero ⇔ exactly one class-bearing entry on the mon.
                     uint256 statusClass = (stepsBitmap >> STATUS_CLASS_SHIFT) & STATUS_CLASS_MASK;
                     if (statusClass != 0) {
                         uint256 laneShift = _statusLaneShift(targetIndex, monIndex);
@@ -1866,42 +2238,47 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     /// @dev Same-class re-apply with HAS_REAPPLY set: find the live entry and let it rewrite
     ///      (or remove) itself. The scan is bounded by the mon's short effect list and only
     ///      runs for escalating statuses (Burn) — plain re-applies never get here.
-    function _reapplyStatus(
-        BattleConfig storage config,
-        bytes32 battleKey,
-        uint256 targetIndex,
-        uint256 monIndex,
-        uint256 statusClass
-    ) private {
-        uint96 packedCounts = targetIndex == 0 ? config.packedP0EffectsCount : config.packedP1EffectsCount;
-        uint256 monEffectCount = _getMonEffectCount(packedCounts, monIndex);
+    function _reapplyStatus(BattleConfig storage config, bytes32 battleKey, uint256 targetIndex, uint256 monIndex)
+        private
+    {
+        (bool found, uint256 slot) = _findStatusSlot(config, targetIndex, monIndex);
+        if (!found) {
+            return;
+        }
+        EffectInstance storage e = targetIndex == 0 ? config.p0Effects[slot] : config.p1Effects[slot];
+        (bytes32 newData, bool removeAfterRun) = IStatusEffect(address(e.effect))
+            .onReapply(
+                IEngine(address(this)),
+                battleKey,
+                tempRNG,
+                _effectData(e),
+                targetIndex,
+                monIndex,
+                _hookActivesWord(config, battleData[battleKey])
+            );
+        if (removeAfterRun) {
+            _removeEffectAtSlot(config, battleKey, targetIndex, monIndex, slot);
+        } else {
+            _setEffectData(e, newData);
+        }
+    }
+
+    /// @dev Slot of a mon's one class-bearing effect entry. Cold: the status lane answers existence and
+    ///      class without this scan.
+    function _findStatusSlot(BattleConfig storage config, uint256 targetIndex, uint256 monIndex)
+        private
+        view
+        returns (bool found, uint256 slot)
+    {
         mapping(uint256 => EffectInstance) storage effects = targetIndex == 0 ? config.p0Effects : config.p1Effects;
-        uint256 baseSlot = _getEffectSlotIndex(monIndex, 0);
-        for (uint256 i; i < monEffectCount;) {
-            EffectInstance storage e = effects[baseSlot + i];
+        slot = _getEffectSlotIndex(monIndex, 0);
+        uint256 end = slot + _monEffectCountOf(config, targetIndex, monIndex);
+        for (; slot < end; ++slot) {
+            EffectInstance storage e = effects[slot];
             if (
-                address(e.effect) != TOMBSTONE_ADDRESS
-                    && ((e.stepsBitmap >> STATUS_CLASS_SHIFT) & STATUS_CLASS_MASK) == statusClass
+                address(e.effect) != TOMBSTONE_ADDRESS && (e.stepsBitmap >> STATUS_CLASS_SHIFT) & STATUS_CLASS_MASK != 0
             ) {
-                (bytes32 newData, bool removeAfterRun) = IStatusEffect(address(e.effect))
-                    .onReapply(
-                        IEngine(address(this)),
-                        battleKey,
-                        tempRNG,
-                        _effectData(e),
-                        targetIndex,
-                        monIndex,
-                        _hookActivesWord(battleData[battleKey])
-                    );
-                if (removeAfterRun) {
-                    _removeEffectAtSlot(config, battleKey, targetIndex, monIndex, baseSlot + i);
-                } else {
-                    _setEffectData(e, newData);
-                }
-                return;
-            }
-            unchecked {
-                ++i;
+                return (true, slot);
             }
         }
     }
@@ -1954,7 +2331,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     /// @dev Bit offset of a mon's uint16 exact lifecycle-step union (stride 8/side).
-    /// @custom:solar-inline always
     function _effectStepLaneShift(uint256 targetIndex, uint256 monIndex) private pure returns (uint256) {
         return ((targetIndex << 3) | monIndex) << 4;
     }
@@ -2119,26 +2495,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (lane == 0 || (expectedClass != 0 && lane != expectedClass)) {
             return false;
         }
-        // Scan the mon's short effect list for the class-bearing entry (cold path; the lane
-        // answers the hot existence/identity reads without a scan).
-        uint96 packedCounts = targetIndex == 0 ? config.packedP0EffectsCount : config.packedP1EffectsCount;
-        uint256 monEffectCount = _getMonEffectCount(packedCounts, monIndex);
-        mapping(uint256 => EffectInstance) storage effects = targetIndex == 0 ? config.p0Effects : config.p1Effects;
-        uint256 baseSlot = _getEffectSlotIndex(monIndex, 0);
-        for (uint256 i; i < monEffectCount;) {
-            EffectInstance storage e = effects[baseSlot + i];
-            if (
-                address(e.effect) != TOMBSTONE_ADDRESS
-                    && ((e.stepsBitmap >> STATUS_CLASS_SHIFT) & STATUS_CLASS_MASK) == lane
-            ) {
-                _removeEffectAtSlot(config, battleKey, targetIndex, monIndex, baseSlot + i);
-                return true;
-            }
-            unchecked {
-                ++i;
-            }
+        (bool found, uint256 slot) = _findStatusSlot(config, targetIndex, monIndex);
+        if (found) {
+            _removeEffectAtSlot(config, battleKey, targetIndex, monIndex, slot);
         }
-        return false;
+        return found;
     }
 
     function _removeEffectAtSlot(
@@ -2181,7 +2542,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 _effectData(eff),
                 targetIndex,
                 monIndex,
-                _hookActivesWord(battleData[battleKey])
+                _hookActivesWord(config, battleData[battleKey])
             );
         }
 
@@ -2241,11 +2602,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
         }
         if (newCount != count) {
-            if (targetIndex == 0) {
-                config.packedP0EffectsCount = uint88(_setMonEffectCount(packedCounts, monIndex, newCount));
-            } else {
-                config.packedP1EffectsCount = uint88(_setMonEffectCount(packedCounts, monIndex, newCount));
-            }
+            _setEffectCountOf(config, targetIndex, monIndex, newCount);
         }
     }
 
@@ -2273,8 +2630,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (battleKeyForWrite == bytes32(0)) {
             revert NoWriteAllowed();
         }
-        uint168 key = StatBoostLib.generateKeyNoSalt(targetIndex, monIndex, msg.sender);
-        _addStatBoostWithKey(targetIndex, monIndex, statBoostsToApply, boostFlag == StatBoostFlag.Perm, key);
+        _addStatBoostFrom(targetIndex, monIndex, statBoostsToApply, boostFlag == StatBoostFlag.Perm, msg.sender);
         return true;
     }
 
@@ -2284,8 +2640,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (battleKeyForWrite == bytes32(0)) {
             revert NoWriteAllowed();
         }
-        uint168 key = StatBoostLib.generateKeyNoSalt(targetIndex, monIndex, msg.sender);
-        _removeStatBoostWithKey(targetIndex, monIndex, key, boostFlag == StatBoostFlag.Perm);
+        _removeStatBoostFrom(targetIndex, monIndex, msg.sender, boostFlag == StatBoostFlag.Perm);
         return true;
     }
 
@@ -2338,7 +2693,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return (packed >> (monIndex * 4)) & 0xF;
     }
 
-    /// @custom:solar-inline always
     function _setBoostCountOf(BattleConfig storage config, uint256 targetIndex, uint256 monIndex, uint256 newCount)
         private
     {
@@ -2350,23 +2704,23 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    function _addStatBoostWithKey(
+    function _addStatBoostFrom(
         uint256 targetIndex,
         uint256 monIndex,
         StatBoostToApply[] calldata statBoostsToApply,
         bool isPerm,
-        uint168 key
+        address source
     ) private {
         BattleConfig storage config = battleConfig[storageKeyForWrite];
         mapping(uint256 => bytes32) storage words = _boostWordsOf(config, targetIndex);
         uint256 count = _boostCountOf(config, targetIndex, monIndex);
         uint256 baseSlot = monIndex * 16;
 
-        // Merge into an existing same-key/same-permanence source if there is one.
+        // Merge into an existing same-source/same-permanence source if there is one.
         for (uint256 i; i < count; ++i) {
             bytes32 w = words[baseSlot + i];
-            (bool wPerm, uint168 wKey) = StatBoostLib.unpackBoostHeader(w);
-            if (wKey == key && wPerm == isPerm) {
+            (bool wPerm, address wSource) = StatBoostLib.unpackBoostHeader(w);
+            if (wSource == source && wPerm == isPerm) {
                 bytes32 merged = StatBoostLib.mergeIntoWord(w, statBoostsToApply);
                 words[baseSlot + i] = merged;
                 _applyBoostLanes(config, targetIndex, monIndex, count, StatBoostLib.laneMask(uint256(w ^ merged)));
@@ -2374,16 +2728,27 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
         }
 
+        _appendBoostWord(
+            config, targetIndex, monIndex, count, StatBoostLib.packFreshWord(source, isPerm, statBoostsToApply)
+        );
+    }
+
+    function _appendBoostWord(
+        BattleConfig storage config,
+        uint256 targetIndex,
+        uint256 monIndex,
+        uint256 count,
+        bytes32 word
+    ) private {
         if (count == 15) {
             revert InvalidBattleConfig();
         }
-        bytes32 fresh = StatBoostLib.packFreshWord(key, isPerm, statBoostsToApply);
-        words[baseSlot + count] = fresh;
+        _boostWordsOf(config, targetIndex)[monIndex * 16 + count] = word;
         _setBoostCountOf(config, targetIndex, monIndex, count + 1);
-        _applyBoostLanes(config, targetIndex, monIndex, count + 1, StatBoostLib.laneMask(uint256(fresh)));
+        _applyBoostLanes(config, targetIndex, monIndex, count + 1, StatBoostLib.laneMask(uint256(word)));
     }
 
-    function _removeStatBoostWithKey(uint256 targetIndex, uint256 monIndex, uint168 key, bool isPerm) private {
+    function _removeStatBoostFrom(uint256 targetIndex, uint256 monIndex, address source, bool isPerm) private {
         BattleConfig storage config = battleConfig[storageKeyForWrite];
         mapping(uint256 => bytes32) storage words = _boostWordsOf(config, targetIndex);
         uint256 count = _boostCountOf(config, targetIndex, monIndex);
@@ -2391,8 +2756,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         for (uint256 i; i < count; ++i) {
             bytes32 w = words[baseSlot + i];
-            (bool wPerm, uint168 wKey) = StatBoostLib.unpackBoostHeader(w);
-            if (wKey != key || wPerm != isPerm) {
+            (bool wPerm, address wSource) = StatBoostLib.unpackBoostHeader(w);
+            if (wSource != source || wPerm != isPerm) {
                 continue;
             }
             // Swap-remove (aggregation is commutative; source order is meaningless).
@@ -2601,7 +2966,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         // Check if KO'd player's team is fully wiped
         uint256 koBitmap = _getKOBitmap(config, koPlayerIndex);
-        uint256 teamSize = (koPlayerIndex == 0) ? (config.teamSizes & 0x0F) : (config.teamSizes >> 4);
+        uint256 teamSize = _teamSizeOf(config, koPlayerIndex);
         uint256 fullMask = (1 << teamSize) - 1;
 
         if (koBitmap == fullMask) {
@@ -3022,7 +3387,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         // Mode-gated lanes, not raw _slotActive: singles leaves activeMonExt at 0, so odd slots
         // would resolve to "mon 0" and let a full mask hit a benched mon (or the active twice).
-        uint256 actives = _hookActivesWord(battle);
+        uint256 actives = _hookActivesWord(config, battle);
 
         for (uint256 s; s < 4;) {
             if (targetBits & (1 << s) != 0) {
@@ -3141,7 +3506,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         bool isTargetKnockedOut = _getMonState(config, playerIndex, monToSwitchIndex).isKnockedOut;
         bool isValid = ValidatorLogic.validateSwitch(
-            battle.turnId, activeMonIndex, monToSwitchIndex, isTargetKnockedOut, DEFAULT_MONS_PER_TEAM
+            battle.turnId, activeMonIndex, monToSwitchIndex, isTargetKnockedOut, _teamSizeOf(config, playerIndex)
         );
         if (isValid) {
             _handleSwitch(battleKey, config, battle, playerIndex, monToSwitchIndex, activeMonIndex);
@@ -3381,7 +3746,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     function _firstNonKOed(BattleConfig storage config, uint256 playerIndex) private view returns (uint256) {
         uint256 koBitmap = _getKOBitmap(config, playerIndex);
-        uint256 teamSize = (playerIndex == 0) ? (config.teamSizes & 0x0F) : (config.teamSizes >> 4);
+        uint256 teamSize = _teamSizeOf(config, playerIndex);
         for (uint256 i; i < teamSize; ++i) {
             if ((koBitmap & (1 << i)) == 0) {
                 return i;
@@ -3458,7 +3823,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // Validate switch target before mutating state. Each gate silently no-ops — an invalid
             // switch leaves the player stuck (same state machine as if they missed the timeout window).
             uint256 monToSwitchIndex = uint256(extraData & EXTRA_DATA_PAYLOAD_MASK);
-            uint256 teamSize = (playerIndex == 0) ? (config.teamSizes & 0x0F) : (config.teamSizes >> 4);
+            uint256 teamSize = _teamSizeOf(config, playerIndex);
             if (monToSwitchIndex >= teamSize) {
                 return playerSwitchForTurnFlag;
             }
@@ -3637,10 +4002,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             dirtyBit = 1 << (9 + monIndex);
         }
 
-        // Callers whose resolved count is for THIS list (the active mon, or the global list) thread it
-        // in to skip the initial read; everyone else passes the sentinel and we resolve it here. Note:
-        // callers like updateMonState/dealDamage hold a count for a possibly-benched mon, so they MUST
-        // pass the sentinel — the count below is always for `monIndex` (this player's active mon).
+        // A caller that already holds this list's count passes it to skip the read; the rest pass the max.
         uint256 effectsCount = effectsCountHint;
         if (effectsCount == type(uint256).max) {
             effectsCount = _loadEffectsCount(config, effectIndex, monIndex);
@@ -4339,13 +4701,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     ///      lane content (D6 — clients submit NO_OP filler there). Side salts are 80 bits so a
     ///      staged turn's two 128-bit wire words share one buffer slot.
     function _packSideTurn(uint256 sidePacked) private pure returns (uint256) {
-        uint256 m0 = sidePacked & 0xFF;
-        uint256 m1 = (sidePacked >> 24) & 0xFF;
-        uint256 enc0 = ((m0 < SWITCH_MOVE_INDEX ? m0 + MOVE_INDEX_OFFSET : m0) | IS_REAL_TURN_BIT)
-            | (((sidePacked >> 8) & 0xFFFF) << 8);
-        uint256 enc1 = ((m1 < SWITCH_MOVE_INDEX ? m1 + MOVE_INDEX_OFFSET : m1) | IS_REAL_TURN_BIT)
-            | (((sidePacked >> 32) & 0xFFFF) << 8);
-        return ((sidePacked >> 48) & ((uint256(1) << 80) - 1)) | (enc0 << 104) | (enc1 << 128);
+        return ((sidePacked >> 48) & ((uint256(1) << 80) - 1)) | (_encodeRawMove(sidePacked) << 104)
+            | (_encodeRawMove(sidePacked >> 24) << 128);
     }
 
     /// @notice One-tx PvE settlement for 2-slot battles: `entries` holds one (side0, side1)
@@ -4368,16 +4725,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             revert InvalidBattleConfig();
         }
         for (uint256 i = 0; i < entries.length; i += 2) {
-            _turnP0Packed = _packSideTurn(entries[i]);
-            _turnP1Packed = _packSideTurn(entries[i + 1]);
-            winner = _executeInternal(battleKey, storageKey, false, false, true);
+            winner = _executeBatchedSlotEntry(battleKey, storageKey, entries[i], entries[i + 1], false);
             executed++;
             if (winner != address(0)) {
                 break;
             }
-            // Between sub-turns only koOccurredFlag needs a reset (see _resetBatchedTurnTransients);
-            // inlined copy for the same inliner reason as executeBatchedTurns (see _executeBatchedEntry).
-            koOccurredFlag = 0;
+            _resetBatchedTurnTransients();
         }
         if (winner != address(0)) {
             emit BattleCompleteWithBatchSlotTurns(battleKey, _packBatchSlotPayload(entries, executed, winner));
@@ -4427,8 +4780,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _setMoveViaFlow(battleKey, playerIndex, moveIndex, 0, extraData);
             return;
         }
-        uint8 storedMoveIndex = moveIndex < SWITCH_MOVE_INDEX ? moveIndex + MOVE_INDEX_OFFSET : moveIndex;
-        uint256 encoded = (uint256(storedMoveIndex) | uint256(IS_REAL_TURN_BIT)) | (uint256(extraData) << 8);
+        uint256 encoded = _encodeRawMove(uint256(moveIndex) | (uint256(extraData) << 8));
         uint256 shift = 104 + slotIndex * 24;
         if (playerIndex == 0) {
             _turnP0Packed = (_turnP0Packed & ~(uint256(0xFFFFFF) << shift)) | (encoded << shift);
@@ -4446,12 +4798,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     {
         bool isInsideExecute = _turnP0Packed != 0 || _turnP1Packed != 0;
         if (isInsideExecute) {
-            uint8 storedMoveIndex = moveIndex < SWITCH_MOVE_INDEX ? moveIndex + MOVE_INDEX_OFFSET : moveIndex;
-            uint256 encoded = (uint256(storedMoveIndex) | uint256(IS_REAL_TURN_BIT)) | (uint256(extraData) << 8);
+            uint256 packed = _packRawTurn(uint256(moveIndex) | (uint256(extraData) << 8) | (uint256(salt) << 24));
             if (playerIndex == 0) {
-                _turnP0Packed = _packTurn(encoded, salt);
+                _turnP0Packed = packed;
             } else {
-                _turnP1Packed = _packTurn(encoded, salt);
+                _turnP1Packed = packed;
             }
         } else {
             _setMoveInternal(battleConfig[_resolveStorageKey(battleKey)], playerIndex, moveIndex, salt, extraData);
@@ -4523,8 +4874,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     /// @dev Mode-gated actives word for the hook sites shared by both modes (onApply/onRemove).
-    function _hookActivesWord(BattleData storage battle) private view returns (uint256) {
-        if (battle.isTwoSlotMode) {
+    function _hookActivesWord(BattleConfig storage config, BattleData storage battle) private view returns (uint256) {
+        if (config.battleMode != BATTLE_MODE_SINGLES) {
             return _buildActivesWord(battle);
         }
         return TargetLib.singlesActives(
@@ -5138,7 +5489,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             return (lo, lo + 4);
         }
         uint256 side = absSlot >> 1;
-        return (0, (side == 0) ? (config.teamSizes & 0x0F) : (config.teamSizes >> 4));
+        return (0, _teamSizeOf(config, side));
     }
 
     /// @dev The silent-no-op legality gates shared by every slot-switch surface: roster bounds
@@ -5342,7 +5693,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             round,
             extraEffectsData,
             effectsCountHint,
-            _buildActivesWord(battle)
+            _hookActivesWord(config, battle)
         );
     }
 
@@ -5415,15 +5766,40 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return (uint256(packedCounts) >> (monIndex * PLAYER_EFFECT_BITS)) & EFFECT_COUNT_MASK;
     }
 
+    /// @custom:solar-inline always
     function _setMonEffectCount(uint96 packedCounts, uint256 monIndex, uint256 count) private pure returns (uint96) {
         uint256 shift = monIndex * PLAYER_EFFECT_BITS;
         uint256 cleared = uint256(packedCounts) & ~(EFFECT_COUNT_MASK << shift);
         return uint96(cleared | (count << shift));
     }
 
+    function _monEffectCountOf(BattleConfig storage config, uint256 targetIndex, uint256 monIndex)
+        private
+        view
+        returns (uint256)
+    {
+        return
+            _getMonEffectCount(targetIndex == 0 ? config.packedP0EffectsCount : config.packedP1EffectsCount, monIndex);
+    }
+
+    function _setEffectCountOf(BattleConfig storage config, uint256 targetIndex, uint256 monIndex, uint256 count)
+        private
+    {
+        if (targetIndex == 0) {
+            config.packedP0EffectsCount = uint88(_setMonEffectCount(config.packedP0EffectsCount, monIndex, count));
+        } else {
+            config.packedP1EffectsCount = uint88(_setMonEffectCount(config.packedP1EffectsCount, monIndex, count));
+        }
+    }
+
     /// @custom:solar-inline always
     function _getEffectSlotIndex(uint256 monIndex, uint256 effectIndex) private pure returns (uint256) {
         return EFFECT_SLOTS_PER_MON * monIndex + effectIndex;
+    }
+
+    /// @custom:solar-inline always
+    function _teamSizeOf(BattleConfig storage config, uint256 playerIndex) private view returns (uint256) {
+        return playerIndex == 0 ? (config.teamSizes & 0x0F) : (config.teamSizes >> 4);
     }
 
     // Helper functions for accessing team and monState mappings
@@ -5932,7 +6308,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             uint256 monToSwitchIndex = uint256(extraData & EXTRA_DATA_PAYLOAD_MASK);
             bool isTargetKnockedOut = _getMonState(config, playerIndex, monToSwitchIndex).isKnockedOut;
             return ValidatorLogic.validateSwitch(
-                data.turnId, activeMonIndex, monToSwitchIndex, isTargetKnockedOut, DEFAULT_MONS_PER_TEAM
+                data.turnId, activeMonIndex, monToSwitchIndex, isTargetKnockedOut, _teamSizeOf(config, playerIndex)
             );
         }
 
@@ -6148,7 +6524,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     /// @dev View shape of a side's stat-boost store: per-mon arrays of packed source words
     ///      (StatBoostLib layout — clients decode key/perm/lanes off-chain).
     function _boostWordsView(BattleConfig storage config, uint256 side) private view returns (bytes32[][] memory out) {
-        uint256 teamSize = side == 0 ? (config.teamSizes & 0x0F) : (config.teamSizes >> 4);
+        uint256 teamSize = _teamSizeOf(config, side);
         mapping(uint256 => bytes32) storage words = _boostWordsOf(config, side);
         out = new bytes32[][](teamSize);
         for (uint256 m; m < teamSize; ++m) {
@@ -6169,6 +6545,18 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     {
         bytes32 storageKey = _resolveStorageKey(battleKey);
         return (battleConfig[storageKey].monStatusLanes >> _statusLaneShift(targetIndex, monIndex)) & 0xF;
+    }
+
+    /// @notice A side's status classes (one nibble per fielded mon, lane i = mon i) and KO bitmap.
+    function getSideStatus(bytes32 battleKey, uint256 playerIndex)
+        external
+        view
+        returns (uint256 statusLanes, uint256 koBitmap)
+    {
+        BattleConfig storage config = battleConfig[_resolveStorageKey(battleKey)];
+        uint256 mask = (uint256(1) << (_teamSizeOf(config, playerIndex) << 2)) - 1;
+        statusLanes = (uint256(config.monStatusLanes) >> _statusLaneShift(playerIndex, 0)) & mask;
+        koBitmap = _getKOBitmap(config, playerIndex);
     }
 
     /// @notice Targeted single-effect lookup. Scans a mon's (or the global) effect list for
@@ -6249,32 +6637,27 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 defenderPlayerIndex,
         uint256 defenderMonIndex
     ) internal view returns (DamageCalcContext memory ctx) {
-        ctx.attackerMonIndex = uint8(attackerMonIndex);
-        ctx.defenderMonIndex = uint8(defenderMonIndex);
-
-        // Get attacker stats
         StoredMon storage attackerMon = _getTeamMon(config, attackerPlayerIndex, attackerMonIndex);
         MonState storage attackerState = _getMonState(config, attackerPlayerIndex, attackerMonIndex);
-        ctx.attackerAttack = attackerMon.stats.attack;
-        ctx.attackerAttackDelta =
-            attackerState.attackDelta == CLEARED_MON_STATE_SENTINEL ? int32(0) : attackerState.attackDelta;
-        ctx.attackerSpAtk = attackerMon.stats.specialAttack;
-        ctx.attackerSpAtkDelta = attackerState.specialAttackDelta == CLEARED_MON_STATE_SENTINEL
-            ? int32(0)
-            : attackerState.specialAttackDelta;
+        ctx.attackerAttack = _currentStat(attackerMon.stats.attack, attackerState.attackDelta);
+        ctx.attackerSpAtk = _currentStat(attackerMon.stats.specialAttack, attackerState.specialAttackDelta);
+        ctx.attackerCritBonus = attackerMon.stats.critBonus;
 
-        // Get defender stats and types
         StoredMon storage defenderMon = _getTeamMon(config, defenderPlayerIndex, defenderMonIndex);
         MonState storage defenderState = _getMonState(config, defenderPlayerIndex, defenderMonIndex);
-        ctx.defenderDef = defenderMon.stats.defense;
-        ctx.defenderDefDelta =
-            defenderState.defenceDelta == CLEARED_MON_STATE_SENTINEL ? int32(0) : defenderState.defenceDelta;
-        ctx.defenderSpDef = defenderMon.stats.specialDefense;
-        ctx.defenderSpDefDelta = defenderState.specialDefenceDelta == CLEARED_MON_STATE_SENTINEL
-            ? int32(0)
-            : defenderState.specialDefenceDelta;
+        ctx.defenderDef = _currentStat(defenderMon.stats.defense, defenderState.defenceDelta);
+        ctx.defenderSpDef = _currentStat(defenderMon.stats.specialDefense, defenderState.specialDefenceDelta);
         ctx.defenderType1 = defenderMon.stats.type1;
         ctx.defenderType2 = defenderMon.stats.type2;
+    }
+
+    /// @dev A base stat plus its live delta, treating the cleared sentinel as 0. The boost system
+    ///      clamps boosted stats to int32 max, so the sum cannot overflow.
+    /// @custom:solar-inline always
+    function _currentStat(uint32 base, int32 delta) private pure returns (uint32) {
+        unchecked {
+            return delta == CLEARED_MON_STATE_SENTINEL ? base : uint32(int32(base) + delta);
+        }
     }
 
     /// @dev Re-points an existing ctx's defender half at another slot, so a spread sweep resolves the
@@ -6289,14 +6672,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     ) private view {
         StoredMon storage defenderMon = _getTeamMon(config, defenderPlayerIndex, defenderMonIndex);
         MonState storage defenderState = _getMonState(config, defenderPlayerIndex, defenderMonIndex);
-        ctx.defenderMonIndex = uint8(defenderMonIndex);
-        ctx.defenderDef = defenderMon.stats.defense;
-        ctx.defenderDefDelta =
-            defenderState.defenceDelta == CLEARED_MON_STATE_SENTINEL ? int32(0) : defenderState.defenceDelta;
-        ctx.defenderSpDef = defenderMon.stats.specialDefense;
-        ctx.defenderSpDefDelta = defenderState.specialDefenceDelta == CLEARED_MON_STATE_SENTINEL
-            ? int32(0)
-            : defenderState.specialDefenceDelta;
+        ctx.defenderDef = _currentStat(defenderMon.stats.defense, defenderState.defenceDelta);
+        ctx.defenderSpDef = _currentStat(defenderMon.stats.specialDefense, defenderState.specialDefenceDelta);
         ctx.defenderType1 = defenderMon.stats.type1;
         ctx.defenderType2 = defenderMon.stats.type2;
     }
@@ -6326,8 +6703,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     {
         bytes32 storageKey = _resolveStorageKey(battleKey);
         BattleConfig storage config = battleConfig[storageKey];
-        uint8 teamSizes = config.teamSizes;
-        uint256 size = playerIndex == 0 ? (teamSizes & 0xF) : (teamSizes >> 4);
+        uint256 size = _teamSizeOf(config, playerIndex);
         states = new MonState[](size);
         if (playerIndex == 0) {
             for (uint256 i; i < size;) {

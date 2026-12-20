@@ -12,7 +12,6 @@ import {
     Battle,
     CustomBattleProposal,
     CustomMultiBattleProposal,
-    ProposedBattle,
     SeatPhantomConfig
 } from "../Structs.sol";
 import {ITeamRegistry} from "../game-layer/ITeamRegistry.sol";
@@ -23,35 +22,6 @@ contract CPU is CPUMoveManager, IMatchmaker {
     error SeatNotCpu();
 
     constructor(IEngine engine, address[] memory matchmakers) CPUMoveManager(engine, matchmakers) {}
-
-    /// @dev Singles-only by design: ProposedBattle is the legacy 2-seat shape with no mode
-    ///      field. Doubles PvE goes through startCustomBattle (battleMode in the proposal).
-    ///      Caller-bound: msg.sender must be p0 and p1 must be a CPU seat.
-    function startBattle(ProposedBattle memory proposal) external returns (bytes32 battleKey) {
-        if (msg.sender != proposal.p0) {
-            revert NotP0();
-        }
-        _assertCpuSeat(proposal.teamRegistry, proposal.p1);
-        (battleKey,) = ENGINE.computeBattleKey(proposal.p0, proposal.p1);
-        ENGINE.startBattle(
-            Battle({
-                p0: proposal.p0,
-                p0TeamIndex: proposal.p0TeamIndex,
-                p1: proposal.p1,
-                p1TeamIndex: proposal.p1TeamIndex,
-                p2: address(0),
-                p2TeamIndex: 0,
-                p3: address(0),
-                p3TeamIndex: 0,
-                teamRegistry: proposal.teamRegistry,
-                rngOracle: proposal.rngOracle,
-                ruleset: proposal.ruleset,
-                engineHooks: proposal.engineHooks,
-                moveManager: proposal.moveManager,
-                matchmaker: proposal.matchmaker
-            })
-        );
-    }
 
     /// @notice Bundle the caller's phantom team-config write with battle start. p1 is this CPU
     /// and p1TeamIndex is the caller's phantom slot — both filled in here so callers can't write
