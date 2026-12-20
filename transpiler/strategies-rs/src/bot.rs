@@ -11,7 +11,6 @@
 //! - **Read the opponent's move only through `ctx.peek`.** It is `None` in
 //!   blind mode, so a bot cannot accidentally depend on seeing a reveal.
 
-use crate::evaluator::Weights;
 use crate::jsrng::JsRng;
 use crate::sim::Sim;
 use crate::view::{BattleView, Mv, Seat};
@@ -36,8 +35,8 @@ impl InfoMode {
     pub fn parse(name: &str) -> Option<InfoMode> {
         match name {
             "blind" => Some(InfoMode::Blind),
-            "rotate" | "peek" => Some(InfoMode::RotatePeek),
-            "cand" | "shipped" => Some(InfoMode::CandPeek),
+            "rotate" => Some(InfoMode::RotatePeek),
+            "cand" => Some(InfoMode::CandPeek),
             _ => None,
         }
     }
@@ -49,6 +48,12 @@ impl InfoMode {
             InfoMode::CandPeek => "cand-peek",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BattleMode {
+    Singles,
+    Doubles,
 }
 
 /// One turn's submission: a single move, or one per active slot in doubles.
@@ -64,6 +69,14 @@ impl Action {
         match self {
             Action::Single(mv) => mv,
             Action::Slots([mv, _]) => mv,
+        }
+    }
+
+    /// Both slots' moves, resting slot 1 if a singles bot answered.
+    pub fn slots(self) -> [Mv; 2] {
+        match self {
+            Action::Single(mv) => [mv, Mv::NO_OP],
+            Action::Slots(s) => s,
         }
     }
 }
@@ -90,34 +103,9 @@ impl<'a> DecisionCtx<'a> {
     }
 }
 
-/// Tuning a built-in bot reads at construction. Entrants are free to ignore it.
-#[derive(Clone, Copy, Debug)]
-pub struct BotConfig {
-    pub weights: Weights,
-    /// Eval weights for the doubles search tier; ignored by every other bot.
-    pub doubles_eval: crate::doubles::DoublesEvalW,
-    pub search_depth: u32,
-    pub search_peek: bool,
-    /// Search shape (beam, caps, settlement, root vetoes) for the singles search tier; ignored elsewhere.
-    pub search_opts: crate::search::SearchOpts,
-}
-
-impl Default for BotConfig {
-    fn default() -> Self {
-        BotConfig {
-            weights: crate::evaluator::DEFAULT_WEIGHTS,
-            doubles_eval: crate::doubles::DoublesEvalW::default(),
-            search_depth: 0,
-            search_peek: false,
-            search_opts: crate::search::SearchOpts::default(),
-        }
-    }
-}
-
+/// The policy interface: decide one turn, singles or doubles. Singles bots answer
+/// [`Action::Single`]; 2-slot bots answer [`Action::Slots`].
 pub trait Bot: Send {
-    /// Registry name; also the label in result tables.
-    fn name(&self) -> &'static str;
-
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
 
     /// Both seats' submitted moves for the turn about to execute (`None` = didn't act) and its

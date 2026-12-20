@@ -3,68 +3,64 @@
 //! here names a mon: a persona works on any team whose moves carry its roles, and plays Hell (up to
 //! the band) wherever its rule does not apply.
 //!
-//! * Sweeper: its curated setup move (`Role::Setup`) first on a fresh stint, once.
 //! * Brawler: no rest while an attack is affordable; a KO that strikes first, then attacks by damage.
 //! * Hexer: statuses every opposing mon it meets before committing to damage, then cashes the
 //!   status in (status-conditional moves; the free turn a sleeping / zapped target gives).
-//! * Fortress: guards and heals when hurt, rests to bank stamina, chips with status.
 //! * Countdown: casts delayed payoffs (timers, stored hits, lingering fields), then plays on.
-//! * FieldLord: keeps battlefield effects up and plays to its own: switch-ins under Chain
-//!   Expansion, the field's user under Storm / Overclock, rests under Hard Reset.
+//!
+//! Singles plays the Brawler and the Countdown (and the Ramp's late phase, `BrawlerOrder`); doubles
+//! plays the Countdown and the Hexer per slot ([`DoublesArchBot`]).
 //!
 //! Outside its rule every row ties, so the band keeps Hell's pick: a persona never borrows another's
 //! ordering (ranking attacks by damage is the Brawler's).
 
 use std::cmp::Reverse;
 
+use chomp_engine::Enums::MoveClass;
+
+use crate::view::OBS;
 use crate::bot::{Action, Bot, DecisionCtx};
 use crate::bots::SearchBot;
-use crate::evaluator::{stat_sat_score, HELL_WEIGHTS};
 use crate::persona::{band_decide, row_bases, Pref, RowBase};
-use crate::plans::{lane_has, read_field, roles_of, FieldState, Fld, Lanes, Role};
+use crate::plans::{roles_of, Lanes, Role};
 use crate::roster::move_name_of;
-use crate::search::{RootValues, MUNCH_SINGLES, MUNCH_SINGLES_DEPTH};
+use crate::search::RootValues;
 use crate::sim::Sim;
+use chomp_rt::B256;
 use crate::view::{
-    front_of, is_statused, mon_current_hp, mon_current_stamina, mon_status_class, move_slot, skips_turn, turn_id, Mv,
-    NO_OP_INDEX, STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, VCPU, VOPP,
+    decode_meta, front_of, is_statused, mon_status_class, move_slot, skips_turn, turn_id, MonSnap, Mv, Seat,
+    NO_OP_INDEX, STATUS_BURN, STATUS_FROSTBITE, STATUS_PANIC, VCPU,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arch {
-    Sweeper,
     Brawler,
     /// The Brawler's ordering without its no-rest rule (the Ramp's late phase, `plans.rs`).
     BrawlerOrder,
     Hexer,
-    Fortress,
     Countdown,
-    FieldLord,
 }
 
-pub const ARCHES: [(Arch, &str); 6] = [
-    (Arch::Sweeper, "sweeper"),
-    (Arch::Brawler, "brawler"),
-    (Arch::Hexer, "hexer"),
-    (Arch::Fortress, "fortress"),
-    (Arch::Countdown, "countdown"),
-    (Arch::FieldLord, "fieldlord"),
-];
-
 impl Arch {
+    /// The singles lead rule (`solo_lead.rs`); the Ramp's late ordering leads as the search does.
+    fn lead(self) -> Option<crate::solo_lead::Lead> {
+        use crate::solo_lead::Lead;
+        match self {
+            Arch::Brawler => Some(Lead::Brawler),
+            Arch::Countdown => Some(Lead::Countdown),
+            Arch::BrawlerOrder | Arch::Hexer => None,
+        }
+    }
+
     /// (delta, cat): the band below the best allowed value inside which preference decides, and the
     /// catastrophe margin that brings forbidden rows back (eval units).
     fn band(self) -> (f64, f64) {
         match self {
-            Arch::Sweeper => (20.0, 120.0),
             Arch::Brawler | Arch::BrawlerOrder => (10.0, 120.0),
-            _ => (40.0, 120.0),
+            Arch::Hexer | Arch::Countdown => (40.0, 120.0),
         }
     }
 }
-
-/// Own stat_sat above this counts as "boosted".
-const BOOSTED: f64 = 0.05;
 
 /// What a root row is, for the orderings: its base read plus the move's roles.
 #[derive(Clone, Copy, Debug, Default)]
@@ -76,13 +72,10 @@ struct Row {
     delayed: bool,
     global: bool,
     setup: bool,
-    pivot: bool,
     /// Pays off on a statused target (`Some(class)` = that class only), and costs the user its
     /// own HP share (Grave Affliction).
     cash_in: Option<Option<u8>>,
     mutual: bool,
-    /// Profits from this field.
-    use_field: Option<Fld>,
 }
 
 impl Row {
@@ -97,14 +90,10 @@ impl Row {
                 Role::Delayed => r.delayed = true,
                 Role::Global => r.global = true,
                 Role::Setup => r.setup = true,
-                Role::SelfPivot | Role::ForceSwitch => r.pivot = true,
                 Role::CashIn(c) => {
                     r.cash_in.get_or_insert(c);
                 }
                 Role::Mutual => r.mutual = true,
-                Role::UseField(f) => {
-                    r.use_field.get_or_insert(f);
-                }
                 _ => {}
             }
         }
@@ -120,25 +109,33 @@ impl Row {
     }
 }
 
-/// Board facts the orderings read (CPU perspective, at the decision).
+/// Board facts the Hexer reads (CPU perspective, at the decision); the other orderings read none.
+#[derive(Default)]
 struct Facts {
     hp: f64,
     stamina: i64,
-    /// The own active is boosted; the lane holding its curated setup move.
-    boosted: bool,
-    setup_lane: Option<u8>,
-    /// Battlefield effects up beyond the battle's defaults.
-    fields: usize,
     /// Status class of the mon in front, whether it skips its next action (asleep, zapped), and
     /// the own active's and its current HP (absolute, for mutual cash-ins).
     front_status: u8,
     front_skips: bool,
     own_hp_abs: i64,
     front_hp_abs: i64,
-    field: FieldState,
 }
 
 impl Facts {
+    /// `mine` (a mon of `side`) against the opposing `front` (roster index `front_i`).
+    fn new(sim: &mut Sim, seat: Seat, bk: B256, opp_vp: u8, mine: &MonSnap, front_i: usize, front: &MonSnap) -> Facts {
+        let front_status = mon_status_class(sim, seat, bk, opp_vp, front_i);
+        Facts {
+            hp: frac(mine.hp, mine.max_hp),
+            stamina: mine.stamina(),
+            front_status,
+            front_skips: skips_turn(front_status, front),
+            own_hp_abs: mine.hp,
+            front_hp_abs: front.hp,
+        }
+    }
+
     fn front_statused(&self) -> bool {
         is_statused(self.front_status)
     }
@@ -146,24 +143,23 @@ impl Facts {
 
 #[derive(Clone)]
 pub struct ArchBot {
-    name: &'static str,
     arch: Arch,
     inner: SearchBot,
     /// Own active of the current stint (any change of active starts one) and the lanes it used.
     stint_mon: usize,
     used: u8,
-    base_fields: Option<usize>,
 }
 
 impl ArchBot {
-    pub fn new(name: &'static str, arch: Arch) -> Self {
+    /// `arch`'s ordering over `inner` (the persona rows use the shipped Hell search). The Hexer is
+    /// doubles-only ([`DoublesArchBot`]): the singles orderings read no board facts.
+    pub fn new(inner: SearchBot, arch: Arch) -> Self {
+        assert!(arch != Arch::Hexer, "the Hexer plays doubles only");
         ArchBot {
-            name,
             arch,
-            inner: SearchBot::new(HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, true, MUNCH_SINGLES),
+            inner,
             stint_mon: usize::MAX,
             used: 0,
-            base_fields: None,
         }
     }
 }
@@ -185,30 +181,43 @@ fn hexer_cash(r: &Row, f: &Facts, used: u8) -> bool {
     pays || free || ticking
 }
 
-/// FieldLord's cash-ins: switch-ins under its Chain Expansion, the field's own user under its Storm
-/// / Overclock, a rest under its Hard Reset.
-fn fieldlord_cash(r: &Row, f: &Facts) -> bool {
-    let own = |x: Fld| f.field.own_left(x) > 0;
-    (own(Fld::Chain) && (r.pivot || r.base.switch_to.is_some()))
-        || (own(Fld::Storm) && r.use_field == Some(Fld::Storm))
-        || (own(Fld::Overclock) && r.use_field == Some(Fld::Overclock))
-        || (f.field.hard_reset[1] && r.rest() && (f.hp < 0.8 || f.stamina <= 2))
-}
-
 /// The persona's tools are on the active (otherwise it plays the shipped pick).
-fn tooled(arch: Arch, rows: &[Row], f: &Facts) -> bool {
+fn tooled(arch: Arch, rows: &[Row]) -> bool {
     match arch {
-        Arch::Sweeper => f.setup_lane.is_some() || f.boosted,
         Arch::Brawler | Arch::BrawlerOrder => rows.iter().any(|r| r.base.attack.is_some()),
         _ => true,
     }
+}
+
+/// Whether the ordering can move the pick off the shipped search's this decision, decided before
+/// the search over every action the active could submit (each equipped lane, a rest, a switch): a
+/// superset of the root rows, read as the rows are except for damage values, which only the
+/// Brawler's ordering reads. When it cannot (the tools are absent, or every candidate ties and none
+/// is forbidden), [`crate::persona::band_pick`] would return the shipped pick, so the plain search
+/// decides without the band's wider guidance pass: the same pick for less work.
+fn can_apply(arch: Arch, lanes: &[Option<bool>; 4], names: &Lanes, f: &Facts, used: u8) -> bool {
+    let mut cands: Vec<Row> = (0..4u8)
+        .filter_map(|i| {
+            let damaging = lanes[i as usize]?;
+            Some(Row::of(RowBase { lane: Some(i), name: names[i as usize], attack: damaging.then_some(0), ..Default::default() }))
+        })
+        .collect();
+    cands.push(Row::of(RowBase { rest: true, ..Default::default() }));
+    cands.push(Row::of(RowBase { switch_to: Some(0), ..Default::default() }));
+    if !tooled(arch, &cands) {
+        return false;
+    }
+    if matches!(arch, Arch::Brawler | Arch::BrawlerOrder) {
+        return true; // ranks attacks by their damage
+    }
+    let o: Vec<(bool, Pref)> = cands.iter().map(|r| order(arch, r, f, used)).collect();
+    o.iter().any(|(forbid, p)| *forbid || *p != o[0].1)
 }
 
 /// (forbid, preference) for one row. Rank 0 is most preferred; ties go to guidance value.
 fn order(arch: Arch, r: &Row, f: &Facts, used: u8) -> (bool, Pref) {
     let rank = |k: u8| (false, (k, Reverse(0)));
     match arch {
-        Arch::Sweeper if r.base.attack.is_none() && r.base.lane == f.setup_lane && r.fresh(used) && !f.boosted => rank(0),
         // Brawler (only asked when an attack is on offer): no rest while it can attack.
         Arch::Brawler | Arch::BrawlerOrder => match r.base {
             RowBase { attack: Some(dmg), ko: true, first: true, .. } => (false, (0, Reverse(dmg))),
@@ -219,55 +228,47 @@ fn order(arch: Arch, r: &Row, f: &Facts, used: u8) -> (bool, Pref) {
         },
         Arch::Hexer if !f.front_statused() && r.status_chance > 0 => (false, (0, Reverse(r.status_chance as i64))),
         Arch::Hexer if f.front_statused() => rank(if hexer_cash(r, f, used) { 0 } else { 1 }),
-        Arch::Fortress if r.guard && r.fresh(used) && f.hp < 0.7 => rank(0),
-        Arch::Fortress if r.rest() && f.stamina <= 1 => rank(0),
-        Arch::Fortress if r.status_chance > 0 && r.base.attack.is_none() && !f.front_statused() => rank(1),
-        Arch::Fortress => rank(2),
         Arch::Countdown if r.delayed && r.fresh(used) => rank(0),
-        // Play to the own field first, then set another one.
-        Arch::FieldLord if fieldlord_cash(r, f) => rank(0),
-        Arch::FieldLord if r.global && f.fields < 2 && r.fresh(used) => rank(1),
-        Arch::FieldLord => rank(2),
         _ => rank(1),
     }
 }
 
 impl Bot for ArchBot {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let view = ctx.singles_view();
         let (bk, seat, me) = (view.bk, ctx.seat, view.cpu_active);
-        let field = read_field(ctx.sim, seat, bk);
-        let base_fields = *self.base_fields.get_or_insert(field.count);
         if me != self.stint_mon {
             self.stint_mon = me;
             self.used = 0;
         }
-        if view.switch_flag != 2 || turn_id(ctx.sim, bk) == 0 {
-            return self.inner.decide(ctx); // forced replacement / lead pick: plain Hell
+        if view.switch_flag == 2 && turn_id(ctx.sim, bk) == 0 {
+            if let Some(lead) = self.arch.lead() {
+                return Action::Single(crate::solo_lead::lead_decide(&mut self.inner, ctx, lead));
+            }
+        }
+        if !crate::persona::free(ctx) {
+            return crate::persona::plain(&mut self.inner, ctx); // forced replacement / lead pick: plain Hell
         }
         let front = front_of(view, ctx.peek);
         let opp = ctx.peek.unwrap_or(Mv { move_index: NO_OP_INDEX, extra_data: 0 });
         let lanes: Lanes = std::array::from_fn(|i| move_slot(ctx.sim, seat, bk, VCPU, me, i).and_then(move_name_of));
-        let facts = Facts {
-            hp: frac(view.p1[me].hp, view.p1[me].max_hp),
-            stamina: mon_current_stamina(ctx.sim, seat, bk, VCPU, me),
-            boosted: stat_sat_score(ctx.sim, seat, bk, VCPU, me) > BOOSTED,
-            setup_lane: lane_has(&lanes, &|r| r == Role::Setup),
-            fields: field.count.saturating_sub(base_fields),
-            front_status: mon_status_class(ctx.sim, seat, bk, VOPP, front),
-            front_skips: skips_turn(ctx.sim, seat, bk, VOPP, front),
-            own_hp_abs: mon_current_hp(ctx.sim, seat, bk, VCPU, me),
-            front_hp_abs: mon_current_hp(ctx.sim, seat, bk, VOPP, front),
-            field,
-        };
+        let facts = Facts::default();
         let (arch, used) = (self.arch, self.used);
+        // Per lane: None = empty, else whether the move deals damage.
+        let kinds: [Option<bool>; 4] = std::array::from_fn(|i| {
+            move_slot(ctx.sim, seat, bk, VCPU, me, i)
+                .map(|w| matches!(decode_meta(ctx.sim, seat, bk, VCPU, me, w).moveClass, MoveClass::Physical | MoveClass::Special))
+        });
+        if !can_apply(arch, &kinds, &lanes, &facts, used) {
+            let mv = crate::persona::plain(&mut self.inner, ctx).single();
+            if mv.move_index < 4 {
+                self.used |= 1 << mv.move_index;
+            }
+            return Action::Single(mv);
+        }
         let mut rule = |sim: &mut Sim, rv: &RootValues| {
             let rows: Vec<Row> = row_bases(sim, seat, view, front, opp, &rv.rows).into_iter().map(Row::of).collect();
-            tooled(arch, &rows, &facts).then(|| rows.iter().map(|r| order(arch, r, &facts, used)).unzip())
+            tooled(arch, &rows).then(|| rows.iter().map(|r| order(arch, r, &facts, used)).unzip())
         };
         let (delta, cat) = arch.band();
         let mv = band_decide(&mut self.inner, ctx, delta, cat, &mut rule);
@@ -275,5 +276,121 @@ impl Bot for ArchBot {
             self.used |= 1 << mv.move_index;
         }
         Action::Single(mv)
+    }
+}
+
+/// A role ordering over the doubles sparse search (`doubles-sparse-shipped`, the doubles Hell): the
+/// same per-row rules, read per slot. Each live slot gets its own facts (its mon, and in front the
+/// opposing active in its lane, else the other one) and its own stint; a joint is forbidden when a
+/// slot's move is, and joints are ordered by their slots' preferences, best slot first. A slot whose
+/// tools are absent (or that is empty) prefers nothing, so the band keeps the search's pick there.
+///
+/// Cost: the root is exactly the shipped search's work (no guidance band), so a turn the rule
+/// leaves alone costs what the shipped search does; rows the guidance pass abandoned come back as
+/// upper bounds, which the band gates safely and completes on demand (at most 2 + 3 deepens).
+pub struct DoublesArchBot {
+    arch: Arch,
+    /// The search's one-shot setup bitmap.
+    bitmap: u32,
+    /// Per own lane: the stint's mon and the lanes it used.
+    stint: [(u32, u8); 2],
+    stall: crate::persona::StallGuard,
+    /// The persona's lead rule (`duo_lead.rs`), if it leads its own way.
+    lead: Option<crate::duo_lead::LeadRule>,
+}
+
+impl DoublesArchBot {
+    pub fn new(arch: Arch) -> Self {
+        use crate::duo_lead::LeadRule;
+        let lead = match arch {
+            Arch::Hexer => Some(LeadRule::Spread),
+            Arch::Countdown => Some(LeadRule::Timers),
+            Arch::Brawler | Arch::BrawlerOrder => None,
+        };
+        DoublesArchBot { arch, bitmap: 0, stint: [(u32::MAX, 0); 2], stall: Default::default(), lead }
+    }
+}
+
+impl Bot for DoublesArchBot {
+    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
+        use crate::doubles::{side_slots, sparse_styled, SideBoard};
+        let (sim, seat) = (&mut *ctx.sim, ctx.seat);
+        let (bk, side) = (sim.battle_key, seat.cpu);
+        if let (Some(rule), 0) = (self.lead, turn_id(sim, bk)) {
+            if let Some(j) = crate::duo_lead::styled_lead(sim, bk, side, rule) {
+                self.bitmap = 0;
+                return Action::Slots([j.0, j.1]);
+            }
+        }
+        let board = SideBoard::read(sim, bk);
+        let (slots, teams) = (board.slots, &board.teams);
+        let (mine, theirs) = (side_slots(side), side_slots(1 - side));
+        for s in 0..2 {
+            if slots[mine[s]] != self.stint[s].0 {
+                self.stint[s] = (slots[mine[s]], 0);
+            }
+        }
+        let arch = self.arch;
+        let (delta, cat) = self.arch.band();
+        let live = |abs: usize| board.live(abs);
+        // Per own slot: its mon, the opposing mon in front, and the facts the rules read.
+        let mut per: [Option<(usize, usize, Facts)>; 2] = [None, None];
+        for s in 0..2 {
+            let Some(front) = [theirs[s], theirs[1 - s]].into_iter().find(|&a| live(a)).map(|a| slots[a] as usize) else { continue };
+            if !live(mine[s]) {
+                continue;
+            }
+            let me = slots[mine[s]] as usize;
+            let facts = match arch {
+                Arch::Hexer => Facts::new(sim, OBS, bk, 1 - side, &teams[side as usize][me], front, &teams[1 - side as usize][front]),
+                _ => Facts::default(),
+            };
+            per[s] = Some((me, front, facts));
+        }
+        let used = [self.stint[0].1, self.stint[1].1];
+        let bitmap = self.bitmap;
+        let rule = |sim: &mut Sim, jv: &mut crate::doubles::JointValues| -> usize {
+            // Per slot: (forbid, preference) of every move it may play, offered by the search or not.
+            let mut slot_rule: [Vec<(Mv, (bool, Pref))>; 2] = [Vec::new(), Vec::new()];
+            for s in 0..2 {
+                let Some((me, _, facts)) = &per[s] else { continue };
+                let mut moves = crate::doubles::slot_options(sim, bk, side, mine[s], bitmap);
+                moves.extend(jv.rows.iter().map(|r| if s == 0 { r.0 } else { r.1 }));
+                moves.sort_by_key(|m| (m.move_index, m.extra_data));
+                moves.dedup();
+                let rows: Vec<Row> = moves.iter().map(|&m| Row::of(crate::persona::slot_row_base(sim, bk, side, *me, m, &slots, teams))).collect();
+                if tooled(arch, &rows) {
+                    slot_rule[s] = moves.into_iter().zip(rows.iter().map(|r| order(arch, r, facts, used[s]))).collect();
+                }
+            }
+            if slot_rule.iter().all(Vec::is_empty) {
+                return jv.hell;
+            }
+            crate::persona::extend_rows(sim, jv, &slot_rule, delta.max(cat));
+            let neutral = (false, (1, Reverse(0)));
+            let of = |s: usize, m: Mv| slot_rule[s].iter().find(|(x, _)| *x == m).map_or(neutral, |(_, r)| *r);
+            let (forbid, pref): (Vec<bool>, Vec<[Pref; 2]>) = jv
+                .rows
+                .iter()
+                .map(|r| {
+                    let ((f0, p0), (f1, p1)) = (of(0, r.0), of(1, r.1));
+                    (f0 || f1, if p0 <= p1 { [p0, p1] } else { [p1, p0] })
+                })
+                .unzip();
+            crate::persona::band_pick(sim, jv, &forbid, &pref, delta, cat)
+        };
+        let vetoed = self.stall.vetoes(sim);
+        let mut guarded = |sim: &mut Sim, jv: &mut crate::doubles::JointValues| {
+            let i = rule(sim, jv);
+            crate::persona::avoid(sim, jv, i, &vetoed)
+        };
+        let (a, b) = sparse_styled(sim, bk, side, &mut self.bitmap, &mut guarded);
+        self.stall.record((a, b));
+        for (s, m) in [(0, a), (1, b)] {
+            if m.move_index < 4 {
+                self.stint[s].1 |= 1 << m.move_index;
+            }
+        }
+        Action::Slots([a, b])
     }
 }

@@ -55,6 +55,8 @@ class FuncSig:
     # `T storage` ref into that root mapping and is passed as its KEY
     # (a world-taking callee cannot also borrow world through an argument).
     param_lowered: List = field(default_factory=list)
+    # Indices of `bytes memory` params passed as `&[u8]` (read-only; see _compute_ro_bytes).
+    ro_bytes: set = field(default_factory=set)
 
     def return_type(self) -> SolType:
         if not self.return_types:
@@ -650,6 +652,66 @@ class RustSymbols:
                         break
 
         self._compute_param_lowering()
+        self._compute_ro_bytes()
+
+    def _compute_ro_bytes(self) -> None:
+        """`bytes memory` params of internal functions that are only READ become `&[u8]`.
+
+        Solidity passes memory values to internal calls by reference; the default emission clones
+        the `Vec<u8>` into each callee instead. A param qualifies when every use of it in the body
+        is `abi.decode`'s data argument or an argument to an internal call whose matching param
+        also qualifies (call-graph fixed point) — then no code path writes or keeps it, and a
+        shared borrow is exactly Solidity's aliasing. Marks the AST param (`_ro_bytes`) and records
+        the indices on the signature (`ro_bytes`).
+        """
+        cands = {}   # (key, index) -> [callee edges (key, index)]
+        params = {}  # (key, index) -> VariableDeclaration
+        for key, overloads in self.overloads.items():
+            if len(overloads) != 1:
+                continue
+            sig, func = overloads[0]
+            if func.visibility not in ('internal', 'private') or func.body is None:
+                continue
+            for i, (p, pt) in enumerate(zip(func.parameters, sig.param_types)):
+                if pt.kind != 'bytes' or not p.name \
+                        or getattr(p, 'storage_location', '') not in ('memory', ''):
+                    continue
+                uses = allowed = 0
+                edges = []
+                for node in walk_nodes(func.body):
+                    cls = type(node).__name__
+                    if cls == 'Identifier' and node.name == p.name:
+                        uses += 1
+                    elif cls == 'FunctionCall':
+                        fn = node.function
+                        args = node.arguments
+                        is_decode = type(fn).__name__ == 'MemberAccess' and fn.member == 'decode' \
+                            and type(fn.expression).__name__ == 'Identifier' and fn.expression.name == 'abi'
+                        for j, a in enumerate(args):
+                            if type(a).__name__ != 'Identifier' or a.name != p.name:
+                                continue
+                            if is_decode and j == 0:
+                                allowed += 1
+                            elif type(fn).__name__ == 'Identifier':
+                                callee = self.functions.get((key[0], fn.name)) and (key[0], fn.name) \
+                                    or self.functions.get((None, fn.name)) and (None, fn.name)
+                                if callee:
+                                    allowed += 1
+                                    edges.append((callee, j))
+                if uses == allowed:
+                    cands[(key, i)] = edges
+                    params[(key, i)] = p
+        changed = True
+        while changed:
+            changed = False
+            for c, edges in list(cands.items()):
+                if any(e not in cands for e in edges):
+                    del cands[c]
+                    changed = True
+        for (key, i), p in params.items():
+            if (key, i) in cands:
+                p._ro_bytes = True
+                self.functions[key].ro_bytes.add(i)
 
     def _compute_param_lowering(self) -> None:
         """`T storage` params of world-taking functions become KEY params.

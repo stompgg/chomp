@@ -27,12 +27,18 @@ pub const NO_OP_INDEX: u8 = Constants::NO_OP_MOVE_INDEX;
 /// Virtual player index: the CPU is always 1, the opponent always 0.
 pub const VCPU: u8 = 1;
 pub const VOPP: u8 = 0;
+/// The observer seat whose virtual side indices are the physical ones (the doubles code's view).
+pub(crate) const OBS: Seat = Seat { cpu: 1 };
 
 /// A candidate action (`RevealedMove` in the TS stack).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Mv {
     pub move_index: u8,
     pub extra_data: u16,
+}
+
+impl Mv {
+    pub const NO_OP: Mv = Mv { move_index: NO_OP_INDEX, extra_data: 0 };
 }
 
 /// Which physical side this strategy instance plays. `cpu == 1` is the
@@ -73,12 +79,6 @@ pub fn switch_flag(sim: &mut Sim, seat: Seat, bk: B256) -> u8 {
     }
 }
 
-/// Whether a Time Flip is up, so the next full turn runs with the turn order reversed.
-pub fn time_flip_active(sim: &mut Sim, bk: B256) -> bool {
-    let flip = crate::roster::addr_of("TimeFlip");
-    Engine::getEffectData(&mut sim.world, bk, U256::from(2u64), U256::from(2u64), flip).0
-}
-
 /// Preordain calls (its extraData payload).
 pub const CALL_MOVE: u16 = 0;
 pub const CALL_SWAP: u16 = 1;
@@ -103,12 +103,13 @@ pub fn preordain_class(m: Mv) -> u16 {
 /// most when the caller's same-type attacks hit the opponent super-effectively).
 pub fn preordain_prior(sim: &mut Sim, seat: Seat, bk: B256, fresh_entry: bool) -> [f64; 3] {
     let (opp_active, cpu_active) = active_mon_indices(sim, seat, bk);
-    if mon_current_stamina(sim, seat, bk, VOPP, opp_active) <= 1 {
+    let opp = read_team(sim, bk, seat.phys(VOPP), 0, opp_active)[opp_active];
+    if opp.stamina() <= 1 {
         return [0.40, 0.08, 0.52];
     }
     if fresh_entry {
-        let (a1, a2) = mon_types(sim, seat, bk, VCPU, cpu_active);
-        let (d1, d2) = mon_types(sim, seat, bk, VOPP, opp_active);
+        let (a1, a2) = read_team(sim, bk, seat.phys(VCPU), 0, cpu_active)[cpu_active].types;
+        let (d1, d2) = opp.types;
         let threat = [a1, a2].iter().filter(|t| **t != Type::None).any(|&t| {
             type_effectiveness(t, d1, 10) * if d2 == Type::None { 10 } else { type_effectiveness(t, d2, 10) } > 100
         });
@@ -171,7 +172,7 @@ pub fn ko_bitmap(sim: &mut Sim, seat: Seat, bk: B256, vp: u8) -> u32 {
 
 pub fn mon_stats(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> MonStats {
     let sk = sim.storage_key(bk);
-    Engine::_getTeamMon(sim.world.Engine.battleConfig.get_mut(&sk), seat.phys(vp), U256::from(mon as u64)).stats.clone()
+    Engine::_getTeamMon(sim.world.Engine.battleConfig.get_mut(&sk), seat.phys(vp), U256::from(mon as u64)).stats
 }
 
 pub fn mon_value(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize, idx: MonStateIndexName) -> i64 {
@@ -210,18 +211,6 @@ pub fn mon_current_hp(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -
 pub fn mon_current_stamina(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> i64 {
     mon_value(sim, seat, bk, vp, mon, MonStateIndexName::Stamina)
         + mon_state(sim, seat, bk, vp, mon, MonStateIndexName::Stamina)
-}
-
-pub fn mon_current_speed(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> i64 {
-    mon_value(sim, seat, bk, vp, mon, MonStateIndexName::Speed)
-        + mon_state(sim, seat, bk, vp, mon, MonStateIndexName::Speed)
-}
-
-pub fn mon_types(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> (Type, Type) {
-    (
-        Type::from_u8(mon_value(sim, seat, bk, vp, mon, MonStateIndexName::Type1) as u8),
-        Type::from_u8(mon_value(sim, seat, bk, vp, mon, MonStateIndexName::Type2) as u8),
-    )
 }
 
 pub fn mon_skip_turn(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> bool {
@@ -312,10 +301,6 @@ pub fn move_targets(sim: &mut Sim, seat: Seat, bk: B256, active: usize, slot: U2
     }
 }
 
-pub fn slot_move_type(sim: &mut Sim, bk: B256, slot: U256) -> Type {
-    MoveSlotLib::moveType(&mut sim.world, slot, sim.engine_addr, bk)
-}
-
 /// External move's `accuracy(battleKey)` — duck-typed probe, None when absent.
 pub fn slot_external_accuracy(sim: &mut Sim, bk: B256, slot: U256) -> Option<u32> {
     let target = MoveSlotLib::toIMoveSet(slot);
@@ -334,6 +319,17 @@ pub fn apply_hypothetical(sim: &mut Sim, seat: Seat, vp0: Option<HypoMove>, vp1:
 }
 
 /// Seat-mapped hypothetical from an arbitrary source key (depth search forks a child node).
+/// One silent turn on a scratch fork from `bk`: the CPU (virtual side 1) plays `own`, the opponent
+/// `theirs` (salts 1 and 2), then `read` looks at the fork, which is disposed. None when the turn
+/// reverts (contained, [`Sim::contained`]).
+pub fn probe_turn<R>(sim: &mut Sim, seat: Seat, bk: B256, own: Mv, theirs: Mv, read: impl FnOnce(&mut Sim, B256) -> R) -> Option<R> {
+    let hypo = |m: Mv, salt: u128| Some(HypoMove { move_index: m.move_index, salt, extra_data: m.extra_data });
+    let fork = sim.contained(|sim| apply_hypothetical_from(sim, seat, bk, hypo(theirs, 2), hypo(own, 1)))?;
+    let r = read(sim, fork);
+    sim.dispose_fork(fork);
+    Some(r)
+}
+
 pub fn apply_hypothetical_from(
     sim: &mut Sim,
     seat: Seat,
@@ -352,15 +348,133 @@ pub fn apply_hypothetical_from(
 // Battle view (battle-view.ts) — read-once snapshot of a position.
 // ---------------------------------------------------------------------------
 
-/// Per-slot snapshot: the eager fields every consumer touches. The TS
-/// LazyMonView's heavy fields (stamina / types / statDeltaScore / skip)
-/// are read on demand from the view's `bk` via the readers above instead
-/// of being cached — same values, no cache to keep coherent.
+/// Per-slot snapshot of one mon, read in a single storage lookup per side: HP, KO, base stats and
+/// the sentinel-normalised stat deltas (exactly what [`mon_value`] / [`mon_state`] return), the
+/// skip flag and the types. Evaluators read these instead of making per-feature engine lookups.
 #[derive(Clone, Copy, Debug)]
 pub struct MonSnap {
     pub hp: i64,
     pub max_hp: i64,
     pub ko: bool,
+    /// Base stats and current deltas, indexed by `MonStateIndexName` (Hp ..= SpecialDefense; the
+    /// `I_*` constants).
+    pub base: [u32; 7],
+    pub delta: [i32; 7],
+    pub skip: bool,
+    pub types: (Type, Type),
+}
+
+/// [`MonSnap::base`] / [`MonSnap::delta`] lanes.
+pub const I_HP: usize = 0;
+pub const I_STAMINA: usize = 1;
+pub const I_SPEED: usize = 2;
+pub const I_ATTACK: usize = 3;
+pub const I_DEFENSE: usize = 4;
+pub const I_SP_ATTACK: usize = 5;
+pub const I_SP_DEFENSE: usize = 6;
+
+const SNAP_NONE: MonSnap =
+    MonSnap { hp: 0, max_hp: 0, ko: false, base: [0; 7], delta: [0; 7], skip: false, types: (Type::None, Type::None) };
+
+impl MonSnap {
+    pub fn stamina(&self) -> i64 {
+        self.base[I_STAMINA] as i64 + self.delta[I_STAMINA] as i64
+    }
+
+    pub fn speed(&self) -> i64 {
+        self.base[I_SPEED] as i64 + self.delta[I_SPEED] as i64
+    }
+
+    /// (base, delta) of the five combat stats: attack, defense, sp. attack, sp. defense, speed.
+    fn combat(&self) -> [(u32, i32); 5] {
+        [I_ATTACK, I_DEFENSE, I_SP_ATTACK, I_SP_DEFENSE, I_SPEED].map(|i| (self.base[i], self.delta[i]))
+    }
+
+    /// Σ delta/base over the five combat stats — f64 accumulation in source order.
+    pub fn stat_delta_score(&self) -> f64 {
+        let mut score = 0.0f64;
+        for (base, delta) in self.combat() {
+            if base != 0 {
+                score += delta as f64 / base as f64;
+            }
+        }
+        score
+    }
+
+    /// [`crate::shared::build_damage_calc_context`] for this mon (slot `atk`) attacking `def` (slot
+    /// `def_idx`), from the snapshots.
+    pub fn damage_ctx(&self, atk: usize, def: &MonSnap, def_idx: usize) -> DamageCalcContext {
+        DamageCalcContext {
+            attackerMonIndex: atk as u8,
+            defenderMonIndex: def_idx as u8,
+            attackerAttack: self.base[I_ATTACK],
+            attackerAttackDelta: self.delta[I_ATTACK],
+            attackerSpAtk: self.base[I_SP_ATTACK],
+            attackerSpAtkDelta: self.delta[I_SP_ATTACK],
+            defenderDef: def.base[I_DEFENSE],
+            defenderDefDelta: def.delta[I_DEFENSE],
+            defenderSpDef: def.base[I_SP_DEFENSE],
+            defenderSpDefDelta: def.delta[I_SP_DEFENSE],
+            defenderType1: def.types.0,
+            defenderType2: def.types.1,
+        }
+    }
+
+    /// Σ clamp(ln(1 + delta/base), ±ln 4) over the five combat stats.
+    pub fn stat_sat_score(&self) -> f64 {
+        let cap = 4.0f64.ln();
+        let mut score = 0.0f64;
+        for (base, delta) in self.combat() {
+            if base != 0 {
+                let ratio = 1.0 + delta as f64 / base as f64;
+                score += ratio.max(1e-3).ln().clamp(-cap, cap);
+            }
+        }
+        score
+    }
+}
+
+/// One side's team snapshot: a fixed-capacity slice (no heap allocation per capture), plus the
+/// raw move words of the side's active mon (zero = empty lane, as [`move_slot`] reads them).
+#[derive(Clone, Copy, Debug)]
+pub struct Side {
+    len: usize,
+    mons: [MonSnap; 8],
+    pub active_moves: [U256; 4],
+}
+
+impl std::ops::Deref for Side {
+    type Target = [MonSnap];
+    fn deref(&self) -> &[MonSnap] {
+        &self.mons[..self.len]
+    }
+}
+
+/// Every mon of PHYSICAL side `phys` at `bk`, from one storage lookup (`ko` = that side's KO
+/// bitmap; `active` = the mon whose move words to keep).
+pub fn read_team(sim: &mut Sim, bk: B256, phys: U256, ko: u32, active: usize) -> Side {
+    let len = sim.team_size_phys(phys);
+    let sk = sim.storage_key(bk);
+    let cfg = sim.world.Engine.battleConfig.get_mut(&sk);
+    let (team, states) = if phys == U256::ZERO { (&cfg.p0Team, &cfg.p0States) } else { (&cfg.p1Team, &cfg.p1States) };
+    let mut side = Side { len, mons: [SNAP_NONE; 8], active_moves: team.get(active).map_or([U256::ZERO; 4], |m| m.moves) };
+    for i in 0..len {
+        let (s, st) = (&team[i].stats, &states[i]);
+        let norm = |d: i32| if d == Constants::CLEARED_MON_STATE_SENTINEL { 0 } else { d };
+        let base = [s.hp, s.stamina, s.speed, s.attack, s.defense, s.specialAttack, s.specialDefense];
+        let delta = [st.hpDelta, st.staminaDelta, st.speedDelta, st.attackDelta, st.defenceDelta, st.specialAttackDelta, st.specialDefenceDelta]
+            .map(norm);
+        side.mons[i] = MonSnap {
+            hp: base[I_HP] as i64 + delta[I_HP] as i64,
+            max_hp: base[I_HP] as i64,
+            ko: (ko & (1 << i)) != 0,
+            base,
+            delta,
+            skip: st.shouldSkipTurn,
+            types: (s.type1, s.type2),
+        };
+    }
+    side
 }
 
 pub struct BattleView {
@@ -376,20 +490,9 @@ pub struct BattleView {
     pub cpu_ko: u32,
     pub opp_ko: u32,
     /// Virtual p0 (opponent) side, one entry per team slot.
-    pub p0: Vec<MonSnap>,
+    pub p0: Side,
     /// Virtual p1 (CPU) side.
-    pub p1: Vec<MonSnap>,
-}
-
-fn read_side(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, ko: u32) -> Vec<MonSnap> {
-    let size = team_size(sim, seat, vp);
-    (0..size)
-        .map(|i| {
-            let max_hp = mon_max_hp(sim, seat, bk, vp, i);
-            let hp = max_hp + mon_state(sim, seat, bk, vp, i, MonStateIndexName::Hp);
-            MonSnap { hp, max_hp, ko: (ko & (1 << i)) != 0 }
-        })
-        .collect()
+    pub p1: Side,
 }
 
 /// Read-once snapshot at `bk` (live key or fork key).
@@ -406,29 +509,9 @@ pub fn capture_view(sim: &mut Sim, seat: Seat, bk: B256) -> BattleView {
         cpu_active_id,
         cpu_ko,
         opp_ko,
-        p0: read_side(sim, seat, bk, VOPP, opp_ko),
-        p1: read_side(sim, seat, bk, VCPU, cpu_ko),
+        p0: read_team(sim, bk, seat.phys(VOPP), opp_ko, opp_active),
+        p1: read_team(sim, bk, seat.phys(VCPU), cpu_ko, cpu_active),
     }
-}
-
-/// Σ delta/base over the five combat stats (battle-view.ts
-/// readStatDeltaScore) — f64 accumulation in source order.
-pub fn stat_delta_score(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> f64 {
-    let stats = mon_stats(sim, seat, bk, vp, mon);
-    let mut score = 0.0f64;
-    for (base, idx) in [
-        (stats.attack, MonStateIndexName::Attack),
-        (stats.defense, MonStateIndexName::Defense),
-        (stats.specialAttack, MonStateIndexName::SpecialAttack),
-        (stats.specialDefense, MonStateIndexName::SpecialDefense),
-        (stats.speed, MonStateIndexName::Speed),
-    ] {
-        if base == 0 {
-            continue; // TS: base <= 0 contributes nothing
-        }
-        score += mon_state(sim, seat, bk, vp, mon, idx) as f64 / base as f64;
-    }
-    score
 }
 
 // ---------------------------------------------------------------------------
@@ -448,6 +531,14 @@ fn validate(sim: &mut Sim, seat: Seat, bk: B256, move_index: u8, extra_data: u16
 /// The three candidate buckets. `rng` draws the one team-slot target offered for a move whose
 /// off-chain InputType takes one (self-mon / opponent-mon); other moves draw nothing.
 pub fn calculate_valid_moves(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRng) -> ValidMoves {
+    valid_moves_within(sim, seat, bk, rng, usize::MAX)
+}
+
+/// [`calculate_valid_moves`] for a caller that keeps only the first `room` of the moves followed
+/// by the switches: on a turn with moves, the switches are validated only when fewer than `room`
+/// moves are valid (otherwise none would be kept, and `switches` comes back empty). Validating a
+/// switch draws nothing from `rng`, so the moves and their targets are unchanged.
+pub fn valid_moves_within(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRng, room: usize) -> ValidMoves {
     let t_id = turn_id(sim, bk);
     let p1_team_size = team_size(sim, seat, VCPU);
 
@@ -462,20 +553,16 @@ pub fn calculate_valid_moves(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRn
     let (_, active_mon_index) = active_mon_indices(sim, seat, bk);
 
     // Valid switch targets (i != active, validated).
-    let mut valid_switch_indices: Vec<usize> = Vec::new();
-    for i in 0..p1_team_size {
-        if i != active_mon_index && validate(sim, seat, bk, SWITCH_MOVE_INDEX, i as u16) {
-            valid_switch_indices.push(i);
-        }
-    }
-    let switches: Vec<Mv> = valid_switch_indices
-        .iter()
-        .map(|&i| Mv { move_index: SWITCH_MOVE_INDEX, extra_data: i as u16 })
-        .collect();
+    let valid_switches = |sim: &mut Sim| -> Vec<Mv> {
+        (0..p1_team_size)
+            .filter(|&i| i != active_mon_index && validate(sim, seat, bk, SWITCH_MOVE_INDEX, i as u16))
+            .map(|i| Mv { move_index: SWITCH_MOVE_INDEX, extra_data: i as u16 })
+            .collect()
+    };
 
     // A CPU forced-switch turn returns ONLY valid switches.
     if switch_flag(sim, seat, bk) == 1 {
-        return ValidMoves { no_op: vec![], moves: vec![], switches };
+        return ValidMoves { no_op: vec![], moves: vec![], switches: valid_switches(sim) };
     }
 
     // Enumerate valid moves; pick extraData targets like _calculateValidMoves.
@@ -509,6 +596,7 @@ pub fn calculate_valid_moves(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRn
         }
     }
 
+    let switches = if moves.len() < room { valid_switches(sim) } else { Vec::new() };
     // A single no-op is always offered on a non-forced-switch turn.
     let no_op = vec![Mv { move_index: NO_OP_INDEX, extra_data: 0 }];
     ValidMoves { no_op, moves, switches }
@@ -520,18 +608,6 @@ pub fn pick_uniform(len: usize, rng: &mut JsRng) -> Option<usize> {
         return None;
     }
     Some((rng.next() * len as f64).floor() as usize)
-}
-
-/// The stored data word of a named effect on a mon (by physical side), read as an integer level —
-/// e.g. Baselight / Angery stacks, or a status's degree under a mask. None if the mon does not carry
-/// the effect.
-pub fn effect_level(sim: &mut Sim, bk: B256, phys_side: u64, mon: usize, effect_name: &str) -> Option<u64> {
-    let a = crate::roster::addr_of(effect_name);
-    Engine::getEffects(&mut sim.world, bk, U256::from(phys_side), U256::from(mon as u64))
-        .0
-        .iter()
-        .find(|e| e.effect == a)
-        .map(|e| U256::from_be_bytes(e.data.0).to::<u64>())
 }
 
 // ---------------------------------------------------------------------------
@@ -547,10 +623,19 @@ pub const STATUS_ZAP: u8 = 5;
 /// A mon's status class (0 = none, see `STATUS_*`).
 pub fn mon_status_class(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> u8 {
     // getMonStatusClass, minus its per-call storage-key resolution.
+    status_of(status_lanes(sim, bk), seat.phys(vp), mon)
+}
+
+/// The battle's packed status lanes (`monStatusLanes`), for [`status_of`].
+pub fn status_lanes(sim: &mut Sim, bk: B256) -> U256 {
     let sk = sim.storage_key(bk);
-    let lanes = sim.world.Engine.battleConfig.read(&sk, |c| c.monStatusLanes);
-    let shift = Engine::_statusLaneShift(seat.phys(vp), U256::from(mon as u64));
-    ((U256::from(lanes) >> shift.to::<usize>()) & U256::from(15u64)).to::<u8>()
+    U256::from(sim.world.Engine.battleConfig.read(&sk, |c| c.monStatusLanes))
+}
+
+/// Physical side `phys`'s mon `mon`'s status class in the packed `lanes`.
+pub fn status_of(lanes: U256, phys: U256, mon: usize) -> u8 {
+    let shift = Engine::_statusLaneShift(phys, U256::from(mon as u64));
+    ((lanes >> shift.to::<usize>()) & U256::from(15u64)).to::<u8>()
 }
 
 /// An affliction (burn, frostbite, sleep, panic, zap): not none, not Blessed.
@@ -558,10 +643,9 @@ pub fn is_statused(class: u8) -> bool {
     (STATUS_BURN..=STATUS_ZAP).contains(&class)
 }
 
-/// The mon skips its next action: the engine's skip flag, asleep, or zapped.
-pub fn skips_turn(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, mon: usize) -> bool {
-    let c = mon_status_class(sim, seat, bk, vp, mon);
-    c == STATUS_SLEEP || c == STATUS_ZAP || mon_skip_turn(sim, seat, bk, vp, mon)
+/// The mon skips its next action: asleep or zapped (status `class`), or the engine's skip flag.
+pub fn skips_turn(class: u8, mon: &MonSnap) -> bool {
+    class == STATUS_SLEEP || class == STATUS_ZAP || mon.skip
 }
 
 /// The opposing mon that will be in front when moves land: the peeked switch target when the

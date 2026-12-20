@@ -128,8 +128,7 @@ pub fn slot_order(sim: &mut Sim, bk: B256, side0_packed: U256, side1_packed: U25
 #[cfg(test)]
 mod parity {
     use super::*;
-    use crate::mock2::pack_word;
-    use crate::roster::{address_book, load_roster, Roster};
+    use crate::roster::{load_roster, pack_word, Roster};
     use crate::sim::{pack_side, HypoMove};
     use chomp_engine::Constants::{CLEARED_MON_STATE_SENTINEL, SWITCH_MOVE_INDEX};
     use chomp_engine::Enums::Type;
@@ -178,7 +177,7 @@ mod parity {
 
     /// Lane priorities 3,3,4,6: the top lane ties a switch's priority.
     fn hit(off: u32) -> U256 {
-        pack_word(200, 0, off, Type::Metal as u32, 1, 0, U256::ZERO)
+        pack_word(200, 0, off as u64, Type::Metal as u64, 1, 0, U256::ZERO)
     }
 
     fn pool(roster: &Roster) -> Pool {
@@ -235,11 +234,8 @@ mod parity {
     fn sim_for(p: &Pool, teams: &[Vec<usize>; 2], doubles: bool, book: &std::collections::HashMap<String, chomp_rt::Address>) -> Sim {
         let team = |t: &Vec<usize>| t.iter().map(|&i| p.mons[i].0.clone()).collect::<Vec<_>>();
         let ids = |t: &Vec<usize>| t.iter().map(|&i| p.mons[i].2).collect::<Vec<_>>();
-        if doubles {
-            Sim::new_doubles(4, team(&teams[0]), team(&teams[1]), ids(&teams[0]), ids(&teams[1]), book)
-        } else {
-            Sim::new(4, team(&teams[0]), team(&teams[1]), ids(&teams[0]), ids(&teams[1]), book)
-        }
+        let mode = if doubles { crate::bot::BattleMode::Doubles } else { crate::bot::BattleMode::Singles };
+        Sim::new(mode, [team(&teams[0]), team(&teams[1])], [ids(&teams[0]), ids(&teams[1])], book, crate::sim::Field::None)
     }
 
     fn state(sim: &mut Sim, key: B256, side: usize, mon: usize) -> &mut MonState {
@@ -368,13 +364,13 @@ mod parity {
     fn singles_order_matches_engine() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
         let roster = load_roster(&root);
-        let book = address_book();
+        let book = crate::testutil::book();
         let p = pool(&roster);
         let mut r = Rng(0x5eed_0001);
         let mut t = Tally::default();
         for _game in 0..60 {
             let teams = draft(&p, &mut r);
-            let mut sim = sim_for(&p, &teams, false, &book);
+            let mut sim = sim_for(&p, &teams, false, book);
             let leads = [r.below(4) as u16, r.below(4) as u16];
             sim.execute_turn(SWITCH_MOVE_INDEX, 1, leads[0], SWITCH_MOVE_INDEX, 2, leads[1]);
             let live = sim.battle_key;
@@ -458,13 +454,13 @@ mod parity {
     fn doubles_order_matches_engine() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
         let roster = load_roster(&root);
-        let book = address_book();
+        let book = crate::testutil::book();
         let p = pool(&roster);
         let mut r = Rng(0x5eed_0002);
         let mut t = Tally::default();
         for _game in 0..60 {
             let teams = draft(&p, &mut r);
-            let mut sim = sim_for(&p, &teams, true, &book);
+            let mut sim = sim_for(&p, &teams, true, book);
             let lead = |r: &mut Rng| {
                 let a = r.below(4) as u16;
                 let b = (a + 1 + r.below(3) as u16) % 4;
