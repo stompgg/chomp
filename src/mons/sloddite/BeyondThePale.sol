@@ -105,8 +105,18 @@ contract BeyondThePale is IMoveSet {
         if (target == address(this)) {
             return; // never copy itself
         }
+        // Moves that pick a teammate pick the attacker itself, so a copied pivot can't switch it out.
         IMoveSet(target)
-            .move(engine, battleKey, attackerPlayerIndex, attackerMonIndex, targetBits, activesPacked, 0, rng);
+            .move(
+                engine,
+                battleKey,
+                attackerPlayerIndex,
+                attackerMonIndex,
+                targetBits,
+                activesPacked,
+                uint16(attackerMonIndex),
+                rng
+            );
     }
 
     function stamina(IEngine, bytes32, uint256, uint256) public pure returns (uint32) {

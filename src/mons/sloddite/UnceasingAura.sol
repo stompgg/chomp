@@ -42,9 +42,7 @@ contract UnceasingAura is IAbility, BasicEffect {
         if (ownSlot == NO_SLOT) {
             return (extraData, false);
         }
-        if (
-            engine.getMonCurrentValue(battleKey, targetIndex, monIndex, MonStateIndexName.Stamina) >= STAMINA_LOSS
-        ) {
+        if (engine.getMonCurrentValue(battleKey, targetIndex, monIndex, MonStateIndexName.Stamina) >= STAMINA_LOSS) {
             engine.updateMonState(targetIndex, monIndex, MonStateIndexName.Stamina, -STAMINA_LOSS);
         }
         uint256 victim = _liveOpposingSlot(engine, battleKey, activesPacked, ownSlot);

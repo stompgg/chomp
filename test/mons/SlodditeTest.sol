@@ -16,15 +16,18 @@ import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
 import {FrostbiteStatus} from "../../src/effects/status/FrostbiteStatus.sol";
+import {GildedRecovery} from "../../src/mons/aurox/GildedRecovery.sol";
 import {VolatilePunch} from "../../src/mons/aurox/VolatilePunch.sol";
 import {BubbleBop} from "../../src/mons/ekineki/BubbleBop.sol";
 import {HoneyBribe} from "../../src/mons/embursa/HoneyBribe.sol";
 import {EternalGrudge} from "../../src/mons/ghouliath/EternalGrudge.sol";
+import {InfernalFlame} from "../../src/mons/ghouliath/InfernalFlame.sol";
 import {RiseFromTheGrave} from "../../src/mons/ghouliath/RiseFromTheGrave.sol";
 import {ChosenOne} from "../../src/mons/glob/ChosenOne.sol";
 import {HolyMolt} from "../../src/mons/glob/HolyMolt.sol";
 import {RockPull} from "../../src/mons/gorillax/RockPull.sol";
 import {ChainExpansion} from "../../src/mons/inutia/ChainExpansion.sol";
+import {Initialize} from "../../src/mons/inutia/Initialize.sol";
 import {TripleThink} from "../../src/mons/malalien/TripleThink.sol";
 import {Adaptor} from "../../src/mons/nirvamma/Adaptor.sol";
 import {HardReset} from "../../src/mons/nirvamma/HardReset.sol";
@@ -35,12 +38,14 @@ import {SlodditeLib} from "../../src/mons/sloddite/SlodditeLib.sol";
 import {ThornsAndShrapnel} from "../../src/mons/sloddite/ThornsAndShrapnel.sol";
 import {UnceasingAura} from "../../src/mons/sloddite/UnceasingAura.sol";
 import {Gachachacha} from "../../src/mons/sofabbi/Gachachacha.sol";
+import {GuestFeature} from "../../src/mons/sofabbi/GuestFeature.sol";
+import {RoundTrip} from "../../src/mons/volthare/RoundTrip.sol";
 import {ContagiousSlumber} from "../../src/mons/xmon/ContagiousSlumber.sol";
+import {VitalSiphon} from "../../src/mons/xmon/VitalSiphon.sol";
 
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {DoublesHelper} from "../abstract/DoublesHelper.sol";
-import {defaultBattle} from "../abstract/SlotWire.sol";
-import {sideWord, targetBits} from "../abstract/SlotWire.sol";
+import {defaultBattle, sideWord, targetBits} from "../abstract/SlotWire.sol";
 import {RawDamageMove} from "../mocks/RawDamageMove.sol";
 
 /// @dev Drains up to `amount` stamina from the targeted opposing mon.
@@ -241,10 +246,6 @@ contract SlodditeTest is DoublesHelper {
     }
 
     function _forcedSwitchAs(uint256 monIdx) internal {
-        engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, S, uint16(monIdx));
-    }
-
-    function _forcedSwitch(uint256 monIdx) internal {
         engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, S, uint16(monIdx));
     }
 
@@ -519,9 +520,7 @@ contract SlodditeTest is DoublesHelper {
     }
 
     function test_feed_singles_slodditesOwnBlessedIsKept() public {
-        _blessedFoodSetup(
-            _plain(5000, 10, _inline(20, MoveClass.Physical, Type.Fire, 0, 100, address(blessed)), 0)
-        );
+        _blessedFoodSetup(_plain(5000, 10, _inline(20, MoveClass.Physical, Type.Fire, 0, 100, address(blessed)), 0));
         _t(THORNS, 0, 0, 0);
         assertEq(engine.getMonStatusClass(battleKey, 0, 0), 6, "Sloddite is Blessed");
         _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
@@ -705,6 +704,37 @@ contract SlodditeTest is DoublesHelper {
         _copySweep(_inline(80, MoveClass.Physical, Type.Math, 2, 15, address(zap)));
     }
 
+    /// @dev A mon with five moves can drop its first, which puts its second in slot 0.
+    function test_beyondThePale_realSecondMoveSweep() public {
+        ITypeCalculator tc = ITypeCalculator(address(typeCalc));
+        _copySweep(_a(address(new InfernalFlame(tc, new BurnStatus()))));
+        _copySweep(_a(address(new Initialize())));
+        _copySweep(_a(address(new GuestFeature(tc))));
+        _copySweep(_a(address(new RoundTrip(tc))));
+        _copySweep(_a(address(new GildedRecovery())));
+        _paleSetup(_a(address(new VitalSiphon(tc))));
+        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
+        assertLt(_hp(1, 0), 0);
+    }
+
+    /// @dev Teammate-picking moves have no teammate to pick when copied, so they pick Sloddite.
+    function test_beyondThePale_copiedTeammateMovePicksSloddite() public {
+        Mon[] memory a = new Mon[](3);
+        a[0] = _noFood();
+        a[1] = _slod();
+        a[2] = _food(_a(address(new RoundTrip(ITypeCalculator(address(typeCalc))))), 0);
+        Mon[] memory b = new Mon[](1);
+        b[0] = _plain(50000, 10, _a(address(hit30)), 0);
+        _startWithMode(a, b, _regen(), BATTLE_MODE_SINGLES);
+        engine.executeWithMoves(battleKey, SWITCH_MOVE_INDEX, S, 1, SWITCH_MOVE_INDEX, S, 0);
+        _t(FEED, 2, NO_OP_MOVE_INDEX, 0);
+        assertTrue(_ko(0, 2));
+        _t(PALE, 0, NO_OP_MOVE_INDEX, 0);
+        assertEq(engine.getBattleContext(battleKey).p0ActiveMonIndex, 1, "Sloddite stays in");
+        assertLt(_hp(1, 0), 0, "the copied hit landed");
+    }
+
     // =====================================================================
     // Thorns and Shrapnel
     // =====================================================================
@@ -809,8 +839,7 @@ contract SlodditeTest is DoublesHelper {
         b[0] = _plain(50000, 10, _a(address(hit30)), 0);
         _singles(a, b, _regen());
         _t(FEED, uint16(foodIndex), NO_OP_MOVE_INDEX, 0);
-        uint256 quoted =
-            IMoveSet(address(vines)).getMeta(IEngine(address(engine)), battleKey, 0, 0).basePower;
+        uint256 quoted = IMoveSet(address(vines)).getMeta(IEngine(address(engine)), battleKey, 0, 0).basePower;
         assertEq(quoted, foodIndex == 1 ? vines.FED_BASE_POWER() : vines.basePower(battleKey), "quote matches the cast");
         int32 hp = _hp(1, 0);
         _t(VINES, 0, NO_OP_MOVE_INDEX, 0);
