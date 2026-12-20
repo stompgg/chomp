@@ -138,7 +138,7 @@ contract RunRewardsTest is SubGameHelper {
         registry.setAssigners(assigners, new address[](0));
         registry.assignExp(PLAYER, _one(0), _one(65535));
         vm.prank(PLAYER);
-        vm.expectRevert(MonExp.ExpCapExceeded.selector);
+        vm.expectRevert(RunRewards.ExpCapExceeded.selector);
         registry.spendGlobalExp(_one(0), _one(1));
         assertEq(registry.globalExp(PLAYER), 400);
     }

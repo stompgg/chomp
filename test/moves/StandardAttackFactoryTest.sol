@@ -20,7 +20,7 @@ contract StandardAttackFactoryTest is Test {
     IEngine constant DUMMY_ENGINE = IEngine(address(0));
 
     function setUp() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         typeCalc = new TypeCalculator();
         factory = new StandardAttackFactory(typeCalc);
     }

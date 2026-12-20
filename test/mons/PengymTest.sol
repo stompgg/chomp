@@ -49,7 +49,7 @@ contract PengymTest is Test, BattleHelper {
         typeCalc = new TestTypeCalculator();
         mockOracle = new MockRandomnessOracle();
         defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         commitManager = new DefaultCommitManager(IEngine(address(engine)));
         attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
         postWorkout = new PostWorkout();

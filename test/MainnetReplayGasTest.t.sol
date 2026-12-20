@@ -122,7 +122,7 @@ contract MainnetReplayGasTest is
     }
 
     function _deployStack() internal {
-        engine = new Engine(4, 4);
+        engine = new Engine(4);
         TypeCalculator tc = new TypeCalculator();
         Overclock oc = new Overclock();
         SleepStatus sleepStatus = new SleepStatus();

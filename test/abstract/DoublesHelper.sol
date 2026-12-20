@@ -37,7 +37,7 @@ abstract contract DoublesHelper is Test {
     /// @dev Deploys the engine, registry and type calculator (in that order, so later deployments
     ///      keep their addresses) and approves this contract as matchmaker for ALICE and BOB.
     function _setUpDoubles() internal {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         registry = new TestTeamRegistry();
         typeCalc = new TestTypeCalculator();
         _approveThisMatchmaker(ALICE);

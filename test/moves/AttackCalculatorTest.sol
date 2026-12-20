@@ -29,7 +29,7 @@ contract AttackCalculatorTest is Test, BattleHelper {
 
     function setUp() public {
         // Set up the core components
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         typeCalc = new TypeCalculator();
         mockOracle = new MockRandomnessOracle();
         commitManager = new DefaultCommitManager(engine);

@@ -51,7 +51,7 @@ contract EngineOptimizationTest is Test, BattleHelper {
 
     function setUp() public {
         mockOracle = new MockRandomnessOracle();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         commitManager = new DefaultCommitManager(engine);
         typeCalc = new TestTypeCalculator();
         defaultRegistry = new TestTeamRegistry();
@@ -457,7 +457,7 @@ contract EngineOptimizationTest is Test, BattleHelper {
         internal
         returns (Engine testEngine, SignedCommitManager signedManager, bytes32 battleKey)
     {
-        testEngine = new Engine(3, 1);
+        testEngine = new Engine(1);
         signedManager = new SignedCommitManager(testEngine);
         DefaultMatchmaker localMatchmaker = new DefaultMatchmaker(testEngine);
         TestTeamRegistry registry = new TestTeamRegistry();

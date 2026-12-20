@@ -48,7 +48,7 @@ contract MoveLearningTest is Test {
         // Non-zero day for the gacha streak/quest logic.
         vm.warp(2 days);
 
-        engine = new Engine(MONS_PER_TEAM, MOVES_PER_MON);
+        engine = new Engine(MOVES_PER_MON);
         mockRNG = new MockGachaRNG();
         registry = new GachaTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));
 

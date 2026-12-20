@@ -3,13 +3,15 @@ pragma solidity ^0.8.0;
 
 import {IRunRewards} from "./IRunRewards.sol";
 import {MonOwnership} from "./MonOwnership.sol";
+import {PlayerProfile} from "./PlayerProfile.sol";
 import {Quests} from "./Quests.sol";
 
 /// @notice Pays finished runs (Engine.playSubGame) in points and global exp, and lets players spend
 ///         global exp on mons they own.
 /// @dev A player picks both sides of a run, so the daily limit is what bounds the payout.
-abstract contract RunRewards is IRunRewards, MonOwnership, Quests {
+abstract contract RunRewards is IRunRewards, MonOwnership, PlayerProfile, Quests {
     error InsufficientGlobalExp();
+    error ExpCapExceeded();
 
     event RunSettled(address indexed player, uint256 battlesWon, uint256 points, uint256 globalExp);
     event GlobalExpSpent(address indexed player, uint256[] monIds, uint256[] amounts);
@@ -30,10 +32,11 @@ abstract contract RunRewards is IRunRewards, MonOwnership, Quests {
     /// @dev Reverts unless the caller is the Engine.
     function _assertEngine() internal view virtual;
 
-    function _creditPoints(address player, uint256 points) internal virtual;
-
-    /// @dev Reverts on mismatched lengths, unknown mons, or exp a mon has no room for.
-    function _creditExp(address player, uint256[] calldata monIds_, uint256[] calldata amounts) internal virtual;
+    /// @dev Adds exp to mons up to their cap and returns the total added.
+    function _creditExp(address player, uint256[] calldata monIds_, uint256[] calldata amounts)
+        internal
+        virtual
+        returns (uint256 credited);
 
     function setRunRewards(uint8[RUN_TIERS] calldata points, uint16[RUN_TIERS] calldata exp, uint8 paidRunsPerDay)
         external
@@ -65,7 +68,7 @@ abstract contract RunRewards is IRunRewards, MonOwnership, Quests {
             exp = uint16(tier >> 8);
             runData[player] =
                 (uint256(uint128(data)) + exp) | (today << PAID_DAY_SHIFT) | ((paidToday + 1) << PAID_TODAY_SHIFT);
-            _creditPoints(player, points);
+            _addPoints(player, points);
         }
         emit RunSettled(player, battlesWon, points, exp);
     }
@@ -82,7 +85,9 @@ abstract contract RunRewards is IRunRewards, MonOwnership, Quests {
             revert InsufficientGlobalExp();
         }
         runData[msg.sender] = data - total;
-        _creditExp(msg.sender, monIds_, amounts);
+        if (_creditExp(msg.sender, monIds_, amounts) != total) {
+            revert ExpCapExceeded();
+        }
         emit GlobalExpSpent(msg.sender, monIds_, amounts);
     }
 }

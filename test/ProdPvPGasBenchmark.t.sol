@@ -52,7 +52,7 @@ contract ProdPvPGasBenchmark is BattleHelper, BatchHelper, GasMeasure {
     function setUp() public {
         p0 = vm.addr(P0_PK);
         p1 = vm.addr(P1_PK);
-        engine = new Engine(4, 4);
+        engine = new Engine(4);
         signedMatchmaker = new SignedMatchmaker(engine);
         defaultRegistry = new TestTeamRegistry();
         typeCalc = new TestTypeCalculator();

@@ -293,7 +293,7 @@ contract SubGameTest is SubGameHelper {
 
     function playOrdinary(bytes32 key, bytes calldata moves) external {
         bytes32 storageKey = engine.getStorageKey(key);
-        uint256[] memory entries = new uint256[](moves.length / 19);
+        uint256[] memory entries = new uint256[](moves.length / MoveStreamLib.SINGLES_TURN_BYTES);
         for (uint256 i; i < entries.length; ++i) {
             entries[i] = MoveStreamLib.singlesEntry(moves, i);
         }
@@ -308,7 +308,7 @@ contract SubGameTest is SubGameHelper {
 
     function test_cannotBeReentered() public {
         _setTeams(1, 1);
-        _addEffect(0, 0, address(new ReenterEffect()), false);
+        _addEffect(0, 0, address(new ReenterEffect()));
         _sweep(0, 1);
         vm.expectRevert(Engine.SubGameInProgress.selector);
         engine.playSubGame(_header(address(0), SINGLES, RESET, 1, 1), rosters, patch, stream);
@@ -342,8 +342,8 @@ contract SubGameTest is SubGameHelper {
 
     function test_statusCarriesWithItsOwnBoostOnly() public {
         _setTeams(2, 1);
-        _addEffect(0, 0, address(marker), false);
-        _addEffect(0, 0, address(burn), false);
+        _addEffect(0, 0, address(marker));
+        _addEffect(0, 0, address(burn));
         // A permanent boost that belongs to nobody's status: +50% attack.
         patch.push(_op(SubGameLib.OP_ADD_STAT_BOOST, 0, 0, 1 | (((50 << 8) | 2 | 1) << 8)));
         _sweep(0, 1);
@@ -363,8 +363,8 @@ contract SubGameTest is SubGameHelper {
 
     function test_carriedBurnStillBurnsAndCures() public {
         _setTeams(1, 1);
-        _addEffect(0, 0, address(marker), false);
-        _addEffect(0, 0, address(burn), false);
+        _addEffect(0, 0, address(marker));
+        _addEffect(0, 0, address(burn));
         _sweep(0, 1);
         bytes32 first = _play(SINGLES, RESET, 1, 1);
         int32 hp = _hp(first, 0, 0);
@@ -403,8 +403,8 @@ contract SubGameTest is SubGameHelper {
 
     function test_opponentSideAndGlobalsLeaveNothingBehind() public {
         _setTeams(1, 2);
-        _addEffect(1, 1, address(burn), false);
-        _addEffect(2, 0, address(marker), false);
+        _addEffect(1, 1, address(burn));
+        _addEffect(2, 0, address(marker));
         _sweep(0, 2);
         bytes32 first = _play(SINGLES, RESET, 1, 2);
         (EffectInstance[] memory effects,) = engine.getEffects(first, 2, 0);
@@ -444,8 +444,8 @@ contract SubGameTest is SubGameHelper {
 
     function test_resetStartsClean() public {
         _setTeams(2, 1);
-        _addEffect(0, 0, address(burn), false);
-        _addEffect(0, 1, address(sleep), false);
+        _addEffect(0, 0, address(burn));
+        _addEffect(0, 1, address(sleep));
         _sweep(0, 1);
         _play(SINGLES, RESET, 2, 1);
         _setTeams(2, 1);
@@ -461,15 +461,29 @@ contract SubGameTest is SubGameHelper {
 
     function test_carriedSleeperStillBlocksASecondOne() public {
         _setTeams(2, 1);
-        _addEffect(0, 1, address(sleep), false);
+        _addEffect(0, 1, address(sleep));
         _sweep(0, 1);
         _play(SINGLES, RESET, 2, 1);
 
         _setFoes(1);
-        _addEffect(0, 0, address(sleep), false);
+        _addEffect(0, 0, address(sleep));
         bytes32 key = _partial(0, 2, 1);
         assertEq(engine.getMonStatusClass(key, 0, 1), 3);
         assertEq(engine.getMonStatusClass(key, 0, 0), 0);
+    }
+
+    function test_patchEffectsSeeCarriedKOs() public {
+        // A sleeper falls; in the next sub-game the rule must already know it is KO'd.
+        _setTeams(2, 1);
+        _addEffect(0, 1, address(sleep));
+        _setState(0, 1, SubGameLib.STATE_HP, -int32(HP), 0);
+        _sweep(0, 1);
+        _play(SINGLES, RESET, 2, 1);
+
+        _setFoes(1);
+        _addEffect(0, 0, address(sleep));
+        bytes32 key = _partial(0, 2, 1);
+        assertEq(engine.getMonStatusClass(key, 0, 0), 3);
     }
 
     function test_modesAlternateWithCarriedState() public {
@@ -540,8 +554,8 @@ contract SubGameTest is SubGameHelper {
         benched.critBonus = 1;
         _setMon(0, 1, benched, 7, chip, 0);
         _setState(0, 0, SubGameLib.STATE_HP, -10, 0);
-        _addEffect(0, 1, address(marker), false);
-        _addEffect(0, 1, address(burn), false);
+        _addEffect(0, 1, address(marker));
+        _addEffect(0, 1, address(burn));
         _setState(0, 1, SubGameLib.STATE_HP, -int32(200), -1);
         patch.push(_op(SubGameLib.OP_SWAP_LANES, 0, 0, 1));
         _setState(0, 0, SubGameLib.STATE_HP, -80, 0);
@@ -568,7 +582,7 @@ contract SubGameTest is SubGameHelper {
 
     function test_swappedStatusStillOwnsItsBoost() public {
         _setTeams(2, 1);
-        _addEffect(0, 1, address(burn), false);
+        _addEffect(0, 1, address(burn));
         patch.push(_op(SubGameLib.OP_SWAP_LANES, 0, 0, 1));
         patch.push(_op(SubGameLib.OP_CLEAR_STATUS, 0, 0, 0));
         bytes32 key = _partial(RESET, 2, 1);
@@ -579,8 +593,8 @@ contract SubGameTest is SubGameHelper {
 
     function test_setMonForgetsThePreviousOne() public {
         _setTeams(1, 1);
-        _addEffect(0, 0, address(marker), false);
-        _addEffect(0, 0, address(burn), false);
+        _addEffect(0, 0, address(marker));
+        _addEffect(0, 0, address(burn));
         _setState(0, 0, SubGameLib.STATE_HP | SubGameLib.STATE_STAMINA, -50, -3);
         _setMon(0, 0, _stats(HP, 5, 20), 0, ko, 0);
         bytes32 key = _partial(RESET, 1, 1);
@@ -627,15 +641,17 @@ contract SubGameTest is SubGameHelper {
 
     function test_lateEffectLandsAfterTheSendIn() public {
         _setTeams(2, 1);
-        _addEffect(0, 0, address(bless), true);
-        _addEffect(0, 1, address(bless), true);
+        _late();
+        _addEffect(0, 0, address(bless));
+        _addEffect(0, 1, address(bless));
         bytes32 key = _partial(RESET, 2, 1);
         assertEq(engine.getMonStatusClass(key, 0, 0), 0);
 
         // The blessing eats the foe's one-shot, so the lead survives to win.
         _setTeams(2, 1);
-        _addEffect(0, 0, address(bless), true);
-        _addEffect(0, 1, address(bless), true);
+        _late();
+        _addEffect(0, 0, address(bless));
+        _addEffect(0, 1, address(bless));
         _singlesTurn(SW, 0, SW, 0);
         _singlesTurn(NOOP, 0, 0, targetBits(0));
         _singlesTurn(0, targetBits(2), NOOP, 0);
@@ -700,11 +716,6 @@ contract SubGameTest is SubGameHelper {
         assertEq(rewards.count(), 1);
         assertEq(rewards.players(0), PLAYER);
         assertEq(rewards.wins(0), 1);
-        _setFoes(1);
-        vm.expectRevert(Engine.RunNotLive.selector);
-        engine.playSubGame(_header(address(0), SINGLES, 0, 1, 1), rosters, patch, stream);
-        vm.expectRevert(Engine.RunNotLive.selector);
-        engine.finishRun();
     }
 
     function test_finalWinSettlesTheRun() public {

@@ -1,63 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {Test} from "forge-std/Test.sol";
-
-import {GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON, SWITCH_MOVE_INDEX} from "../src/Constants.sol";
-import {Engine} from "../src/Engine.sol";
+import {BATTLE_MODE_SINGLES, SWITCH_MOVE_INDEX} from "../src/Constants.sol";
 import {Type} from "../src/Enums.sol";
-import {Mon, MonStats} from "../src/Structs.sol";
-import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
+import {IRuleset} from "../src/IRuleset.sol";
+import {Mon} from "../src/Structs.sol";
 
-import {defaultBattle} from "./abstract/SlotWire.sol";
+import {DoublesHelper} from "./abstract/DoublesHelper.sol";
 import {ForceSwitchMove} from "./mocks/ForceSwitchMove.sol";
-import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 
-/// @notice Teams smaller than the Engine's default size: no switch path may reach a lane past the team.
-contract SmallTeamTest is Test {
-    address constant ALICE = address(0x1);
-    address constant BOB = address(0x2);
-
-    Engine engine;
-    bytes32 battleKey;
-
+/// @notice Singles with two mons a side: no switch path may reach a lane past the team.
+contract SmallTeamTest is DoublesHelper {
     function setUp() public {
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
-        TestTeamRegistry registry = new TestTeamRegistry();
-        address[] memory makers = new address[](1);
-        makers[0] = address(this);
-        vm.prank(ALICE);
-        engine.updateMatchmakers(makers, new address[](0));
-        vm.prank(BOB);
-        engine.updateMatchmakers(makers, new address[](0));
-
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(
-            uint160(address(new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Fire, STAMINA_COST: 0, PRIORITY: 3}))))
-        );
+        _setUpDoubles();
+        ForceSwitchMove drag =
+            new ForceSwitchMove(ForceSwitchMove.Args({TYPE: Type.Fire, STAMINA_COST: 0, PRIORITY: 3}));
         Mon[] memory team = new Mon[](2);
-        for (uint256 i; i < 2; ++i) {
-            team[i] = Mon({
-                stats: MonStats({
-                    hp: 100,
-                    stamina: 5,
-                    speed: 10,
-                    attack: 10,
-                    defense: 10,
-                    specialAttack: 10,
-                    specialDefense: 10,
-                    type1: Type.Fire,
-                    type2: Type.None,
-                    critBonus: 0
-                }),
-                ability: 0,
-                moves: moves
-            });
-        }
-        registry.setTeam(ALICE, team);
-        registry.setTeam(BOB, team);
-        (battleKey,) = engine.computeBattleKey(ALICE, BOB);
-        engine.startBattle(defaultBattle(ALICE, BOB, registry, address(this), IMatchmaker(address(this))));
+        team[0] = _mkMon(100, 10, drag);
+        team[1] = team[0];
+        _startWithMode(team, team, IRuleset(address(0)), BATTLE_MODE_SINGLES);
         engine.executeWithMoves(battleKey, SWITCH_MOVE_INDEX, 1, 0, SWITCH_MOVE_INDEX, 2, 0);
         engine.resetCallContext();
     }

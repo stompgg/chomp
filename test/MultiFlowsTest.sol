@@ -38,7 +38,7 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
         p1 = vm.addr(P1_PK);
         p2 = vm.addr(P2_PK);
         p3 = vm.addr(P3_PK);
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         signedMatchmaker = new SignedMatchmaker(engine);
         registry = new TestTeamRegistry();
         typeCalc = new TestTypeCalculator();

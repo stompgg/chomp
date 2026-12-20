@@ -44,7 +44,7 @@ contract GachaFacetsBattleTest is Test {
         // GachaTeamRegistry's day-bucketed quest/streak logic needs a non-zero day.
         vm.warp(2 days);
 
-        engine = new Engine(MONS_PER_TEAM, MOVES_PER_MON);
+        engine = new Engine(MOVES_PER_MON);
         mockOracle = new MockRandomnessOracle();
         mockRNG = new MockGachaRNG();
         registry = new GachaTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));

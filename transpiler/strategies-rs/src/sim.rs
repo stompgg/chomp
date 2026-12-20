@@ -146,14 +146,9 @@ pub struct Sim {
     forks_made: u64,
 }
 
-/// executeWithMoves's transient packing (Engine.sol): storedIndex offset
-/// for real move slots, IS_REAL_TURN_BIT, extraData in bits 8+, salt via
-/// `_packTurn`.
+/// executeWithMoves's transient packing (Engine.sol).
 pub fn pack_turn(mi: u8, salt: u128, extra: u16) -> U256 {
-    let stored = if mi < Constants::SWITCH_MOVE_INDEX { mi + Constants::MOVE_INDEX_OFFSET } else { mi };
-    let encoded = U256::from(stored as u16 | Constants::IS_REAL_TURN_BIT as u16)
-        | (U256::from(extra) << 8);
-    Engine::_packTurn(encoded, salt)
+    Engine::_packRawTurn(U256::from(mi) | (U256::from(extra) << 8) | (U256::from(salt) << 24))
 }
 
 /// Build a side's raw slot-turn word for `executeWithSlotMoves`: slot-0 = (move `m0`, extraData `e0`)

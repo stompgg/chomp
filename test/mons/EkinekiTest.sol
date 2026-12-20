@@ -55,7 +55,7 @@ contract EkinekiTest is Test, BattleHelper {
         typeCalc = new TestTypeCalculator();
         mockOracle = new MockRandomnessOracle();
         defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         commitManager = new DefaultCommitManager(IEngine(address(engine)));
         matchmaker = new DefaultMatchmaker(engine);
         attackFactory = new StandardAttackFactory(ITypeCalculator(address(typeCalc)));
@@ -123,7 +123,7 @@ contract EkinekiTest is Test, BattleHelper {
         assertTrue(bobHpDelta < 0, "Bob should have taken damage from Bubble Bop");
 
         // Now do a fresh battle with single hit to compare
-        Engine engine2 = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        Engine engine2 = new Engine(GAME_MOVES_PER_MON);
         DefaultCommitManager commitManager2 = new DefaultCommitManager(IEngine(address(engine2)));
         DefaultMatchmaker matchmaker2 = new DefaultMatchmaker(engine2);
         TestTeamRegistry registry2 = new TestTeamRegistry();

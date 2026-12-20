@@ -36,7 +36,7 @@ contract SignedMatchmakerTest is Test, BattleHelper {
         p1 = vm.addr(P1_PK);
 
         // Deploy contracts
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         rngOracle = new DefaultRandomnessOracle();
         commitManager = new DefaultCommitManager(engine);
         teamRegistry = new TestTeamRegistry();

@@ -29,7 +29,7 @@ contract MatchmakerTest is Test, BattleHelper {
 
     function setUp() public {
         defaultOracle = new DefaultRandomnessOracle();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         commitManager = new DefaultCommitManager(engine);
         typeCalc = new TestTypeCalculator();
         defaultRegistry = new TestTeamRegistry();

@@ -3,21 +3,23 @@ pragma solidity ^0.8.0;
 
 import {MOVE_LANES_PER_MON} from "../Constants.sol";
 import {Type} from "../Enums.sol";
-import {Mon, MonStats} from "../Structs.sol";
+import {MonStats} from "../Structs.sol";
 
 /// @notice Calldata layouts of a self-play sub-game: the header word and the patch ops.
-/// @dev Header: [rewards 160 | mode 8 | flags 8 | p0Size 8 | p1Size 8], low bits first.
+/// @dev Header: [rewards 160 | mode 8 | flags 8 | p0Size 8 | p1Size 8 | lateWords 16], low bits first. The
+///      patch's last `lateWords` words are ops applied after the send-in instead of before it.
 ///      Op head: [op 8 | side 8 | lane 8 | payload 232], low bits first, followed by the op's extra words:
-///        OP_SET_MON        + stats, ability, 4 move words
+///        OP_SET_MON        + stats (MonStats' storage lanes), ability, 4 move words
 ///        OP_SET_STATE      payload [fields 8 | hpDelta 32 | staminaDelta 32]; fields is a STATE_* mask
-///        OP_ADD_EFFECT     payload [effect 160 | afterSendIn 8], + extra data; side 2 = global
+///        OP_ADD_EFFECT     payload [effect 160], + extra data; side 2 = global
 ///        OP_CLEAR_STATUS
 ///        OP_ADD_STAT_BOOST payload [isPerm 8 | StatBoostLib stat data 80]
 ///        OP_SWAP_LANES     payload [other lane 8]
+///      A lane a new mon takes, on either side, needs OP_SET_MON: mon words are never cleared.
 library SubGameLib {
     error InvalidOp();
 
-    uint256 internal constant FLAG_RESET = 0x1; // Start a new run: nothing carries over
+    uint256 internal constant FLAG_RESET = 0x1; // Start a new run
     uint256 internal constant FLAG_FINAL = 0x2; // Winning this sub-game finishes the run
     uint256 internal constant FLAG_REST_REGEN_ONLY = 0x4; // Round-end stamina belongs to a global effect
 
@@ -31,16 +33,25 @@ library SubGameLib {
     uint256 internal constant STATE_HP = 0x1;
     uint256 internal constant STATE_STAMINA = 0x2;
 
-    function decodeHeader(uint256 header)
-        internal
-        pure
-        returns (address rewards, uint8 mode, uint256 flags, uint256 p0Size, uint256 p1Size)
-    {
-        rewards = address(uint160(header));
-        mode = uint8(header >> 160);
-        flags = uint8(header >> 168);
-        p0Size = uint8(header >> 176);
-        p1Size = uint8(header >> 184);
+    function rewardsOf(uint256 header) internal pure returns (address) {
+        return address(uint160(header));
+    }
+
+    function modeOf(uint256 header) internal pure returns (uint8) {
+        return uint8(header >> 160);
+    }
+
+    function hasFlag(uint256 header, uint256 flag) internal pure returns (bool) {
+        return (header >> 168) & flag != 0;
+    }
+
+    function sizesOf(uint256 header) internal pure returns (uint256 p0Size, uint256 p1Size) {
+        return (uint8(header >> 176), uint8(header >> 184));
+    }
+
+    /// @dev Index of the first late op in a patch of `length` words.
+    function lateStart(uint256 header, uint256 length) internal pure returns (uint256) {
+        return length - uint16(header >> 192);
     }
 
     /// @dev Number of words an op occupies, head included.
@@ -57,10 +68,8 @@ library SubGameLib {
         return 1;
     }
 
-    /// @dev OP_SET_MON's words at `i`. The stats word uses MonStats' storage lanes.
-    function decodeMon(uint256[] calldata patch, uint256 i) internal pure returns (Mon memory mon) {
-        uint256 word = patch[i + 1];
-        mon.stats = MonStats({
+    function decodeStats(uint256 word) internal pure returns (MonStats memory) {
+        return MonStats({
             hp: uint32(word),
             stamina: uint32(word >> 32),
             speed: uint32(word >> 64),
@@ -72,10 +81,5 @@ library SubGameLib {
             type2: Type(uint8(word >> 232)),
             critBonus: uint8(word >> 240)
         });
-        mon.ability = patch[i + 2];
-        mon.moves = new uint256[](MOVE_LANES_PER_MON);
-        for (uint256 k; k < MOVE_LANES_PER_MON; ++k) {
-            mon.moves[k] = patch[i + 3 + k];
-        }
     }
 }

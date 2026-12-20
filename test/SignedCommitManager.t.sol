@@ -39,7 +39,7 @@ abstract contract SignedCommitManagerTestBase is BattleHelper, SignedCommitHelpe
 
         mockOracle = new MockRandomnessOracle();
         defaultRegistry = new TestTeamRegistry();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         signedCommitManager = new SignedCommitManager(IEngine(address(engine)));
         matchmaker = new DefaultMatchmaker(engine);
         moveFactory = new TestMoveFactory();

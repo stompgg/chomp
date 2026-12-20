@@ -30,7 +30,7 @@ contract CPUTest is Test {
 
     function setUp() public {
         defaultOracle = new DefaultRandomnessOracle();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         teamRegistry = new TestTeamRegistry();
     }
 

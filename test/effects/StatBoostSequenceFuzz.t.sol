@@ -46,7 +46,7 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
     function setUp() public {
         mockOracle = new MockRandomnessOracle();
         registry = new TestTeamRegistry();
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         commitManager = new DefaultCommitManager(IEngine(address(engine)));
         matchmaker = new DefaultMatchmaker(engine);
         script = new BoostScriptMove();
@@ -87,21 +87,17 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
         op.mul = (s >> 44) & 1 == 1;
     }
 
-    function _key(uint8 caller) internal view returns (uint168) {
-        return StatBoostLib.sourceKey(address(script.callers(caller)));
-    }
-
     function _modelApply(BoostOp memory op) internal {
         if (op.kind == 2) {
             delete sources;
             return;
         }
-        uint168 key = _key(op.caller);
+        address source = address(script.callers(op.caller));
         uint256 n = sources.length;
         uint256 found = n;
         for (uint256 i; i < n; ++i) {
-            (bool perm, uint168 k) = StatBoostLib.unpackBoostHeader(sources[i]);
-            if (k == key && perm == op.perm) {
+            (bool perm, address s) = StatBoostLib.unpackBoostHeader(sources[i]);
+            if (s == source && perm == op.perm) {
                 found = i;
                 break;
             }
@@ -120,12 +116,12 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
             boosts[1] = StatBoostToApply(MonStateIndexName(op.statB), op.pct, boostType);
         }
         if (found == n) {
-            sources.push(StatBoostReference.packBoostData(key, op.perm, boosts));
+            sources.push(StatBoostReference.packBoostData(uint168(uint160(source)) << 8, op.perm, boosts));
             return;
         }
         (,, uint8[5] memory p, uint8[5] memory c, bool[5] memory m) = StatBoostReference.unpackBoostData(sources[found]);
         (p, c, m) = StatBoostReference.mergeExistingAndNewBoosts(p, c, m, boosts);
-        sources[found] = StatBoostReference.packBoostDataWithArrays(key, op.perm, p, c, m);
+        sources[found] = StatBoostReference.packBoostDataWithArrays(uint168(uint160(source)) << 8, op.perm, p, c, m);
     }
 
     function _expected(uint32[5] memory base) internal view returns (int32[5] memory deltas) {

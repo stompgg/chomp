@@ -750,12 +750,12 @@ contract GachaTeamRegistry is
         }
     }
 
-    function _creditPoints(address player, uint256 points) internal override {
-        _addPoints(player, points);
-    }
-
-    function _creditExp(address player, uint256[] calldata monIds_, uint256[] calldata amounts) internal override {
-        _addExp(player, monIds_, amounts, true);
+    function _creditExp(address player, uint256[] calldata monIds_, uint256[] calldata amounts)
+        internal
+        override
+        returns (uint256)
+    {
+        return _addExp(player, monIds_, amounts);
     }
 
     function onBattleEnd(bytes32 battleKey) external override {

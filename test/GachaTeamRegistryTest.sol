@@ -56,7 +56,7 @@ contract GachaTeamRegistryTest is Test {
         // the daily-multiplier / quest-eligibility branches never trigger on the first battle.
         vm.warp(2 days);
 
-        engine = new Engine(GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON);
+        engine = new Engine(GAME_MOVES_PER_MON);
         mockRNG = new MockGachaRNG();
 
         gachaTeamRegistry =
