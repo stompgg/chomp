@@ -271,13 +271,13 @@ earn is bounded by the registry's daily limit.
 - **Boundary**: HP, stamina, KOs and statuses (with the boosts they own) carry. Every other effect and
   boost, the opponent side, global effects and the KV store are dropped, without hooks.
 - **Patch** (`SubGameLib`): ordered ops that set mons, HP/stamina, effects, statuses and boosts, or swap
-  lanes. An effect flagged `afterSendIn` lands after turn 0. Unknown ops revert.
+  lanes. The header counts trailing "late" words, applied after the send-in. Unknown ops revert.
 - **Reserve**: `teamSizes` holds the fielded counts; a player lane past it is the bench, untouched by the
   battle. Its KO is kept out of `koBitmaps`, which the wipe check compares for equality.
 - **Settling**: `IRunRewards.settleRun` is called once per run, on a loss, a `FLAG_FINAL` win,
   `finishRun()`, or a reset over a live run.
-- **Clients** preview with the generated engine: `_startSubGame`, then step turns and apply late ops with
-  `_applyPatch(..., true)`. `playSubGame` itself is stubbed in both simulations.
+- **Clients** preview with the generated engine: `_startSubGame`, then step turns and apply the late ops
+  with `_applyPatch` after turn 0. `playSubGame` itself is stubbed in both simulations.
 
 ### Key Interfaces
 
