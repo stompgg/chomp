@@ -16,9 +16,11 @@ interface ITeamRegistry {
     // consent for flagged seats (D19).
     function isWhitelistedOpponent(address addr) external view returns (bool);
 
+    // Each side's battle mons and its roster word, the Engine's start-event summary: one 32-bit lane per mon,
+    // [monId 8 | facet 4 | four catalog move lanes 4x4, 0xF = empty | 0].
     function getTeams(address p0, uint256 p0TeamIndex, address p1, uint256 p1TeamIndex)
         external
-        returns (Mon[] memory, Mon[] memory);
+        returns (Mon[] memory p0Team, Mon[] memory p1Team, uint256 p0Roster, uint256 p1Roster);
     function getTeamCount(address player) external returns (uint256);
     function getMonRegistryIndicesForTeam(address player, uint256 teamIndex) external returns (uint256[] memory);
     function getOrderedLiveTeams(address player) external view returns (uint256[] memory slots);

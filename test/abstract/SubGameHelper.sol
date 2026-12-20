@@ -16,13 +16,11 @@ contract SubGameEngine is Engine {
     constructor() Engine(GAME_MOVES_PER_MON) {}
 
     /// @dev Starts a singles sub-game and plays every turn of `moves` (possibly none).
-    function playPartial(
-        uint256 header,
-        uint256[2] calldata rosters,
-        uint256[] calldata patch,
-        bytes calldata moves
-    ) external returns (bytes32 battleKey) {
-        battleKey = _startSubGame(header, rosters, patch);
+    function playPartial(uint256 header, uint256[] calldata patch, bytes calldata moves)
+        external
+        returns (bytes32 battleKey)
+    {
+        battleKey = _startSubGame(header, patch);
         bytes32 storageKey = _getStorageKey(battleKey);
         for (uint256 i; i < moves.length / MoveStreamLib.SINGLES_TURN_BYTES; ++i) {
             _executeBatchedEntry(battleKey, storageKey, MoveStreamLib.singlesEntry(moves, i), false);
@@ -31,14 +29,11 @@ contract SubGameEngine is Engine {
     }
 
     /// @dev Starts a doubles sub-game and plays its send-in.
-    function playPartialSlots(
-        uint256 header,
-        uint256[2] calldata rosters,
-        uint256[] calldata patch,
-        uint256 side0,
-        uint256 side1
-    ) external returns (bytes32 battleKey) {
-        battleKey = _startSubGame(header, rosters, patch);
+    function playPartialSlots(uint256 header, uint256[] calldata patch, uint256 side0, uint256 side1)
+        external
+        returns (bytes32 battleKey)
+    {
+        battleKey = _startSubGame(header, patch);
         _executeBatchedSlotEntry(battleKey, _getStorageKey(battleKey), side0, side1, false);
         this.resetCallContext();
     }

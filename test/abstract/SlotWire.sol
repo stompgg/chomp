@@ -77,3 +77,11 @@ function signSeatFill(
     (uint8 v, bytes32 r, bytes32 s) = _VM.sign(pk, digest);
     return abi.encodePacked(r, s, v);
 }
+
+/// @dev BattleComplete's result word.
+function battleResult(address winner, uint256 side, uint8 reason, uint256 turns, uint256 koBitmaps)
+    pure
+    returns (uint256)
+{
+    return uint256(uint160(winner)) | (side << 160) | (uint256(reason) << 168) | (turns << 176) | (koBitmaps << 192);
+}

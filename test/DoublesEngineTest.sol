@@ -17,7 +17,7 @@ import {IRandomnessOracle} from "../src/rng/IRandomnessOracle.sol";
 import {IEngine} from "../src/IEngine.sol";
 
 import {DoublesHelper} from "./abstract/DoublesHelper.sol";
-import {defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {battleResult, defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {EntryStrikeAbility} from "./mocks/EntryStrikeAbility.sol";
 import {OrderRecorderAbility} from "./mocks/OrderRecorderAbility.sol";
@@ -530,6 +530,33 @@ contract DoublesEngineTest is DoublesHelper {
         );
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), 0, "rest + regen");
         assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Stamina), -2, "attacker");
+    }
+
+    /// @dev The result names the winning side, the knockouts and every turn played, the send-in and the last
+    ///      one included.
+    function test_battleCompleteDescribesTheEnd() public {
+        for (uint8 mode = BATTLE_MODE_SINGLES; mode <= BATTLE_MODE_DOUBLES; ++mode) {
+            Mon[] memory bTeam = new Mon[](2);
+            (bTeam[0], bTeam[1]) = (_mkMon(1000, 60, killAttack), _mkMon(1000, 50, killAttack));
+            Mon[] memory frail = new Mon[](2);
+            (frail[0], frail[1]) = (_mkMon(100, 40, weakAttack), _mkMon(100, 30, weakAttack));
+            _startWithMode(frail, bTeam, IRuleset(address(0)), mode);
+            uint256 rest = _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
+            if (mode == BATTLE_MODE_DOUBLES) {
+                _turn0(0, 1, 0, 1);
+                engine.executeWithSlotMoves(battleKey, rest, rest);
+                vm.expectEmit(address(engine));
+                emit Engine.BattleComplete(battleKey, battleResult(BOB, 1, END_KO, 3, 0x0003));
+                engine.executeWithSlotMoves(battleKey, rest, _side(0, targetBits(A0), 0, targetBits(A1)));
+            } else {
+                engine.executeWithMoves(battleKey, SWITCH_MOVE_INDEX, 1, 0, SWITCH_MOVE_INDEX, 1, 0);
+                engine.executeWithMoves(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0, 1, targetBits(A0));
+                engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, 1, 1);
+                vm.expectEmit(address(engine));
+                emit Engine.BattleComplete(battleKey, battleResult(BOB, 1, END_KO, 4, 0x0003));
+                engine.executeWithMoves(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0, 1, targetBits(A0));
+            }
+        }
     }
 
     function test_sideWipe_winnerStopsRemainingActions() public {
