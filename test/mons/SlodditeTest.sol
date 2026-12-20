@@ -353,9 +353,10 @@ contract SlodditeTest is DoublesHelper {
         Mon[] memory a = new Mon[](1);
         a[0] = _slod();
         Mon[] memory b = new Mon[](2);
-        b[0] = _foe(60, 10);
+        b[0] = _foe(45, 10);
         b[1] = _foe(5000, 10);
         _singles(a, b, _regen());
+        assertFalse(_ko(1, 0), "survives the send-in hit");
         _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
         assertTrue(_ko(1, 0), "worn down by the aura alone");
         int32 st = _stam(0, 0);

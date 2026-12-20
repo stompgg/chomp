@@ -14,7 +14,7 @@ import {TargetLib} from "../../lib/TargetLib.sol";
 /// @notice At the end of every turn Sloddite is active, it loses stamina and chips an opposing mon.
 /// @dev Runs before the Engine's round-end regen, so the loss cancels that regen and stamina never drops below 0.
 contract UnceasingAura is IAbility, BasicEffect {
-    uint32 public constant BASE_POWER = 30;
+    uint32 public constant BASE_POWER = 20;
     int32 public constant STAMINA_LOSS = 1;
 
     function activateOnSwitch(IEngine engine, bytes32 battleKey, uint256 playerIndex, uint256 monIndex) external {
