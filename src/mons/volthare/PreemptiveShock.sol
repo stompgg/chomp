@@ -13,7 +13,7 @@ import {QuickstormLib} from "./QuickstormLib.sol";
 contract PreemptiveShock is IAbility {
     ITypeCalculator immutable TYPE_CALCULATOR;
 
-    uint32 public constant BASE_POWER = 15;
+    uint32 public constant BASE_POWER = 10;
     uint32 public constant DEFAULT_VOL = 10;
 
     constructor(ITypeCalculator _TYPE_CALCULATOR) {
