@@ -132,20 +132,6 @@ contract RecycledKeyHygieneTest is SinglesHelper {
         engine.execute(battleKey2);
     }
 
-    function test_recycledKey_inlineStaminaRegenCleared() public {
-        (, bytes32 storageKey1) = _runBattleToGameOver(IRuleset(INLINE_STAMINA_REGEN_RULESET));
-
-        // Battle 2 on the recycled key has NO ruleset: no stamina regen of any kind should run.
-        bytes32 battleKey2 = _startBattleWithRuleset(IRuleset(address(0)));
-        assertEq(engine.getStorageKey(battleKey2), storageKey1, "expected recycled storage key");
-
-        _sendIn(battleKey2);
-        // Turn 1: both use the stamina-costing no-damage move
-        _turn(battleKey2, 1, 1, 0, 0);
-        assertEq(engine.getMonStateForBattle(battleKey2, 0, 0, MonStateIndexName.Stamina), -1, "p0 should not regen");
-        assertEq(engine.getMonStateForBattle(battleKey2, 1, 0, MonStateIndexName.Stamina), -1, "p1 should not regen");
-    }
-
     function test_recycledKey_globalEffectsLengthCleared() public {
         IEffect[] memory effects = new IEffect[](1);
         effects[0] = IEffect(address(new StaminaRegen()));

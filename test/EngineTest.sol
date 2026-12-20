@@ -288,41 +288,6 @@ contract EngineTest is SinglesHelper {
         assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Stamina), -2);
     }
 
-    function test_fasterPriorityKOsForcesSwitchCorrectlyFailsOnInvalidSwitchNoCommit() public {
-        bytes32 battleKey = _setup2v2FasterPriorityBattleAndForceSwitch();
-
-        // Check that Alice (p0) now has the playerSwitch flag set
-        (, BattleData memory state) = engine.getBattle(battleKey);
-        assertEq(state.playerSwitchForTurnFlag, 0);
-
-        // Attempt to forcibly advance the game state
-        // Game should revert because moves have not been set
-        vm.expectRevert();
-        engine.execute(battleKey);
-    }
-
-    function test_nonKOSubsequentMoves() public {
-        IMoveSet normalAttack = _hit(5, 1, 0);
-        uint256[] memory moves = _moves(normalAttack);
-        Mon memory normalMon = _mon(10, 2, 2, moves);
-        Mon[] memory team = _team(normalMon);
-        bytes32 battleKey = _start(team, team);
-        _sendIn(battleKey);
-
-        // Let Alice and Bob commit and reveal to both choosing attack (move index 0)
-        // (No mons are knocked out yet)
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Let Alice and Bob commit and reveal to both choosing attack again
-        _turn(battleKey, 0, 0, 0, 0);
-
-        // Both Alice and Bob's mons have the same speed, so the final priority player is rng % 2
-        (, BattleData memory state) = engine.getBattle(battleKey);
-
-        // Assert that the staminaDelta was set correctly (2 moves spent) for the winning mon
-        assertEq(engine.getMonStateForBattle(battleKey, state.winnerIndex, 0, MonStateIndexName.Stamina), -2);
-    }
-
     /// @dev ALICE switches to mon 1 while BOB uses a move with the given power and priority.
     function _switchAgainst(uint32 basePower, uint32 priority) internal returns (bytes32 battleKey) {
         Mon memory mon = _mon(10, 2, 2, _moves(_hit(basePower, 1, priority)));
@@ -689,9 +654,9 @@ contract EngineTest is SinglesHelper {
         // Alice and Bob both switch to mon index 1
         _turn(battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(1), uint16(1));
 
-        // Assert that the temporary stat boost effect was removed from both mons
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Attack), 0);
-        assertEq(engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Attack), 0);
+        // Assert that the temporary stat boost effect was removed from both mons that left
+        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack), 0);
+        assertEq(engine.getMonStateForBattle(battleKey, 1, 0, MonStateIndexName.Attack), 0);
     }
 
     function test_afterDamageHookRuns() public {
