@@ -161,8 +161,12 @@ contract SwitchInEffectTest is SubGameHelper {
     // --- doubles ------------------------------------------------------------
 
     function _doublesScript(uint256 turns) internal returns (bytes32) {
+        return _doublesScriptWith(_zapConfig(SIDE_0), turns);
+    }
+
+    function _doublesScriptWith(uint256 config, uint256 turns) internal returns (bytes32) {
         _teams(3, 3);
-        _addSwitchIn(_zapConfig(SIDE_0));
+        _addSwitchIn(config);
         _slotTurn(sideWord(SW, 0, SW, 1, 1), sideWord(SW, 0, SW, 1, 0));
         // The foe knocks out player slot 0; the Zapped player mons lose this turn.
         if (turns > 1) {
@@ -256,6 +260,61 @@ contract SwitchInEffectTest is SubGameHelper {
         assertEq(_delta(key, 0, 0, MonStateIndexName.Stamina), 0);
         assertEq(_delta(key, 0, 1, MonStateIndexName.Hp), -30);
         assertEq(_delta(key, 0, 1, MonStateIndexName.Stamina), 0);
+    }
+
+    // --- once per mon ---------------------------------------------------------
+
+    uint256 constant ONCE = 1 << 13;
+
+    function _seenMask(bytes32 key) internal view returns (uint256) {
+        (EffectInstance[] memory globals,) = engine.getEffects(key, 2, 0);
+        return (uint256(globals[0].data) >> 72) & 0xFFFF;
+    }
+
+    /// @dev Perm Attack x1.5 and stamina -1 on side 0; mon 0 and mon 1 each arrive twice.
+    function _reArrivalScript(uint256 onceBit) internal returns (bytes32) {
+        _teams(2, 1);
+        _addSwitchIn(SIDE_0 | onceBit | (1 << 15) | (50 << 24) | (uint256(uint8(int8(-1))) << 64));
+        _singlesTurn(SW, 0, SW, 0);
+        _singlesTurn(SW, 1, NOOP, 0);
+        _singlesTurn(SW, 0, NOOP, 0);
+        _singlesTurn(SW, 1, NOOP, 0);
+        return _singles(RESET | SubGameLib.FLAG_REST_REGEN_ONLY, 2, 1);
+    }
+
+    function test_onceActsOnEachMonsFirstArrivalOnly() public {
+        bytes32 key = _reArrivalScript(ONCE);
+        for (uint256 mon; mon < 2; ++mon) {
+            assertEq(_delta(key, 0, mon, MonStateIndexName.Attack), 50, "one Perm stack");
+            assertEq(_delta(key, 0, mon, MonStateIndexName.Stamina), -1, "stamina once");
+        }
+        assertEq(_seenMask(key), 0x3);
+    }
+
+    function test_withoutOnceEveryArrivalActs() public {
+        bytes32 key = _reArrivalScript(0);
+        for (uint256 mon; mon < 2; ++mon) {
+            assertEq(_delta(key, 0, mon, MonStateIndexName.Attack), 125, "two Perm stacks");
+            assertEq(_delta(key, 0, mon, MonStateIndexName.Stamina), -2);
+        }
+        assertEq(_seenMask(key), 0, "nothing tracked");
+    }
+
+    function test_onceMarksABlockedArrival() public {
+        _teams(2, 1);
+        _addEffect(0, 1, address(burn));
+        _addSwitchIn(_zapConfig(SIDE_0) | ONCE);
+        _singlesTurn(SW, 0, SW, 0);
+        _singlesTurn(SW, 1, NOOP, 0);
+        bytes32 key = _singles(RESET, 2, 1);
+        assertEq(_status(key, 0, 1), BURN);
+        assertEq(_seenMask(key), 0x3, "the gated arrival counts");
+    }
+
+    function test_onceMarksDoublesReplacement() public {
+        bytes32 key = _doublesScriptWith(_zapConfig(SIDE_0) | ONCE, 3);
+        assertEq(_status(key, 0, 2), ZAP);
+        assertEq(_seenMask(key), 0x7, "side 0 mons 0-2; side 1 is filtered before marking");
     }
 
     // --- campaign usage -----------------------------------------------------

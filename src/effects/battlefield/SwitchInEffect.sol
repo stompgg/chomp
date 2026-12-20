@@ -14,20 +14,24 @@ import {IEffect} from "../IEffect.sol";
 /// @dev extraData, low bits first; a zero field does nothing:
 ///        bits   0-7    sides: bit 0 = side 0 arrivals, bit 1 = side 1 arrivals
 ///        bits   8-12   stat lane k divides instead of multiplying
-///        bit    15     stat boost is Perm (else Temp, dropped on switch-out)
+///        bit    13     once: act only on each mon's first arrival while this instance lives
+///        bit    15     stat boost is Perm (else Temp, dropped on switch-out); without once it stacks per arrival
 ///        bits  16-55   stat lane k percent, 8 bits each; lane k = MonStateIndexName(2 + k),
 ///                      i.e. Speed, Attack, Defense, SpecialAttack, SpecialDefense
 ///        bits  56-63   int8 HP change in percent of max HP: heals up to full, or deals damage
 ///        bits  64-71   int8 stamina change: restores up to max, or drains down to 0
+///        bits  72-87   seen mask written by the effect, bit side * 8 + monIndex; leave 0
 ///        bits  96-255  effect added to the arriving mon with extraData 0 (status gate applies)
 ///      Applied in that order: effect, stat boost, stamina, HP.
 contract SwitchInEffect is BasicEffect {
     uint256 private constant DIVIDE_SHIFT = 8;
+    uint256 private constant ONCE_BIT = 1 << 13;
     uint256 private constant PERM_BIT = 1 << 15;
     uint256 private constant PERCENT_SHIFT = 16;
     uint256 private constant PERCENTS_MASK = (uint256(1) << 40) - 1;
     uint256 private constant HP_SHIFT = 56;
     uint256 private constant STAMINA_SHIFT = 64;
+    uint256 private constant SEEN_SHIFT = 72;
     uint256 private constant EFFECT_SHIFT = 96;
     uint256 private constant STAT_LANES = 5;
     int256 private constant PERCENT_DENOM = 100;
@@ -50,6 +54,14 @@ contract SwitchInEffect is BasicEffect {
         if ((config >> targetIndex) & 1 == 0) {
             return (extraData, false);
         }
+        if (config & ONCE_BIT != 0) {
+            // Marked before acting, so an arrival whose actions are no-ops (a status-gated Zap) still uses it up.
+            uint256 seenBit = uint256(1) << (SEEN_SHIFT + targetIndex * 8 + monIndex);
+            if (config & seenBit != 0) {
+                return (extraData, false);
+            }
+            config |= seenBit;
+        }
         address effect = address(uint160(config >> EFFECT_SHIFT));
         if (effect != address(0)) {
             engine.addEffect(targetIndex, monIndex, IEffect(effect), bytes32(0));
@@ -65,7 +77,7 @@ contract SwitchInEffect is BasicEffect {
         if (hpPercent != 0) {
             _changeHp(engine, battleKey, targetIndex, monIndex, hpPercent);
         }
-        return (extraData, false);
+        return (bytes32(config), false);
     }
 
     function _boost(IEngine engine, uint256 side, uint256 monIndex, uint256 config) private {
