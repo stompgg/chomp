@@ -396,6 +396,22 @@ contract DoublesEngineTest is DoublesHelper {
         assertLt(aFirst, 16);
     }
 
+    function test_switchOutDropsTempBoosts() public {
+        (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
+        aTeam[0] = _mkMon(1000, 40, new FastAllySpeedBoost());
+        _startDoubles(aTeam, bTeam);
+        _turn0(0, 1, 0, 1);
+        uint256 idle = _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
+        for (uint16 slot; slot < 2; ++slot) {
+            engine.executeWithSlotMoves(battleKey, _side(0, slot, NO_OP_MOVE_INDEX, 0), idle);
+            assertGt(engine.getMonStateForBattle(battleKey, 0, slot, MonStateIndexName.Speed), 0);
+        }
+        engine.executeWithSlotMoves(battleKey, _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 3), idle);
+        for (uint256 mon; mon < 2; ++mon) {
+            assertEq(engine.getMonStateForBattle(battleKey, 0, mon, MonStateIndexName.Speed), 0);
+        }
+    }
+
     function test_forcedDualKO_benchCollision_coercesDistinctFills() public {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
         bTeam[0] = _mkMon(100, 20, weakAttack);

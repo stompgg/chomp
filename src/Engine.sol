@@ -5555,6 +5555,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     battleKey, config, battle, rng, side, side, currentActive, EffectStep.OnMonSwitchOut, "", outCount
                 );
             }
+            // After the pass, so switch-out effects still see the boosted stats.
+            if (_boostCountOf(config, side, currentActive) != 0) {
+                _inlineStatBoostSwitchOut(config, side, currentActive);
+            }
             uint256 gLen = config.globalEffectsLength;
             if (gLen > 0) {
                 _runEffectsForMon(

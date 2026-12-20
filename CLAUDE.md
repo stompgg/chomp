@@ -440,7 +440,7 @@ How it works:
   the stat lanes it touched, from the words) — NOT an effect-list entry, so effect passes never iterate boost sources.
   Sources are keyed by `msg.sender`, so each move/ability/effect
   stacks independently and can remove its own boost. Boosts are **multiplicative** per source; `Temp`
-  boosts are dropped on switch-out by a direct `_inlineStatBoostSwitchOut` call in `_handleSwitch`,
+  boosts are dropped on switch-out by a direct `_inlineStatBoostSwitchOut` call in `_handleSwitch` and `_handleSlotSwitch`,
   `Perm` ones persist.
 - Boosts apply only to the 5 stat deltas: `Speed`, `Attack`, `Defense`, `SpecialAttack`,
   `SpecialDefense`. There is **no globalKV snapshot** — the Engine telescopes off the live `monState`
