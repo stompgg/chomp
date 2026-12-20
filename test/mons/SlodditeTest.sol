@@ -154,7 +154,8 @@ contract SlodditeTest is DoublesHelper {
                 specialAttack: 245,
                 specialDefense: 175,
                 type1: Type.Nature,
-                type2: Type.Metal
+                type2: Type.Metal,
+                critBonus: 0
             }),
             moves: mv,
             ability: uint256(uint160(address(aura)))
@@ -440,25 +441,35 @@ contract SlodditeTest is DoublesHelper {
     }
 
     /// @dev Food that started Blessed (switched in once, then benched): Feed still KOs it.
-    function _blessedFoodSetup() internal {
+    function _blessedFoodSetup(Mon memory foe) internal {
         Mon[] memory a = new Mon[](2);
         a[0] = _slod();
         a[1] = _food(_a(address(hit30)), _a(address(chosenOne)));
         Mon[] memory b = new Mon[](1);
-        b[0] = _foe(5000, 10);
+        b[0] = foe;
         _singles(a, b, _regen());
         _t(SWITCH_MOVE_INDEX, 1, NO_OP_MOVE_INDEX, 0);
         _t(SWITCH_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
         assertEq(engine.getMonStatusClass(battleKey, 0, 1), 6, "food is Blessed");
     }
 
-    /// @dev Engine gap: in singles a benched mon's PreDamage/AfterDamage effects are not run by dealDamage
-    ///      (the pipeline walks the side's active mon), so its Blessed is never consulted.
-    function test_feed_singles_engineGap_benchedBlessedIsNotConsumed() public {
-        _blessedFoodSetup();
+    /// @dev Blessed absorbs the first hit and is spent; the retry lands.
+    function test_feed_singles_blessedFoodAbsorbsFirstHitThenIsKOd() public {
+        _blessedFoodSetup(_foe(5000, 10));
         _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
         assertTrue(_ko(0, 1), "Blessed food is still KO'd");
-        assertEq(engine.getMonStatusClass(battleKey, 0, 1), 6, "its Blessed was never consulted");
+        assertEq(engine.getMonStatusClass(battleKey, 0, 1), 0, "its Blessed was spent");
+    }
+
+    function test_feed_singles_slodditesOwnBlessedIsKept() public {
+        _blessedFoodSetup(
+            _plain(5000, 10, _inline(20, MoveClass.Physical, Type.Fire, 0, 100, address(blessed)), 0)
+        );
+        _t(THORNS, 0, 0, 0);
+        assertEq(engine.getMonStatusClass(battleKey, 0, 0), 6, "Sloddite is Blessed");
+        _t(FEED, 1, NO_OP_MOVE_INDEX, 0);
+        assertTrue(_ko(0, 1));
+        assertEq(engine.getMonStatusClass(battleKey, 0, 0), 6, "kept");
     }
 
     function test_feed_kosFoodWithAdaptor() public {
@@ -474,8 +485,7 @@ contract SlodditeTest is DoublesHelper {
         assertTrue(_ko(0, 1));
     }
 
-    /// @dev Same gap: in singles a fed Rise From The Grave mon does not revive (its AfterDamage never runs).
-    function test_feed_singles_engineGap_riseDoesNotTrigger() public {
+    function test_feed_singles_riseFoodStillRevives() public {
         Mon[] memory a = new Mon[](2);
         a[0] = _slod();
         a[1] = _food(_a(address(hit30)), _a(address(rise)));
@@ -489,7 +499,8 @@ contract SlodditeTest is DoublesHelper {
         for (uint256 i; i < 3; ++i) {
             _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
         }
-        assertTrue(_ko(0, 1), "no revival in singles");
+        assertFalse(_ko(0, 1), "revived");
+        assertEq(_hp(0, 1), -199, "at 1 HP");
     }
 
     function test_feed_doubles_activeAllyIsInvalidBenchedIsValid() public {
