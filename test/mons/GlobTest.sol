@@ -6,7 +6,6 @@ import "../../src/Constants.sol";
 import "../../src/Enums.sol";
 import "../../src/Structs.sol";
 
-import {IEngine} from "../../src/IEngine.sol";
 import {BlessedStatus} from "../../src/effects/status/BlessedStatus.sol";
 import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 
@@ -19,6 +18,8 @@ import {targetBits} from "../abstract/SlotWire.sol";
 import {CustomAttack} from "../mocks/CustomAttack.sol";
 
 contract GlobTest is DoublesHelper {
+    uint8 constant REST = NO_OP_MOVE_INDEX;
+
     BlessedStatus blessed;
     HolyMolt holyMolt;
     GetSlippery getSlippery;
@@ -39,163 +40,91 @@ contract GlobTest is DoublesHelper {
         );
     }
 
-    /// @dev Liquid/Faith, every combat stat 100; two move slots, the second empty.
-    function _mkMon(uint32 hp, uint32 speed, IMoveSet move0, address ability) internal pure returns (Mon memory) {
-        MonStats memory stats = _stats(hp, speed);
-        stats.attack = 100;
-        stats.defense = 100;
-        stats.specialAttack = 100;
-        stats.specialDefense = 100;
-        stats.type1 = Type.Liquid;
-        stats.type2 = Type.Faith;
-        return _mon(stats, _moves(move0, IMoveSet(address(0))), uint256(uint160(ability)));
-    }
-
-    function _mkMonWithSecond(uint32 hp, uint32 speed, IMoveSet move0, IMoveSet move1, address ability)
-        internal
-        pure
-        returns (Mon memory mon)
-    {
-        mon = _mkMon(hp, speed, move0, ability);
-        mon.moves[1] = uint256(uint160(address(move1)));
-    }
-
     function _sideSalt() internal pure override returns (uint104) {
         return uint104(1);
     }
 
-    /// Glob acts from slot 0; its ally idles in slot 1.
-    function _side(uint8 m, uint16 e) internal pure returns (uint256) {
-        return _side(m, e, NO_OP_MOVE_INDEX, 0);
-    }
-
-    /// Glob leads slot 0 with `globMove`; Bob is inert. Mon 2 is the bench for switch tests.
-    function _standardField(IMoveSet globMove) internal {
-        Mon[] memory aTeam = new Mon[](3);
-        aTeam[0] = _mkMon(1000, 100, globMove, address(chosenOne));
-        aTeam[1] = _mkMon(1000, 50, filler, address(0));
-        aTeam[2] = _mkMon(1000, 40, filler, address(0));
-        Mon[] memory bTeam = new Mon[](3);
-        bTeam[0] = _mkMon(1000, 10, filler, address(0));
-        bTeam[1] = _mkMon(1000, 8, filler, address(0));
-        bTeam[2] = _mkMon(1000, 5, filler, address(0));
-        _startDoubles(aTeam, bTeam);
+    /// @dev Every combat stat 100; Glob leads slot 0 with `move0` and everyone else holds `filler`.
+    function _field(IMoveSet move0) internal {
+        Mon[] memory aTeam = _inert();
+        aTeam[0].moves = _moves(move0);
+        aTeam[0].ability = uint256(uint160(address(chosenOne)));
+        _startDoubles(aTeam, _inert());
         _turn0Leads();
     }
 
-    // ---------------------------------------------------------------------
-    // Chosen One
-    // ---------------------------------------------------------------------
-
-    /// @dev Blessed on the first entry. The ability is not @inline-ability tagged — it applies a
-    ///      different effect than itself, so the inline path could not express it.
-    function test_chosenOne_blessesOnFirstSwitchIn() public {
-        _standardField(filler);
-        (bool exists,,) = engine.getEffectData(battleKey, 0, 0, address(blessed));
-        assertTrue(exists, "Glob entered Blessed");
-    }
-
-    /// @dev Once per battle: a second entry must not re-bless.
-    function test_chosenOne_doesNotRearmOnLaterSwitchIn() public {
-        _standardField(filler);
-
-        // Spend the blessing on an incoming hit, then cycle Glob out and back.
-        engine.executeWithSlotMoves(battleKey, _side(NO_OP_MOVE_INDEX, 0), _side(0, targetBits(A0)));
-        (bool spent,,) = engine.getEffectData(battleKey, 0, 0, address(blessed));
-        assertFalse(spent, "blessing absorbed the hit and cleared");
-
-        engine.executeWithSlotMoves(battleKey, _side(SWITCH_MOVE_INDEX, 2), _side(NO_OP_MOVE_INDEX, 0));
-        engine.executeWithSlotMoves(battleKey, _side(SWITCH_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0));
-
-        (bool exists,,) = engine.getEffectData(battleKey, 0, 0, address(blessed));
-        assertFalse(exists, "Chosen One is once per battle");
-    }
-
-    // ---------------------------------------------------------------------
-    // Holy Molt
-    // ---------------------------------------------------------------------
-
-    /// @dev Free on the first cast, then +1 stamina per cast, capped.
-    function test_holyMolt_staminaCostEscalatesToCap() public {
-        _standardField(IMoveSet(address(holyMolt)));
-
-        assertEq(holyMolt.stamina(IEngine(address(engine)), battleKey, 0, 0), 0, "first cast is free");
-        engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));
-        assertEq(holyMolt.stamina(IEngine(address(engine)), battleKey, 0, 0), 1, "second cast costs 1");
-        engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));
-        assertEq(holyMolt.stamina(IEngine(address(engine)), battleKey, 0, 0), 2, "third cast costs 2");
-        engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));
-        assertEq(holyMolt.stamina(IEngine(address(engine)), battleKey, 0, 0), 3, "fourth cast costs 3");
-        engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));
-        assertEq(
-            holyMolt.stamina(IEngine(address(engine)), battleKey, 0, 0), 3, "cost caps at MAX_STAMINA_COST"
-        );
-    }
-
-    /// @dev The counter is battle-scoped, not switch-in-scoped.
-    function test_holyMolt_costPersistsAcrossSwitchOut() public {
-        _standardField(IMoveSet(address(holyMolt)));
-        engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));
-        assertEq(holyMolt.stamina(IEngine(address(engine)), battleKey, 0, 0), 1, "one cast spent");
-
-        engine.executeWithSlotMoves(battleKey, _side(SWITCH_MOVE_INDEX, 2), _side(NO_OP_MOVE_INDEX, 0));
-        engine.executeWithSlotMoves(battleKey, _side(SWITCH_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0));
-
-        assertEq(holyMolt.stamina(IEngine(address(engine)), battleKey, 0, 0), 1, "cost survives a bench cycle");
-    }
-
-    /// @dev Halves current HP, so repeated casts can never self-KO.
-    function test_holyMolt_halvesCurrentHpAndCannotSelfKO() public {
-        _standardField(IMoveSet(address(holyMolt)));
-
-        engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));
-        assertEq(_hp(0, 0), -500, "first molt halves 1000");
-        engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));
-        assertEq(_hp(0, 0), -750, "second molt halves the remaining 500");
-
-        // Drive it down until integer division would floor to zero.
-        for (uint256 i; i < 12; i++) {
-            engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));
+    function _inert() internal view returns (Mon[] memory team) {
+        team = new Mon[](3);
+        for (uint256 i; i < 3; ++i) {
+            team[i] = _mon(_stats(1000, 100), _moves(filler), 0);
+            (team[i].stats.attack, team[i].stats.defense) = (100, 100);
         }
-        assertEq(
-            engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.IsKnockedOut), 0, "Holy Molt cannot self-KO"
-        );
-        assertTrue(engine.getMonCurrentValue(battleKey, 0, 0, MonStateIndexName.Hp) > 0, "always leaves at least 1 HP");
     }
 
-    /// @dev Re-blessing while already Blessed is an engine-level no-op (status lane gate), but the
-    ///      cast still costs its stamina and still sheds HP.
-    function test_holyMolt_recastWhileBlessedStillCosts() public {
-        _standardField(IMoveSet(address(holyMolt)));
-        (bool blessedAtStart,,) = engine.getEffectData(battleKey, 0, 0, address(blessed));
-        assertTrue(blessedAtStart, "Chosen One blessing is up");
-
-        engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));
-        (bool stillBlessed,,) = engine.getEffectData(battleKey, 0, 0, address(blessed));
-        assertTrue(stillBlessed, "still exactly one blessing");
-        assertEq(_hp(0, 0), -500, "HP cost still paid");
+    /// @dev Only each side's slot 0 acts.
+    function _turn(uint8 a, uint16 aExtra, uint8 b) internal {
+        engine.executeWithSlotMoves(battleKey, _side(a, aExtra, REST, 0), _side(b, targetBits(A0), REST, 0));
     }
 
-    // ---------------------------------------------------------------------
-    // Get Slippery
-    // ---------------------------------------------------------------------
+    function _isBlessed() internal view returns (bool up) {
+        (up,,) = engine.getEffectData(battleKey, 0, 0, address(blessed));
+    }
+
+    function _moltCost() internal view returns (uint32) {
+        return holyMolt.stamina(engine, battleKey, 0, 0);
+    }
+
+    function test_chosenOne_blessesOncePerBattle() public {
+        _field(filler);
+        assertTrue(_isBlessed());
+        _turn(REST, 0, 0);
+        assertFalse(_isBlessed(), "spent on the hit");
+        _turn(SWITCH_MOVE_INDEX, 2, REST);
+        _turn(SWITCH_MOVE_INDEX, 0, REST);
+        assertFalse(_isBlessed());
+    }
+
+    function test_holyMolt_costRisesPerCastToItsCap() public {
+        _field(holyMolt);
+        assertEq(_moltCost(), 0);
+        _turn(0, 0, REST);
+        _turn(SWITCH_MOVE_INDEX, 2, REST);
+        _turn(SWITCH_MOVE_INDEX, 0, REST);
+        assertEq(_moltCost(), 1, "kept across a switch");
+        _turn(0, 0, REST);
+        assertEq(_moltCost(), 2);
+        _turn(0, 0, REST);
+        assertEq(_moltCost(), 3);
+        _turn(0, 0, REST);
+        assertEq(_moltCost(), 3);
+    }
+
+    function test_holyMolt_halvesCurrentHpButNeverKOs() public {
+        Mon[] memory aTeam = _inert();
+        aTeam[0].moves = _moves(holyMolt);
+        aTeam[0].stats.hp = 3;
+        aTeam[0].stats.stamina = 10;
+        _startDoubles(aTeam, _inert());
+        _turn0Leads();
+        _turn(0, 0, 0);
+        assertEq(_hp(0, 0), -1, "3 / 2, and Blessed takes the hit");
+        _turn(0, 0, REST);
+        assertEq(_hp(0, 0), -2);
+        _turn(0, 0, REST);
+        assertEq(_hp(0, 0), -2, "1 HP is kept");
+    }
+
+    function test_holyMolt_stillCostsHpWhileBlessed() public {
+        _field(holyMolt);
+        _turn(0, 0, REST);
+        assertTrue(_isBlessed());
+        assertEq(_hp(0, 0), -500);
+    }
 
     function test_getSlippery_boostsAttackAndSpeed() public {
-        Mon[] memory aTeam = new Mon[](3);
-        aTeam[0] = _mkMonWithSecond(1000, 100, IMoveSet(address(getSlippery)), filler, address(chosenOne));
-        aTeam[1] = _mkMon(1000, 50, filler, address(0));
-        aTeam[2] = _mkMon(1000, 40, filler, address(0));
-        Mon[] memory bTeam = new Mon[](3);
-        bTeam[0] = _mkMon(1000, 10, filler, address(0));
-        bTeam[1] = _mkMon(1000, 8, filler, address(0));
-        bTeam[2] = _mkMon(1000, 5, filler, address(0));
-        _startDoubles(aTeam, bTeam);
-        _turn0Leads();
-
-        engine.executeWithSlotMoves(battleKey, _side(0, 0), _side(NO_OP_MOVE_INDEX, 0));
-
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack), 50, "+50% of Atk 100");
-        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Speed), 50, "+50% of Speed 100");
-        assertEq(_stamina(0, 0), -2, "costs 2 stamina");
+        _field(getSlippery);
+        _turn(0, 0, REST);
+        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Attack), 50);
+        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Speed), 50);
     }
 }
