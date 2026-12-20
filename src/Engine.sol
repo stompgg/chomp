@@ -526,12 +526,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         // Populate transient directly. _executeInternal sees non-zero _turnP0Packed and skips the
         // mirror-from-storage step. No SSTORE happens; transient auto-clears at tx end in prod.
-        uint8 p0StoredMoveIndex = p0MoveIndex < SWITCH_MOVE_INDEX ? p0MoveIndex + MOVE_INDEX_OFFSET : p0MoveIndex;
-        uint8 p1StoredMoveIndex = p1MoveIndex < SWITCH_MOVE_INDEX ? p1MoveIndex + MOVE_INDEX_OFFSET : p1MoveIndex;
-        _turnP0Packed =
-            _packTurn((uint256(p0StoredMoveIndex) | uint256(IS_REAL_TURN_BIT)) | (uint256(p0ExtraData) << 8), p0Salt);
-        _turnP1Packed =
-            _packTurn((uint256(p1StoredMoveIndex) | uint256(IS_REAL_TURN_BIT)) | (uint256(p1ExtraData) << 8), p1Salt);
+        _turnP0Packed = _packRawTurn(uint256(p0MoveIndex) | (uint256(p0ExtraData) << 8) | (uint256(p0Salt) << 24));
+        _turnP1Packed = _packRawTurn(uint256(p1MoveIndex) | (uint256(p1ExtraData) << 8) | (uint256(p1Salt) << 24));
 
         winner = _executeInternal(battleKey, storageKey, true, true, false);
         emit EngineExecute(battleKey);
@@ -560,12 +556,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             revert NotSinglePlayerTurn();
         }
 
-        uint8 storedMoveIndex = moveIndex < SWITCH_MOVE_INDEX ? moveIndex + MOVE_INDEX_OFFSET : moveIndex;
-        uint256 encoded = (uint256(storedMoveIndex) | uint256(IS_REAL_TURN_BIT)) | (uint256(extraData) << 8);
+        uint256 packed = _packRawTurn(uint256(moveIndex) | (uint256(extraData) << 8) | (uint256(salt) << 24));
         if (playerIndex == 0) {
-            _turnP0Packed = _packTurn(encoded, salt);
+            _turnP0Packed = packed;
         } else {
-            _turnP1Packed = _packTurn(encoded, salt);
+            _turnP1Packed = packed;
         }
 
         winner = _executeInternal(battleKey, storageKey, true, true, false);
@@ -584,54 +579,13 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (msg.sender != config.moveManager) {
             revert WrongCaller();
         }
-        BattleData storage battle = battleData[battleKey];
-        for (uint256 i = 0; i < entries.length; i++) {
-            uint256 entry = entries[i];
-            uint8 p0Move = uint8(entry);
-            uint16 p0Extra = uint16(entry >> 8);
-            uint104 p0Salt = uint104(entry >> 24);
-            uint8 p1Move = uint8(entry >> 128);
-            uint16 p1Extra = uint16(entry >> 136);
-            uint104 p1Salt = uint104(entry >> 152);
-
-            // Live flag read (direct storage, warm after the first sub-turn).
-            uint8 flag = battle.playerSwitchForTurnFlag;
-            if (flag == 2) {
-                uint8 p0Stored = p0Move < SWITCH_MOVE_INDEX ? p0Move + MOVE_INDEX_OFFSET : p0Move;
-                uint8 p1Stored = p1Move < SWITCH_MOVE_INDEX ? p1Move + MOVE_INDEX_OFFSET : p1Move;
-                _turnP0Packed =
-                    _packTurn((uint256(p0Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p0Extra) << 8), p0Salt);
-                _turnP1Packed =
-                    _packTurn((uint256(p1Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p1Extra) << 8), p1Salt);
-            } else if (flag == 0) {
-                uint8 p0Stored = p0Move < SWITCH_MOVE_INDEX ? p0Move + MOVE_INDEX_OFFSET : p0Move;
-                _turnP0Packed =
-                    _packTurn((uint256(p0Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p0Extra) << 8), p0Salt);
-                // Clear the non-acting lane and the turn rng: switch-only turns have no fresh
-                // rng, and only the batched dispatch can carry stale values into them.
-                _turnP1Packed = 0;
-                tempRNG = 0;
-            } else {
-                uint8 p1Stored = p1Move < SWITCH_MOVE_INDEX ? p1Move + MOVE_INDEX_OFFSET : p1Move;
-                _turnP1Packed =
-                    _packTurn((uint256(p1Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p1Extra) << 8), p1Salt);
-                _turnP0Packed = 0;
-                tempRNG = 0;
-            }
-
-            winner = _executeInternal(battleKey, storageKey, false, false, false);
-            executed++;
+        for (uint256 i; i < entries.length; ++i) {
+            winner = _executeBatchedEntry(battleKey, storageKey, entries[i], false);
+            ++executed;
             if (winner != address(0)) {
                 break;
             }
-
-            // Between sub-turns only koOccurredFlag needs a reset: the turn lanes are (re)written
-            // by the flag dispatch above, forced-switch turns zero tempRNG themselves, the
-            // PreDamage pipeline restores tempPreDamage, and a stale dirty bit only costs a safe
-            // count re-read. Kept inline here (rather than calling _resetBatchedTurnTransients,
-            // which _drainBuffer uses) for the same inliner reason this whole loop body is
-            // inlined — see the _executeBatchedEntry note.
-            koOccurredFlag = 0;
+            _resetBatchedTurnTransients();
         }
         // The batched flow emits NO per-turn events (each sub-turn passes emitEvents=false to
         // _executeInternal: no EngineExecute, no MonMoves, and BattleComplete is suppressed in
@@ -672,49 +626,39 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    /// @dev Executes one buffered turn for the built-in PvP drain: flag-dispatch the packed entry into the
-    ///      current-turn transients (the non-acting half on a single-player turn is ignored), then
-    ///      _executeInternal with (emitMonMoves=false, emitBattleComplete=true). The drain emits NO
-    ///      per-turn events — each move was already announced by MovesSubmitted at submit time — only a
-    ///      normal BattleComplete at game over. (No per-tx EngineExecute either: the whole drain is one tx;
-    ///      EngineExecute is emitted once per legacy execute() tx at the entrypoint.) Single call site
-    ///      (_drainBuffer) so the optimizer inlines it. NOTE: executeBatchedTurns (the CPU one-tx path)
-    ///      keeps its own inlined copy of this loop body with (false, false) on purpose — CPU has one
-    ///      actor, so a single BattleCompleteWithBatchTurns is the right log there, and extracting a
-    ///      2-call-site helper stopped the inliner and added ~1M gas across a real replay.
-    function _executeBatchedEntry(bytes32 battleKey, bytes32 storageKey, uint256 entry)
+    /// @dev Executes one packed turn entry without per-turn events. Both multi-turn flows use it: the CPU
+    ///      batch suppresses BattleComplete and logs the whole game once; the PvP drain, whose moves
+    ///      were logged at submit time, keeps it. On a forced-switch turn the non-acting half is ignored
+    ///      and the rng is zero, so a batched turn never sees the previous turn's values.
+    function _executeBatchedEntry(bytes32 battleKey, bytes32 storageKey, uint256 entry, bool emitBattleComplete)
         internal
         returns (address winner)
     {
-        uint8 p0Move = uint8(entry);
-        uint16 p0Extra = uint16(entry >> 8);
-        uint104 p0Salt = uint104(entry >> 24);
-        uint8 p1Move = uint8(entry >> 128);
-        uint16 p1Extra = uint16(entry >> 136);
-        uint104 p1Salt = uint104(entry >> 152);
-
         // Live flag read (direct storage, warm after the first sub-turn).
         uint8 flag = battleData[battleKey].playerSwitchForTurnFlag;
-        if (flag == 2) {
-            uint8 p0Stored = p0Move < SWITCH_MOVE_INDEX ? p0Move + MOVE_INDEX_OFFSET : p0Move;
-            uint8 p1Stored = p1Move < SWITCH_MOVE_INDEX ? p1Move + MOVE_INDEX_OFFSET : p1Move;
-            _turnP0Packed = _packTurn((uint256(p0Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p0Extra) << 8), p0Salt);
-            _turnP1Packed = _packTurn((uint256(p1Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p1Extra) << 8), p1Salt);
-        } else if (flag == 0) {
-            uint8 p0Stored = p0Move < SWITCH_MOVE_INDEX ? p0Move + MOVE_INDEX_OFFSET : p0Move;
-            _turnP0Packed = _packTurn((uint256(p0Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p0Extra) << 8), p0Salt);
-            // Clear the non-acting lane and the turn rng: switch-only turns have no fresh
-            // rng, and only the batched dispatch can carry stale values into them.
-            _turnP1Packed = 0;
-            tempRNG = 0;
-        } else {
-            uint8 p1Stored = p1Move < SWITCH_MOVE_INDEX ? p1Move + MOVE_INDEX_OFFSET : p1Move;
-            _turnP1Packed = _packTurn((uint256(p1Stored) | uint256(IS_REAL_TURN_BIT)) | (uint256(p1Extra) << 8), p1Salt);
-            _turnP0Packed = 0;
+        _turnP0Packed = flag == 1 ? 0 : _packRawTurn(entry);
+        _turnP1Packed = flag == 0 ? 0 : _packRawTurn(entry >> 128);
+        if (flag != 2) {
             tempRNG = 0;
         }
+        return _executeInternal(battleKey, storageKey, false, emitBattleComplete, false);
+    }
 
-        return _executeInternal(battleKey, storageKey, false, true, false);
+    /// @dev Half a turn entry, [raw move 8 | extra 16 | salt 104], as a current-turn word.
+    /// @custom:solar-inline always
+    function _packRawTurn(uint256 half) private pure returns (uint256) {
+        return uint256(uint104(half >> 24)) | (_encodeRawMove(half) << 104);
+    }
+
+    /// @dev A wire move, [raw index 8 | extra 16] in the low 24 bits, in its stored form: regular moves
+    ///      shift by MOVE_INDEX_OFFSET and every submitted move carries IS_REAL_TURN_BIT.
+    /// @custom:solar-inline always
+    function _encodeRawMove(uint256 wire) private pure returns (uint256) {
+        uint256 index = wire & 0xFF;
+        unchecked {
+            return (index < SWITCH_MOVE_INDEX ? index + MOVE_INDEX_OFFSET : index) | IS_REAL_TURN_BIT
+                | (wire & 0xFFFF00);
+        }
     }
 
     /// @dev Between batched sub-turns only koOccurredFlag needs a reset: the turn lanes are
@@ -841,7 +785,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             // Execute directly off the buffer slot. Sub-turns emit no per-turn events (moves were
             // announced via MovesSubmitted at submit), so there's no end-of-drain batch payload to
             // assemble. BattleComplete is emitted by _handleGameOver on the winning turn.
-            winner = _executeBatchedEntry(battleKey, storageKey, moveBuffer[storageKey][startTurn + uint64(i)]);
+            winner = _executeBatchedEntry(battleKey, storageKey, moveBuffer[storageKey][startTurn + uint64(i)], true);
             executed++;
             if (winner != address(0)) {
                 break;
@@ -865,7 +809,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         for (uint256 i = 0; i < numBuffered; i++) {
             if (
-                _executeBatchedEntry(battleKey, storageKey, moveBuffer[storageKey][startTurn + uint64(i)]) != address(0)
+                _executeBatchedEntry(battleKey, storageKey, moveBuffer[storageKey][startTurn + uint64(i)], true) != address(0)
             ) {
                 data.numBuffered = 0; // game ended mid-buffer; the current entry does not execute
                 return;
@@ -873,7 +817,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _resetBatchedTurnTransients();
         }
         // Execute the just-submitted entry from memory — no buffer round-trip.
-        _executeBatchedEntry(battleKey, storageKey, currentEntry);
+        _executeBatchedEntry(battleKey, storageKey, currentEntry, true);
         // Only touch numBuffered if there was a prior buffer to clear (1-turn batch leaves it at 0).
         if (numBuffered != 0) {
             data.numBuffered = 0;
@@ -1047,13 +991,16 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     /// @dev Both side words always land in the transients; a mask turn's non-acting lanes are
     ///      ignored by the flag, so no per-entry flag dispatch is needed (unlike the v1 drain).
-    function _executeBufferedSlotEntry(bytes32 battleKey, bytes32 storageKey, uint256 side0, uint256 side1)
-        internal
-        returns (address winner)
-    {
+    function _executeBatchedSlotEntry(
+        bytes32 battleKey,
+        bytes32 storageKey,
+        uint256 side0,
+        uint256 side1,
+        bool emitBattleComplete
+    ) internal returns (address winner) {
         _turnP0Packed = _packSideTurn(side0);
         _turnP1Packed = _packSideTurn(side1);
-        return _executeInternal(battleKey, storageKey, false, true, true);
+        return _executeInternal(battleKey, storageKey, false, emitBattleComplete, true);
     }
 
     function _drainSlotBuffer(bytes32 battleKey, bytes32 storageKey) internal {
@@ -1068,7 +1015,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         for (uint256 i = 0; i < numBuffered; i++) {
             uint256 pair = moveBuffer[storageKey][startTurn + uint64(i)];
             address winner =
-                _executeBufferedSlotEntry(battleKey, storageKey, pair & ((uint256(1) << 128) - 1), pair >> 128);
+                _executeBatchedSlotEntry(battleKey, storageKey, pair & ((uint256(1) << 128) - 1), pair >> 128, true);
             if (winner != address(0)) {
                 break;
             }
@@ -1088,7 +1035,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         for (uint256 i = 0; i < numBuffered; i++) {
             uint256 pair = moveBuffer[storageKey][startTurn + uint64(i)];
             if (
-                _executeBufferedSlotEntry(battleKey, storageKey, pair & ((uint256(1) << 128) - 1), pair >> 128)
+                _executeBatchedSlotEntry(battleKey, storageKey, pair & ((uint256(1) << 128) - 1), pair >> 128, true)
                     != address(0)
             ) {
                 data.numBuffered = 0;
@@ -1096,7 +1043,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
             _resetBatchedTurnTransients();
         }
-        _executeBufferedSlotEntry(battleKey, storageKey, side0, side1);
+        _executeBatchedSlotEntry(battleKey, storageKey, side0, side1, true);
         if (numBuffered != 0) {
             data.numBuffered = 0;
         }
@@ -2273,7 +2220,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (battleKeyForWrite == bytes32(0)) {
             revert NoWriteAllowed();
         }
-        uint168 key = StatBoostLib.generateKeyNoSalt(targetIndex, monIndex, msg.sender);
+        uint168 key = StatBoostLib.sourceKey(msg.sender);
         _addStatBoostWithKey(targetIndex, monIndex, statBoostsToApply, boostFlag == StatBoostFlag.Perm, key);
         return true;
     }
@@ -2284,7 +2231,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (battleKeyForWrite == bytes32(0)) {
             revert NoWriteAllowed();
         }
-        uint168 key = StatBoostLib.generateKeyNoSalt(targetIndex, monIndex, msg.sender);
+        uint168 key = StatBoostLib.sourceKey(msg.sender);
         _removeStatBoostWithKey(targetIndex, monIndex, key, boostFlag == StatBoostFlag.Perm);
         return true;
     }
@@ -4339,13 +4286,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     ///      lane content (D6 — clients submit NO_OP filler there). Side salts are 80 bits so a
     ///      staged turn's two 128-bit wire words share one buffer slot.
     function _packSideTurn(uint256 sidePacked) private pure returns (uint256) {
-        uint256 m0 = sidePacked & 0xFF;
-        uint256 m1 = (sidePacked >> 24) & 0xFF;
-        uint256 enc0 = ((m0 < SWITCH_MOVE_INDEX ? m0 + MOVE_INDEX_OFFSET : m0) | IS_REAL_TURN_BIT)
-            | (((sidePacked >> 8) & 0xFFFF) << 8);
-        uint256 enc1 = ((m1 < SWITCH_MOVE_INDEX ? m1 + MOVE_INDEX_OFFSET : m1) | IS_REAL_TURN_BIT)
-            | (((sidePacked >> 32) & 0xFFFF) << 8);
-        return ((sidePacked >> 48) & ((uint256(1) << 80) - 1)) | (enc0 << 104) | (enc1 << 128);
+        return ((sidePacked >> 48) & ((uint256(1) << 80) - 1)) | (_encodeRawMove(sidePacked) << 104)
+            | (_encodeRawMove(sidePacked >> 24) << 128);
     }
 
     /// @notice One-tx PvE settlement for 2-slot battles: `entries` holds one (side0, side1)
@@ -4368,16 +4310,12 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             revert InvalidBattleConfig();
         }
         for (uint256 i = 0; i < entries.length; i += 2) {
-            _turnP0Packed = _packSideTurn(entries[i]);
-            _turnP1Packed = _packSideTurn(entries[i + 1]);
-            winner = _executeInternal(battleKey, storageKey, false, false, true);
+            winner = _executeBatchedSlotEntry(battleKey, storageKey, entries[i], entries[i + 1], false);
             executed++;
             if (winner != address(0)) {
                 break;
             }
-            // Between sub-turns only koOccurredFlag needs a reset (see _resetBatchedTurnTransients);
-            // inlined copy for the same inliner reason as executeBatchedTurns (see _executeBatchedEntry).
-            koOccurredFlag = 0;
+            _resetBatchedTurnTransients();
         }
         if (winner != address(0)) {
             emit BattleCompleteWithBatchSlotTurns(battleKey, _packBatchSlotPayload(entries, executed, winner));

@@ -88,7 +88,7 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
     }
 
     function _key(uint8 caller) internal view returns (uint168) {
-        return StatBoostLib.generateKeyNoSalt(0, 0, address(script.callers(caller)));
+        return StatBoostLib.sourceKey(address(script.callers(caller)));
     }
 
     function _modelApply(BoostOp memory op) internal {

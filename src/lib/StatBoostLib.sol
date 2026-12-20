@@ -133,9 +133,9 @@ library StatBoostLib {
         key = uint168((packed >> KEY_OFFSET) & KEY_MASK);
     }
 
-    function generateKeyNoSalt(uint256 targetIndex, uint256 monIndex, address caller) internal pure returns (uint168) {
-        // Layout: [160 bits address | 7 bits monIndex | 1 bit targetIndex]
-        return uint168((uint256(uint160(caller)) << 8) | (monIndex << 1) | targetIndex);
+    /// @dev A source's key: the caller's address. Words are stored per mon, so the key carries no mon index.
+    function sourceKey(address caller) internal pure returns (uint168) {
+        return uint168(uint160(caller)) << 8;
     }
 
     function denomPower(uint256 exp) internal pure returns (uint256) {

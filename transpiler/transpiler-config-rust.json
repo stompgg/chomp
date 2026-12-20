@@ -62,7 +62,7 @@
     "submitSlotTurnMovesAndExecute",
     "_validateAndPackSlotTurn",
     "_seatAt",
-    "_executeBufferedSlotEntry",
+    "_executeBatchedSlotEntry",
     "_drainSlotBuffer",
     "_drainSlotBufferThenExecute",
     "getBufferedSlotTurns"
