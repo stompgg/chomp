@@ -25,6 +25,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub mod bot;
 pub mod bots;
+pub mod campaign;
 pub mod roster;
 pub mod archetypes;
 pub mod audit;

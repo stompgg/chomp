@@ -29,15 +29,20 @@ impl Wrand {
         self.s as f64 / 4294967296.0
     }
     /// A uniform index below `n`.
-    fn pick(&mut self, n: usize) -> usize {
+    pub fn pick(&mut self, n: usize) -> usize {
         (self.next() * n as f64) as usize
     }
 }
 
 /// Draw TEAM_SIZE distinct mon ids — port of workload.ts:drawTeam.
 pub fn draw_team(roster: &Roster, rng: &mut Wrand) -> Vec<u32> {
+    draw_ids(roster, TEAM_SIZE, rng)
+}
+
+/// Draw `n` distinct mon ids.
+pub fn draw_ids(roster: &Roster, n: usize, rng: &mut Wrand) -> Vec<u32> {
     let mut pool: Vec<u32> = roster.mons.iter().map(|m| m.id).collect();
-    (0..TEAM_SIZE).map(|_| pool.remove(rng.pick(pool.len()))).collect()
+    (0..n).map(|_| pool.remove(rng.pick(pool.len()))).collect()
 }
 
 /// Default loadout: the first up-to-4 catalog lanes (level-0 moves), padded to 4 by repeating the
@@ -129,17 +134,21 @@ pub fn field(roster: &Roster, n: usize, wseed: u32, rotate: bool) -> Vec<Draft> 
 /// change (an on-chain CPU team pins any loadout via `moveSelections`).
 pub fn equip_pilot_loadouts(roster: &Roster, m: &mut Match, wseed: u32, draft: usize) {
     for seat in 0..2 {
-        let policy = m.pilots[seat].policy;
-        for (k, id) in m.ids[seat].iter().enumerate() {
-            let Some(rm) = roster.mon_by_id(*id) else { continue };
-            if let Some(ix) = policy.loadout(rm) {
-                m.teams[seat][k] = equip_lanes(rm, &ix);
-            }
+        equip_seat(roster, m.pilots[seat], &m.ids[seat], &mut m.teams[seat], wseed, draft);
+    }
+}
+
+/// One seat of [`equip_pilot_loadouts`]: `pilot`'s pinned loadouts, then its pool, on `team`.
+pub fn equip_seat(roster: &Roster, pilot: Pilot, ids: &[u32], team: &mut [Mon], wseed: u32, draft: usize) {
+    for (k, id) in ids.iter().enumerate() {
+        let Some(rm) = roster.mon_by_id(*id) else { continue };
+        if let Some(ix) = pilot.policy.loadout(rm) {
+            team[k] = equip_lanes(rm, &ix);
         }
-        if let Some(spec) = policy.pool() {
-            let pool = Pool::parse(roster, spec).unwrap_or_else(|e| panic!("{}'s pool: {e}", m.pilots[seat].name));
-            pool.equip(roster, m, seat, wseed, draft);
-        }
+    }
+    if let Some(spec) = pilot.policy.pool() {
+        let pool = Pool::parse(roster, spec).unwrap_or_else(|e| panic!("{}'s pool: {e}", pilot.name));
+        pool.equip_team(roster, ids, team, wseed, draft);
     }
 }
 
@@ -215,6 +224,11 @@ impl Pool {
     /// loadouts on a draft, whatever the opponent, the seat or the game seed, and the team draft is
     /// untouched.
     pub fn equip(&self, roster: &Roster, m: &mut Match, seat: usize, wseed: u32, draft: usize) {
+        self.equip_team(roster, &m.ids[seat], &mut m.teams[seat], wseed, draft);
+    }
+
+    /// [`Pool::equip`] on one team and its ids.
+    pub fn equip_team(&self, roster: &Roster, ids: &[u32], team: &mut [Mon], wseed: u32, draft: usize) {
         let mut s = (wseed ^ 0x5bd1_e995).wrapping_mul(0x0100_0193) ^ (draft as u32).wrapping_add(1).wrapping_mul(0x9e37_79b9);
         if s == 0 {
             s = 1;
@@ -223,11 +237,11 @@ impl Pool {
         for _ in 0..4 {
             rng.next();
         }
-        for (k, id) in m.ids[seat].iter().enumerate() {
+        for (k, id) in ids.iter().enumerate() {
             let (Some(rm), Some(reqs)) = (roster.mon_by_id(*id), self.by_id.get(id)) else { continue };
             let req = if reqs.len() > 1 { &reqs[rng.pick(reqs.len())] } else { &reqs[0] };
             let ix = &req[rng.pick(req.len())];
-            m.teams[seat][k] = equip_lanes(rm, ix);
+            team[k] = equip_lanes(rm, ix);
         }
     }
 }

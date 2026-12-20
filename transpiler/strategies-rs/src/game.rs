@@ -194,8 +194,14 @@ fn run_turns(
 /// A fresh battle for `m`, played to the end with `obs` listening.
 pub fn play(m: &Match, book: &HashMap<String, Address>, obs: &mut impl Observer) -> Outcome {
     let mut sim = Sim::new(m.mode, m.teams.clone(), m.ids.clone(), book, m.field);
+    play_on(&mut sim, m, obs)
+}
+
+/// `m`'s pilots, seed, peek seat and turn cap played on the battle already open at `sim`'s live key
+/// (a run's sub-game; `m`'s teams, mode and field are not read).
+pub fn play_on(sim: &mut Sim, m: &Match, obs: &mut impl Observer) -> Outcome {
     let [mut b0, mut b1] = [m.pilots[0].build(), m.pilots[1].build()];
-    run_turns(&mut sim, [&mut *b0, &mut *b1], &mut GameRngs::new(m.seed), m.peek_seat, m.max_turns, obs)
+    run_turns(sim, [&mut *b0, &mut *b1], &mut GameRngs::new(m.seed), m.peek_seat, m.max_turns, obs)
 }
 
 /// Play the battle at `sim`'s live key forward on a scratch fork: up to `turns` turns between
