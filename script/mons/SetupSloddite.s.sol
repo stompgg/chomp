@@ -7,11 +7,11 @@ import {DeployData} from "../DeployData.sol";
 import {Type} from "../../src/Enums.sol";
 import {MonStats} from "../../src/Structs.sol";
 import {GachaTeamRegistry} from "../../src/game-layer/GachaTeamRegistry.sol";
-import {CruelAura} from "../../src/mons/sloddite/CruelAura.sol";
 import {FeedTheMachine} from "../../src/mons/sloddite/FeedTheMachine.sol";
 import {FoulCountenance} from "../../src/mons/sloddite/FoulCountenance.sol";
 import {Neurotoxin} from "../../src/mons/sloddite/Neurotoxin.sol";
 import {ThornsAndShrapnel} from "../../src/mons/sloddite/ThornsAndShrapnel.sol";
+import {UnceasingAura} from "../../src/mons/sloddite/UnceasingAura.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
 abstract contract SlodditeDeploy is Script {
@@ -37,8 +37,8 @@ abstract contract SlodditeDeploy is Script {
             deployedContracts[3] = DeployData({name: "Neurotoxin", contractAddress: addrs[3]});
         }
         {
-            addrs[4] = address(new CruelAura());
-            deployedContracts[4] = DeployData({name: "Cruel Aura", contractAddress: addrs[4]});
+            addrs[4] = address(new UnceasingAura());
+            deployedContracts[4] = DeployData({name: "Unceasing Aura", contractAddress: addrs[4]});
         }
 
         _registerSloddite(registry, addrs);

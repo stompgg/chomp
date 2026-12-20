@@ -4,7 +4,6 @@ pragma solidity ^0.8.0;
 
 import "../../Constants.sol";
 import "../../Enums.sol";
-import {EffectInstance} from "../../Structs.sol";
 
 import {IEngine} from "../../IEngine.sol";
 import {IAbility} from "../../abilities/IAbility.sol";
@@ -12,9 +11,9 @@ import {BasicEffect} from "../../effects/BasicEffect.sol";
 import {IEffect} from "../../effects/IEffect.sol";
 import {TargetLib} from "../../lib/TargetLib.sol";
 
-/// @notice Resting chips the opposing mon at AfterMove; the stamina loss lands at RoundEnd, after the
-///         rest regen, so it nets +1 per rest from any stamina and never dips below 0.
-contract CruelAura is IAbility, BasicEffect {
+/// @notice At the end of every turn Sloddite is active, it loses stamina and chips an opposing mon.
+/// @dev Runs before the Engine's round-end regen, so the loss cancels that regen and stamina never drops below 0.
+contract UnceasingAura is IAbility, BasicEffect {
     uint32 public constant BASE_POWER = 30;
     int32 public constant STAMINA_LOSS = 1;
 
@@ -25,29 +24,30 @@ contract CruelAura is IAbility, BasicEffect {
         }
     }
 
-    // Steps: RoundEnd, AfterMove, ALWAYS_APPLIES; fresh AfterMove context for rest detection.
+    // Steps: RoundEnd, ALWAYS_APPLIES
     function getStepsBitmap() external pure override returns (uint32) {
-        return 0x00808084;
+        return 0x8004;
     }
 
-    function onAfterMove(
+    function onRoundEnd(
         IEngine engine,
         bytes32 battleKey,
         uint256 rng,
         bytes32 extraData,
         uint256 targetIndex,
         uint256 monIndex,
-        uint256 hookContext
+        uint256 activesPacked
     ) external override returns (bytes32, bool) {
-        uint256 ownSlot = TargetLib.slotOfMon(hookContext, targetIndex, monIndex);
+        uint256 ownSlot = TargetLib.slotOfMon(activesPacked, targetIndex, monIndex);
         if (ownSlot == NO_SLOT) {
             return (extraData, false);
         }
-        if (uint8(TargetLib.hookMoveWordAt(hookContext, ownSlot)) & MOVE_INDEX_MASK != NO_OP_MOVE_INDEX) {
-            return (extraData, false);
+        if (
+            engine.getMonCurrentValue(battleKey, targetIndex, monIndex, MonStateIndexName.Stamina) >= STAMINA_LOSS
+        ) {
+            engine.updateMonState(targetIndex, monIndex, MonStateIndexName.Stamina, -STAMINA_LOSS);
         }
-
-        uint256 victim = _liveOpposingSlot(engine, battleKey, hookContext, ownSlot);
+        uint256 victim = _liveOpposingSlot(engine, battleKey, activesPacked, ownSlot);
         if (victim != NO_SLOT) {
             engine.dispatchStandardAttack(
                 targetIndex,
@@ -64,29 +64,7 @@ contract CruelAura is IAbility, BasicEffect {
                 rng
             );
         }
-        // Tag the rest with this turn so a stale tag from a skipped RoundEnd never fires later.
-        return (bytes32(engine.getTurnIdForBattleState(battleKey) + 1), false);
-    }
-
-    function onRoundEnd(
-        IEngine engine,
-        bytes32 battleKey,
-        uint256,
-        bytes32 extraData,
-        uint256 targetIndex,
-        uint256 monIndex,
-        uint256
-    ) external override returns (bytes32, bool) {
-        if (extraData == bytes32(0)) {
-            return (extraData, false);
-        }
-        if (uint256(extraData) == engine.getTurnIdForBattleState(battleKey) + 1) {
-            int32 current = engine.getMonCurrentValue(battleKey, targetIndex, monIndex, MonStateIndexName.Stamina);
-            if (current >= STAMINA_LOSS) {
-                engine.updateMonState(targetIndex, monIndex, MonStateIndexName.Stamina, -STAMINA_LOSS);
-            }
-        }
-        return (bytes32(0), false);
+        return (extraData, false);
     }
 
     /// @dev The slot across, else the other live opposing slot; NO_SLOT when neither is live.

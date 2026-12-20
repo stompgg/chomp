@@ -28,7 +28,7 @@ import {ChainExpansion} from "../../src/mons/inutia/ChainExpansion.sol";
 import {TripleThink} from "../../src/mons/malalien/TripleThink.sol";
 import {Adaptor} from "../../src/mons/nirvamma/Adaptor.sol";
 import {HardReset} from "../../src/mons/nirvamma/HardReset.sol";
-import {CruelAura} from "../../src/mons/sloddite/CruelAura.sol";
+import {UnceasingAura} from "../../src/mons/sloddite/UnceasingAura.sol";
 import {FeedTheMachine} from "../../src/mons/sloddite/FeedTheMachine.sol";
 import {FoulCountenance} from "../../src/mons/sloddite/FoulCountenance.sol";
 import {Neurotoxin} from "../../src/mons/sloddite/Neurotoxin.sol";
@@ -105,7 +105,9 @@ contract SlodditeTest is DoublesHelper {
     ThornsAndShrapnel thorns;
     FoulCountenance foul;
     Neurotoxin neuro;
-    CruelAura aura;
+    UnceasingAura aura;
+    // Off by default, so each move's exact damage and cost is tested without the aura's.
+    bool withAura;
     RawDamageMove hit100;
     RawDamageMove hit30;
     StaminaDrainMove drain4;
@@ -123,7 +125,7 @@ contract SlodditeTest is DoublesHelper {
         thorns = new ThornsAndShrapnel();
         foul = new FoulCountenance();
         neuro = new Neurotoxin(ITypeCalculator(address(typeCalc)));
-        aura = new CruelAura();
+        aura = new UnceasingAura();
         hit100 = new RawDamageMove(100);
         hit30 = new RawDamageMove(30);
         drain4 = new StaminaDrainMove(4);
@@ -158,7 +160,7 @@ contract SlodditeTest is DoublesHelper {
                 critBonus: 0
             }),
             moves: mv,
-            ability: uint256(uint160(address(aura)))
+            ability: withAura ? uint256(uint160(address(aura))) : 0
         });
     }
 
@@ -247,7 +249,7 @@ contract SlodditeTest is DoublesHelper {
     }
 
     // =====================================================================
-    // Cruel Aura
+    // Unceasing Aura
     // =====================================================================
 
     /// @dev Foe is faster than Sloddite so its drain lands before Sloddite acts.
@@ -262,12 +264,14 @@ contract SlodditeTest is DoublesHelper {
     }
 
     function test_aura_restFromFullStaminaNetsZero() public {
+        withAura = true;
         (int32 b, int32 a) = _restFrom(0);
         assertEq(b, 5);
         assertEq(a, 5, "full stamina rest: -1 then regen back to full");
     }
 
     function test_aura_restNetsPlusOneFromMiddlingStamina() public {
+        withAura = true;
         _basicSingles(5000, 200, _regen());
         _t(FEED, 99, DRAIN, 0); // 5 -> drained to 1 -> feed cost -> 0 -> regen 1
         assertEq(_stam(0, 0), 1);
@@ -285,6 +289,7 @@ contract SlodditeTest is DoublesHelper {
     }
 
     function test_aura_restFromZeroNetsPlusOneAndNeverGoesNegative() public {
+        withAura = true;
         _basicSingles(5000, 200, _regen());
         _t(FEED, 99, DRAIN, 0);
         assertEq(_stam(0, 0), 1);
@@ -294,23 +299,73 @@ contract SlodditeTest is DoublesHelper {
         assertGe(_stam(0, 0), 0);
     }
 
-    function test_aura_restDealsLightDamageAndOnlyRestDoes() public {
+    function test_aura_hitsEveryTurnWhateverSlodditeDoes() public {
+        withAura = true;
         _basicSingles(5000, 10, _regen());
-        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-        int32 hp1 = _hp(1, 0);
-        assertLt(hp1, 0, "foe took light damage");
-        assertGt(hp1, -300, "damage is light");
-        _t(THORNS, 0, NO_OP_MOVE_INDEX, 0);
-        assertEq(_hp(1, 0), hp1, "acting does not trigger the aura");
+        int32 last = _hp(1, 0);
+        assertLt(last, 0, "the send-in turn counts");
+        assertGt(last, -300, "damage is light");
+        uint8[3] memory acts = [NO_OP_MOVE_INDEX, THORNS, NO_OP_MOVE_INDEX];
+        for (uint256 i; i < acts.length; ++i) {
+            _t(acts[i], 0, NO_OP_MOVE_INDEX, 0);
+            assertLt(_hp(1, 0), last, "hit again");
+            last = _hp(1, 0);
+        }
     }
 
-    function test_aura_noStaminaLossWhenNotResting() public {
+    /// @dev The loss cancels the turn's regen, so a move costs its full price.
+    function test_aura_actingPaysFullPrice() public {
+        withAura = true;
         _basicSingles(5000, 10, _regen());
-        _t(THORNS, 0, NO_OP_MOVE_INDEX, 0); // 5 - 2 + 1
-        assertEq(_stam(0, 0), 4);
+        _t(THORNS, 0, NO_OP_MOVE_INDEX, 0);
+        assertEq(_stam(0, 0), 3, "5 - 2 - 1 + 1");
+    }
+
+    function test_aura_onlyWhileActive() public {
+        withAura = true;
+        _basicSingles(5000, 10, _regen());
+        _t(SWITCH_MOVE_INDEX, 1, NO_OP_MOVE_INDEX, 0);
+        int32 hp = _hp(1, 0);
+        int32 st = _stam(0, 0);
+        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
+        assertEq(_hp(1, 0), hp, "benched: no damage");
+        assertEq(_stam(0, 0), st, "benched: no loss");
+        _t(SWITCH_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
+        assertLt(_hp(1, 0), hp, "the turn it enters counts");
+    }
+
+    function test_aura_koedSlodditeDoesNothing() public {
+        withAura = true;
+        Mon[] memory a = new Mon[](2);
+        a[0] = _slod();
+        a[1] = _noFood();
+        Mon[] memory b = new Mon[](1);
+        b[0] = _plain(5000, 200, _a(address(new RawDamageMove(1000))), 0);
+        _singles(a, b, _regen());
+        int32 hp = _hp(1, 0);
+        _t(NO_OP_MOVE_INDEX, 0, 0, 0);
+        assertTrue(_ko(0, 0));
+        assertEq(_hp(1, 0), hp, "no hit from a KO'd Sloddite");
+    }
+
+    function test_aura_canKoAtRoundEnd() public {
+        withAura = true;
+        Mon[] memory a = new Mon[](1);
+        a[0] = _slod();
+        Mon[] memory b = new Mon[](2);
+        b[0] = _foe(60, 10);
+        b[1] = _foe(5000, 10);
+        _singles(a, b, _regen());
+        _t(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
+        assertTrue(_ko(1, 0), "worn down by the aura alone");
+        int32 st = _stam(0, 0);
+        _forcedSwitchAs(1);
+        assertEq(_hp(1, 1), 0, "replacement turns run no effects");
+        assertEq(_stam(0, 0), st);
     }
 
     function test_aura_doubles_hitsMirrorSlotThenFallsBackToLiveSlot() public {
+        withAura = true;
         Mon[] memory a = new Mon[](2);
         a[0] = _slod();
         a[1] = _noFood();
@@ -328,6 +383,7 @@ contract SlodditeTest is DoublesHelper {
     }
 
     function test_aura_doubles_fallbackWhenMirrorSlotDead() public {
+        withAura = true;
         RawDamageMove killer = new RawDamageMove(100000);
         Mon[] memory a = new Mon[](2);
         a[0] = _slod();
