@@ -77,14 +77,16 @@ chomp/
 │   │   ├── Facets.sol              # 12-facet ± stat tradeoff system (abstract)
 │   │   ├── MonExp.sol              # Packed exp, level curve, level-up facet draws, assignExp
 │   │   ├── Quests.sol              # Daily quest pool + packed predicate evaluator (abstract)
+│   │   ├── RunRewards.sol          # Points + global exp for finished runs; spending global exp on mons
 │   │   ├── ReturnerGift.sol        # Daily-return points + exp gift contract (assigner)
 │   │   ├── ITeamRegistry.sol       # Public read/write surface that the leaf exposes
 │   │   ├── IGachaPointsAssigner.sol / IExpAssigner.sol  # Owner-allowlisted off-band grants
 │   │   └── IPhantomTeamRegistry.sol  # CPU-relayer entry for writing user phantom team configs
 │   ├── hooks/              # Engine hooks (e.g. SimplePM)
 │   ├── lib/                # Utility libraries: ECDSA, EIP712, Ownable, EnumerableSetLib,
-│   │                       # MappingAllocator, MerkleProofLib, Multicall3, RNGLib, StaminaRegenLogic,
-│   │                       # StatBoostLib, SwitchTargetLib, TargetLib (slot/target helpers),
+│   │                       # MappingAllocator, MerkleProofLib, MoveStreamLib (packed whole-game moves),
+│   │                       # Multicall3, RNGLib, StaminaRegenLogic, StatBoostLib, SubGameLib (sub-game
+│   │                       # header + patch ops), SwitchTargetLib, TargetLib (slot/target helpers),
 │   │                       # ValidatorLogic (pure validation helpers; the external IValidator is gone)
 │   ├── matchmaker/         # Battle matchmaking
 │   │   ├── DefaultMatchmaker.sol     # Propose/accept/confirm (DEPRECATED, singles, test-only)
@@ -260,6 +262,26 @@ Every battle runs in one of three modes (a `uint8` in `BattleConfig.battleMode`,
 5. **Battle End**: when a full side is KO'd, on timeout (`end()` after `MAX_BATTLE_DURATION`), or via
    `forfeit(battleKey)` (concede — the opposing side's lead is credited; grants no gacha rewards).
 
+### Self-Play Sub-Games (runs)
+
+`Engine.playSubGame(header, rosters, patch, moves)` starts and finishes one singles or doubles battle
+against `SELF_PLAY` in a single transaction. A *run* is a sequence of them whose mons carry over. The
+caller supplies both teams and both sides' moves, so nothing about the matchup is checked; what a run can
+earn is bounded by the registry's daily limit.
+
+- **Storage**: each player has one held storage key outside the `MappingAllocator` pool. A finished
+  sub-game stays readable by its battle key until the next one starts.
+- **Boundary**: HP, stamina, KOs and statuses (with the boosts they own) carry. Every other effect and
+  boost, the opponent side, global effects and the KV store are dropped, without hooks.
+- **Patch** (`SubGameLib`): ordered ops that set mons, HP/stamina, effects, statuses and boosts, or swap
+  lanes. An effect flagged `afterSendIn` lands after turn 0. Unknown ops revert.
+- **Reserve**: `teamSizes` holds the fielded counts; a player lane past it is the bench, untouched by the
+  battle. Its KO is kept out of `koBitmaps`, which the wipe check compares for equality.
+- **Settling**: `IRunRewards.settleRun` is called once per run, on a loss, a `FLAG_FINAL` win,
+  `finishRun()`, or a reset over a live run.
+- **Clients** preview with the generated engine: `_startSubGame`, then step turns and apply late ops with
+  `_applyPatch(..., true)`. `playSubGame` itself is stubbed in both simulations.
+
 ### Key Interfaces
 
 | Interface | Purpose |
@@ -273,6 +295,7 @@ Every battle runs in one of three modes (a `uint8` in `BattleConfig.battleMode`,
 | `IMatchmaker` | Bare marker interface — the Engine's matchmaker authorization gate |
 | `ITeamRegistry` | Combined team CRUD + mon catalog + exp/level + facet getters (implemented by `GachaTeamRegistry` via its abstract bases) |
 | `IGachaPointsAssigner` / `IExpAssigner` | Owner-allowlisted off-band grants of points / exp (e.g. `ReturnerGift`) |
+| `IRunRewards` | Pays a finished run (implemented by `GachaTeamRegistry` via `RunRewards`) |
 | `IPhantomTeamRegistry` | CPU-relayer entry for writing a user's phantom team config from a whitelisted CPU |
 | `IEngineHook` | Battle lifecycle hooks (OnBattleStart, OnRoundStart, OnRoundEnd, OnBattleEnd) |
 | `IRandomnessOracle` / `IGachaRNG` | RNG sources, scoped by consumer |
