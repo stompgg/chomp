@@ -36,6 +36,21 @@ VERTICAL_FLIP_FILES = {"stat_boost_enemy", "stat_debuff_player"}
 # Output files to exclude from input scanning
 OUTPUT_FILES = {"attack_spritesheet.png", "non_standard_spritesheet.png"}
 
+# Moves packed into a file of their own, so only battles that use them load it.
+# Maps source name -> frame size. `<name>_under.png` holds the frames drawn beneath the mons.
+OWN_SHEETS = {
+    "time_flip": (360, 180),
+    "time_flip_dbl": (360, 180),
+    "time_flip_sm": (240, 180),
+    "time_flip_sm_dbl": (240, 180),
+    "thorns_and_shrapnel": (192, 192),
+    "thorns_and_shrapnel_opp": (192, 192),
+    "feed_the_machine": (192, 192),
+}
+UNDER_SUFFIX = "_under"
+OWN_SHEETS_JSON = "own_spritesheets.json"
+OWN_SHEETS_DIR = "own"
+
 
 def find_valid_attack_pngs(directory: str) -> list[tuple[str, int, int, tuple[int, int], tuple[int, int]]]:
     """Find all PNG files whose dimensions are evenly divisible by their frame size.
@@ -45,7 +60,7 @@ def find_valid_attack_pngs(directory: str) -> list[tuple[str, int, int, tuple[in
     """
     result = []
     for f in sorted(Path(directory).glob("*.png")):
-        if f.name in OUTPUT_FILES:
+        if f.name in OUTPUT_FILES or f.stem.removesuffix(UNDER_SUFFIX) in OWN_SHEETS:
             continue
         try:
             name = f.stem
@@ -312,6 +327,64 @@ def finalize_metadata(
     return result
 
 
+def pack_own_sheets(source_dir: Path, munch_assets_dir: Path) -> None:
+    """Pack each OWN_SHEETS move, both layers together, into own/<name>.png."""
+    json_path = source_dir / OWN_SHEETS_JSON
+    existing = json.loads(json_path.read_text()) if json_path.exists() else {}
+    metadata = {}
+
+    for name, size in OWN_SHEETS.items():
+        layers = {}
+        for key, stem in (("frames", name), ("underFrames", name + UNDER_SUFFIX)):
+            path = source_dir / f"{stem}.png"
+            if not path.exists():
+                continue
+            with Image.open(path) as img:
+                w, h = img.size
+            if w % size[0] or h % size[1]:
+                raise ValueError(f"{path.name}: {w}x{h} not divisible by {size[0]}x{size[1]}")
+            layers[key] = extract_frames_from_spritesheet(str(path), w // size[0], h // size[1], size)
+        if not layers:
+            continue
+        if "frames" not in layers:
+            raise ValueError(f"{name}{UNDER_SUFFIX}.png has no {name}.png to go with it")
+        if "underFrames" in layers and len(layers["underFrames"]) != len(layers["frames"]):
+            raise ValueError(
+                f"{name}: {len(layers['frames'])} frames over, {len(layers['underFrames'])} under"
+            )
+
+        # Repeated and blank cells share one slot.
+        unique: list[Image.Image] = []
+        index_of: dict[str, int] = {}
+        indices: dict[str, list[int]] = {}
+        for key, frames in layers.items():
+            indices[key] = []
+            for frame in frames:
+                digest = frame_hash(frame)
+                if digest not in index_of:
+                    index_of[digest] = len(unique)
+                    unique.append(frame)
+                indices[key].append(index_of[digest])
+
+        sheet, positions = build_spritesheet(unique, size)
+        for out_dir in (source_dir / OWN_SHEETS_DIR, munch_assets_dir / OWN_SHEETS_DIR):
+            if not out_dir.parent.exists():
+                continue
+            out_dir.mkdir(exist_ok=True)
+            save_and_compress_png(sheet, out_dir / f"{name}.png", f"{name} ({size[0]}x{size[1]})")
+
+        metadata[name] = {
+            "msPerFrame": existing.get(name, {}).get("msPerFrame", 100),
+            "width": size[0],
+            "height": size[1],
+            **{key: [list(positions[i]) for i in idx] for key, idx in indices.items()},
+        }
+
+    if metadata:
+        json_path.write_text(compact_json(metadata))
+        print(f"✅ Own-sheet metadata saved to: {json_path}")
+
+
 def create_attack_spritesheets(png_files: list[tuple[str, int, int, tuple[int, int], tuple[int, int]]], output_dir: str):
     """Create combined attack spritesheet with metadata."""
     output_path = Path(output_dir)
@@ -416,6 +489,8 @@ def create_attack_spritesheets(png_files: list[tuple[str, int, int, tuple[int, i
                 print(f"\n📋 Copying to munch repository: {munch_assets_dir}")
                 munch_sheet_path = munch_assets_dir / "non_standard_spritesheet.png"
                 save_and_compress_png(combined, munch_sheet_path, f"Munch non-standard spritesheet (combined)")
+
+    pack_own_sheets(output_path, munch_assets_dir)
 
     if not munch_assets_dir.exists():
         print(f"\n⚠ Munch directory not found, skipping copy: {munch_assets_dir}")

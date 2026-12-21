@@ -97,6 +97,8 @@ def build_sprite_config(
         "frameDurationMs": round(source.get("msPerFrame", 100) / FRAME_RATE_SPEEDUP),
         "loop": loop,
     }
+    if source.get("underFrames"):
+        config["underFrames"] = source["underFrames"]
     # Only front/back idle entries carry content bounds; scopes the fields to those.
     for bound in ("contentTop", "contentBottom", "contentLeft", "contentRight"):
         if source.get(bound) is not None:
@@ -125,7 +127,33 @@ MOVE_SPRITE_VARIANTS: Dict[str, Dict[str, str]] = {
         "ice": "modal_bolt_ice",
         "lightning": "modal_bolt_lightning",
     },
+    # What Rubikid called, not whether the call was right.
+    "Preordain": {
+        "move": "preordain_move",
+        "switch": "preordain_switch",
+        "rest": "preordain_rest",
+    },
+    "Time Flip": {
+        "cast": "time_flip",
+        "cancel": "time_flip",
+    },
 }
+
+# (move name, variant key) pairs that play their sheet backwards.
+REVERSED_VARIANTS = {("Time Flip", "cancel")}
+
+# Sheet-name suffix -> the SpriteContext (munch types/animation.ts) that sheet replaces the base in.
+ALT_SUFFIXES: Dict[str, str] = {
+    "_sm": "mobile",
+    "_dbl": "doubles",
+    "_sm_dbl": "mobileDoubles",
+    "_opp": "fromOpponent",
+}
+
+# Overlays that sit on the target's floor line instead of centering on its frame.
+FLOOR_ANCHORED_MOVES = {"Thorns And Shrapnel"}
+# Overlays that play on every mon of the target's side.
+WHOLE_SIDE_MOVES = {"Thorns And Shrapnel"}
 
 # Maps move name → attack-overlay placement. Absent means the default 'target'
 # (overlay drawn on the opposing mon); 'canvas-center' lifts it to the middle
@@ -138,8 +166,10 @@ MOVE_OVERLAY_PLACEMENT: Dict[str, str] = {
     "Holy Molt": "self",
     "Triple Think": "self",
     "Loop": "self",
+    "Feed The Machine": "self",
     # Battlefield effect — the overlay spans the whole field, not one mon.
     "Chain Expansion": "canvas-full",
+    "Time Flip": "canvas-full",
 }
 
 # Maps move name → the spritesheet key holding its narrower mobile-aspect sheet.
@@ -151,12 +181,56 @@ MOVE_MOBILE_SPRITE: Dict[str, str] = {
 }
 
 
+def own_alt_keys(key: str, own_spritesheet_data: Dict[str, Any]) -> Dict[str, str]:
+    """Map each SpriteContext that has a redrawn sheet for `key` to that sheet's name."""
+    return {
+        context: key + suffix
+        for suffix, context in ALT_SUFFIXES.items()
+        if key + suffix in own_spritesheet_data
+    }
+
+
+def reverse_frames(config: Dict[str, Any]) -> Dict[str, Any]:
+    """The same animation played backwards, in every layout."""
+    reversed_config = dict(config)
+    for layer in ("frames", "underFrames"):
+        if layer in config:
+            reversed_config[layer] = config[layer][::-1]
+    if "alts" in config:
+        reversed_config["alts"] = {c: reverse_frames(alt) for c, alt in config["alts"].items()}
+    return reversed_config
+
+
+def apply_overlay_flags(move_name: str, config: Dict[str, Any]) -> None:
+    """Set the per-move overlay flags on a config and all of its alternates."""
+    for cfg in (config, *config.get("alts", {}).values()):
+        if move_name in FLOOR_ANCHORED_MOVES:
+            cfg["floorAnchored"] = True
+        if move_name in WHOLE_SIDE_MOVES:
+            cfg["wholeSide"] = True
+
+
 def _resolve_sprite_for_key(
     key: str,
     attack_spritesheet_data: Dict[str, Any],
     non_standard_spritesheet_data: Dict[str, Any],
+    own_spritesheet_data: Dict[str, Any],
 ) -> Dict[str, Any] | None:
     """Resolve a single spritesheet key to a SpriteAnimationConfig dict."""
+    if key in own_spritesheet_data:
+        config, *alts = [
+            build_sprite_config(
+                f"/assets/attacks/own/{sheet_key}.png",
+                own_spritesheet_data[sheet_key],
+                frame_width=own_spritesheet_data[sheet_key]["width"],
+                frame_height=own_spritesheet_data[sheet_key]["height"],
+                loop=False,
+            )
+            for sheet_key in (key, *own_alt_keys(key, own_spritesheet_data).values())
+        ]
+        if alts:
+            config["alts"] = dict(zip(own_alt_keys(key, own_spritesheet_data), alts))
+        return config
     if key in attack_spritesheet_data:
         source_data = attack_spritesheet_data[key]
         return build_sprite_config(
@@ -182,6 +256,7 @@ def build_attack_sprite(
     move_name: str,
     attack_spritesheet_data: Dict[str, Any],
     non_standard_spritesheet_data: Dict[str, Any],
+    own_spritesheet_data: Dict[str, Any],
 ) -> tuple[Dict[str, Any] | None, set[str]]:
     """Build sprite config for an attack move.
 
@@ -197,20 +272,24 @@ def build_attack_sprite(
         variants: Dict[str, Any] = {}
         for variant_key, sheet_key in variants_cfg.items():
             sprite = _resolve_sprite_for_key(
-                sheet_key, attack_spritesheet_data, non_standard_spritesheet_data
+                sheet_key, attack_spritesheet_data, non_standard_spritesheet_data, own_spritesheet_data
             )
             if sprite is None:
                 print(f"⚠ {move_name}: variant '{variant_key}' missing spritesheet entry '{sheet_key}'")
                 continue
+            if (move_name, variant_key) in REVERSED_VARIANTS:
+                sprite = reverse_frames(sprite)
+            apply_overlay_flags(move_name, sprite)
             variants[variant_key] = sprite
             matched.add(sheet_key)
         return (variants or None, matched)
 
     key = to_spritesheet_key(move_name)
     sprite = _resolve_sprite_for_key(
-        key, attack_spritesheet_data, non_standard_spritesheet_data
+        key, attack_spritesheet_data, non_standard_spritesheet_data, own_spritesheet_data
     )
     if sprite is not None:
+        apply_overlay_flags(move_name, sprite)
         matched.add(key)
     return sprite, matched
 
@@ -322,6 +401,7 @@ def read_moves_data(
     file_path: str,
     attack_spritesheet_data: Dict[str, Any],
     non_standard_spritesheet_data: Dict[str, Any],
+    own_spritesheet_data: Dict[str, Any],
     json_moves: Dict[str, Dict[str, dict]],
 ) -> tuple[Dict[str, List[Dict[str, Any]]], set[str]]:
     """Read moves.csv and return a dictionary keyed by mon name, plus set of all move keys."""
@@ -374,14 +454,14 @@ def read_moves_data(
         if placement:
             move_data["overlayPlacement"] = placement
         sprite, matched_keys = build_attack_sprite(
-            move_name, attack_spritesheet_data, non_standard_spritesheet_data
+            move_name, attack_spritesheet_data, non_standard_spritesheet_data, own_spritesheet_data
         )
         if sprite:
             move_data["sprite"] = sprite
         mobile_key = MOVE_MOBILE_SPRITE.get(move_name)
         if mobile_key:
             mobile_sprite = _resolve_sprite_for_key(
-                mobile_key, attack_spritesheet_data, non_standard_spritesheet_data
+                mobile_key, attack_spritesheet_data, non_standard_spritesheet_data, own_spritesheet_data
             )
             if mobile_sprite is None:
                 print(f"⚠ {move_name}: mobile sheet '{mobile_key}' has no spritesheet entry")
@@ -462,18 +542,18 @@ def combine_data(
 def collapse_frame_arrays(json_str: str) -> str:
     """Collapse frame arrays like [[0,0], [96,0]] back to single lines."""
 
-    # Match "frames": followed by a multi-line array of coordinate pairs
+    # Match "frames" / "underFrames": followed by a multi-line array of coordinate pairs
     def collapse_match(m: re.Match) -> str:
-        content = m.group(1)
+        content = m.group(2)
         # Remove newlines and excess whitespace, normalize to compact format
         collapsed = re.sub(r"\s+", " ", content).strip()
         # Clean up spacing around brackets
         collapsed = re.sub(r"\[ +", "[", collapsed)
         collapsed = re.sub(r" +\]", "]", collapsed)
-        return f'"frames": {collapsed}'
+        return f'"{m.group(1)}": {collapsed}'
 
     return re.sub(
-        r'"frames": (\[\s*\[[\d\s,\[\]]+\])',
+        r'"(frames|underFrames)": (\[\s*\[[\d\s,\[\]]+\])',
         collapse_match,
         json_str,
         flags=re.MULTILINE,
@@ -688,6 +768,7 @@ def run() -> bool:
         / "imgs"
         / "attacks"
         / "non_standard_spritesheet.json",
+        "own_spritesheets": base_path / "imgs" / "attacks" / "own_spritesheets.json",
     }
 
     # Determine output location. Generated artifacts are quarantined under generated/;
@@ -699,8 +780,8 @@ def run() -> bool:
     output_file = munch_output if munch_data_dir.exists() else base_path / "mon_data.ts"
     print(f"Output target: {output_file}")
 
-    # Verify required input files exist (non_standard_spritesheet and shadow are optional)
-    optional = {"non_standard_spritesheet", "shadow"}
+    # Verify required input files exist (see `optional`)
+    optional = {"non_standard_spritesheet", "own_spritesheets", "shadow"}
     required_files = {k: v for k, v in files.items() if k not in optional}
     missing = [name for name, path in required_files.items() if not path.exists()]
     if missing:
@@ -725,12 +806,17 @@ def run() -> bool:
         )
         print(f"  ✓ Loaded non-standard attack spritesheet")
 
+    # Moves packed into a file of their own; optional.
+    own_path = files["own_spritesheets"]
+    own_spritesheet_data = read_json(str(own_path)) if own_path.exists() else {}
+
     # Inline-move JSON definitions (for inlineKey identity); src/ sits next to drool/.
     json_moves = find_json_moves(str(base_path.parent / "src"))
 
     mons_data = read_mons_data(str(files["mons"]), spritesheet_data, shadow_data)
     moves_by_mon, all_move_keys = read_moves_data(
-        str(files["moves"]), attack_spritesheet_data, non_standard_spritesheet_data, json_moves
+        str(files["moves"]), attack_spritesheet_data, non_standard_spritesheet_data,
+        own_spritesheet_data, json_moves
     )
     abilities_by_mon = read_abilities_data(str(files["abilities"]))
 
