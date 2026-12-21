@@ -41,7 +41,6 @@ CATEGORY_ALIASES = {
 # Packed outputs of the forward pipeline — never inputs.
 PACKED_SHEETS = {
     "mon_spritesheet.png",
-    "mon_switch.png",
     "mon_mini.png",
     "mon_micro.png",
     "mon_shadow.png",

@@ -3,7 +3,6 @@
 
 import json
 import math
-import random
 import subprocess
 import sys
 from pathlib import Path
@@ -12,7 +11,6 @@ from PIL import Image
 FRAME_SIZE = 96
 MINI_FRAME_SIZE = 32
 MICRO_FRAME_SIZE = 16
-MORPH_FRAMES = 8
 
 def find_96x96_gifs(directory: str) -> list[str]:
     """Find all 96x96 GIF files in the target directory."""
@@ -59,62 +57,6 @@ def compute_content_right(frames: list[Image.Image]) -> int:
     """Rightmost non-transparent source column (exclusive), max across frames."""
     rights = [bbox[2] for f in frames if (bbox := f.getchannel('A').getbbox())]
     return max(rights) if rights else FRAME_SIZE
-
-
-def to_white_silhouette(frame: Image.Image) -> Image.Image:
-    """Convert frame to white pixels preserving transparency."""
-    result = Image.new('RGBA', frame.size, (0, 0, 0, 0))
-    result.putdata([(255, 255, 255, 255) if p[3] > 0 else (0, 0, 0, 0) for p in frame.getdata()])
-    return result
-
-
-def create_morph_animation(start_frame: Image.Image, is_back: bool = False) -> list[Image.Image]:
-    """Create morphing animation from sprite to diamond shape."""
-    w, h = start_frame.size
-    cx, cy = (w // 4, int(h * 0.65)) if is_back else (w // 2, h // 2)
-    # Half diamond dimensions. Back-facing sprites get a larger diamond to
-    # read better with the added perspective offset.
-    dw, dh = (8, 14) if is_back else (4.0, 7.0)
-
-    # Get white pixel positions
-    white_pixels = [(x, y) for y in range(h) for x in range(w) if start_frame.getpixel((x, y))[3] > 0]
-    diamond_pixels = [(x, y) for y in range(h) for x in range(w) if abs(x - cx) / dw + abs(y - cy) / dh <= 1.0]
-    total_start, total_final = len(white_pixels), len(diamond_pixels)
-
-    # Assign targets with bezier control points
-    pixel_data = []
-    edge_dist = min(dw, dh) * 0.8
-    for i, (sx, sy) in enumerate(white_pixels):
-        if i < total_final:
-            tx, ty = diamond_pixels[i]
-        else:
-            angle = random.uniform(0, 2 * math.pi)
-            tx, ty = cx + int(edge_dist * math.cos(angle)), cy + int(edge_dist * math.sin(angle))
-        pixel_data.append((sx, sy, tx, ty, (sx + tx) / 2 + random.uniform(-8, 8), (sy + ty) / 2 + random.uniform(-8, 8), i < total_final))
-
-    frames = []
-    for f in range(MORPH_FRAMES):
-        frame = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-        progress = f / (MORPH_FRAMES - 1)
-        t = 0.5 * (1 - math.cos(progress * math.pi))  # eased progress
-        deform = math.sin(progress * math.pi) * 3
-        visible_count = max(int(total_start * (1 - progress * 0.4) + total_final * progress * 0.4), total_final)
-
-        for i, (sx, sy, tx, ty, ctrlx, ctrly, survives) in enumerate(pixel_data):
-            # Bezier interpolation
-            px = (1-t)**2 * sx + 2*(1-t)*t * ctrlx + t**2 * tx
-            py = (1-t)**2 * sy + 2*(1-t)*t * ctrly + t**2 * ty
-            # Radial deformation
-            dx, dy = px - cx, py - cy
-            dist = (dx**2 + dy**2)**0.5
-            if dist > 0:
-                factor = 1 + deform * math.sin(progress * 2 * math.pi) / dist
-                px, py = cx + dx * factor, cy + dy * factor
-            x, y = int(round(px)), int(round(py))
-            if (survives or i < visible_count) and 0 <= x < w and 0 <= y < h:
-                frame.putpixel((x, y), (255, 255, 255, 255))
-        frames.append(frame)
-    return frames
 
 
 def build_spritesheet(frames: list[Image.Image], frame_size: int = FRAME_SIZE) -> tuple[Image.Image, list[tuple[int, int]]]:
@@ -279,9 +221,9 @@ def create_micro_spritesheet(
 
 
 def create_spritesheets(gif_files: list[str], output_dir: str):
-    """Create main and switch spritesheets with combined metadata."""
+    """Create the main spritesheet with combined metadata."""
     metadata = {}
-    all_frames, all_switch_frames = [], []
+    all_frames = []
 
     # Damage gifs (e.g. aurox_front_damage.gif) are not standalone entries —
     # their frames get attached to the matching {mon}_front.gif entry as a
@@ -315,15 +257,6 @@ def create_spritesheets(gif_files: list[str], output_dir: str):
             metadata[name]["_damage_rate"] = d_rate
             print(f"Extracted {len(d_frames)} damage frames from {damage_name} -> {name} (frame rate: {d_rate}ms)")
 
-        # Switch animation frames
-        white = to_white_silhouette(frames[0])
-        morph = create_morph_animation(white, is_back="back" in name.lower())
-        switch_start = len(all_switch_frames)
-        all_switch_frames.extend(morph)
-        metadata[name]["_switch_start"] = switch_start
-        metadata[name]["_switch_count"] = len(morph)
-        print(f"Generated {len(morph)} switch frames for {name}")
-
     for parent in damage_by_parent:
         print(f"⚠ No matching {parent} entry for {parent.replace('_front.gif', '_front_damage.gif')}, skipping")
 
@@ -333,18 +266,10 @@ def create_spritesheets(gif_files: list[str], output_dir: str):
 
     save_packed_sheet(sheet, output_path, "mon_spritesheet.png", "Spritesheet")
 
-    # Build switch spritesheet
-    switch_sheet, switch_positions = build_spritesheet(all_switch_frames)
-    save_packed_sheet(switch_sheet, output_path, "mon_switch.png", "Switch spritesheet")
-
     # Finalize metadata
     for name, data in metadata.items():
         main_start, main_count = data.pop("_main_start"), data.pop("_main_count")
-        switch_start, switch_count = data.pop("_switch_start"), data.pop("_switch_count")
         data["frames"] = [list(positions[main_start + i]) for i in range(main_count)]
-        switch_frames = [list(switch_positions[switch_start + i]) for i in range(switch_count)]
-        data["switchOut"] = {"msPerFrame": 100, "frames": switch_frames}
-        data["switchIn"] = {"msPerFrame": 100, "frames": switch_frames[::-1]}
         if "_damage_start" in data:
             d_start = data.pop("_damage_start")
             d_count = data.pop("_damage_count")

@@ -225,12 +225,8 @@ def build_sprites(
     # Define sprite variants: (side, output_key, data_key, spritesheet, loops)
     SPRITE_VARIANTS = [
         ("front", "frontIdle", None, "mon_spritesheet.png", True),
-        ("front", "frontSwitchIn", "switchIn", "mon_switch.png", False),
-        ("front", "frontSwitchOut", "switchOut", "mon_switch.png", False),
         ("front", "frontHurt", "damageFront", "mon_spritesheet.png", False),
         ("back", "backIdle", None, "mon_spritesheet.png", True),
-        ("back", "backSwitchIn", "switchIn", "mon_switch.png", False),
-        ("back", "backSwitchOut", "switchOut", "mon_switch.png", False),
     ]
 
     for side, output_key, data_key, sheet, loops in SPRITE_VARIANTS:
@@ -238,7 +234,7 @@ def build_sprites(
         if not side_data:
             continue
 
-        # For idle animations, use root-level frames; for switch animations, use nested data
+        # Idle animations use root-level frames; the others are nested under their data key
         source = side_data if data_key is None else side_data.get(data_key, {})
         if not source or "frames" not in source:
             continue
@@ -577,12 +573,8 @@ export type Mon = {{
   readonly flavor: string;
   readonly sprites: {{
     readonly frontIdle: SpriteAnimationConfig;
-    readonly frontSwitchIn: SpriteAnimationConfig;
-    readonly frontSwitchOut: SpriteAnimationConfig;
     readonly frontHurt?: SpriteAnimationConfig;
     readonly backIdle: SpriteAnimationConfig;
-    readonly backSwitchIn: SpriteAnimationConfig;
-    readonly backSwitchOut: SpriteAnimationConfig;
     readonly backHurt?: SpriteAnimationConfig;
     readonly mini: SpriteAnimationConfig;
     readonly micro?: SpriteAnimationConfig;
