@@ -7,6 +7,7 @@ import csv
 import json
 import re
 import sys
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Dict, List, Any
 
@@ -27,11 +28,11 @@ def to_spritesheet_key(name: str) -> str:
 
 
 def _format_percent(value: float) -> str:
-    """Render a percentage with at most 1 decimal place (trailing .0 dropped)."""
-    rounded = round(value, 1)
-    if rounded == int(rounded):
+    """Render a percentage with at most 1 decimal place, halves rounded up (trailing .0 dropped)."""
+    rounded = Decimal(repr(value)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    if rounded == rounded.to_integral_value():
         return f"{int(rounded)}%"
-    return f"{rounded:.1f}%"
+    return f"{rounded}%"
 
 
 def substitute_description(

@@ -25,15 +25,26 @@ from types_enum import TYPE_INDEX as TYPE_MAP  # name -> enum index, from src/En
 CLASS_MAP = {"Physical": 0, "Special": 1, "Self": 2, "Other": 3}
 
 
+def parse_constant_sources(raw: str) -> Dict[str, Optional[str]]:
+    """{NAME: contract} for 'Contract.NAME=VAL' entries in the Constants column (None when unqualified)."""
+    sources: Dict[str, Optional[str]] = {}
+    for part in (raw or "").split(";"):
+        key = part.partition("=")[0].strip()
+        if key:
+            contract, _, name = key.rpartition(".")
+            sources[name] = contract or None
+    return sources
+
+
 def parse_constants(raw: str) -> Dict[str, int]:
-    """Parse the Constants column ('NAME=VAL;NAME=VAL') into a {NAME: int} dict."""
+    """Parse the Constants column ('NAME=VAL;Contract.NAME=VAL') into a {NAME: int} dict."""
     consts: Dict[str, int] = {}
     for part in (raw or "").split(";"):
         part = part.strip()
         if not part:
             continue
-        name, _, val = part.partition("=")
-        consts[name.strip()] = int(val.strip())
+        key, _, val = part.partition("=")
+        consts[key.strip().rpartition(".")[2]] = int(val.strip())
     return consts
 
 

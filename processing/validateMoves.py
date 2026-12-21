@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any, Union
 from dataclasses import dataclass, field
 
-from packMoves import CLASS_MAP, TYPE_MAP, contract_name_from_move, parse_constants
+from packMoves import CLASS_MAP, TYPE_MAP, contract_name_from_move, parse_constant_sources, parse_constants
 
 @dataclass
 class MoveData:
@@ -31,6 +31,8 @@ class MoveData:
     target_spec: str = 'any-other-slot'
     # Named %/denominator constants the move's .sol must match: {NAME: VALUE}
     constants: Dict[str, int] = field(default_factory=dict)
+    # Contract declaring each constant when it isn't the move's own ('Contract.NAME=VAL')
+    constant_sources: Dict[str, Optional[str]] = field(default_factory=dict)
 
 @dataclass
 class ContractData:
@@ -136,6 +138,28 @@ class MoveValidator:
         return {m.group(1): int(m.group(2))
                 for m in re.finditer(r'constant\s+(\w+)\s*=\s*(\d+)\s*;', content)}
 
+    def _constant_errors(self, constants: Dict[str, int], sources: Dict[str, Optional[str]],
+                         own: Dict[str, int]) -> List[str]:
+        """Check each declared constant against its own contract, or the named one for 'Contract.NAME'."""
+        errors: List[str] = []
+        for cname, cval in constants.items():
+            source = sources.get(cname)
+            if source:
+                path = self.find_move_file(source)
+                if not path or not path.endswith('.sol'):
+                    errors.append(f"Constant {source}.{cname}: no {source}.sol under {self.src_path}")
+                    continue
+                with open(path, 'r', encoding='utf-8') as f:
+                    actual = self._extract_all_constants(f.read()).get(cname)
+                where = f"{source}.sol"
+            else:
+                actual, where = own.get(cname), "contract"
+            if actual is None:
+                errors.append(f"Constant {cname} not found in {where} (expected: {cval})")
+            elif actual != cval:
+                errors.append(f"Constant {cname} mismatch: {where}={actual}, csv={cval}")
+        return errors
+
     def load_csv_data(self) -> None:
         """Load and parse the moves CSV file"""
         with open(self.csv_path, 'r', encoding='utf-8') as file:
@@ -157,6 +181,7 @@ class MoveValidator:
                     unlock_level=int((row.get('UnlockLevel') or '0').strip() or '0'),
                     target_spec=raw_target,
                     constants=parse_constants(row.get('Constants', '')),
+                    constant_sources=parse_constant_sources(row.get('Constants', '')),
                 )
                 normalized_name = self.normalize_move_name(move_data.name)
                 self.moves_data[normalized_name] = move_data
@@ -529,12 +554,8 @@ class MoveValidator:
                 f"{move_data.target_spec} expects it to {want} the target nibble")
 
         # Validate declared %/denominator constants against the contract source
-        for cname, cval in move_data.constants.items():
-            actual = contract_data.constants.get(cname)
-            if actual is None:
-                result['errors'].append(f"Constant {cname} not found in contract (expected: {cval})")
-            elif actual != cval:
-                result['errors'].append(f"Constant {cname} mismatch: contract={actual}, csv={cval}")
+        result['errors'].extend(
+            self._constant_errors(move_data.constants, move_data.constant_sources, contract_data.constants))
 
         # Every {NAME} token in the description must resolve to a declared constant
         for token in re.findall(r'\{(\w+)(?::\w+)?\}', move_data.description or ''):
@@ -589,10 +610,9 @@ class MoveValidator:
                     errors.append(f"{name}: no contract at {sol}")
                     continue
                 with open(sol, 'r', encoding='utf-8') as contract:
-                    actual = self._extract_all_constants(contract.read())
-                for cname, cval in constants.items():
-                    if actual.get(cname) != cval:
-                        errors.append(f"{name}: constant {cname} is {actual.get(cname)} in the contract, {cval} in the csv")
+                    own = self._extract_all_constants(contract.read())
+                sources = parse_constant_sources(row.get('Constants') or '')
+                errors.extend(f"{name}: {e}" for e in self._constant_errors(constants, sources, own))
         return errors
 
     def run_validation(self, check: bool = False) -> tuple[bool, bool]:

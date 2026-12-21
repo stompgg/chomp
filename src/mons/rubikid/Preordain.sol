@@ -9,31 +9,28 @@ import {MoveMeta, StatBoostToApply} from "../../Structs.sol";
 import {IEngine} from "../../IEngine.sol";
 import {BasicEffect} from "../../effects/BasicEffect.sol";
 import {IEffect} from "../../effects/IEffect.sol";
-import {SwitchTargetLib} from "../../lib/SwitchTargetLib.sol";
 import {TargetLib} from "../../lib/TargetLib.sol";
 import {IMoveSet} from "../../moves/IMoveSet.sol";
 
-/// @notice Call the target's committed action (extraData: 0 Move, 1 Swap, 2 Rest) and hit it; a correct
-///         call adds that action's prize. Once per switch-in, tracked by a self-marker removed on switch-out.
+/// @notice Hit the target and call its committed action (extraData: move slot 0-3, 4 Swap, 5 Rest). A correct
+///         call cancels it and boosts Rubikid's ATK, then locks Preordain until Rubikid switches out.
 contract Preordain is IMoveSet, BasicEffect {
-    uint32 public constant BASE_POWER = 30;
-    uint8 public constant DEBUFF_PERCENT = 25;
-    int32 public constant STAMINA_STEAL = 1;
+    uint32 public constant BASE_POWER = 15;
+    uint8 public constant BOOST_PERCENT = 50;
 
-    uint16 public constant CALL_MOVE = 0;
-    uint16 public constant CALL_SWAP = 1;
-    uint16 public constant CALL_REST = 2;
+    uint16 public constant CALL_SWAP = 4;
+    uint16 public constant CALL_REST = 5;
 
-    /// @notice The action class a committed move index belongs to (CALL_MOVE / CALL_SWAP / CALL_REST).
+    /// @notice The call a committed move index answers to: its move slot, CALL_SWAP or CALL_REST.
     function actionOf(uint8 packedMoveIndex) public pure returns (uint16) {
         uint8 stored = packedMoveIndex & MOVE_INDEX_MASK;
         if (stored == SWITCH_MOVE_INDEX) {
             return CALL_SWAP;
         }
-        if (stored == NO_OP_MOVE_INDEX) {
+        if (stored == NO_OP_MOVE_INDEX || stored == 0) {
             return CALL_REST;
         }
-        return CALL_MOVE;
+        return stored - MOVE_INDEX_OFFSET;
     }
 
     function move(
@@ -50,67 +47,10 @@ contract Preordain is IMoveSet, BasicEffect {
         if (targetSlot == NO_SLOT) {
             return;
         }
-        (bool used,,) = engine.getEffectData(battleKey, attackerPlayerIndex, attackerMonIndex, address(this));
-        if (used) {
+        (bool locked,,) = engine.getEffectData(battleKey, attackerPlayerIndex, attackerMonIndex, address(this));
+        if (locked) {
             return;
         }
-        engine.addEffect(attackerPlayerIndex, attackerMonIndex, IEffect(address(this)), bytes32(0));
-
-        uint256 defSide = TargetLib.sideOf(targetSlot);
-        uint16 actual = actionOf(engine.getMoveDecisionForSlot(battleKey, defSide, targetSlot & 1).packedMoveIndex);
-        _hit(engine, attackerPlayerIndex, attackerMonIndex, targetBits, rng);
-        if (extraData != actual) {
-            return;
-        }
-
-        uint256 defMon = TargetLib.activeAt(activesPacked, targetSlot);
-        if (engine.getMonStateForBattle(battleKey, defSide, defMon, MonStateIndexName.IsKnockedOut) == 1) {
-            return;
-        }
-        if (actual == CALL_MOVE) {
-            StatBoostToApply[] memory boosts = new StatBoostToApply[](2);
-            boosts[0] = StatBoostToApply({
-                stat: MonStateIndexName.Attack, boostPercent: DEBUFF_PERCENT, boostType: StatBoostType.Divide
-            });
-            boosts[1] = StatBoostToApply({
-                stat: MonStateIndexName.SpecialAttack, boostPercent: DEBUFF_PERCENT, boostType: StatBoostType.Divide
-            });
-            engine.addStatBoost(defSide, defMon, boosts, StatBoostFlag.Temp);
-        } else if (actual == CALL_SWAP) {
-            int32 next = SwitchTargetLib.findRandomNonKOed(
-                engine,
-                battleKey,
-                defSide,
-                targetSlot & 1,
-                defMon,
-                TargetLib.activeAt(activesPacked, targetSlot ^ 1),
-                rng
-            );
-            if (next != -1) {
-                engine.switchActiveMonForSlot(defSide, targetSlot & 1, uint256(uint32(next)));
-                _hit(engine, attackerPlayerIndex, attackerMonIndex, targetBits, rng);
-            }
-        } else {
-            if (engine.getMonCurrentValue(battleKey, defSide, defMon, MonStateIndexName.Stamina) <= 0) {
-                return;
-            }
-            engine.updateMonState(defSide, defMon, MonStateIndexName.Stamina, -STAMINA_STEAL);
-            if (
-                engine.getMonStateForBattle(battleKey, attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina)
-                    < 0
-            ) {
-                engine.updateMonState(attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Stamina, STAMINA_STEAL);
-            }
-        }
-    }
-
-    function _hit(
-        IEngine engine,
-        uint256 attackerPlayerIndex,
-        uint256 attackerMonIndex,
-        uint256 targetBits,
-        uint256 rng
-    ) internal {
         engine.dispatchStandardAttack(
             attackerPlayerIndex,
             attackerMonIndex,
@@ -125,6 +65,27 @@ contract Preordain is IMoveSet, BasicEffect {
             IEffect(address(0)),
             rng
         );
+        uint256 defSide = TargetLib.sideOf(targetSlot);
+        uint16 actual = actionOf(engine.getMoveDecisionForSlot(battleKey, defSide, targetSlot & 1).packedMoveIndex);
+        if ((extraData & EXTRA_DATA_PAYLOAD_MASK) != actual) {
+            return;
+        }
+        uint256 defMon = TargetLib.activeAt(activesPacked, targetSlot);
+        if (engine.getMonStateForBattle(battleKey, defSide, defMon, MonStateIndexName.IsKnockedOut) == 1) {
+            return;
+        }
+
+        if (!engine.hasSlotActedThisTurn(targetSlot)) {
+            // An out-of-lane index is a silent no-op, and not a rest, so a cancelled rest regens nothing.
+            engine.setMoveForSlot(battleKey, defSide, targetSlot & 1, uint8(MOVE_LANES_PER_MON), 0);
+        }
+
+        engine.addEffect(attackerPlayerIndex, attackerMonIndex, IEffect(address(this)), bytes32(0));
+        StatBoostToApply[] memory boosts = new StatBoostToApply[](1);
+        boosts[0] = StatBoostToApply({
+            stat: MonStateIndexName.Attack, boostPercent: BOOST_PERCENT, boostType: StatBoostType.Multiply
+        });
+        engine.addStatBoost(attackerPlayerIndex, attackerMonIndex, boosts, StatBoostFlag.Temp);
     }
 
     // Steps: OnMonSwitchOut, ALWAYS_APPLIES
@@ -145,8 +106,9 @@ contract Preordain is IMoveSet, BasicEffect {
         return 1;
     }
 
+    // SWITCH_PRIORITY + 1: acts before switches, and order hooks (Time Flip) leave it alone.
     function priority(IEngine, bytes32, uint256) public pure returns (uint32) {
-        return DEFAULT_PRIORITY;
+        return DEFAULT_PRIORITY + 4;
     }
 
     function moveType(IEngine, bytes32) public pure returns (Type) {

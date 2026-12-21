@@ -79,10 +79,16 @@ pub fn switch_flag(sim: &mut Sim, seat: Seat, bk: B256) -> u8 {
     }
 }
 
-/// Preordain calls (its extraData payload).
-pub const CALL_MOVE: u16 = 0;
-pub const CALL_SWAP: u16 = 1;
-pub const CALL_REST: u16 = 2;
+/// Preordain calls (its extraData payload): a move slot 0-3, or one of these.
+pub const CALL_SWAP: u16 = 4;
+pub const CALL_REST: u16 = 5;
+
+/// Mainnet hit rate of the best single move-slot guess, given the opponent attacks.
+const SLOT_HIT: f64 = 0.42;
+/// Relative worth of a correct call by what it cancels (every call adds the same boost).
+const PRIZE_MOVE: f64 = 1.45;
+const PRIZE_SWAP: f64 = 1.05;
+const PRIZE_REST: f64 = 1.0;
 
 /// Whether `slot` is Rubikid's Preordain.
 pub fn is_preordain(slot: U256) -> bool {
@@ -94,46 +100,85 @@ pub fn preordain_class(m: Mv) -> u16 {
     match m.move_index {
         SWITCH_MOVE_INDEX => CALL_SWAP,
         NO_OP_INDEX => CALL_REST,
-        _ => CALL_MOVE,
+        i => i as u16,
     }
 }
 
 /// Blind prior over the opponent's action class [Move, Swap, Rest] from public state only (mainnet
-/// human mix 72/16/12; Rest dominates at 0-1 stamina; Swap rises right after the caller enters,
-/// most when the caller's same-type attacks hit the opponent super-effectively).
+/// human mix 73/10.5/16.5; Rest dominates at 0-1 stamina; Swap rises right after the caller enters).
 pub fn preordain_prior(sim: &mut Sim, seat: Seat, bk: B256, fresh_entry: bool) -> [f64; 3] {
-    let (opp_active, cpu_active) = active_mon_indices(sim, seat, bk);
+    let (opp_active, _) = active_mon_indices(sim, seat, bk);
     let opp = read_team(sim, bk, seat.phys(VOPP), 0, opp_active)[opp_active];
     if opp.stamina() <= 1 {
-        return [0.40, 0.08, 0.52];
+        return [0.45, 0.08, 0.47];
     }
     if fresh_entry {
-        let (a1, a2) = read_team(sim, bk, seat.phys(VCPU), 0, cpu_active)[cpu_active].types;
-        let (d1, d2) = opp.types;
-        let threat = [a1, a2].iter().filter(|t| **t != Type::None).any(|&t| {
-            type_effectiveness(t, d1, 10) * if d2 == Type::None { 10 } else { type_effectiveness(t, d2, 10) } > 100
-        });
-        let swap = if threat { 0.39 } else { 0.26 };
-        return [1.0 - swap - 0.12, swap, 0.12];
+        return [0.54, 0.245, 0.215];
     }
-    [0.72, 0.16, 0.12]
+    [0.73, 0.105, 0.165]
 }
 
-/// Preordain's blind call: the prize-weighted best guess under [`preordain_prior`] (a correct call
-/// is worth about 1.1 for Move, 1.6 for Swap, 2.0 for Rest in stamina-equivalents). Never peeks.
+/// Blind odds of each opposing move slot, given it attacks: [`SLOT_HIT`] on its most damaging
+/// affordable move against the CPU's active (lowest slot on ties), the rest split over its other
+/// affordable slots.
+pub fn preordain_slot_odds(sim: &mut Sim, seat: Seat, bk: B256) -> [f64; 4] {
+    let (opp_active, cpu_active) = active_mon_indices(sim, seat, bk);
+    let stamina = mon_current_stamina(sim, seat, bk, VOPP, opp_active);
+    let mut affordable = [false; 4];
+    let mut best: Option<(usize, i64)> = None;
+    for lane in 0..4 {
+        let Some(w) = move_slot(sim, seat, bk, VOPP, opp_active, lane) else { continue };
+        let meta = decode_meta(sim, seat, bk, VOPP, opp_active, w);
+        if i64::from(meta.stamina) > stamina {
+            continue;
+        }
+        affordable[lane] = true;
+        let mut ctx = crate::shared::build_damage_calc_context(sim, seat, bk, VOPP, opp_active, VCPU, cpu_active);
+        let dmg = crate::shared::estimate_damage_meta(&mut ctx, &meta);
+        if best.is_none_or(|(_, d)| dmg > d) {
+            best = Some((lane, dmg));
+        }
+    }
+    let mut odds = [0.0; 4];
+    let Some((top, _)) = best else { return odds };
+    let others = affordable.iter().filter(|&&a| a).count() - 1;
+    for lane in 0..4 {
+        if lane == top {
+            odds[lane] = if others == 0 { 1.0 } else { SLOT_HIT };
+        } else if affordable[lane] {
+            odds[lane] = (1.0 - SLOT_HIT) / others as f64;
+        }
+    }
+    odds
+}
+
+/// Preordain's blind call: the prize-weighted likeliest exact action under [`preordain_prior`] and
+/// [`preordain_slot_odds`]. Never peeks.
 pub fn preordain_call(sim: &mut Sim, seat: Seat, bk: B256, fresh_entry: bool) -> u16 {
     let p = preordain_prior(sim, seat, bk, fresh_entry);
+    let odds = preordain_slot_odds(sim, seat, bk);
     let (opp_active, _) = active_mon_indices(sim, seat, bk);
     let ko = ko_bitmap(sim, seat, bk, VOPP);
     let opp_can_swap = (0..team_size(sim, seat, VOPP)).any(|j| j != opp_active && ko & (1u32 << j) == 0);
-    let ev = [p[0] * 1.1, if opp_can_swap { p[1] * 1.6 } else { 0.0 }, p[2] * 2.0];
-    let mut best = 0usize;
-    for i in 1..3 {
-        if ev[i] > ev[best] {
-            best = i;
+    let mut best = (CALL_REST, p[2] * PRIZE_REST);
+    if opp_can_swap && p[1] * PRIZE_SWAP > best.1 {
+        best = (CALL_SWAP, p[1] * PRIZE_SWAP);
+    }
+    for (lane, q) in odds.iter().enumerate() {
+        if p[0] * q * PRIZE_MOVE > best.1 {
+            best = (lane as u16, p[0] * q * PRIZE_MOVE);
         }
     }
-    best as u16
+    best.0
+}
+
+/// Blind weight of an opposing action under Preordain's call model (its call's mass).
+pub fn preordain_call_mass(prior: &[f64; 3], odds: &[f64; 4], call: u16) -> f64 {
+    match call {
+        CALL_SWAP => prior[1],
+        CALL_REST => prior[2],
+        lane => prior[0] * odds.get(lane as usize).copied().unwrap_or(0.0),
+    }
 }
 
 /// winnerIndex at `key`, seat-mapped (2 = still running). The engine refuses to execute a
@@ -576,7 +621,7 @@ pub fn valid_moves_within(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRng, 
         // stay 0; a move with no valid target is skipped, matching the Solidity.
         let mut extra_data_to_use: u16 = 0;
         if is_preordain(slot) {
-            // Once per switch-in: its self-marker means a recast would do nothing.
+            // Locked after a correct call until switch-out: its self-marker means a recast would do nothing.
             let marker = crate::roster::addr_of("Preordain");
             if Engine::getEffectData(&mut sim.world, bk, seat.phys(VCPU), U256::from(active_mon_index as u64), marker).0 {
                 continue;

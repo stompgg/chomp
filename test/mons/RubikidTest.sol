@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {BATTLE_MODE_DOUBLES, DEFAULT_PRIORITY, MOVE_LANES_PER_MON} from "../../src/Constants.sol";
+import {
+    BATTLE_MODE_DOUBLES,
+    DEFAULT_PRIORITY,
+    INLINE_STAMINA_REGEN_RULESET,
+    MOVE_LANES_PER_MON,
+    SWITCH_PRIORITY
+} from "../../src/Constants.sol";
 import {MonStateIndexName, Type} from "../../src/Enums.sol";
 import {IEngine} from "../../src/IEngine.sol";
+import {IEngineHook} from "../../src/IEngineHook.sol";
+import {IRuleset} from "../../src/IRuleset.sol";
 import {Mon} from "../../src/Structs.sol";
 import {TargetLib} from "../../src/lib/TargetLib.sol";
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
@@ -27,8 +35,6 @@ contract RubikidTest is MonTestHelper {
     uint8 constant PUNCH = 0;
     uint8 constant COSTLY = 1; // 3 stamina
     uint8 constant MATE_PROBE = 2;
-
-    int32 constant PREORDAIN_HIT = -28; // 30 power at the mock oracle's default roll
 
     Alchemize alchemize;
     Preordain preordain;
@@ -106,46 +112,92 @@ contract RubikidTest is MonTestHelper {
 
     // ---- Preordain ----
 
-    function test_preordainMoveCallLowersAttacks() public {
-        _begin(_pair(punch), _others());
-        _turn(PREORDAIN, preordain.CALL_MOVE(), PUNCH, 0);
-        assertEq(_hp(1, 0), PREORDAIN_HIT);
-        assertEq(_state(1, 0, MonStateIndexName.Attack), -25);
-        assertEq(_state(1, 0, MonStateIndexName.SpecialAttack), -25);
+    function _atk(uint256 side) internal view returns (int32) {
+        return _state(side, 0, MonStateIndexName.Attack);
     }
 
-    function test_preordainWrongCallOnlyHits() public {
-        _begin(_pair(punch), _others());
-        _turn(PREORDAIN, preordain.CALL_MOVE(), REST, 0);
-        assertEq(_hp(1, 0), PREORDAIN_HIT);
-        assertEq(_state(1, 0, MonStateIndexName.Attack), 0);
-        assertEq(_stamina(1, 0), 0);
+    function test_preordainOutranksSwitches() public view {
+        assertGt(preordain.priority(IEngine(address(engine)), bytes32(0), 0), SWITCH_PRIORITY);
     }
 
-    function test_preordainSwapCallForcesTheIncomingMonOutAndHitsBoth() public {
+    function test_preordainExactMoveCallCancelsItAndBoostsAttack() public {
+        _begin(_pair(punch), _others());
+        _turn(PREORDAIN, PUNCH, PUNCH, 0);
+        assertEq(_hp(0, 0), 0, "the punch never landed");
+        assertEq(_atk(0), 50);
+        assertLt(_hp(1, 0), 0, "its own small hit");
+        _turn(REST, PUNCH);
+        assertLt(_hp(0, 0), 0, "the cancel is one action only");
+    }
+
+    function test_preordainWrongCallOnlyHitsAndCanBeRetried() public {
+        _begin(_pair(punch), _others());
+        _turn(PREORDAIN, COSTLY, PUNCH, 0);
+        int32 hp = _hp(0, 0);
+        assertLt(hp, 0);
+        assertEq(_atk(0), 0);
+        _turn(PREORDAIN, preordain.CALL_REST(), PUNCH, 0);
+        assertLt(_hp(0, 0), hp);
+        hp = _hp(0, 0);
+        _turn(PREORDAIN, PUNCH, PUNCH, 0);
+        assertEq(_hp(0, 0), hp);
+        assertEq(_atk(0), 50);
+    }
+
+    function test_preordainSwapCallCancelsTheSwitch() public {
         _begin(_pair(punch), _others());
         _turn(PREORDAIN, preordain.CALL_SWAP(), SWAP, 1);
-        assertNotEq(_active(1), 1);
-        assertEq(_hp(1, 1), PREORDAIN_HIT);
-        assertEq(_hp(1, _active(1)), PREORDAIN_HIT);
+        assertEq(_active(1), 0);
+        assertEq(_atk(0), 50);
     }
 
-    function test_preordainRestCallStealsStamina() public {
+    /// @dev A hooked lane is capped below SWITCH_PRIORITY, so a reordered Preordain would act after the switch.
+    function test_preordainStillBeatsSwitchesUnderTimeFlip() public {
         _begin(_pair(punch), _others());
+        _turn(TIME_FLIP, REST);
+        _turn(PREORDAIN, preordain.CALL_SWAP(), SWAP, 1);
+        assertEq(_active(1), 0);
+    }
+
+    /// @dev Production regen (rest + round end): uncancelled, the rest would end the turn at 0.
+    function test_preordainRestCallCancelsTheRestsRegen() public {
+        defaultRegistry.setTeam(ALICE, _pair(punch));
+        defaultRegistry.setTeam(BOB, _others());
+        battleKey = _startBattle(
+            engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), IRuleset(INLINE_STAMINA_REGEN_RULESET)
+        );
+        _sendIn(battleKey);
+        _turn(REST, COSTLY);
+        assertEq(_stamina(1, 0), -2);
         _turn(PREORDAIN, preordain.CALL_REST(), REST, 0);
-        assertEq(_stamina(1, 0), -1);
-        assertEq(_stamina(0, 0), 0, "its cost of 1 is paid back");
+        assertEq(_stamina(1, 0), -1, "round-end regen only");
+        assertEq(_atk(0), 50);
     }
 
-    function test_preordainWorksOncePerSwitchIn() public {
+    function test_preordainLocksAfterACorrectCallUntilSwitchOut() public {
         _begin(_pair(punch), _others());
-        _turn(PREORDAIN, REST);
-        _turn(PREORDAIN, REST);
-        assertEq(_hp(1, 0), PREORDAIN_HIT);
+        _turn(PREORDAIN, PUNCH, PUNCH, 0);
+        _turn(PREORDAIN, PUNCH, PUNCH, 0);
+        int32 hp = _hp(0, 0);
+        assertLt(hp, 0, "locked: the punch lands");
+        assertEq(_atk(0), 50, "no second boost");
         _turn(SWAP, 1, REST, 0);
         _turn(SWAP, 0, REST, 0);
-        _turn(PREORDAIN, REST);
-        assertEq(_hp(1, 0), PREORDAIN_HIT * 2);
+        assertEq(_atk(0), 0, "the boost is temporary");
+        _turn(PREORDAIN, PUNCH, PUNCH, 0);
+        assertEq(_hp(0, 0), hp);
+        assertEq(_atk(0), 50);
+    }
+
+    /// @dev A faster priority-7 action beats Preordain: nothing is left to cancel, the boost still lands.
+    function test_preordainAfterTheTargetActedStillBoosts() public {
+        Mon[] memory b = _others();
+        b[0].moves = _moves(punch, costly, address(probe), address(new OrderProbeMove(DEFAULT_PRIORITY + 4, log_)));
+        _begin(_pair(punch), b);
+        uint256 turn = engine.getTurnIdForBattleState(battleKey);
+        _turn(PREORDAIN, EXTRA, EXTRA, 0);
+        assertEq(log_.firstMover(turn), 2, "the probe ran, so it acted before Preordain");
+        assertEq(_atk(0), 50);
     }
 
     // ---- Alchemize ----

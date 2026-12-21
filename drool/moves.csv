@@ -8,15 +8,15 @@ Rock Pull,Gorillax,?,3,100,?,Earth,Physical,"If the opponent is attempting to sw
 Pound Ground,Gorillax,95,3,100,0,Earth,Physical,Deals damage.,,,none,0,,opponent-slot
 Blow,Gorillax,70,2,100,0,Air,Physical,Deals damage.,,,none,0,,opponent-slot
 Throw Pebble,Gorillax,40,1,100,0,Earth,Physical,Deals damage.,,,none,0,,opponent-slot
-Unbounded Strike,Iblivion,?,?,100,0,Air,Physical,"Consume 3 Baselight stacks to deal 130 damage at 1 stamina cost. Otherwise, deals 80 damage at 2 stamina cost.",Deals {power} damage at {stamina} stamina cost. Consumes 3 Baselight stacks when available; otherwise deals 80 at 2.,,none,0,,opponent-slot
+Unbounded Strike,Iblivion,?,?,100,0,Air,Physical,"Consume {REQUIRED_STACKS:num} Baselight stacks to deal {EMPOWERED_POWER:num} damage at {EMPOWERED_STAMINA:num} stamina cost. Otherwise, deals {BASE_POWER:num} damage at {BASE_STAMINA:num} stamina cost.",Deals {power} damage at {stamina} stamina cost. Consumes {REQUIRED_STACKS:num} Baselight stacks when available; otherwise deals {BASE_POWER:num} at {BASE_STAMINA:num}.,,none,0,BASE_POWER=80;EMPOWERED_POWER=130;BASE_STAMINA=2;EMPOWERED_STAMINA=1;REQUIRED_STACKS=3,opponent-slot
 Loop,Iblivion,0,1,100,0,Yang,Self,Sets all stats to +{BOOST_PERCENT_LEVEL_1}/{BOOST_PERCENT_LEVEL_2}/{BOOST_PERCENT_LEVEL_3} based on Baselight level. Does not stack.,Raises all stats by {boost}% based on Baselight level.,,none,0,BOOST_PERCENT_LEVEL_1=30;BOOST_PERCENT_LEVEL_2=45;BOOST_PERCENT_LEVEL_3=60,self-only
 Brightback,Iblivion,70,2,100,0,Yang,Physical,Deals damage. Consume 1 Baselight stack to heal for {HEAL_DENOM} of damage dealt.,Deals damage. Heal for {HEAL_DENOM} of damage dealt by consuming 1 Baselight stack ({healStatus}).,,none,0,HEAL_DENOM=2,opponent-slot
 Renormalize,Iblivion,0,0,100,-1,Yang,Self,"Sets Baselight level to 3. Clears all stat boosts, positive or negative.",,,none,0,,self-only
-Chain Expansion,Inutia,0,1,100,0,Faith,Other,"Sets up battlefield effect with 4 charges. During a switch-in: an enemy takes damage scaled by its Faith weakness; a friendly switch-in heals {HEAL_DENOM} of max HP. ",,,none,0,HEAL_DENOM=8;DAMAGE_1_DENOM=16;DAMAGE_2_DENOM=8;DAMAGE_3_DENOM=4,none
+Chain Expansion,Inutia,0,1,100,0,Faith,Other,"Sets up battlefield effect with {CHARGES:num} charges. During a switch-in: an enemy takes damage scaled by its Faith weakness; a friendly switch-in heals {HEAL_DENOM} of max HP. ",,,none,0,HEAL_DENOM=8;DAMAGE_1_DENOM=16;DAMAGE_2_DENOM=8;DAMAGE_3_DENOM=4;CHARGES=4,none
 Initialize,Inutia,0,2,100,0,Faith,Self,"Boosts ATK/SpATK by {ATTACK_BUFF_PERCENT}. Can only be used once per switch-in. When Inutia switches out, the bonus is transferred to the next incoming mon.","Boosts ATK/SpATK by {ATTACK_BUFF_PERCENT}. Usable once per switch-in ({availability}). On switch-out, the bonus transfers to the next incoming mon.",,none,0,ATTACK_BUFF_PERCENT=50;SP_ATTACK_BUFF_PERCENT=50,self-only
 Big Bite,Inutia,80,2,100,0,Faith,Physical,Deals damage.,,,none,0,,opponent-slot
 Hit And Dip,Inutia,60,2,100,0,Faith,Special,"Deals damage, then swaps out.",,,self-mon,0,,opponent-slot
-Sanctify,Inutia,0,2,100,0,Faith,Other,"Blesses a team member: it takes no damage from the next source of damage, then heals 1/16 max HP when Blessed ends.",,,self-mon,6,,none
+Sanctify,Inutia,0,2,100,0,Faith,Other,"Blesses a team member: it takes no damage from the next source of damage, then heals {HEAL_DENOM} max HP when Blessed ends.",,,self-mon,6,BlessedStatus.HEAL_DENOM=16,none
 Triple Think,Malalien,0,2,100,0,Math,Self,Boosts SpATK by {SP_ATTACK_BUFF_PERCENT}.,,,none,0,SP_ATTACK_BUFF_PERCENT=75,self-only
 Federal Investigation,Malalien,100,3,100,0,Cyber,Special,Deals damage.,,,none,0,,opponent-slot
 Negative Thoughts,Malalien,80,3,100,0,Math,Special,"Deals damage, {EFFECT_ACCURACY} chance to cause Panic.",,,none,0,EFFECT_ACCURACY=10,opponent-slot
@@ -26,33 +26,33 @@ Chill Out,Pengym,0,0,100,0,Ice,Other,Inflicts Frostbite on the opponent.,,,none,
 Deadlift,Pengym,0,2,100,0,Metal,Self,Increases ATK and DEF by {ATTACK_BUFF_PERCENT}.,,,none,0,ATTACK_BUFF_PERCENT=50;DEF_BUFF_PERCENT=50,self-only
 Deep Freeze,Pengym,90,3,100,0,Ice,Physical,"If the target has Frostbite, consumes Frostbite and does double damage (the target's SpATK returns to normal).",,,none,0,,opponent-slot
 Pistol Squat,Pengym,80,2,100,-1,Metal,Physical,"Deals damage, then forces the enemy mon to switch to a random living teammate.",,,none,0,,opponent-slot
-Gachachacha,Sofabbi,?,3,100,0,Cyber,Physical,"Uniformly random power from 0 to 200. Small chance to KO self or opponent.",,,none,0,,opponent-slot
+Gachachacha,Sofabbi,?,3,100,0,Cyber,Physical,"Uniformly random power from 0 to {MAX_BASE_POWER:num}. Small chance to KO self or opponent.",,,none,0,MAX_BASE_POWER=200,opponent-slot
 Guest Feature,Sofabbi,75,3,100,0,Cyber,Physical,Attack Type is set to be the first Type of another selected party member.,,,self-mon,0,,opponent-slot
 Unexpected Carrot,Sofabbi,120,4,100,0,Nature,Physical,Deals damage.,,,none,0,,opponent-slot
 Snack Break,Sofabbi,0,1,100,0,Nature,Self,"Heal for {DEFAULT_HEAL_DENOM} of health. Effectiveness reduces by half each time.","Heal for {pct}% (1/{denom}) of max HP. Effectiveness halves each use, min 1/16 (6.25%).",,none,0,DEFAULT_HEAL_DENOM=2,self-only
 All In,Sofabbi,?,?,100,0,Cyber,Physical,Spends all of Sofabbi's stamina for {POWER_PER_STAMINA} power per stamina spent.,,,none,6,POWER_PER_STAMINA=30,opponent-slot
 Electrocute,Volthare,90,2,100,0,Lightning,Special,"Deals damage, {EFFECT_ACCURACY} chance to cause Zap. A Zapped mon skips its next turn.",,,none,0,EFFECT_ACCURACY=10,opponent-slot
 Round Trip,Volthare,30,1,100,0,Lightning,Special,"Deals damage, then switches out.",,,self-mon,0,,opponent-slot
-Mega Star Blast,Volthare,150,3,?,2,Lightning,Special,"If used during Overclock, clears Overclock and accuracy is 100%. Otherwise accuracy is 60%. Deals damage, {ZAP_ACCURACY} chance to inflict Zap.","+2 priority. Accuracy {accuracy}% (100 during Overclock, else 60). Deals damage, {ZAP_ACCURACY} chance to cause Zap. Clears Overclock if active.",,none,0,ZAP_ACCURACY=30,opponent-slot
+Mega Star Blast,Volthare,150,3,?,2,Lightning,Special,"If used during Overclock, clears Overclock and accuracy is 100%. Otherwise accuracy is {BASE_ACCURACY}. Deals damage, {ZAP_ACCURACY} chance to inflict Zap.","+2 priority. Accuracy {accuracy}% (100 during Overclock, else {BASE_ACCURACY:num}). Deals damage, {ZAP_ACCURACY} chance to cause Zap. Clears Overclock if active.",,none,0,ZAP_ACCURACY=30;BASE_ACCURACY=60,opponent-slot
 Dual Shock,Volthare,60,0,100,0,Cyber,Special,Deals damage and inflicts Zap on self. Overclocks your team,,,none,0,,opponent-slot
 Quickstorm,Volthare,30,2,100,0,Lightning,Special,Inflicts Zap on the opponent. Only usable the turn Volthare enters.,,,none,6,,opponent-slot
 Honey Bribe,Embursa,0,2,100,0,Nature,Self,Heals self by {DEFAULT_HEAL_DENOM} of max HP and the opponent by 25% of max HP. Lowers opponent SpDEF by {SP_DEF_PERCENT} until they switch out. Each usage reduces heal efficiency.,Heals self by {selfPct}% (1/{selfDenom}) and opponent by {oppPct}% (1/{oppDenom}) of max HP. Lowers opponent SpDEF by {SP_DEF_PERCENT}.{priorityNote},,none,0,DEFAULT_HEAL_DENOM=2;SP_DEF_PERCENT=50,opponent-slot
 Set Ablaze,Embursa,90,3,100,0,Fire,Special,"Deals damage, {EFFECT_ACCURACY} chance of Burn.",,,none,0,EFFECT_ACCURACY=30,opponent-slot
 Heat Beacon,Embursa,0,0,100,0,Fire,Self,"+1 priority to next turn's move. If Embursa is Burned, inflicts Burn on the opponent.",,,none,0,,opponent-slot
-Q5,Embursa,150,2,100,0,Fire,Special,"Deals 150 damage at the start of the 5th round after casting. Only one Q5 can be queued per side at a time.",,,none,0,,opponent-slot
+Q5,Embursa,150,2,100,0,Fire,Special,"Deals {BASE_POWER:num} damage at the start of the {DELAY:num}th round after casting. Only one Q5 can be queued per side at a time.",,,none,0,BASE_POWER=150;DELAY=5,opponent-slot
 Volatile Punch,Aurox,40,3,100,0,Metal,Physical,Deals damage. 25% chance of Burn and 25% chance of Frostbite.,,,none,0,,opponent-slot
-Gilded Recovery,Aurox,0,2,100,0,Faith,Self,"Removes a status condition from a mon on your team. If successful, Aurox heals {HEAL_PERCENT} of max HP and the target gains +1 stamina.",,,self-mon,0,HEAL_PERCENT=50,none
+Gilded Recovery,Aurox,0,2,100,0,Faith,Self,"Removes a status condition from a mon on your team. If successful, Aurox heals {HEAL_PERCENT} of max HP and the target gains +{STAMINA_BONUS:num} stamina.",,,self-mon,0,HEAL_PERCENT=50;STAMINA_BONUS=1,none
 Iron Wall,Aurox,0,3,100,0,Metal,Self,"Until Aurox switches out, regenerate {HEAL_PERCENT} of all damage taken. When activated for the first time each switch-in, Aurox heals {INITIAL_HEAL_PERCENT} of max HP.",,,none,0,HEAL_PERCENT=50;INITIAL_HEAL_PERCENT=20,self-only
 Bull Rush,Aurox,140,2,100,0,Metal,Physical,Deals damage. Also deals {SELF_DAMAGE_PERCENT} of max HP to self.,,,none,0,SELF_DAMAGE_PERCENT=20,opponent-slot
-Big Bellow,Aurox,0,1,100,0,Metal,Other,Lowers the target's SpATK and Speed by 50%.,,,none,6,,any-other-slot
+Big Bellow,Aurox,0,1,100,0,Metal,Other,Lowers the target's SpATK by {SP_ATTACK_DEBUFF_PERCENT} and Speed by {SPEED_DEBUFF_PERCENT}.,,,none,6,SP_ATTACK_DEBUFF_PERCENT=50;SPEED_DEBUFF_PERCENT=50,any-other-slot
 Contagious Slumber,Xmon,0,2,100,0,Cosmic,Other,Inflicts Sleep on self and opponent.,,,none,0,,opponent-slot
 Vital Siphon,Xmon,40,2,90,0,Cosmic,Special,"Deals damage, {STAMINA_STEAL_PERCENT} chance to steal 1 stamina from opponent.",,,none,0,STAMINA_STEAL_PERCENT=50,opponent-slot
-Somniphobia,Xmon,0,1,100,0,Cosmic,Other,"For 4 rounds, any opposing mon that gains stamina takes {DAMAGE_DENOM:frac} of its max HP per stack as damage. Repeated casts while active increase the damage but do not reset the cooldown.",,,none,0,DAMAGE_DENOM=8,self-only
+Somniphobia,Xmon,0,1,100,0,Cosmic,Other,"For {DURATION:num} rounds, any opposing mon that gains stamina takes {DAMAGE_DENOM:frac} of its max HP per stack as damage. Repeated casts while active increase the damage but do not reset the cooldown.",,,none,0,DURATION=4;DAMAGE_DENOM=8,self-only
 Old Vengeance,Xmon,30,4,100,1,Cosmic,Special,"Deals damage first, then at end of turn deals damage again once per stamina the opponent spent this turn.",,,none,0,,opponent-slot
 Invoke Taboo,Xmon,0,1,100,-1,Cosmic,Other,"Taboos the opponent's last used move. Until they switch out, if they use that move again they fall asleep.",,,none,6,,opponent-slot
 Bubble Bop,Ekineki,50,3,100,0,Liquid,Special,Hits twice. Each hit deals 50 base power.,,,none,0,,opponent-slot
 Sneak Attack,Ekineki,70,2,100,1,Liquid,Special,Hits any opponent mon (even non-active). Can only be used once per switch-in.,,,opponent-mon,0,,none
-Nine Nine Nine,Ekineki,0,1,100,0,Math,Self,Sets crit rate to 90% on the next turn for all moves.,,,none,0,,self-only
+Nine Nine Nine,Ekineki,0,1,100,0,Math,Self,Sets crit rate to {NINE_NINE_NINE_CRIT_RATE} on the next turn for all moves.,,,none,0,NineNineNineLib.NINE_NINE_NINE_CRIT_RATE=90,self-only
 Overflow,Ekineki,90,3,100,0,Math,Special,Deals damage.,,,none,0,,opponent-slot
 Hard Reset,Nirvamma,0,2,100,0,Math,Other,"The next time your team rests, the resting mon gains +1 stamina, heals {HP_DENOM} max HP, and is swapped out. The next time your opponent rests, their mon loses 1 stamina, takes {HP_DENOM} max HP damage, and also swaps out.",,,none,0,HP_DENOM=8,none
 Scary Numbers,Nirvamma,80,3,100,0,Math,Physical,"Deals damage, {EFFECT_ACCURACY} chance to inflict Panic.",,,none,0,EFFECT_ACCURACY=20,opponent-slot
@@ -63,15 +63,15 @@ Holy Molt,Glob,0,?,100,1,Faith,Self,"Spend half of current health to apply Bless
 Water Claw,Glob,80,2,100,0,Liquid,Physical,Deals damage.,,,none,0,,opponent-slot
 Holy Water Claw,Glob,90,3,100,0,Faith,Physical,Deals damage.,,,none,0,,opponent-slot
 Get Slippery,Glob,0,2,100,0,Liquid,Self,Boosts ATK and Speed by {ATTACK_BUFF_PERCENT}.,,,none,0,ATTACK_BUFF_PERCENT=50;SPEED_BUFF_PERCENT=50,self-only
-Summon Storm,Mulong,0,4,100,0,Lightning,Other,"Summons a Storm for 5 turns that damages all active mons.",,,none,0,,none
+Summon Storm,Mulong,0,4,100,0,Lightning,Other,"Summons a Storm for {DEFAULT_DURATION:num} turns that damages all active mons.",,,none,0,Storm.DEFAULT_DURATION=5,none
 Grand Respite,Mulong,120,2,100,0,Air,Special,"The next time Mulong rests, it deals damage to the target.",,,none,0,BASE_POWER=120,opponent-slot
 Thunderclap,Mulong,110,3,100,0,Lightning,Special,"Deals damage, {EFFECT_ACCURACY} chance to inflict Zap.",,,none,0,EFFECT_ACCURACY=20,opponent-slot
 Cloud Strike,Mulong,?,2,100,0,Ice,Special,"Deals damage, {EFFECT_ACCURACY} chance to inflict Frostbite. While Storm is active, power rises to {STORM_BASE_POWER} and Frostbite chance to {STORM_EFFECT_ACCURACY}.",,,none,0,BASE_POWER=70;STORM_BASE_POWER=100;EFFECT_ACCURACY=10;STORM_EFFECT_ACCURACY=30,opponent-slot
-Brain Scramble,Rubikid,80,2,100,0,Math,Physical,"PLACEHOLDER: damage, {EFFECT_ACCURACY} Zap.",,,none,0,EFFECT_ACCURACY=15,opponent-slot
-Color Launch,Rubikid,110,2,100,-1,Cosmic,Physical,"PLACEHOLDER: damage, moves last.",,,none,0,,opponent-slot
-Time Flip,Rubikid,0,2,100,0,Cosmic,Other,"PLACEHOLDER: reverses turn order for {DURATION:num} turns. Reuse to cancel.",,,none,0,DURATION=4,none
-Preordain,Rubikid,30,1,100,0,Cosmic,Physical,"PLACEHOLDER: damage. Guess Move (-{DEBUFF_PERCENT} ATK/SpATK), Swap (random switch) or Rest (steal {STAMINA_STEAL:num} stamina). Once per switch-in.",,,mode-select,0,BASE_POWER=30;DEBUFF_PERCENT=25;STAMINA_STEAL=1,opponent-slot
-Feed The Machine,Sloddite,0,1,100,0,Metal,Self,"PLACEHOLDER: KO a benched ally, full HP and stamina.",,,self-mon,0,,none
-Thorns And Shrapnel,Sloddite,0,2,100,0,Metal,Other,"PLACEHOLDER: entry hazard, {HAZARD_DENOM} max HP ({FED_HAZARD_DENOM} if fed).",,,none,0,HAZARD_DENOM=12;FED_HAZARD_DENOM=6,none
-Beyond The Pale,Sloddite,?,2,100,0,Cosmic,Special,"PLACEHOLDER: uses the last fed ally's first move, then a {BASE_POWER:num} power hit.",,,none,0,BASE_POWER=30,opponent-slot
-Creeping Vines,Sloddite,100,2,100,0,Nature,Special,"PLACEHOLDER: damage ({FED_BASE_POWER:num} power if fed), {RECOIL_DENOM} max HP recoil.",,,none,0,RECOIL_DENOM=3;FED_BASE_POWER=125,opponent-slot
+Brain Scramble,Rubikid,80,2,100,0,Math,Physical,"Deals damage, {EFFECT_ACCURACY} chance to inflict Zap.",,,none,0,EFFECT_ACCURACY=15,opponent-slot
+Color Launch,Rubikid,110,2,100,-1,Cosmic,Physical,"Deals damage.",,,none,0,,opponent-slot
+Time Flip,Rubikid,0,2,100,0,Cosmic,Other,"Reverses turn order for {DURATION:num} turns. Reuse to cancel.",,,none,0,DURATION=4,none
+Preordain,Rubikid,15,1,100,4,Cosmic,Physical,"Guess your opponent's next move. If correct, gain a corresponding bonus. Usable once per switch-in.",,,mode-select,0,BASE_POWER=15;BOOST_PERCENT=50,opponent-slot
+Feed The Machine,Sloddite,0,1,100,0,Metal,Self,"Consume (KO) a benched ally to fully regain  HP and stamina.",,,self-mon,0,,none
+Thorns And Shrapnel,Sloddite,0,2,100,0,Metal,Other,"Stays on the field. Deal {HAZARD_DENOM} max HP to each opponent's mon on switch in.Damage doubles if Sloddite has consumed this game.",,,none,0,HAZARD_DENOM=12;FED_HAZARD_DENOM=6,none
+Beyond The Pale,Sloddite,?,2,100,0,Cosmic,Special,"Copies the last consumed ally's first move, and then deals damage.",,,none,0,BASE_POWER=30,opponent-slot
+Creeping Vines,Sloddite,100,2,100,0,Nature,Special,"Deals damage. {FED_BASE_POWER:num} power if Sloddite consumed an ally. Take {RECOIL_DENOM} max HP recoil.",,,none,0,RECOIL_DENOM=3;FED_BASE_POWER=125,opponent-slot

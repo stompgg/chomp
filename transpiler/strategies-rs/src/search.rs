@@ -756,8 +756,8 @@ fn beam_order(my: &[Option<Mv>], mut guided: Vec<(usize, f64)>) -> Vec<(usize, f
 }
 
 /// Preordain's call never peeks. On a peeking root its row is valued as the mean over every
-/// opponent reply, weighted by the blind prior of the reply's action class (split evenly within a
-/// class), instead of against the revealed move; its call comes from public state.
+/// opponent reply, weighted by the blind odds of the call it answers to (split evenly among replies
+/// sharing a call), instead of against the revealed move; its call comes from public state.
 struct Blind {
     opp: Vec<Option<Mv>>,
     wts: Vec<f64>,
@@ -855,13 +855,15 @@ fn root_rows(sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, peek: bool, o
     let blind_rows: Vec<bool> = my.iter().map(|m| blind_opp.is_some() && is_preordain_row(sim, seat, view, *m)).collect();
     let blind = blind_opp.filter(|_| blind_rows.contains(&true)).map(|opp| {
         let prior = crate::view::preordain_prior(sim, seat, view.bk, opts.fresh_entry);
-        let class = |m: &Option<Mv>| m.map_or(0, |mv| crate::view::preordain_class(mv) as usize);
-        let mut counts = [0usize; 3];
+        let odds = crate::view::preordain_slot_odds(sim, seat, view.bk);
+        let call = |m: &Option<Mv>| m.map_or(crate::view::CALL_REST, crate::view::preordain_class) as usize;
+        let mut counts = [0usize; 6];
         for m in &opp {
-            counts[class(m)] += 1;
+            counts[call(m)] += 1;
         }
-        let mass: f64 = (0..3).filter(|&c| counts[c] > 0).map(|c| prior[c]).sum();
-        let wts = opp.iter().map(|m| prior[class(m)] / counts[class(m)] as f64 / mass.max(1e-12)).collect();
+        let mass_of = |c: usize| crate::view::preordain_call_mass(&prior, &odds, c as u16);
+        let mass: f64 = (0..6).filter(|&c| counts[c] > 0).map(mass_of).sum();
+        let wts = opp.iter().map(|m| mass_of(call(m)) / counts[call(m)] as f64 / mass.max(1e-12)).collect();
         Blind { opp, wts }
     });
     let reveal = (peek && view.switch_flag != 1).then_some(pm);
