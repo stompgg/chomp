@@ -296,10 +296,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     function _startBattle(Battle memory battle, uint8 battleMode) internal {
-        // The matchmaker authorization gate is the ONLY matchmaker check: each player approving
-        // the matchmaker is the trust grant. (The old validateMatch callback added no security —
-        // a matchmaker could always return true — and every in-repo matchmaker validates its own
-        // offers before calling startBattle, so it was removed.)
+        // Approving a matchmaker trusts that contract to check consent, so only it may start the battle.
+        if (msg.sender != address(battle.matchmaker)) {
+            revert WrongCaller();
+        }
         if (
             !isMatchmakerFor[battle.p0][address(battle.matchmaker)]
                 || !isMatchmakerFor[battle.p1][address(battle.matchmaker)]

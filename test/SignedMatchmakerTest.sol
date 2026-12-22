@@ -107,6 +107,21 @@ contract SignedMatchmakerTest is Test, BattleHelper {
         assertEq(battleData.p1, p1);
     }
 
+    /// @dev Approving a matchmaker lets that contract start battles, not anyone who names it.
+    function test_onlyMatchmakerCanStartOnEngine() public {
+        BattleOffer memory offer = _createBattleOffer(0, 0, 0);
+        address[3] memory callers = [p0, p1, address(0xBAD)];
+        for (uint256 i; i < callers.length; ++i) {
+            vm.prank(callers[i]);
+            vm.expectRevert(Engine.WrongCaller.selector);
+            engine.startBattle(offer.battle);
+
+            vm.prank(callers[i]);
+            vm.expectRevert(Engine.WrongCaller.selector);
+            engine.startBattleWithMode(offer.battle, BATTLE_MODE_DOUBLES);
+        }
+    }
+
     /*
         Test: If we try to reuse the same signature for a follow-up battle,
         it should fail because the pair hash nonce has changed.

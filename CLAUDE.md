@@ -225,8 +225,8 @@ Every battle runs in one of three modes (a `uint8` in `BattleConfig.battleMode`,
    `CPU.startCustomBattle` / `startCustomMultiBattle` — one tx that writes the phantom opponent team
    config and starts the battle.
 2. **Battle Start**: `Engine.startBattle(WithMode)` snapshots teams (validated against the
-   `ITeamRegistry` snapshot + a per-seat 4-mon length check), gates every seat through matchmaker
-   authorization, and stores mode / seat data. Validation is fully inline — there is no external
+   `ITeamRegistry` snapshot + a per-seat 4-mon length check), requires the caller to be the
+   battle's matchmaker and every seat to have approved it, and stores mode / seat data. Validation is fully inline — there is no external
    `IValidator`.
 3. **Move submission** (one path per battle, chosen by `moveManager`):
    - **Built-in dual-signed buffer** (default PvP): `moveManager == BUILTIN_DUAL_SIGNED_MANAGER`
