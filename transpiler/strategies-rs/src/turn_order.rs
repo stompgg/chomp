@@ -1,13 +1,13 @@
 //! Turn order, answered by the transpiled Engine's own scheduler functions, never re-derived.
 //!
-//! Singles calls `Engine::_hookedPriorityPlayerIndex` and 2-slot battles call
+//! Singles calls `Engine::_computePriorityPlayerIndex` (or its hooked form) and 2-slot battles call
 //! `_lockSlotPriorities` + `_applyOrderHooks` + `_pickNextSlot`, with the candidate moves staged in
 //! the turn transients exactly as `_executeInternal` sees them (so move-reading priorities like Rock
 //! Pull's resolve against the hypothetical turn). The hooked forms run every OnComputeOrder effect
 //! and equal the plain ones when none changes the order. Every touched transient is restored, so
 //! answers are side-effect free. Call between transactions (no write context set).
 
-use chomp_engine::Engine;
+use chomp_engine::{Constants, Engine};
 use chomp_rt::{B256, U256};
 
 use crate::sim::{pack_turn, Sim};
@@ -31,7 +31,13 @@ pub fn priority_player(sim: &mut Sim, bk: B256, p0: Mv, p1: Mv, rng: U256) -> u8
     w.Engine._turnP0Packed = t0;
     w.Engine._turnP1Packed = t1;
     let lane = U256::from(0xFF_FFFFu64);
-    let (r, _) = Engine::_hookedPriorityPlayerIndex(w, sk, bk, bk, rng, (t0 >> 104) & lane, (t1 >> 104) & lane);
+    let (m0, m1) = ((t0 >> 104) & lane, (t1 >> 104) & lane);
+    let hooked = w.Engine.battleConfig.read(&sk, |c| c.inlineRegenFlags & Constants::ORDER_HOOKS_FLAG != 0);
+    let r = if hooked {
+        Engine::_hookedPriorityPlayerIndex(w, sk, bk, bk, rng, m0, m1).0
+    } else {
+        Engine::_computePriorityPlayerIndex(w, sk, bk, bk, rng, m0, m1)
+    };
     (w.Engine._turnP0Packed, w.Engine._turnP1Packed) = saved;
     r.to::<u8>()
 }
@@ -40,8 +46,8 @@ pub fn priority_player(sim: &mut Sim, bk: B256, p0: Mv, p1: Mv, rng: U256) -> u8
 pub fn singles_first(sim: &mut Sim, seat: Seat, bk: B256, cpu: Mv, opp: Mv) -> First {
     let (p0, p1) = if seat.flipped() { (cpu, opp) } else { (opp, cpu) };
     let a = priority_player(sim, bk, p0, p1, U256::ZERO);
-    let b = priority_player(sim, bk, p0, p1, U256::from(1u64));
-    if a != b {
+    // Only a tie follows the roll.
+    if a == 0 && priority_player(sim, bk, p0, p1, U256::from(1u64)) == 1 {
         First::Tie
     } else if U256::from(a) == seat.phys(VCPU) {
         First::Cpu

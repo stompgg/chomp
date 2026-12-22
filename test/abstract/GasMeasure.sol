@@ -492,6 +492,16 @@ abstract contract GasMeasure is CommonBase {
             bytes32(uint256(configBase) + CONFIG_STEPS_BY_MON_OFFSET),
             STORAGE_CONFIG_HEADER
         );
+        // The mon page and its rosters follow it.
+        for (uint256 offset = 1; offset <= 3; offset++) {
+            _insertStorageCategory(
+                slots,
+                categories,
+                occupied,
+                bytes32(uint256(configBase) + CONFIG_STEPS_BY_MON_OFFSET + offset),
+                STORAGE_STATIC_CATALOG
+            );
+        }
 
         _insertTeamAndStateCategories(slots, categories, occupied, configBase);
         _insertEffectCategories(slots, categories, occupied, configBase);

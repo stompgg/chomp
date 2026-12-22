@@ -119,6 +119,7 @@ contract MainnetReplayGasTest is
         _deployStack();
         registry.setTeam(p0, _buildTeam(P0_IDS, _p0Stats()));
         registry.setTeam(p1, _buildTeam(P1_IDS, _p1Stats()));
+        registry.publishPage(p0, p1);
     }
 
     function _deployStack() internal {
@@ -525,6 +526,7 @@ contract MainnetReplayGasTest is
         }
         gachaReg.seedTeam(p0, p0Ids, p0Facets);
         gachaReg.seedTeam(p1, p1Ids, p1Facets);
+        gachaReg.publishMonPage();
     }
 
     function _startDoublesBattle() private returns (bytes32 key) {
@@ -752,12 +754,12 @@ contract MainnetReplayGasTest is
 
         // One catalog entry per fielded mon, holding its stats as played: p0's are 0-3, the CPU's 4-7.
         for (uint256 i; i < 8; ++i) {
-            (Mon[] memory a, Mon[] memory b,,) = registry.getTeams(p0, 0, p1, 0);
-            Mon memory mon = i < 4 ? a[i] : b[i - 4];
+            Mon memory mon = registry.getTeam(i < 4 ? p0 : p1, 0)[i & 3];
             uint256[] memory abilities = new uint256[](1);
             abilities[0] = mon.ability;
             reg.createMon(i, mon.stats, mon.moves, abilities, new bytes32[](0), new bytes32[](0));
         }
+        reg.publishMonPage();
         uint256[] memory ids = new uint256[](4);
         for (uint256 i; i < 4; ++i) {
             ids[i] = i;

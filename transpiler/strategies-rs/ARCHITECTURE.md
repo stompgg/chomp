@@ -55,10 +55,10 @@ Each turn, the private `run_turns` does the following in order:
 4. calls `Bot::observe`;
 5. calls `Sim::execute`.
 
-Observers never see the seat streams, so watching a game cannot change it. The fork counter is
-restored after the execute hooks. `play(m, book, &mut ())` compiles to the bare loop.
+Observers never see the seat streams, so watching a game cannot change it. `play(m, book, &mut ())`
+compiles to the bare loop.
 
-`rollout` plays forward on a scratch fork and restores the live key, timestamp and fork counter.
+`rollout` plays forward on a scratch fork and restores the live key and timestamp.
 The plan personas' selection rollouts use it.
 
 `run_batch` keeps results in input order and turns a panicking item into `Err`. Output is therefore
@@ -139,7 +139,7 @@ pub fn parse(name: &str) -> Result<Pilot, String>;
 - `Sim` owns the transpiled `World` and the live battle key. It provides `new(mode, ...)`,
   `execute`, and hypothetical forks.
 - Every fork runs under its own key. A reverting hypothetical (an Engine panic) is contained by
-  `Sim::contained`, which resets the transient write gates and restores the fork counter.
+  `Sim::contained`, which resets the transient write gates and restores the decision's fork budget.
   `sim::tests::decisions_leave_the_live_battle_alone` checks that
   a full search-shipped / doubles-sparse-shipped decision leaves the live battle's state untouched.
 - `view.rs` reads from one seat's perspective (`Seat`).

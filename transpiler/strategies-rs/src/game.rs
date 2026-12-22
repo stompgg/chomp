@@ -85,7 +85,7 @@ impl Turn {
 
 /// The turn loop's event stream. Every hook defaults to doing nothing, so an observer implements
 /// only what it records. A hook may fork the live state but must restore `sim.battle_key` and
-/// dispose what it creates (the fork counter is restored after [`Observer::after_execute`]).
+/// dispose what it creates.
 /// Observers never see the seat streams, so watching a game cannot change it.
 pub trait Observer {
     /// After the winner check, before either seat decides. May write live state the pilots
@@ -176,16 +176,13 @@ fn run_turns(
                 turn.salts[side] = random_salt(&mut rngs.salt);
             }
         }
-        // Forks the execute hooks make (a pre-turn snapshot, say) are theirs to dispose; the
-        // counter is restored after them, so the pilots' next forks get the keys they would have.
-        let fc = sim.fork_counter();
+        // Forks the execute hooks make (a pre-turn snapshot, say) are theirs to dispose.
         obs.before_execute(sim, &turn);
         let (m0, m1) = (turn.mv(0), turn.mv(1));
         bots[0].observe(m0, m1, turn.flag);
         bots[1].observe(m1, m0, turn.flag);
         sim.execute(turn.moves, turn.salts);
         obs.after_execute(sim, &turn);
-        sim.set_fork_counter(fc);
     }
     let winner = sim.winner_index();
     Outcome { winner: (winner != 2).then_some(winner), turns: max_turns }
@@ -206,7 +203,7 @@ pub fn play_on(sim: &mut Sim, m: &Match, obs: &mut impl Observer) -> Outcome {
 
 /// Play the battle at `sim`'s live key forward on a scratch fork: up to `turns` turns between
 /// `bots` (physical p0, p1) under `peek_seat`, on the given seat and salt streams, then `score` the
-/// position reached. `None` if a turn panicked. The live key, block timestamp and fork counter
+/// position reached. `None` if a turn panicked. The live key and block timestamp
 /// are restored, so the live battle is untouched.
 pub fn rollout<R>(
     sim: &mut Sim,
@@ -218,7 +215,6 @@ pub fn rollout<R>(
     score: impl FnOnce(&mut Sim) -> R,
 ) -> Option<R> {
     let live = sim.battle_key;
-    let fc = sim.fork_counter();
     let ts = sim.world.env.block_timestamp;
     let fork = sim.snapshot(live);
     sim.battle_key = fork;
@@ -229,7 +225,6 @@ pub fn rollout<R>(
     sim.battle_key = live;
     sim.world.env.block_timestamp = ts;
     sim.dispose_fork(fork);
-    sim.set_fork_counter(fc);
     r
 }
 

@@ -375,10 +375,8 @@ fn band_rows(guide: &[f64], hell: usize, band: f64) -> Option<Vec<bool>> {
 /// Each singles row's next board: one turn simulated on a fork with the revealed opposing move
 /// (`pm`), read as the seat's texture. Only the rows in `want` are simulated (the others read 0).
 /// A row whose turn panics reads as no rarity; past the fork budget the rest read 0 and the decision
-/// plays the fallback (`ForkBudget::afford`). The fork counter is restored, so later fork keys are
-/// unchanged.
+/// plays the fallback (`ForkBudget::afford`).
 fn next_boards(sim: &mut Sim, seat: Seat, bk: B256, rv: &mut RootValues, want: &[bool], pm: Mv) -> Vec<i64> {
-    let fc = sim.fork_counter();
     let out = (0..rv.rows.len())
         .map(|i| {
             if !want[i] || !rv.budget.afford(sim) {
@@ -392,7 +390,6 @@ fn next_boards(sim: &mut Sim, seat: Seat, bk: B256, rv: &mut RootValues, want: &
             probe_turn(sim, seat, bk, rv.rows[i], pm, rarity).unwrap_or(0)
         })
         .collect();
-    sim.set_fork_counter(fc);
     out
 }
 

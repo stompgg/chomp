@@ -85,6 +85,7 @@ contract StartBattleGasTest is Test, GasMeasure {
             abl[0] = uint256(uint160(0x200000 + i));
             registry.createMon(i, s, mvs, abl, noK, noV);
         }
+        registry.publishMonPage();
 
         // Deployer (this) is the exp assigner.
         address[] memory me = new address[](1);
