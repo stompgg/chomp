@@ -247,6 +247,11 @@ contract TestTeamRegistry is ITeamRegistry {
         p1Levels = new uint256[](indices.length);
     }
 
+    /// @dev CPU hosts register their registry as an engine hook.
+    function getStepsBitmap() external pure returns (uint16) {
+        return 0;
+    }
+
     // ---- facet stubs ----
 
     function assignFacets(uint256[] calldata, uint8[] calldata) external pure {}

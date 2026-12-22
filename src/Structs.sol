@@ -26,26 +26,7 @@ struct ProposedBattle {
     IEngineHook[] engineHooks;
 }
 
-// Used by CPU.startCustomBattle: bundles phantom team-config writes with battle start.
-// p1 (= the CPU calling startCustomBattle) and p1TeamIndex (= uint16(uint160(p0)))
-// are derived inside the CPU contract, so they're omitted here. p0TeamHash is
-// unused in the phantom flow.
-struct CustomBattleProposal {
-    address p0;
-    uint96 p0TeamIndex;
-    uint256[] monIndices;
-    uint8[] facetIds;
-    uint8[] moveSelections;
-    ITeamRegistry teamRegistry;
-    IRandomnessOracle rngOracle;
-    IRuleset ruleset;
-    address moveManager;
-    IMatchmaker matchmaker;
-    IEngineHook[] engineHooks;
-    uint8 battleMode; // BATTLE_MODE_* (SINGLES or DOUBLES; Multi seats don't fit this shape)
-}
-
-// Used by CPU.startCustomMultiBattle: the 4-seat (Multi) analog of CustomBattleProposal —
+// Used by CPU.startCustomMultiBattle: the 4-seat (Multi) start —
 // bundles the phantom-config writes for every CPU seat with the battle start. seatConfigs
 // aligns with (p1, p2, p3); a config is applied only when the registry whitelists that seat
 // (its team index is then forced to p0's phantom key), and an empty monIndices skips the
@@ -121,7 +102,7 @@ struct MoveDecision {
 
 // Stored by the Engine, tracks immutable battle data and battle state.
 // Slot 0 — IMMUTABLE during play (only written at startBattle):
-//   p1 (160) + p0TeamIndex (16) + p1TeamIndex (16) = 192 bits used.
+//   p1 (160) + team indices, mode flags, slot-1 actives and usesPlayerRow = 240 bits used.
 // Slot 1 — EVERY per-turn mutation lands here, so a single SSTORE/turn covers all of them:
 //   p0 (160) + winnerIndex (8) + playerSwitchForTurnFlag (8) +
 //   activeMonIndex (16) + lastExecuteTimestamp (40) + turnId (16) = 248 bits (8 bits slack).
@@ -145,6 +126,7 @@ struct BattleData {
     // EMPTY_ACTIVE_LANE = no mon. Singles battles init it to 0 and never touch it, keeping the
     // legacy activeMonIndex packing byte-identical; lives in slot 0's remaining spare bits.
     uint16 activeMonExt;
+    bool usesPlayerRow; // Config lives in p0's own row while this is their latest CPU battle.
     address p0;
     uint8 winnerIndex; // 2 = uninitialized (no winner), 0 = p0 winner, 1 = p1 winner
     // Singles: 0/1 = that side switches, 2 = both act. 2-slot modes: 2 = full turn, else

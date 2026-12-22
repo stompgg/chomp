@@ -2,63 +2,78 @@
 pragma solidity ^0.8.0;
 
 import {IEngine} from "../IEngine.sol";
+import {IEngineHook} from "../IEngineHook.sol";
+import {IRuleset} from "../IRuleset.sol";
 
 import {IPhantomTeamRegistry} from "../game-layer/IPhantomTeamRegistry.sol";
+import {ITeamRegistry} from "../game-layer/ITeamRegistry.sol";
 import {IMatchmaker} from "../matchmaker/IMatchmaker.sol";
+import {IRandomnessOracle} from "../rng/IRandomnessOracle.sol";
 import {CPUMoveManager} from "./CPUMoveManager.sol";
 
-import {BATTLE_MODE_MULTI} from "../Constants.sol";
-import {
-    Battle,
-    CustomBattleProposal,
-    CustomMultiBattleProposal,
-    SeatPhantomConfig
-} from "../Structs.sol";
-import {ITeamRegistry} from "../game-layer/ITeamRegistry.sol";
+import {BATTLE_MODE_DOUBLES, BATTLE_MODE_MULTI, GAME_MONS_PER_TEAM} from "../Constants.sol";
+import {Battle, CustomMultiBattleProposal, SeatPhantomConfig} from "../Structs.sol";
 
 /// @notice On-chain CPU host: self-registers as an approved matchmaker, hosts PvE battles, and
 ///         relays client-computed CPU moves through the engine (see CPUMoveManager).
 contract CPU is CPUMoveManager, IMatchmaker {
+    error InvalidSetup();
     error SeatNotCpu();
 
-    constructor(IEngine engine, address[] memory matchmakers) CPUMoveManager(engine, matchmakers) {}
+    // Teams and rewards for singles and doubles: it is also their only engine hook.
+    ITeamRegistry private immutable TEAM_REGISTRY;
 
-    /// @notice Bundle the caller's phantom team-config write with battle start. p1 is this CPU
-    /// and p1TeamIndex is the caller's phantom slot — both filled in here so callers can't write
-    /// to other users' slots. The registry must implement IPhantomTeamRegistry; the relay gate
-    /// enforces that only whitelisted CPUs (i.e. this contract once added) can land the write.
-    /// Caller-bound: msg.sender must be p0 (the sole human seat).
-    function startCustomBattle(CustomBattleProposal calldata p) external returns (bytes32 battleKey) {
-        if (msg.sender != p.p0) {
-            revert NotP0();
+    constructor(IEngine engine, ITeamRegistry registry, address[] memory matchmakers)
+        CPUMoveManager(engine, matchmakers)
+    {
+        TEAM_REGISTRY = registry;
+    }
+
+    /// @notice Starts the caller's singles or doubles battle against this CPU, replacing their last one if it is
+    ///         unfinished.
+    /// @param setup Low bits first: 4 x [monId 8 | facetId 8 | move selection 8] for the CPU's team, then
+    ///              [caller's team index 16 | battle mode 8].
+    function startBattle(uint256 setup, IRuleset ruleset) external returns (bytes32 battleKey) {
+        uint256 battleMode = setup >> 112;
+        if (battleMode > BATTLE_MODE_DOUBLES) {
+            revert InvalidSetup();
         }
-        IPhantomTeamRegistry(address(p.teamRegistry))
-            .setOpponentTeamFor(p.p0, p.monIndices, p.facetIds, p.moveSelections);
+        uint256[] memory monIds = new uint256[](GAME_MONS_PER_TEAM);
+        uint8[] memory facetIds = new uint8[](GAME_MONS_PER_TEAM);
+        uint8[] memory moveSelections = new uint8[](GAME_MONS_PER_TEAM);
+        for (uint256 i; i < GAME_MONS_PER_TEAM; ++i) {
+            uint256 lane = setup >> (24 * i);
+            monIds[i] = uint8(lane);
+            facetIds[i] = uint8(lane >> 8);
+            moveSelections[i] = uint8(lane >> 16);
+        }
+        IPhantomTeamRegistry(address(TEAM_REGISTRY)).setOpponentTeamFor(msg.sender, monIds, facetIds, moveSelections);
 
-        uint96 p1TeamIndex = uint96(uint16(uint160(p.p0)));
-        (battleKey,) = ENGINE.computeBattleKey(p.p0, address(this));
+        (battleKey,) = ENGINE.computeBattleKey(msg.sender, address(this));
+        IEngineHook[] memory hooks = new IEngineHook[](1);
+        hooks[0] = IEngineHook(address(TEAM_REGISTRY));
         ENGINE.startBattleWithMode(
             Battle({
-                p0: p.p0,
-                p0TeamIndex: p.p0TeamIndex,
+                p0: msg.sender,
+                p0TeamIndex: uint16(setup >> 96),
                 p1: address(this),
-                p1TeamIndex: p1TeamIndex,
+                p1TeamIndex: uint16(uint160(msg.sender)), // the caller's phantom slot
                 p2: address(0),
                 p2TeamIndex: 0,
                 p3: address(0),
                 p3TeamIndex: 0,
-                teamRegistry: p.teamRegistry,
-                rngOracle: p.rngOracle,
-                ruleset: p.ruleset,
-                engineHooks: p.engineHooks,
-                moveManager: p.moveManager,
-                matchmaker: p.matchmaker
+                teamRegistry: TEAM_REGISTRY,
+                rngOracle: IRandomnessOracle(address(0)),
+                ruleset: ruleset,
+                engineHooks: hooks,
+                moveManager: address(this),
+                matchmaker: this
             }),
-            p.battleMode
+            uint8(battleMode)
         );
     }
 
-    /// @notice 4-seat analog of startCustomBattle: writes each CPU seat's phantom config for
+    /// @notice 4-seat start: writes each CPU seat's phantom config for
     /// p0 (own seat via the relay entry, other whitelisted seats via the peer entry) and
     /// starts the Multi battle, all in one tx. Caller-bound: msg.sender must be p0 and every
     /// other seat must be a CPU — non-consenting humans can't be seated here; mixed-human

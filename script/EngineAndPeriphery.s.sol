@@ -70,10 +70,10 @@ contract EngineAndPeriphery is Script {
         // seating it pass the engine's per-seat matchmaker gate.
         address[] memory cpuMatchmakers = new address[](1);
         cpuMatchmakers[0] = address(signedMatchmaker);
-        CPU cpu = new CPU(engine, cpuMatchmakers);
+        CPU cpu = new CPU(engine, gachaTeamRegistry, cpuMatchmakers);
         deployedContracts.push(DeployData({name: "CPU", contractAddress: address(cpu)}));
 
-        // Whitelist the single CPU so users can setOpponentTeam / startCustomBattle against it.
+        // Whitelist the single CPU so users can start battles against it.
         {
             address[] memory toAllow = new address[](1);
             toAllow[0] = address(cpu);

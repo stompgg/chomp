@@ -71,6 +71,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     uint256 private transient _effectScanDirty;
     mapping(address player => Run) public runs;
 
+    // The battle each player's CPU row belongs to; starting another replaces it.
+    mapping(address player => bytes32 battleKey) public playerRowBattle;
+
     // Errors
     error NoWriteAllowed();
     error WrongCaller();
@@ -78,6 +81,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     error MatchmakerNotAuthorized();
     error InvalidBattleConfig();
     error GameAlreadyOver();
+    error BattleReplaced();
     error NotPlayerInBattle();
     error BattleNotStarted();
     error NotTwoPlayerTurn();
@@ -223,9 +227,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint16 p0TeamIndex,
         uint16 p1TeamIndex,
         bool usesBuiltinManager,
-        uint8 battleMode
+        uint8 battleMode,
+        bool usesPlayerRow
     ) private {
         battleData[battleKey] = BattleData({
+            usesPlayerRow: usesPlayerRow,
             p0: p0,
             p1: p1,
             p0TeamIndex: p0TeamIndex,
@@ -295,6 +301,28 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
+    /// @dev Tagged so it can't collide with the player's self-play key, which is their bare address.
+    function _playerRowKey(address player) private pure returns (bytes32) {
+        return bytes32((uint256(1) << 255) | uint160(player));
+    }
+
+    /// @dev A replaced CPU battle resolves to its own key, an empty row, so it can't reach the new battle's state.
+    function _getStorageKey(bytes32 battleKey) internal view override returns (bytes32) {
+        BattleData storage data = battleData[battleKey];
+        if (data.usesPlayerRow) {
+            address p0 = data.p0;
+            return playerRowBattle[p0] == battleKey ? _playerRowKey(p0) : battleKey;
+        }
+        return super._getStorageKey(battleKey);
+    }
+
+    /// @dev A replaced CPU battle never gets a winner.
+    function _requireNotReplaced(bytes32 battleKey, BattleData storage data) private view {
+        if (data.usesPlayerRow && playerRowBattle[data.p0] != battleKey) {
+            revert BattleReplaced();
+        }
+    }
+
     function _startBattle(Battle memory battle, uint8 battleMode) internal {
         // Approving a matchmaker trusts that contract to check consent, so only it may start the battle.
         if (msg.sender != address(battle.matchmaker)) {
@@ -325,8 +353,18 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         pairHashNonces[pairHash] += 1;
 
+        // A CPU host seats itself as p1. Its battles reuse the player's own row, replacing their last one.
+        bool usesPlayerRow = battle.p1 == msg.sender && battleMode != BATTLE_MODE_MULTI
+            && battle.moveManager != BUILTIN_DUAL_SIGNED_MANAGER;
+
         // Get the storage key for the battle config (reusable)
-        bytes32 battleConfigKey = _initializeStorageKey(battleKey);
+        bytes32 battleConfigKey;
+        if (usesPlayerRow) {
+            battleConfigKey = _playerRowKey(battle.p0);
+            playerRowBattle[battle.p0] = battleKey;
+        } else {
+            battleConfigKey = _initializeStorageKey(battleKey);
+        }
         BattleConfig storage config = battleConfig[battleConfigKey];
 
         // Get previous team sizes to clear old mon states
@@ -361,7 +399,8 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             uint16(battle.p0TeamIndex),
             uint16(battle.p1TeamIndex),
             battle.moveManager == BUILTIN_DUAL_SIGNED_MANAGER,
-            battleMode
+            battleMode,
+            usesPlayerRow
         );
 
         // Set the team for p0 and p1 in the reusable config storage. Multi concatenates each
@@ -1413,6 +1452,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (data.winnerIndex != 2) {
             revert GameAlreadyOver();
         }
+        _requireNotReplaced(battleKey, data);
         bytes32 storageKey = _getStorageKey(battleKey);
         storageKeyForWrite = storageKey;
         BattleConfig storage config = battleConfig[storageKey];
@@ -1445,6 +1485,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         } else {
             revert NotPlayerInBattle();
         }
+        _requireNotReplaced(battleKey, data);
         bytes32 storageKey = _getStorageKey(battleKey);
         storageKeyForWrite = storageKey;
         data.winnerIndex = uint8((forfeiterSide + 1) % 2);
@@ -1468,9 +1509,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
         }
 
-        // Free the key used for battle configs so other battles can use it. A player's self-play key is
-        // theirs: it never enters the pool, and stays bound so the finished sub-game can be read.
-        if (battleData[battleKey].p1 != SELF_PLAY) {
+        // Free the key used for battle configs so other battles can use it. A player's own rows (self-play
+        // and CPU) never enter the pool, and stay bound so the finished battle can be read.
+        BattleData storage finished = battleData[battleKey];
+        if (finished.p1 != SELF_PLAY && !finished.usesPlayerRow) {
             _freeStorageKey(battleKey, storageKey);
         }
         if (emitBattleComplete) {
@@ -1593,7 +1635,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         // The held key is outside the allocator's pool, so it serves as battle key and storage key alike.
         battleKey = _subGameKey(msg.sender, 0);
-        _initBattleData(battleKey, msg.sender, SELF_PLAY, 0, 0, false, mode);
+        _initBattleData(battleKey, msg.sender, SELF_PLAY, 0, 0, false, mode, false);
         storageKeyForWrite = battleKey;
         battleKeyForWrite = battleKey;
 

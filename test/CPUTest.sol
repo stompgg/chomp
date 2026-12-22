@@ -70,28 +70,14 @@ contract CPUTest is Test {
         Mon[] memory team = new Mon[](1);
         team[0] = mon;
 
-        CPU cpu = new CPU(engine, new address[](0));
+        CPU cpu = new CPU(engine, teamRegistry, new address[](0));
         teamRegistry.setTeam(address(cpu), team);
         teamRegistry.setTeam(ALICE, team);
-        CustomBattleProposal memory proposal = CustomBattleProposal({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            monIndices: new uint256[](0),
-            facetIds: new uint8[](0),
-            moveSelections: new uint8[](0),
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            teamRegistry: teamRegistry,
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(cpu),
-            matchmaker: cpu,
-            battleMode: BATTLE_MODE_SINGLES
-        });
         vm.startPrank(ALICE);
         address[] memory makersToAdd = new address[](1);
         makersToAdd[0] = address(cpu);
         engine.updateMatchmakers(makersToAdd, new address[](0));
-        bytes32 battleKey = cpu.startCustomBattle(proposal);
+        bytes32 battleKey = cpu.startBattle(0, IRuleset(address(0)));
         vm.stopPrank();
 
         // Turn plan: [switch-to-0, attack, attack] with distinct player salts; CPU salt always 0.
@@ -150,28 +136,14 @@ contract CPUTest is Test {
         Mon[] memory aliceTeam = new Mon[](1);
         aliceTeam[0] = aliceMon;
 
-        CPU cpu = new CPU(engine, new address[](0));
+        CPU cpu = new CPU(engine, teamRegistry, new address[](0));
         teamRegistry.setTeam(address(cpu), cpuTeam);
         teamRegistry.setTeam(ALICE, aliceTeam);
-        CustomBattleProposal memory proposal = CustomBattleProposal({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            monIndices: new uint256[](0),
-            facetIds: new uint8[](0),
-            moveSelections: new uint8[](0),
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            teamRegistry: teamRegistry,
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(cpu),
-            matchmaker: cpu,
-            battleMode: BATTLE_MODE_SINGLES
-        });
         vm.startPrank(ALICE);
         address[] memory makersToAdd = new address[](1);
         makersToAdd[0] = address(cpu);
         engine.updateMatchmakers(makersToAdd, new address[](0));
-        bytes32 battleKey = cpu.startCustomBattle(proposal);
+        bytes32 battleKey = cpu.startBattle(0, IRuleset(address(0)));
         vm.stopPrank();
 
         // Game must not start and end in the same block (Engine guards against it).
@@ -233,7 +205,6 @@ contract CPUTest is Test {
     // ---------------------------------------------------------------------
 
     /// @dev Doubles PvE fixture: ALICE (side 0) two one-shot killers vs the CPU's two victims.
-    ///      Started through startCustomBattle so the proposal's battleMode routing is covered.
     function _startDoublesVsCpu(CPU cpu) internal returns (bytes32 battleKey) {
         TestTypeCalculator typeCalc = new TestTypeCalculator();
         CustomAttack killAttack = new CustomAttack(
@@ -269,25 +240,11 @@ contract CPUTest is Test {
         teamRegistry.setTeam(ALICE, playerTeam);
         teamRegistry.setTeam(address(cpu), cpuTeam);
 
-        CustomBattleProposal memory p = CustomBattleProposal({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            monIndices: new uint256[](0),
-            facetIds: new uint8[](0),
-            moveSelections: new uint8[](0),
-            teamRegistry: teamRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            moveManager: address(cpu),
-            matchmaker: cpu,
-            engineHooks: new IEngineHook[](0),
-            battleMode: BATTLE_MODE_DOUBLES
-        });
         vm.startPrank(ALICE);
         address[] memory makersToAdd = new address[](1);
         makersToAdd[0] = address(cpu);
         engine.updateMatchmakers(makersToAdd, new address[](0));
-        battleKey = cpu.startCustomBattle(p);
+        battleKey = cpu.startBattle(uint256(BATTLE_MODE_DOUBLES) << 112, IRuleset(address(0)));
         vm.stopPrank();
         vm.warp(vm.getBlockTimestamp() + 1);
     }
@@ -297,18 +254,11 @@ contract CPUTest is Test {
         return abi.encodePacked(bytes19(bytes32(side0Word << 104)), bytes6(bytes32(side1Word << 208)));
     }
 
-    function test_startCustomBattle_routesBattleMode() public {
-        CPU cpu = new CPU(engine, new address[](0));
-        bytes32 battleKey = _startDoublesVsCpu(cpu);
-        (, BattleData memory data) = engine.getBattle(battleKey);
-        assertTrue(data.isTwoSlotMode, "proposal battleMode reached the engine");
-    }
-
     /// @dev One-tx Doubles PvE: 25-byte/turn stream in, no per-turn events out, full replay in
     ///      a single BattleCompleteWithBatchSlotTurns log whose payload is byte-identical to
     ///      winner ++ stream.
     function test_executeSlotGame_fullDoublesGameOneTx() public {
-        CPU cpu = new CPU(engine, new address[](0));
+        CPU cpu = new CPU(engine, teamRegistry, new address[](0));
         bytes32 battleKey = _startDoublesVsCpu(cpu);
 
         uint256 t0s0 = sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, uint104(0xAAAA1));
@@ -344,7 +294,7 @@ contract CPUTest is Test {
 
     /// @dev Turns past the winning one are not executed and not replayed.
     function test_executeSlotGame_stopsAtWinner() public {
-        CPU cpu = new CPU(engine, new address[](0));
+        CPU cpu = new CPU(engine, teamRegistry, new address[](0));
         bytes32 battleKey = _startDoublesVsCpu(cpu);
 
         uint256 t0s0 = sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, uint104(0xAAAA1));
@@ -377,7 +327,7 @@ contract CPUTest is Test {
     /// @dev Per-turn Doubles PvE: the player authors their side word + the CPU's lanes; no
     ///      forced-switch flag dispatch (mask turns ignore non-acting lanes by design).
     function test_selectSlotMovesWithCpuMoves_perTurnFlow() public {
-        CPU cpu = new CPU(engine, new address[](0));
+        CPU cpu = new CPU(engine, teamRegistry, new address[](0));
         bytes32 battleKey = _startDoublesVsCpu(cpu);
 
         vm.prank(address(0xBEEF));
@@ -415,7 +365,7 @@ contract CPUTest is Test {
         address externalMatchmaker = address(0x5155);
         address[] memory matchmakers = new address[](1);
         matchmakers[0] = externalMatchmaker;
-        CPU cpu = new CPU(engine, matchmakers);
+        CPU cpu = new CPU(engine, teamRegistry, matchmakers);
         assertTrue(engine.isMatchmakerFor(address(cpu), address(cpu)), "self-approval kept");
         assertTrue(engine.isMatchmakerFor(address(cpu), externalMatchmaker), "supplied matchmaker approved (D34)");
     }
@@ -433,11 +383,11 @@ contract CPUTest is Test {
             typeCalc, CustomAttack.Args({TYPE: Type.Fire, BASE_POWER: 10, ACCURACY: 100, STAMINA_COST: 1, PRIORITY: 3})
         );
 
-        CPU cpu1 = new CPU(engine, new address[](0));
+        CPU cpu1 = new CPU(engine, teamRegistry, new address[](0));
         address[] memory cpu1AsMatchmaker = new address[](1);
         cpu1AsMatchmaker[0] = address(cpu1);
-        CPU cpu2 = new CPU(engine, cpu1AsMatchmaker);
-        CPU cpu3 = new CPU(engine, cpu1AsMatchmaker);
+        CPU cpu2 = new CPU(engine, teamRegistry, cpu1AsMatchmaker);
+        CPU cpu3 = new CPU(engine, teamRegistry, cpu1AsMatchmaker);
         teamRegistry.setWhitelistedOpponent(address(cpu1), true);
         teamRegistry.setWhitelistedOpponent(address(cpu2), true);
         teamRegistry.setWhitelistedOpponent(address(cpu3), true);
@@ -569,10 +519,10 @@ contract CPUTest is Test {
     /// @dev Finding #9 guard: a caller who isn't p0 can't open a Multi battle seating other
     ///      humans, even when every seat has broadly approved this host as matchmaker.
     function test_startCustomMultiBattle_revertsForNonP0Caller() public {
-        CPU cpu = new CPU(engine, new address[](0));
+        CPU cpu = new CPU(engine, teamRegistry, new address[](0));
         address[] memory cpuAsMatchmaker = new address[](1);
         cpuAsMatchmaker[0] = address(cpu);
-        CPU cpu2 = new CPU(engine, cpuAsMatchmaker);
+        CPU cpu2 = new CPU(engine, teamRegistry, cpuAsMatchmaker);
         teamRegistry.setWhitelistedOpponent(address(cpu), true);
         teamRegistry.setWhitelistedOpponent(address(cpu2), true);
         vm.prank(ALICE);
@@ -588,10 +538,10 @@ contract CPUTest is Test {
     ///      approving the host as matchmaker) is rejected — non-caller seats must be CPUs.
     function test_startCustomMultiBattle_revertsWhenSeatingNonCpuHuman() public {
         address griefer = address(0xBAD);
-        CPU cpu = new CPU(engine, new address[](0));
+        CPU cpu = new CPU(engine, teamRegistry, new address[](0));
         address[] memory cpuAsMatchmaker = new address[](1);
         cpuAsMatchmaker[0] = address(cpu);
-        CPU cpu2 = new CPU(engine, cpuAsMatchmaker);
+        CPU cpu2 = new CPU(engine, teamRegistry, cpuAsMatchmaker);
         teamRegistry.setWhitelistedOpponent(address(cpu), true);
         teamRegistry.setWhitelistedOpponent(address(cpu2), true);
 
@@ -603,29 +553,5 @@ contract CPUTest is Test {
         vm.prank(griefer);
         vm.expectRevert(CPU.SeatNotCpu.selector);
         cpu.startCustomMultiBattle(p);
-    }
-
-    /// @dev startCustomBattle p0 is caller-bound: a third party can't start (and phantom-
-    ///      configure) a PvE battle on someone else's behalf.
-    function test_startCustomBattle_revertsForNonP0Caller() public {
-        CPU cpu = new CPU(engine, new address[](0));
-        CustomBattleProposal memory p = CustomBattleProposal({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            monIndices: new uint256[](0),
-            facetIds: new uint8[](0),
-            moveSelections: new uint8[](0),
-            teamRegistry: teamRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            moveManager: address(cpu),
-            matchmaker: cpu,
-            engineHooks: new IEngineHook[](0),
-            battleMode: BATTLE_MODE_DOUBLES
-        });
-
-        vm.prank(address(0xBAD));
-        vm.expectRevert(CPUMoveManager.NotP0.selector);
-        cpu.startCustomBattle(p);
     }
 }
