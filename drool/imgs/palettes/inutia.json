@@ -1,0 +1,75 @@
+{
+  "lines": ["000000"],
+  "parts": {
+    "coat": {
+      "colors": ["4a433d", "301d24", "73675e", "000000"]
+    },
+    "white fur": {
+      "colors": ["ffffff", "bdc9d9", "a7acb4", "000000"]
+    },
+    "flame": {
+      "colors": ["7dccdd", "ccfff9", "4877a8", "ffffff"]
+    },
+    "eyes": {
+      "colors": ["4877a8", "7dccdd", "ccfff9", "ffffff", "bdc9d9"],
+      "maxBlob": 14,
+      "locked": true
+    }
+  },
+  "paint": {
+    "inutia_mini": {
+      "art": "98e6f89b680c",
+      "frames": {
+        "0": {
+          "eyes/fill": "9:8 9:12 10:8 10:12"
+        },
+        "1": {
+          "eyes/fill": "10:8 10:12 11:8 11:12"
+        }
+      }
+    }
+  },
+  "variants": {
+    "shiny": {
+      "recipe": {
+        "outline": 0.35,
+        "contour": 0.5,
+        "tint": 0,
+        "parts": {
+          "coat": {
+            "mode": "ramp",
+            "stops": ["3b1a1a", "a04a28", "e8a566"]
+          },
+          "flame": {
+            "mode": "shift",
+            "hue": 95,
+            "chroma": 1,
+            "light": 0,
+            "contrast": 1,
+            "twist": 0
+          }
+        }
+      },
+      "colors": {
+        "coat/fill": {
+          "4a433d": "9e4928",
+          "301d24": "3b1a1a",
+          "73675e": "e8a566",
+          "000000": "000000"
+        },
+        "coat/outline": {
+          "000000": "000000"
+        },
+        "coat/contour": {
+          "000000": "000000"
+        },
+        "flame/fill": {
+          "ffffff": "ffffff",
+          "7dccdd": "ccb0e7",
+          "4877a8": "9a5d7f",
+          "ccfff9": "f1f2ff"
+        }
+      }
+    }
+  }
+}

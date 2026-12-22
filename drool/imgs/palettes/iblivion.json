@@ -1,0 +1,69 @@
+{
+  "lines": ["000000"],
+  "parts": {
+    "gold": {
+      "colors": ["f9db47", "d9a03f", "fafa6e", "806d44", "cdb53c", "5d583e", "ffffff", "252030", "000000"]
+    },
+    "cloak": {
+      "colors": ["443359", "252030", "7e6087", "000000"]
+    }
+  },
+  "variants": {
+    "shiny": {
+      "recipe": {
+        "outline": 0.35,
+        "contour": 0.5,
+        "tint": 0,
+        "parts": {
+          "gold": {
+            "mode": "shift",
+            "hue": 75,
+            "chroma": 1,
+            "light": 0,
+            "contrast": 1,
+            "twist": 0
+          },
+          "cloak": {
+            "mode": "shift",
+            "hue": 75,
+            "chroma": 1.6,
+            "light": 0,
+            "contrast": 1,
+            "twist": 0
+          }
+        }
+      },
+      "colors": {
+        "gold/fill": {
+          "252030": "301d1f",
+          "f9db47": "39fdd0",
+          "d9a03f": "65c383",
+          "000000": "000000",
+          "806d44": "4e7b63",
+          "fafa6e": "c6fff6",
+          "ffffff": "ffffff",
+          "cdb53c": "30d1ac",
+          "5d583e": "405f55"
+        },
+        "gold/outline": {
+          "000000": "000000"
+        },
+        "gold/contour": {
+          "000000": "000000"
+        },
+        "cloak/fill": {
+          "252030": "37191c",
+          "443359": "691e25",
+          "000000": "000000",
+          "7e6087": "a35241"
+        },
+        "cloak/outline": {
+          "000000": "000000"
+        },
+        "cloak/contour": {
+          "000000": "000000"
+        }
+      }
+    }
+  }
+}

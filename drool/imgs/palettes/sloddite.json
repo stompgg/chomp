@@ -1,0 +1,88 @@
+{
+  "lines": ["17122b", "0f3344"],
+  "parts": {
+    "leaves": {
+      "colors": ["93d050", "dcf06a", "3f9f4e", "1f7560", "17505a", "0f3344", "fff6d0", "17122b"]
+    },
+    "casing": {
+      "colors": ["c6d3df", "ffffff", "93a4b8", "56647f", "343e5c", "17122b"]
+    },
+    "screen": {
+      "colors": ["1d1b38"]
+    },
+    "signal": {
+      "colors": ["f0683c", "ffc64a", "fff6d0", "ffffff"]
+    }
+  },
+  "variants": {
+    "shiny": {
+      "recipe": {
+        "outline": 0.35,
+        "contour": 0.5,
+        "tint": 0,
+        "parts": {
+          "leaves": {
+            "mode": "shift",
+            "hue": -80,
+            "chroma": 1,
+            "light": 0,
+            "contrast": 1,
+            "twist": 0
+          },
+          "casing": {
+            "mode": "ramp",
+            "stops": ["2a2118", "8a7658", "efe2c2"]
+          },
+          "signal": {
+            "mode": "shift",
+            "hue": 110,
+            "chroma": 1,
+            "light": 0,
+            "contrast": 1,
+            "twist": 0
+          }
+        }
+      },
+      "colors": {
+        "leaves/fill": {
+          "17122b": "001b20",
+          "93d050": "ffa066",
+          "3f9f4e": "bf7400",
+          "17505a": "3c4e2c",
+          "dcf06a": "ffd9ce",
+          "1f7560": "766322",
+          "0f3344": "193622",
+          "fff6d0": "fff2f2"
+        },
+        "leaves/outline": {
+          "17122b": "0e1628",
+          "0f3344": "123539"
+        },
+        "casing/fill": {
+          "343e5c": "2a2118",
+          "17122b": "0d0805",
+          "c6d3df": "c1b192",
+          "ffffff": "efe2c2",
+          "56647f": "504332",
+          "93a4b8": "927f61"
+        },
+        "casing/outline": {
+          "17122b": "130f1d"
+        },
+        "leaves/contour": {
+          "17122b": "091827",
+          "0f3344": "143534"
+        },
+        "casing/contour": {
+          "17122b": "110e17"
+        },
+        "signal/fill": {
+          "ffffff": "ffffff",
+          "fff6d0": "e0fbff",
+          "ffc64a": "00edeb",
+          "f0683c": "2eb453"
+        }
+      }
+    }
+  }
+}

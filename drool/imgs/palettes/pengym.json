@@ -1,0 +1,70 @@
+{
+  "lines": ["000000", "49246e"],
+  "parts": {
+    "feathers": {
+      "colors": ["f5c1df", "ffffff", "ffe0ee", "de87ce", "8e55a1", "49246e", "000000"]
+    },
+    "board": {
+      "colors": ["d4f7ff", "abd5ff", "8282ff", "ffffff", "000000"]
+    },
+    "beak and feet": {
+      "colors": ["fa8d39", "ffd491", "f7cabf"]
+    },
+    "eyes": {
+      "colors": ["ffffff"],
+      "maxBlob": 6,
+      "locked": true
+    }
+  },
+  "variants": {
+    "shiny": {
+      "recipe": {
+        "outline": 0.35,
+        "contour": 0.5,
+        "tint": 0,
+        "parts": {
+          "feathers": {
+            "mode": "ramp",
+            "stops": ["1c2b4f", "6f9ad8", "f4faff"]
+          },
+          "board": {
+            "mode": "shift",
+            "hue": -170,
+            "chroma": 1.4,
+            "light": -0.06,
+            "contrast": 1,
+            "twist": 0
+          }
+        }
+      },
+      "colors": {
+        "feathers/fill": {
+          "f5c1df": "a5c1e9",
+          "ffffff": "f4faff",
+          "de87ce": "6188c2",
+          "000000": "000000",
+          "ffe0ee": "cedff5",
+          "8e55a1": "1c2b4f",
+          "49246e": "0a1328"
+        },
+        "feathers/outline": {
+          "000000": "000000",
+          "49246e": "331f54"
+        },
+        "feathers/contour": {
+          "000000": "000000",
+          "49246e": "2a1c49"
+        },
+        "board/fill": {
+          "ffffff": "ebebeb",
+          "d4f7ff": "fcd1c1",
+          "abd5ff": "e1b56e",
+          "8282ff": "878800"
+        },
+        "board/outline": {
+          "000000": "000000"
+        }
+      }
+    }
+  }
+}

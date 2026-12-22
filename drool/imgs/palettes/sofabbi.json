@@ -1,0 +1,69 @@
+{
+  "lines": ["000000"],
+  "parts": {
+    "fur": {
+      "colors": ["ffffff", "cfdae3", "838194", "000000"]
+    },
+    "skin": {
+      "colors": ["de916a", "f0c2ab", "f2e0e0"]
+    },
+    "carrot": {
+      "colors": ["f5831f", "f5cd56", "cc4c2f", "000000"]
+    },
+    "greens": {
+      "colors": ["00994e", "2cc72c", "000000"]
+    },
+    "eyes": {
+      "colors": ["ffffff"],
+      "maxBlob": 4,
+      "locked": true
+    }
+  },
+  "variants": {
+    "shiny": {
+      "recipe": {
+        "outline": 0.35,
+        "contour": 0.5,
+        "tint": 0,
+        "parts": {
+          "fur": {
+            "mode": "ramp",
+            "stops": ["34303f", "5d586c", "8f8aa0"]
+          },
+          "carrot": {
+            "mode": "shift",
+            "hue": -105,
+            "chroma": 1,
+            "light": 0,
+            "contrast": 1,
+            "twist": 0
+          }
+        }
+      },
+      "colors": {
+        "fur/fill": {
+          "838194": "34303f",
+          "ffffff": "8f8aa0",
+          "cfdae3": "706b80"
+        },
+        "fur/outline": {
+          "000000": "000000"
+        },
+        "fur/contour": {
+          "000000": "000000"
+        },
+        "carrot/fill": {
+          "f5831f": "c684f5",
+          "f5cd56": "ffb9df",
+          "cc4c2f": "7c65d8"
+        },
+        "carrot/outline": {
+          "000000": "000000"
+        },
+        "carrot/contour": {
+          "000000": "000000"
+        }
+      }
+    }
+  }
+}

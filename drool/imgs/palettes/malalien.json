@@ -1,0 +1,114 @@
+{
+  "lines": ["1b1f21", "000000", "0d312d"],
+  "parts": {
+    "hair": {
+      "colors": ["3b7d4f", "2f5753", "63ab3f", "0f3834", "77c08d", "0d312d", "1b1f21", "000000"]
+    },
+    "skin": {
+      "colors": ["e3e6ff", "b9bffb", "8188c9", "3e4699", "1b1f21", "000000"]
+    },
+    "dress": {
+      "colors": ["f5a097", "e86a73", "9e3d44", "1b1f21", "000000"]
+    },
+    "eyes": {
+      "colors": ["ffffff"],
+      "maxBlob": 12,
+      "locked": true
+    }
+  },
+  "paint": {
+    "malalien_mini": {
+      "art": "8bb5f347af98",
+      "frames": {
+        "0": {
+          "skin/fill": "14:14-15"
+        },
+        "1": {
+          "skin/fill": "15:14-15"
+        }
+      }
+    }
+  },
+  "variants": {
+    "shiny": {
+      "recipe": {
+        "outline": 0.35,
+        "contour": 0.5,
+        "tint": 0,
+        "parts": {
+          "hair": {
+            "mode": "shift",
+            "hue": -150,
+            "chroma": 1,
+            "light": 0,
+            "contrast": 1,
+            "twist": 0
+          },
+          "skin": {
+            "mode": "shift",
+            "hue": -120,
+            "chroma": 1,
+            "light": 0,
+            "contrast": 1,
+            "twist": 0
+          },
+          "dress": {
+            "mode": "shift",
+            "hue": -125,
+            "chroma": 1,
+            "light": 0,
+            "contrast": 1,
+            "twist": 0
+          }
+        }
+      },
+      "colors": {
+        "hair/outline": {
+          "1b1f21": "1d1f1f",
+          "000000": "000000",
+          "0d312d": "242d27"
+        },
+        "hair/fill": {
+          "2f5753": "65463d",
+          "3b7d4f": "9b5369",
+          "0f3834": "452820",
+          "63ab3f": "d968a9",
+          "77c08d": "e490a6"
+        },
+        "hair/contour": {
+          "1b1f21": "1e1f1e",
+          "000000": "000000",
+          "0d312d": "2b2b25"
+        },
+        "skin/outline": {
+          "1b1f21": "1c1f1f",
+          "000000": "000000"
+        },
+        "skin/fill": {
+          "e3e6ff": "d5efe0",
+          "b9bffb": "94d6b2",
+          "000000": "000000",
+          "3e4699": "006236",
+          "8188c9": "55a078",
+          "ffffff": "ffffff"
+        },
+        "dress/fill": {
+          "f5a097": "95bafc",
+          "e86a73": "489af5",
+          "9e3d44": "2363a9"
+        },
+        "dress/contour": {
+          "1b1f21": "1d1f1e",
+          "000000": "000000"
+        },
+        "skin/contour": {
+          "1b1f21": "1d1f1e",
+          "000000": "000000"
+        },
+        "dress/outline": {
+          "1b1f21": "1c1f1f"
+        }
+      }
+    }
+  }
+}

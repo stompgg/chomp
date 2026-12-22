@@ -1,0 +1,80 @@
+{
+  "lines": ["000000"],
+  "parts": {
+    "fur": {
+      "colors": ["312c29", "4a433d", "1e1618", "7a7569", "6b6963", "404040", "000000"]
+    },
+    "smoke": {
+      "colors": ["aaa79f", "6b6963"]
+    },
+    "muzzle": {
+      "colors": ["d7c09c", "ab8a60", "1e1618", "000000"]
+    },
+    "honeycomb": {
+      "colors": ["fcb029", "ffdf00", "c47a16", "ffffff", "000000"]
+    },
+    "eyes": {
+      "colors": ["4877a8", "ffffff"],
+      "maxBlob": 12,
+      "locked": true,
+      "ringedBy": ["000000", "1e1618", "312c29", "4a433d", "d7c09c", "ab8a60"]
+    }
+  },
+  "variants": {
+    "shiny": {
+      "recipe": {
+        "outline": 0.35,
+        "contour": 0.5,
+        "tint": 0,
+        "parts": {
+          "fur": {
+            "mode": "ramp",
+            "stops": ["20130f", "5a3522", "a8744a"]
+          },
+          "smoke": {
+            "mode": "ramp",
+            "stops": ["5b4a78", "8f78b0", "d8c8ec"]
+          },
+          "honeycomb": {
+            "mode": "shift",
+            "hue": -45,
+            "chroma": 1,
+            "light": 0,
+            "contrast": 1,
+            "twist": 0
+          }
+        }
+      },
+      "colors": {
+        "smoke/fill": {
+          "aaa79f": "d8c8ec",
+          "6b6963": "5b4a78"
+        },
+        "fur/outline": {
+          "000000": "000000"
+        },
+        "fur/fill": {
+          "404040": "553220",
+          "312c29": "3b2318",
+          "6b6963": "946440",
+          "4a433d": "5a3522",
+          "1e1618": "20130f",
+          "000000": "000000",
+          "7a7569": "a8744a"
+        },
+        "fur/contour": {
+          "000000": "000000"
+        },
+        "honeycomb/fill": {
+          "fcb029": "ffa697",
+          "ffdf00": "ffd5bb",
+          "ffffff": "ffffff",
+          "c47a16": "d46768"
+        },
+        "honeycomb/contour": {
+          "000000": "000000"
+        }
+      }
+    }
+  }
+}
