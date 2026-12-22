@@ -40,6 +40,7 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:84px minmax(0,1fr) 3
 #stage{display:flex;flex-wrap:wrap;gap:14px;padding:14px;align-items:flex-end;background:var(--stage)}
 #stage figure{margin:0;display:flex;flex-direction:column;gap:4px}
 #stage figure>div{display:flex;gap:6px}
+#stage canvas{flex:none}
 #stage figcaption{font-size:13px;color:var(--stage-ink)}
 #stage.solo .was{display:none}
 #ideas{padding:12px 14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
@@ -416,10 +417,19 @@ function ideaList() {
 function lut(mon) { return mon.lut ??= lutFor(mon, resolve(mon, mon.config.variants[V]?.recipe ?? NEW_RECIPE())); }
 function buildStage() {
   $('stage').replaceChildren(...Object.keys(VIEWS).filter(v => M.anims[v]).map(v => {
-    const a = M.anims[v], z = a.width === 96 ? (v === 'front' ? 3 : 2) : 4, px = a.width * z, style = `width:${px}px;height:${px}px`;
-    const was = el('canvas', { className: 'was' }), now = el('canvas'); was.style = now.style = style; Object.assign(now.dataset, { v }); Object.assign(was.dataset, { v });
+    const was = el('canvas', { className: 'was' }), now = el('canvas'); Object.assign(now.dataset, { v }); Object.assign(was.dataset, { v });
     return el('figure', {}, el('div', {}, was, now), el('figcaption', { textContent: VIEWS[v] }));
   }));
+  sizeStage();
+}
+// Zoom each view as far as the before/after pair fits, in whole device pixels so every art pixel is the same size.
+function sizeStage() {
+  const across = $('stage').classList.contains('solo') ? 1 : 2, room = $('stage').clientWidth - 28 - (across - 1) * 6, dpr = devicePixelRatio || 1;
+  for (const c of $('stage').querySelectorAll('canvas')) {
+    const a = M.anims[c.dataset.v], want = a.width === 96 ? (c.dataset.v === 'front' ? 3 : 2) : 4, fit = room / across / a.width;
+    const z = fit >= want ? want : Math.max(1, Math.floor(fit * dpr)) / dpr;
+    c.style.width = a.width * z + 'px'; c.style.height = a.height * z + 'px';
+  }
 }
 const frameOf = a => Math.floor(clock / a.ms) % a.frames;
 function drawStage() {
@@ -607,7 +617,7 @@ function bind() {
   addEventListener('keydown', e => { if (!(e.ctrlKey || e.metaKey) || /^(text|textarea)$/.test(e.target.type)) return; const k = e.key.toLowerCase(); if (k === 'z') { e.preventDefault(); $(e.shiftKey ? 'redo' : 'undo').click(); } if (k === 's') { e.preventDefault(); $('save').click(); } });
   if (LOCAL) addEventListener('beforeunload', e => { if (mons.some(isDirty)) e.preventDefault(); });
   for (const b of $('tabs').children) b.onclick = () => { tab = b.dataset.tab; refresh(); };
-  $('compare').onclick = () => { $('stage').classList.toggle('solo'); refresh(); };
+  $('compare').onclick = () => { $('stage').classList.toggle('solo'); sizeStage(); refresh(); };
   $('play').onclick = () => { playing = !playing; refresh(); };
   $('selAll').onclick = () => { sel = new Set(M.parts.map((_, p) => p)); refresh(); };
   $('reroll').onclick = () => { seed++; drawIdeas(); };
@@ -628,7 +638,7 @@ function bind() {
     const old = M.parts, cfg = M.config.parts, parts = [...old, { name: n, locked: false }], next = { ...cfg, [n]: { colors: [] } }; M.parts = parts; M.config.parts = next; $('partName').value = ''; zone.part = parts.length - 1; M.info = null;
     push({ undo: m => { m.parts = old; m.config.parts = cfg; m.info = null; zone.part = 0; }, redo: m => { m.parts = parts; m.config.parts = next; m.info = null; } }); };
   $('zReset').onclick = () => { const a = Z(), list = []; for (let i = 0; i < a.zones.length; i++) if (a.zones[i] !== a.auto[i]) { list.push([a, i, a.zones[i], a.auto[i]]); a.zones[i] = a.auto[i]; } zonesMoved(M); commitPaint(list); };
-  addEventListener('resize', () => { if (tab === 'zones') drawZones(); });
+  addEventListener('resize', () => { sizeStage(); if (tab === 'zones') drawZones(); });
 }
 function tick(now) {
   const dt = Math.min(100, now - (tick.last ?? now)); tick.last = now;
