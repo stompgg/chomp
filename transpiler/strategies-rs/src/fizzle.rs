@@ -152,12 +152,9 @@ fn same(sim: &mut Sim, act: &Outcome, pass: Outcome, actors: &[(u8, usize)], i: 
     eq
 }
 
-/// Runs `f` (which forks) with the fork counter restored afterwards; a panicking fork (a reverting
-/// hypothetical) reads as a change, so nothing is called dead on its account.
+/// Runs `f` (which forks); a panicking fork (a reverting hypothetical) reads as a change, so nothing is called dead on its account.
 fn guarded(sim: &mut Sim, f: impl FnOnce(&mut Sim) -> bool) -> bool {
-    let fc = sim.fork_counter();
     let r = sim.contained(f);
-    sim.set_fork_counter(fc);
     r.unwrap_or(false)
 }
 
@@ -276,7 +273,6 @@ fn dead_slots(sim: &mut Sim, bk: B256, side: u8, joint: Joint, slots: &[usize], 
             }
             let (s0, s1) = salt_pair(sim, bk, k);
             let actors: Vec<(u8, usize)> = open.iter().map(|x| x.1).collect();
-            let fc = sim.fork_counter();
             let still = sim.contained(|sim| {
                 let fork = |sim: &mut Sim, mine: Joint| {
                     let (w0, w1) = if side == 0 { (word(mine, s0), word(o, s1)) } else { (word(o, s0), word(mine, s1)) };
@@ -296,7 +292,6 @@ fn dead_slots(sim: &mut Sim, bk: B256, side: u8, joint: Joint, slots: &[usize], 
                 sim.dispose_fork(a.key);
                 still
             });
-            sim.set_fork_counter(fc);
             // A panicking fork reads as a change: nothing is called dead on its account.
             let still = still.unwrap_or_else(|| vec![false; open.len()]);
             open = open.into_iter().zip(still).filter(|(_, d)| *d).map(|(x, _)| x).collect();

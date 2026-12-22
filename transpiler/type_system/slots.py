@@ -61,6 +61,11 @@ class SlotLayout:
     def has_free_bits(self) -> bool:
         return self.free_mask != 0
 
+    @property
+    def free_offset(self) -> int:
+        """First undeclared bit: members pack from bit 0 up, so the free bits are the slot's top."""
+        return self.claimed_mask.bit_length()
+
 
 def _int_bytes(name: str, prefix: str) -> Optional[int]:
     """`uint96` -> 12. Bare `uint`/`int` is 256-bit."""

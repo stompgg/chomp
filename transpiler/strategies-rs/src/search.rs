@@ -5,7 +5,7 @@
 //! `peek` the root instead best-responds to the revealed opponent move. Leaves score through the
 //! linear evaluator (`score_state`, seat weights). Depth is capped at [`MAX_DEPTH`].
 //!
-//! Determinism: runs on a scratch rng copy + restored fork counter, disposes
+//! Determinism: runs on a scratch rng copy, disposes
 //! every fork depth-first (only O(depth) live at once), and breaks ties by the
 //! earliest candidate — so the choice is a pure function of the position.
 //!
@@ -875,12 +875,10 @@ fn decide_inner(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: Leaf, depth: u32, peek: bool, opts: &SearchOpts,
 ) -> Mv {
     let depth = depth.clamp(2, MAX_DEPTH);
-    let saved_fc = sim.fork_counter();
     let key = view.bk;
 
     // CPU passive (opp forced-switch) — nothing to choose.
     if view.switch_flag == 0 {
-        sim.set_fork_counter(saved_fc);
         return REST_MV;
     }
 
@@ -895,7 +893,6 @@ fn decide_inner(
         rv.release(sim);
         rv.rows[rv.hell]
     };
-    sim.set_fork_counter(saved_fc);
     mv
 }
 
@@ -1118,7 +1115,6 @@ pub fn decide_styled_leaf(
     sim: &mut Sim, seat: Seat, view: &BattleView, pm: Mv, w: Leaf, depth: u32, peek: bool, rng: &mut JsRng,
     opts: &SearchOpts, reach: Reach, policy: &mut dyn FnMut(&mut Sim, &mut RootValues) -> usize,
 ) -> Mv {
-    let saved_fc = sim.fork_counter();
     let root_from = sim.forks();
     let run = sim.contained(|sim| match root_values(sim, seat, view, pm, w, depth, peek, opts, reach) {
         Some(mut rv) => {
@@ -1128,7 +1124,6 @@ pub fn decide_styled_leaf(
             let i = policy(sim, &mut rv);
             let i = if rv.budget.exhausted { rv.fallback() } else { i };
             rv.release(sim);
-            sim.set_fork_counter(saved_fc);
             Some(rv.rows[i])
         }
         None => None,
@@ -1276,7 +1271,6 @@ mod tests {
         let (mut refused, mut kept, mut worst) = (0, 0, 0);
         positions(3, |sim, seat, pm| {
             let view = capture_view(sim, seat, sim.battle_key);
-            let fc = sim.fork_counter();
             let outer = sim.begin_decision();
             let (mut spent, mut fell_back, mut wanted) = (0, false, None);
             let got = decide_styled(sim, seat, &view, pm, &crate::evaluator::HELL_WEIGHTS, MUNCH_SINGLES_DEPTH, false, &mut JsRng::new(1), &SearchOpts::default(), 40.0, &mut |sim, rv| {
@@ -1291,7 +1285,6 @@ mod tests {
                 0
             });
             sim.end_decision(outer);
-            sim.set_fork_counter(fc);
             let Some((first, fallback)) = wanted else { return };
             worst = worst.max(spent);
             if fell_back {
