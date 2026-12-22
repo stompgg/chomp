@@ -648,9 +648,9 @@ contract GachaTeamRegistry is
         // Profile slot — verbatim whole word.
         playerData[player] = prev.playerData(player);
 
-        // Run progress postdates earlier registries: one without the getter has none to copy.
-        try prev.runData(player) returns (uint256 data) {
-            runData[player] = data;
+        // Global exp postdates earlier registries: one without the getter has none to copy.
+        try prev.globalExp(player) returns (uint256 balance) {
+            globalExp[player] = balance;
         } catch {}
 
         // Ownership — monsOwned is an EnumerableSet, so re-add each id (no slot copy).
