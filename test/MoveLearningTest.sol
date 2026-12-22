@@ -117,7 +117,7 @@ contract MoveLearningTest is Test {
     }
 
     function _aliceMon0Moves() internal view returns (uint256[] memory) {
-        (Mon[] memory team,,,) = registry.getTeams(ALICE, aliceTeamIndex, ALICE, aliceTeamIndex);
+        (Mon[] memory team,,,,) = registry.getTeams(ALICE, aliceTeamIndex, ALICE, aliceTeamIndex);
         return team[0].moves;
     }
 

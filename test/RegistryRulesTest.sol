@@ -258,7 +258,7 @@ contract RegistryRulesTest is Test {
             assertEq(d.spDef, 5 * pct[2]);
             assertEq(d.speed, 6 * pct[3]);
 
-            (Mon[] memory team,,,) = registry.getTeams(ALICE, 0, ALICE, 0);
+            (Mon[] memory team,,,,) = registry.getTeams(ALICE, 0, ALICE, 0);
             MonStats memory s = team[0].stats;
             assertEq(int256(uint256(s.hp)), 1000 + 10 * pct[0]);
             assertEq(int256(uint256(s.attack)), 200 + 2 * pct[1]);
@@ -324,7 +324,7 @@ contract RegistryRulesTest is Test {
         vm.prank(ALICE);
         registry.setOpponentTeam(BOB, cpuMons, cpuFacets, new uint8[](4));
 
-        (,, uint256 mine, uint256 theirs) = registry.getTeams(ALICE, 0, BOB, uint16(uint160(ALICE)));
+        (,, uint256 mine, uint256 theirs,) = registry.getTeams(ALICE, 0, BOB, uint16(uint160(ALICE)));
         assertEq(
             mine, _lane(33, 12, 0x4320, 0) | _lane(2, 0, 0xFF21, 1) | _lane(17, 0, 0x3210, 2) | _lane(5, 0, 0x3210, 3)
         );

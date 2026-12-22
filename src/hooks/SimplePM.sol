@@ -93,22 +93,27 @@ contract SimplePM {
     // Relayable bulk redemption to each holder; per-battle terms hoisted out of the loop.
     function claimShares(bytes32 battleKey, address[] calldata claimants) public {
         address winner = ENGINE.getWinner(battleKey);
-        if (winner == address(0)) {
-            revert GameNotOver(battleKey);
-        }
-        bool isP0Winner = winner == ENGINE.getBattleContext(battleKey).p0;
-
+        BattleContext memory ctx = ENGINE.getBattleContext(battleKey);
+        // A CPU battle its player started over never gets a winner and loses its config: refund both sides.
+        bool refundAll = winner == address(0);
         PMEntry storage marketDetails = marketForBattle[battleKey];
         uint256 totalDeposits = marketDetails.totalDeposits;
+        if (refundAll && (ctx.startTimestamp != 0 || totalDeposits == 0)) {
+            revert GameNotOver(battleKey);
+        }
+        bool isP0Winner = winner == ctx.p0;
         // Redeem the winning side; if nobody backed the winner, refund the side that did bet pro-rata.
         uint256 winningShares = isP0Winner ? marketDetails.p0Shares : marketDetails.p1Shares;
         bool redeemP0 = winningShares == 0 ? !isP0Winner : isP0Winner;
-        uint256 totalRedeemableShares = redeemP0 ? marketDetails.p0Shares : marketDetails.p1Shares;
+        uint256 totalRedeemableShares = refundAll
+            ? uint256(marketDetails.p0Shares) + marketDetails.p1Shares
+            : redeemP0 ? marketDetails.p0Shares : marketDetails.p1Shares;
 
         for (uint256 i; i < claimants.length; i++) {
             address claimant = claimants[i];
             PMBalance storage balance = sharesPerUserForBattle[battleKey][claimant];
-            uint256 sharesToRedeem = redeemP0 ? balance.p0SharesBalance : balance.p1SharesBalance;
+            (uint128 p0Balance, uint128 p1Balance) = (balance.p0SharesBalance, balance.p1SharesBalance);
+            uint256 sharesToRedeem = refundAll ? uint256(p0Balance) + p1Balance : redeemP0 ? p0Balance : p1Balance;
 
             // Redeemed and forfeited shares alike are cleared; zero both before paying (CEI).
             balance.p0SharesBalance = 0;
@@ -122,10 +127,11 @@ contract SimplePM {
                 (bool s,) = payable(claimant).call{value: redemptionAmount}("");
                 if (!s) {
                     // Restore the redeemed balance so a rejecting recipient can retry, and skip the rest.
-                    if (redeemP0) {
-                        balance.p0SharesBalance = uint128(sharesToRedeem);
-                    } else {
-                        balance.p1SharesBalance = uint128(sharesToRedeem);
+                    if (refundAll || redeemP0) {
+                        balance.p0SharesBalance = p0Balance;
+                    }
+                    if (refundAll || !redeemP0) {
+                        balance.p1SharesBalance = p1Balance;
                     }
                 } else {
                     emit sharesClaimed(battleKey, claimant, redemptionAmount);

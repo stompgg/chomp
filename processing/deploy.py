@@ -37,7 +37,7 @@ DEFAULT_RPC_MAINNET = "https://mainnet.megaeth.com/rpc"
 DEFAULT_RPC_TESTNET = "https://carrot.megaeth.com/rpc"
 
 def build_script_list(chomp_dir: Path) -> list[str]:
-    """forge targets to broadcast, in order: periphery, then one script per mon.
+    """forge targets to broadcast, in order: periphery, one script per mon, then the mon page.
 
     Mon order comes from mons.csv (ascending id) because createMon rejects non-sequential ids.
     """
@@ -46,6 +46,7 @@ def build_script_list(chomp_dir: Path) -> list[str]:
     return [
         "script/EngineAndPeriphery.s.sol",
         *mon_script_targets(str(chomp_dir)),
+        "script/PublishMonPage.s.sol",
     ]
 
 

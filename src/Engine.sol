@@ -16,6 +16,7 @@ import {IRunRewards} from "./game-layer/IRunRewards.sol";
 import {ECDSA} from "./lib/ECDSA.sol";
 import {EIP712} from "./lib/EIP712.sol";
 import {MappingAllocator} from "./lib/MappingAllocator.sol";
+import {MonPageLib} from "./lib/MonPageLib.sol";
 import {MoveStreamLib} from "./lib/MoveStreamLib.sol";
 import {SignedCommitLib} from "./lib/SignedCommitLib.sol";
 import {StaminaRegenLogic} from "./lib/StaminaRegenLogic.sol";
@@ -71,6 +72,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     uint256 private transient _effectScanDirty;
     mapping(address player => Run) public runs;
 
+    // The battle each player's CPU row belongs to; starting another replaces it.
+    mapping(address player => bytes32 battleKey) public playerRowBattle;
+
     // Errors
     error NoWriteAllowed();
     error WrongCaller();
@@ -78,6 +82,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     error MatchmakerNotAuthorized();
     error InvalidBattleConfig();
     error GameAlreadyOver();
+    error BattleReplaced();
     error NotPlayerInBattle();
     error BattleNotStarted();
     error NotTwoPlayerTurn();
@@ -223,9 +228,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint16 p0TeamIndex,
         uint16 p1TeamIndex,
         bool usesBuiltinManager,
-        uint8 battleMode
+        uint8 battleMode,
+        bool usesPlayerRow
     ) private {
         battleData[battleKey] = BattleData({
+            usesPlayerRow: usesPlayerRow,
             p0: p0,
             p1: p1,
             p0TeamIndex: p0TeamIndex,
@@ -295,6 +302,58 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
+    /// @dev A paged battle's mons: the team lanes hold only stats.
+    function _storeStats(StoredMon[8] storage lanes, Mon[] memory team, uint256 len) private {
+        for (uint256 j; j < len; ++j) {
+            lanes[j].stats = team[j].stats;
+        }
+    }
+
+    /// @dev A mon's move word, 0 when the lane is empty. Callers bound `lane` by MOVE_LANES_PER_MON.
+    function _monMove(BattleConfig storage config, uint256 side, uint256 mon, uint256 lane)
+        private
+        view
+        returns (uint256)
+    {
+        address page = config.monPage;
+        return page == address(0)
+            ? _getTeamMon(config, side, mon).moves[lane]
+            : MonPageLib.move(page, _pageEntry(config, side, mon), lane);
+    }
+
+    function _monAbility(BattleConfig storage config, uint256 side, uint256 mon) private view returns (uint256) {
+        address page = config.monPage;
+        return page == address(0)
+            ? _getTeamMon(config, side, mon).ability
+            : MonPageLib.ability(page, _pageEntry(config, side, mon));
+    }
+
+    function _pageEntry(BattleConfig storage config, uint256 side, uint256 mon) private view returns (uint256) {
+        return config.pageRosters[mon >> 2] >> ((side << 7) | ((mon & 3) << 5));
+    }
+
+    /// @dev Tagged so it can't collide with the player's self-play key, which is their bare address.
+    function _playerRowKey(address player) private pure returns (bytes32) {
+        return bytes32((uint256(1) << 255) | uint160(player));
+    }
+
+    /// @dev A replaced CPU battle resolves to its own key, an empty row, so it can't reach the new battle's state.
+    function _getStorageKey(bytes32 battleKey) internal view override returns (bytes32) {
+        BattleData storage data = battleData[battleKey];
+        if (data.usesPlayerRow) {
+            address p0 = data.p0;
+            return playerRowBattle[p0] == battleKey ? _playerRowKey(p0) : battleKey;
+        }
+        return super._getStorageKey(battleKey);
+    }
+
+    /// @dev A replaced CPU battle never gets a winner.
+    function _requireNotReplaced(bytes32 battleKey, BattleData storage data) private view {
+        if (data.usesPlayerRow && playerRowBattle[data.p0] != battleKey) {
+            revert BattleReplaced();
+        }
+    }
+
     function _startBattle(Battle memory battle, uint8 battleMode) internal {
         // Approving a matchmaker trusts that contract to check consent, so only it may start the battle.
         if (msg.sender != address(battle.matchmaker)) {
@@ -325,8 +384,18 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         pairHashNonces[pairHash] += 1;
 
+        // A CPU host seats itself as p1. Its battles reuse the player's own row, replacing their last one.
+        bool usesPlayerRow = battle.p1 == msg.sender && battleMode != BATTLE_MODE_MULTI
+            && battle.moveManager != BUILTIN_DUAL_SIGNED_MANAGER;
+
         // Get the storage key for the battle config (reusable)
-        bytes32 battleConfigKey = _initializeStorageKey(battleKey);
+        bytes32 battleConfigKey;
+        if (usesPlayerRow) {
+            battleConfigKey = _playerRowKey(battle.p0);
+            playerRowBattle[battle.p0] = battleKey;
+        } else {
+            battleConfigKey = _initializeStorageKey(battleKey);
+        }
         BattleConfig storage config = battleConfig[battleConfigKey];
 
         // Get previous team sizes to clear old mon states
@@ -361,14 +430,15 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             uint16(battle.p0TeamIndex),
             uint16(battle.p1TeamIndex),
             battle.moveManager == BUILTIN_DUAL_SIGNED_MANAGER,
-            battleMode
+            battleMode,
+            usesPlayerRow
         );
 
         // Set the team for p0 and p1 in the reusable config storage. Multi concatenates each
         // side's two seat teams into one roster with a FIXED stride-4 partition (seat 0 owns
         // [0..3], seat 1 owns [4..7]) — launch shape requires exactly 4 mons per seat so the
         // side KO mask stays contiguous.
-        (Mon[] memory p0Team, Mon[] memory p1Team, uint256 p0Roster, uint256 p1Roster) =
+        (Mon[] memory p0Team, Mon[] memory p1Team, uint256 p0Roster, uint256 p1Roster, address monPage) =
             battle.teamRegistry.getTeams(battle.p0, battle.p0TeamIndex, battle.p1, battle.p1TeamIndex);
         if (battleMode == BATTLE_MODE_MULTI) {
             // CPU seats (registry whitelisted opponents) shape the committer/revealer rotation:
@@ -391,7 +461,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 p3: battle.p3,
                 p3TeamIndex: uint16(battle.p3TeamIndex)
             });
-            (Mon[] memory p2Team, Mon[] memory p3Team, uint256 p2Roster, uint256 p3Roster) =
+            (Mon[] memory p2Team, Mon[] memory p3Team, uint256 p2Roster, uint256 p3Roster,) =
                 battle.teamRegistry.getTeams(battle.p2, battle.p2TeamIndex, battle.p3, battle.p3TeamIndex);
             if (p0Team.length != 4 || p1Team.length != 4 || p2Team.length != 4 || p3Team.length != 4) {
                 revert InvalidBattleConfig();
@@ -415,8 +485,20 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         // this storage is recycled across battles, so without the fill a shorter-moveset mon would
         // inherit the previous battle's move words as playable moves. (Moves past
         // MOVE_LANES_PER_MON are truncated — the lane count matches GAME_MOVES_PER_MON.)
-        _storeTeam(config.p0Team, p0Team, p0Len);
-        _storeTeam(config.p1Team, p1Team, p1Len);
+        if (config.monPage != monPage) {
+            config.monPage = monPage;
+        }
+        if (monPage == address(0)) {
+            _storeTeam(config.p0Team, p0Team, p0Len);
+            _storeTeam(config.p1Team, p1Team, p1Len);
+        } else {
+            _storeStats(config.p0Team, p0Team, p0Len);
+            _storeStats(config.p1Team, p1Team, p1Len);
+            config.pageRosters[0] = uint128(p0Roster) | (p1Roster << 128);
+            if (p0Len > 4 || p1Len > 4) {
+                config.pageRosters[1] = (p0Roster >> 128) | (p1Roster >> 128 << 128);
+            }
+        }
 
         // Set the global effects and data to start the game if any.
         // NOTE: inlineRegenFlags AND globalEffectsLength must be (re)written on EVERY branch —
@@ -1312,7 +1394,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 _activateAbility(
                     config,
                     battleKey,
-                    _getTeamMon(config, priorityPlayerIndex, priorityMonIndex).ability,
+                    _monAbility(config, priorityPlayerIndex, priorityMonIndex),
                     priorityPlayerIndex,
                     priorityMonIndex
                 );
@@ -1320,7 +1402,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 _activateAbility(
                     config,
                     battleKey,
-                    _getTeamMon(config, otherPlayerIndex, otherMonIndex).ability,
+                    _monAbility(config, otherPlayerIndex, otherMonIndex),
                     otherPlayerIndex,
                     otherMonIndex
                 );
@@ -1413,6 +1495,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (data.winnerIndex != 2) {
             revert GameAlreadyOver();
         }
+        _requireNotReplaced(battleKey, data);
         bytes32 storageKey = _getStorageKey(battleKey);
         storageKeyForWrite = storageKey;
         BattleConfig storage config = battleConfig[storageKey];
@@ -1445,6 +1528,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         } else {
             revert NotPlayerInBattle();
         }
+        _requireNotReplaced(battleKey, data);
         bytes32 storageKey = _getStorageKey(battleKey);
         storageKeyForWrite = storageKey;
         data.winnerIndex = uint8((forfeiterSide + 1) % 2);
@@ -1468,9 +1552,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
         }
 
-        // Free the key used for battle configs so other battles can use it. A player's self-play key is
-        // theirs: it never enters the pool, and stays bound so the finished sub-game can be read.
-        if (battleData[battleKey].p1 != SELF_PLAY) {
+        // Free the key used for battle configs so other battles can use it. A player's own rows (self-play
+        // and CPU) never enter the pool, and stay bound so the finished battle can be read.
+        BattleData storage finished = battleData[battleKey];
+        if (finished.p1 != SELF_PLAY && !finished.usesPlayerRow) {
             _freeStorageKey(battleKey, storageKey);
         }
         if (emitBattleComplete) {
@@ -1593,7 +1678,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         // The held key is outside the allocator's pool, so it serves as battle key and storage key alike.
         battleKey = _subGameKey(msg.sender, 0);
-        _initBattleData(battleKey, msg.sender, SELF_PLAY, 0, 0, false, mode);
+        _initBattleData(battleKey, msg.sender, SELF_PLAY, 0, 0, false, mode, false);
         storageKeyForWrite = battleKey;
         battleKeyForWrite = battleKey;
 
@@ -3635,7 +3720,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _activateAbility(
                 config,
                 battleKey,
-                _getTeamMon(config, playerIndex, monToSwitchIndex).ability,
+                _monAbility(config, playerIndex, monToSwitchIndex),
                 playerIndex,
                 monToSwitchIndex
             );
@@ -3742,7 +3827,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 return playerSwitchForTurnFlag;
             }
             // Read raw 256-bit slot for this move
-            uint256 rawMoveSlot = activeMon.moves[moveIndex];
+            uint256 rawMoveSlot = _monMove(config, playerIndex, activeMonIndex, moveIndex);
             if (rawMoveSlot == 0) {
                 return playerSwitchForTurnFlag;
             }
@@ -4530,11 +4615,10 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         // Out-of-lane moveIndex / zero lane = "no move here"; treat as the same priority as a
         // no-op so _handleMove can silently skip it later.
-        StoredMon storage attackerMon = _getTeamMon(config, playerIndex, activeMonIndex);
         if (moveIndex >= MOVE_LANES_PER_MON) {
             return DEFAULT_PRIORITY;
         }
-        uint256 raw = attackerMon.moves[moveIndex];
+        uint256 raw = _monMove(config, playerIndex, activeMonIndex, moveIndex);
         if (raw == 0) {
             return DEFAULT_PRIORITY;
         }
@@ -4933,7 +5017,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                 uint256 side = s >> 1;
                 uint256 mon = _slotActive(battle, s);
                 if (mon != EMPTY_ACTIVE_LANE && !_getMonState(config, side, mon).isKnockedOut) {
-                    _activateAbility(config, battleKey, _getTeamMon(config, side, mon).ability, side, mon);
+                    _activateAbility(config, battleKey, _monAbility(config, side, mon), side, mon);
                 }
                 unchecked {
                     ++k;
@@ -5241,7 +5325,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             if (moveIndex >= MOVE_LANES_PER_MON) {
                 return;
             }
-            uint256 rawMoveSlot = attackerMon.moves[moveIndex];
+            uint256 rawMoveSlot = _monMove(config, side, activeMon, moveIndex);
             if (rawMoveSlot == 0) {
                 return;
             }
@@ -5456,7 +5540,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
         if (battle.turnId != 0 && !_getMonState(config, side, monToSwitchIndex).isKnockedOut) {
             _activateAbility(
-                config, battleKey, _getTeamMon(config, side, monToSwitchIndex).ability, side, monToSwitchIndex
+                config, battleKey, _monAbility(config, side, monToSwitchIndex), side, monToSwitchIndex
             );
         }
     }
@@ -6025,13 +6109,13 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         teams[0] = new Mon[](p0TeamSize);
         teams[1] = new Mon[](p1TeamSize);
         for (uint256 i = 0; i < p0TeamSize;) {
-            teams[0][i] = _loadStoredMon(config.p0Team[i]);
+            teams[0][i] = _loadStoredMon(config, 0, i);
             unchecked {
                 ++i;
             }
         }
         for (uint256 i = 0; i < p1TeamSize;) {
-            teams[1][i] = _loadStoredMon(config.p1Team[i]);
+            teams[1][i] = _loadStoredMon(config, 1, i);
             unchecked {
                 ++i;
             }
@@ -6110,21 +6194,25 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return (configView, data);
     }
 
-    /// @dev Rebuilds the public `Mon` view shape from Engine-internal StoredMon storage. The
+    /// @dev Rebuilds the public `Mon` view shape from the battle's stored team or mon page. The
     ///      dynamic moves array's length is derived by dropping trailing zero lanes — matching the
     ///      length the team was stored with, since zero move words are never valid playable moves.
-    function _loadStoredMon(StoredMon storage sm) private view returns (Mon memory m) {
-        m.stats = sm.stats;
-        m.ability = sm.ability;
+    function _loadStoredMon(BattleConfig storage config, uint256 side, uint256 mon)
+        private
+        view
+        returns (Mon memory m)
+    {
+        m.stats = _getTeamMon(config, side, mon).stats;
+        m.ability = _monAbility(config, side, mon);
         uint256 len = MOVE_LANES_PER_MON;
-        while (len > 0 && sm.moves[len - 1] == 0) {
+        while (len > 0 && _monMove(config, side, mon, len - 1) == 0) {
             unchecked {
                 --len;
             }
         }
         uint256[] memory mv = new uint256[](len);
         for (uint256 k = 0; k < len;) {
-            mv[k] = sm.moves[k];
+            mv[k] = _monMove(config, side, mon, k);
             unchecked {
                 ++k;
             }
@@ -6245,7 +6333,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             if (moveIndex >= MOVE_LANES_PER_MON) {
                 return false;
             }
-            uint256 rawMoveSlot = activeMon.moves[moveIndex];
+            uint256 rawMoveSlot = _monMove(config, playerIndex, activeMonIndex, moveIndex);
             if (rawMoveSlot == 0) {
                 return false;
             }
@@ -6310,7 +6398,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
         bytes32 storageKey = _resolveStorageKey(battleKey);
         BattleConfig storage config = battleConfig[storageKey];
-        return _getTeamMon(config, playerIndex, monIndex).moves[moveIndex];
+        return _monMove(config, playerIndex, monIndex, moveIndex);
     }
 
     /// @notice Per-slot current-turn move, empty outside a turn. Effects resolve their mon's slot via

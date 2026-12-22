@@ -55,8 +55,8 @@ class HarnessTeamRegistry {
     return this.teams.get(player.toLowerCase())?.get(Number(teamIndex)) ?? [];
   }
 
-  getTeams(p0: string, p0Idx: bigint, p1: string, p1Idx: bigint): [Structs.Mon[], Structs.Mon[]] {
-    return [this.getTeam(p0, p0Idx), this.getTeam(p1, p1Idx)];
+  getTeams(p0: string, p0Idx: bigint, p1: string, p1Idx: bigint): [Structs.Mon[], Structs.Mon[], bigint, bigint, string] {
+    return [this.getTeam(p0, p0Idx), this.getTeam(p1, p1Idx), 0n, 0n, '0x0000000000000000000000000000000000000000'];
   }
 
   getTeamCount(player: string): bigint {

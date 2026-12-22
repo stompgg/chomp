@@ -68,6 +68,8 @@ it; strategies that ship are hand-ported into munch and gated there against
    ascending mon-id order because `createMon` rejects non-sequential ids. `deploy.py` derives the
    list from `mons.csv`, so a failed deploy resumes by rerunning from the mon that failed rather
    than redeploying the whole roster.
+3. `PublishMonPage.s.sol` - publishes the catalog page battles read moves and abilities from. Run it again after any
+   `modifyMon` / `createMon`: an edit drops the page, and battle starts cost about 250k more until the next publish.
 
 ### CI/CD
 

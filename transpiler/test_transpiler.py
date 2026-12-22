@@ -202,6 +202,10 @@ class TestYulTranspiler(unittest.TestCase):
         self.assertIn('_storageRead(myVar as any)', result)
         self.assertIn('_storageWrite(myVar as any', result)
 
+    def test_unmodelable_code_reads_flagged(self):
+        self.transpiler.transpile('extcodecopy(page, 0, offset, 32) value := mload(0)')
+        self.assertTrue(self.transpiler.unmodelable)
+
     def test_unmodelable_calldata_assembly_flagged(self):
         """Raw calldata reads / calldata .offset have no faithful simulation, so
         the transpiler flags the block as unmodelable (the function generator then

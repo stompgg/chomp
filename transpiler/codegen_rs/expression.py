@@ -45,7 +45,7 @@ from .soltypes import (
     SolType, TypeInferencer, common_type, parse_elementary, uint,
 )
 from ..type_system.slots import SLOT0_FREE_FIELD
-from .rust_types import RustTypeConverter, rust_ident
+from .rust_types import RustTypeConverter, rust_ident, slot_free_zero
 
 if TYPE_CHECKING:
     from .context import RustCodeGenerationContext
@@ -343,12 +343,10 @@ class RustExpressionGenerator:
             # '/' and '%': division by zero panics in both modes (Solidity
             # semantics). Checked '%' of MIN % -1 is 0 in Solidity (only
             # DIVISION overflows, Panic 0x11) — sol_rem implements that.
-            if t.kind == 'int':
-                method = {'/': 'sol_div', '%': 'sol_rem'}[operator]
-                if self._ctx.unchecked:
-                    method = {'/': 'wrapping_div', '%': 'wrapping_rem'}[operator]
-                return f'{lp}.{method}({rp})'
-            return f'{lp} {operator} {rp}'
+            method = {'/': 'sol_div', '%': 'sol_rem'}[operator]
+            if t.kind == 'int' and self._ctx.unchecked:
+                method = {'/': 'wrapping_div', '%': 'wrapping_rem'}[operator]
+            return f'{lp}.{method}({rp})'
         # native
         if self._ctx.unchecked:
             if operator in ('+', '-', '*'):
@@ -845,7 +843,7 @@ class RustExpressionGenerator:
         # undeclared-bit member, which no Solidity initializer names.
         layout = self._symbols.slot_layouts.get(name)
         if layout is not None and layout.has_free_bits:
-            parts.append(f'{SLOT0_FREE_FIELD}: U256::ZERO')
+            parts.append(f'{SLOT0_FREE_FIELD}: {slot_free_zero(layout)}')
         return f'{rust_ident(name)} {{ {", ".join(parts)} }}', t
 
     def _value_of(self, arg: Expression, ptype: SolType) -> str:
@@ -1345,7 +1343,9 @@ class RustExpressionGenerator:
         if t.kind == 'bytes_fixed' and t.bytes_n == 32:
             return f'rt::Token::FixedBytes({self.emit(arg, BYTES32)})'
         if t.kind == 'string':
-            return f'rt::Token::Str({self.emit(arg, STRING)})'
+            if isinstance(arg, Literal):
+                return f'rt::Token::Str({arg.value}.into())'
+            return f'rt::Token::Str({self.emit(arg, STRING)}.into())'
         if t.kind == 'bytes':
             return f'rt::Token::Bytes({self.emit(arg, BYTES)})'
         if t.kind == 'enum':
