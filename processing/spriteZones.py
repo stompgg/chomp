@@ -5,12 +5,17 @@ Every opaque pixel gets a slot (part, role, colour):
   part — which material it belongs to: a named colour ramp such as `fur` or `flame`. A colour may be
          listed under several parts; each blob of it then joins the part it is surrounded by.
   role — `fill`, `outline` (a line touching transparency) or `contour` (a line inside the body).
-         Only a part's darkest, thinly drawn colours can be lines; a solid patch of one stays fill.
+         Only a part's darkest, thinly drawn colours can be lines; a solid patch of one stays fill,
+         unless it is a small detail inside the body, such as a pupil.
+A pixel keeps its zone from one frame to the next, round the loop, while it and the pixels around it
+keep their colours.
 
 Parts live in drool/imgs/palettes/<mon>.json, as {name: {"colors": [...]}} plus, optionally:
   locked    — recipes leave the part alone unless they say otherwise (eyes)
   maxBlob   — the part claims only details up to this many pixels (at 96px) that are ringed by dark
               colours, or by `ringedBy` when given. This is how an eye glint is told from white fur.
+  marks     — colours the part owns only as small details it surrounds: the creases of a hand,
+              or, with maxBlob, the pupil, iris and rim around a glint.
 A mon with no file gets a proposal from its palette.
 Hand corrections (`paint`) are stored per pixel there and win over everything computed here.
 """
@@ -43,6 +48,13 @@ MOSTLY_GREY_SHARE = 0.4
 # How much of a detail's surroundings must be the ring colour, and how much smaller minis draw it.
 RINGED_SHARE = 0.6
 MINI_BLOB_DIVISOR = 4
+# An enclosed blob of a line colour this small (at 96px) is a line however solid, and a larger one is
+# a line all through if at least LINE_MIN_THIN_SHARE of it is thin.
+LINE_DETAIL_PIXELS = 24
+# The largest blob (at 96px) that can be one of a part's `marks`.
+MARK_MAX_PIXELS = 60
+# Blobs in consecutive frames are the same blob if they share this much of the larger one.
+SAME_BLOB_OVERLAP = 0.5
 
 
 def hex_of(rgb) -> str:
@@ -273,95 +285,252 @@ def propose_parts(colors: list[str], anims: dict[str, Anim]) -> list[dict]:
     return [{"name": f"ramp{i + 1}", "colors": g + shared} for i, g in enumerate(groups)]
 
 
-def _surroundings(ys, xs, part, scope, shape, reach) -> Counter:
+def _ids(names: list[str], colors: list[str]) -> list[int]:
+    return [colors.index(c) + 1 for c in names if c in colors]
+
+
+def _size_limit(pixels: int, width: int) -> int:
+    return max(pixels // (1 if width > 48 else MINI_BLOB_DIVISOR), 1)
+
+
+def _grow(mask: np.ndarray, diagonal: bool = False) -> np.ndarray:
+    grown = mask.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if (dy or dx) and (diagonal or not (dy and dx)):
+                grown |= _shift(mask, dy, dx, False)
+    return grown
+
+
+def unchanged(index: np.ndarray) -> np.ndarray:
+    """Opaque pixels that are the same as in the frame before, along with the 8 around them."""
+    return ~_grow(index != np.roll(index, 1, 0), diagonal=True) & (index > 0)
+
+
+def _steady(index: np.ndarray, zone: np.ndarray, where: np.ndarray | None = None) -> None:
+    """Where nothing changes at or around a pixel over consecutive frames, give the whole run its
+    commonest zone. Animations loop, so the last frame is followed by the first."""
+    frames = index.shape[0]
+    same = unchanged(index)
+    if where is not None:
+        same &= where & np.roll(where, 1, 0)
+    for y, x in np.argwhere((same & (zone != np.roll(zone, 1, 0))).any(0)).tolist():
+        joined = same[:, y, x]
+        breaks = np.flatnonzero(~joined).tolist() or [0]
+        for start, end in zip(breaks, breaks[1:] + [breaks[0] + frames]):
+            run = np.arange(start, end) % frames
+            zone[run, y, x] = Counter(zone[run, y, x].tolist()).most_common(1)[0][0]
+
+
+def _roles(index: np.ndarray, line_ids: list[int]) -> np.ndarray:
+    w = index.shape[-1]
+    block, detail = _line_block(w), _size_limit(LINE_DETAIL_PIXELS, w)
+    edge = _grow(index == 0, diagonal=True)  # the canvas border is a crop, not a silhouette
+    role = np.full(index.shape, FILL, dtype=np.uint8)
+    for i in line_ids:
+        mask = index == i
+        thin = _thin(mask, block)
+        # What is left over around a solid patch is its rim, not a line.
+        solid = mask & ~thin
+        for _ in range(block - 1):
+            solid = _grow(solid) & mask & ~(thin & edge)
+        for f in range(index.shape[0]):
+            for _, ys, xs in blobs(mask[f].astype(np.uint8)):
+                small = len(ys) <= detail or thin[f, ys, xs].mean() >= LINE_MIN_THIN_SHARE
+                if small and not edge[f, ys, xs].any():
+                    solid[f, ys, xs] = False
+        role[mask & ~solid] = CONTOUR
+    role[(role == CONTOUR) & edge] = OUTLINE
+    _steady(index, role)
+    return role
+
+
+def _tracks(labels: np.ndarray) -> list[tuple[int, list]]:
+    """Blobs followed through the animation, as (label, [(frame, ys, xs), ...])."""
+    tracks, before, before_blobs = [], None, []
+    for f in range(labels.shape[0]):
+        ids, now = np.full(labels.shape[1:], -1), []
+        for value, ys, xs in blobs(labels[f]):
+            track = None
+            if before is not None:
+                hits = Counter(before[ys, xs].tolist())
+                hits.pop(-1, None)
+                for b, n in hits.most_common(1):
+                    old_value, old_size, old_track = before_blobs[b]
+                    if old_value == value and n >= SAME_BLOB_OVERLAP * max(len(ys), old_size):
+                        track = old_track
+            if track is None:
+                track = len(tracks)
+                tracks.append((value, []))
+            tracks[track][1].append((f, ys, xs))
+            ids[ys, xs] = len(now)
+            now.append((value, len(ys), track))
+        before, before_blobs = ids, now
+    return tracks
+
+
+def _surroundings(track, part, scope, reach) -> Counter:
     """Weighted count of the known parts within `reach` pixels of a blob, nearest rings first."""
-    h, w = shape
-    y0, y1 = max(ys.min() - reach, 0), min(ys.max() + reach + 1, h)
-    x0, x1 = max(xs.min() - reach, 0), min(xs.max() + reach + 1, w)
-    ring = np.zeros((y1 - y0, x1 - x0), dtype=bool)
-    ring[ys - y0, xs - x0] = True
+    _, h, w = part.shape
     votes = Counter()
-    for step in range(reach):
-        grown = ring.copy()
-        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            grown |= _shift(ring, dy, dx, False)
-        near = part[y0:y1, x0:x1][(grown & ~ring) & scope[y0:y1, x0:x1]]
-        for p in near[near != 255].tolist():
-            votes[p] += 1 / 3 ** step
-        ring = grown
+    for f, ys, xs in track:
+        y0, y1 = max(ys.min() - reach, 0), min(ys.max() + reach + 1, h)
+        x0, x1 = max(xs.min() - reach, 0), min(xs.max() + reach + 1, w)
+        ring = np.zeros((y1 - y0, x1 - x0), dtype=bool)
+        ring[ys - y0, xs - x0] = True
+        known = scope[f, y0:y1, x0:x1] & (part[f, y0:y1, x0:x1] != 255)
+        for step in range(reach):
+            grown = _grow(ring)
+            for p, n in enumerate(np.bincount(part[f, y0:y1, x0:x1][grown & ~ring & known]).tolist()):
+                if n:
+                    votes[p] += n / 3 ** step
+            ring = grown
     return votes
 
 
-def _claim_details(part, index, fill, parts, colors, width) -> None:
+def _nearest(track, part, options: list[int]) -> int:
+    """The part, out of options, with the pixel closest to this blob."""
+    best = (np.inf, options[0])
+    for f, ys, xs in track:
+        for p in options:
+            oy, ox = np.nonzero(part[f] == p)
+            if len(oy):
+                best = min(best, (float(((oy - ys.mean()) ** 2 + (ox - xs.mean()) ** 2).min()), p))
+    return best[1]
+
+
+def _claim_details(part, index, parts, colors) -> None:
     """Give small ringed blobs (eyes, claws) to the parts that ask for them with maxBlob."""
     for p, spec in enumerate(parts):
         if "maxBlob" not in spec:
             continue
-        limit = max(spec["maxBlob"] // (1 if width > 48 else MINI_BLOB_DIVISOR), 1)
-        ring_colors = spec.get("ringedBy") or [c for c in colors if oklab(c)[0] < LINE_MAX_L]
-        is_ring = np.isin(index, [colors.index(c) + 1 for c in ring_colors if c in colors])
-        own = np.isin(index, [colors.index(c) + 1 for c in spec["colors"] if c in colors]) & fill & ~is_ring
-        for _, ys, xs in blobs(own.astype(np.uint8)):
-            if len(ys) > limit:
+        limit = _size_limit(spec["maxBlob"], index.shape[-1])
+        is_ring = np.isin(index, _ids(spec.get("ringedBy") or [c for c in colors if oklab(c)[0] < LINE_MAX_L], colors))
+        own = np.isin(index, _ids(spec["colors"], colors)) & ~is_ring
+        for _, track in _tracks(own.astype(np.uint8)):
+            if np.median([len(ys) for _, ys, _ in track]) > limit:
                 continue
-            mask = np.zeros_like(own)
-            mask[ys, xs] = True
-            ring = _shift(mask, 1, 0) | _shift(mask, -1, 0) | _shift(mask, 0, 1) | _shift(mask, 0, -1)
-            ring &= ~mask
-            if ring.any() and is_ring[ring].mean() >= RINGED_SHARE:
-                part[mask] = p
+            ringed = total = 0
+            for f, ys, xs in track:
+                mask = np.zeros(index.shape[1:], dtype=bool)
+                mask[ys, xs] = True
+                ring = _grow(mask) & ~mask
+                ringed, total = ringed + is_ring[f][ring].sum(), total + ring.sum()
+            if ringed >= RINGED_SHARE * total:
+                for f, ys, xs in track:
+                    part[f, ys, xs] = p
+
+
+def _claim_marks(part, index, parts, colors, line_ids, eyes: bool) -> None:
+    """Give small blobs of a part's `marks` colours to it when it surrounds them, working outwards from
+    what it has. An eye (a maxBlob part) takes any that touch it, but not past a line, which is its rim.
+    Eyes go first; the others can only tell what they surround once the fill around it is settled.
+    """
+    enclosed = ~_grow(index == 0)
+    is_line = np.isin(index, line_ids)
+    taken = np.isin(part, [p for p, spec in enumerate(parts) if "maxBlob" in spec])
+    for p, spec in enumerate(parts):
+        if "marks" not in spec or ("maxBlob" in spec) != eyes:
+            continue
+        own = np.isin(index, _ids(spec["marks"], colors))
+        limit = _size_limit(max(MARK_MAX_PIXELS, spec.get("maxBlob", 0)), index.shape[-1])
+        for f in range(index.shape[0]):
+            rest = [(ys, xs) for _, ys, xs in blobs(np.where(own[f] & (part[f] != p) & ~taken[f], index[f], 0))
+                    if len(ys) <= limit and (enclosed[f, ys, xs].all() or not eyes)]
+            while rest:
+                near = _grow((part[f] == p) & ~is_line[f])
+                joined = [b for b in rest if near[b].any() and (eyes or _surrounded(b, part[f] == p, is_line[f]))]
+                if not joined:
+                    break
+                for b in joined:
+                    part[f][b] = p
+                rest = [b for b in rest if part[f][b][0] != p]
+
+
+def _surrounded(blob, inside: np.ndarray, is_line: np.ndarray) -> bool:
+    """Most of the pixels around a blob are inside, not counting lines."""
+    mask = np.zeros(inside.shape, dtype=bool)
+    mask[blob] = True
+    around = _grow(mask) & ~mask & ~is_line
+    return inside[around].sum() * 2 > around.sum()
+
+
+def _line_owners(part, fill, todo, candidates, index, n_parts: int) -> None:
+    """Give each line pixel to the fill nearest to it, judged together with the line either side of it
+    so that a line between two parts does not alternate between them."""
+    votes = np.zeros((n_parts, *index.shape), dtype=np.float32)
+    for p in range(n_parts):
+        ring = fill & (part == p)
+        for step in range(3):
+            grown = _grow(ring)
+            votes[p] += (grown & ~ring & todo) / 3 ** step
+            ring = grown
+    for _ in range(2):
+        total = votes.copy()
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy or dx:
+                    total += _shift(votes, dy, dx) * 0.5
+        votes = total * todo
+    for i, options in candidates.items():
+        mask = todo & (index == i)
+        if not mask.any():
+            continue
+        own = votes[options][:, mask]
+        part[mask] = np.array(options)[own.argmax(0)]
+        for f, y, x in np.argwhere(mask)[own.max(0) == 0].tolist():
+            part[f, y, x] = _nearest([(f, np.array([y]), np.array([x]))], np.where(fill, part, 255), options)
 
 
 def _segment(anim: Anim, parts: list[dict], colors: list[str], lines: list[str]) -> None:
     index = anim.index
-    _, h, w = index.shape
-    reach = 4 if w > 48 else 2
+    reach = 4 if index.shape[-1] > 48 else 2
     candidates = {}
     for i, c in enumerate(colors):
         listed = [p for p, spec in enumerate(parts) if c in spec["colors"]]
         candidates[i + 1] = [p for p in listed if "maxBlob" not in parts[p]] or listed
 
-    line_mask = np.isin(index, [colors.index(c) + 1 for c in lines if c in colors])
-    line_mask = _thin(line_mask, _line_block(w))
-    empty = index == 0
-    edge = np.zeros_like(empty)
-    for dy in (-1, 0, 1):
-        for dx in (-1, 0, 1):
-            edge |= _shift(empty, dy, dx, False)  # the canvas border is a crop, not a silhouette
-    role = np.where(line_mask, np.where(edge, OUTLINE, CONTOUR), FILL).astype(np.uint8)
-
+    line_ids = _ids(lines, colors)
+    role = _roles(index, line_ids)
+    fill = role == FILL
     part = np.full(index.shape, 255, dtype=np.uint8)
+    _claim_details(part, index, parts, colors)
+    _claim_marks(part, index, parts, colors, line_ids, eyes=True)
     for i, options in candidates.items():
         if len(options) == 1:
-            part[index == i] = options[0]
+            part[(index == i) & (part == 255)] = options[0]
 
-    for f in range(index.shape[0]):
-        fill = role[f] == FILL
-        _claim_details(part[f], index[f], fill, parts, colors, w)
-        # Fill blobs of a shared colour, best-evidenced first so each can inform the next.
-        pending = [b for b in blobs(np.where(fill & (part[f] == 255), index[f], 0))]
-        scores = [None] * len(pending)
-        while pending:
-            for k, (color, ys, xs) in enumerate(pending):
-                if scores[k] is None:
-                    votes = _surroundings(ys, xs, part[f], fill, (h, w), reach)
-                    votes = {p: v for p, v in votes.items() if p in candidates[color]}
-                    scores[k] = (sum(votes.values()) / len(ys) ** 0.5, votes)
-            best = max(range(len(pending)), key=lambda k: scores[k][0])
-            color, ys, xs = pending.pop(best)
-            votes = scores.pop(best)[1]
-            part[f][ys, xs] = max(votes, key=votes.get) if votes else candidates[color][0]
-            # Only blobs within reach of this one can have gained evidence.
-            for k, (_, oy, ox) in enumerate(pending):
-                if (oy.min() - reach <= ys.max() and ys.min() <= oy.max() + reach
-                        and ox.min() - reach <= xs.max() and xs.min() <= ox.max() + reach):
-                    scores[k] = None
+    # Fill blobs of a shared colour, best-evidenced first so each can inform the next.
+    pending = _tracks(np.where(fill & (part == 255), index, 0))
+    boxes = [(min(t[0] for t in tr), max(t[0] for t in tr),
+              min(t[1].min() for t in tr) - reach, max(t[1].max() for t in tr) + reach,
+              min(t[2].min() for t in tr) - reach, max(t[2].max() for t in tr) + reach) for _, tr in pending]
+    sizes = [sum(len(ys) for _, ys, _ in tr) / len(tr) for _, tr in pending]
+    scores = [None] * len(pending)
+    left = set(range(len(pending)))
+    while left:
+        for k in left:
+            if scores[k] is None:
+                color, track = pending[k]
+                votes = {p: v / len(track) for p, v in _surroundings(track, part, fill, reach).items()
+                         if p in candidates[color]}
+                scores[k] = (sum(votes.values()) / sizes[k] ** 0.5, votes)
+        best = max(sorted(left), key=lambda k: scores[k][0])
+        left.remove(best)
+        (color, track), votes = pending[best], scores[best][1]
+        owner = max(votes, key=votes.get) if votes else _nearest(track, part, candidates[color])
+        for f, ys, xs in track:
+            part[f, ys, xs] = owner
+        # Only blobs within reach of this one can have gained evidence.
+        f0, f1, y0, y1, x0, x1 = boxes[best]
+        for k in left:
+            g0, g1, v0, v1, u0, u1 = boxes[k]
+            if g0 <= f1 and f0 <= g1 and v0 <= y1 and y0 <= v1 and u0 <= x1 and x0 <= u1:
+                scores[k] = None
 
-        # Lines run around the whole body, so each line pixel follows whatever fill is nearest to it.
-        for y, x in np.argwhere(~fill & (part[f] == 255)).tolist():
-            votes = _surroundings(np.array([y]), np.array([x]), part[f], fill, (h, w), 3)
-            votes = {p: v for p, v in votes.items() if p in candidates[index[f, y, x]]}
-            part[f, y, x] = max(votes, key=votes.get) if votes else candidates[index[f, y, x]][0]
+    _claim_marks(part, index, parts, colors, line_ids, eyes=False)
+    _line_owners(part, fill, ~fill & (part == 255) & (index > 0), candidates, index, len(parts))
+    _steady(index, part, ~fill)  # fill was settled a whole blob at a time
     anim.part, anim.role = part, role
 
 

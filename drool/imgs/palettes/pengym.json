@@ -12,8 +12,23 @@
     },
     "eyes": {
       "colors": ["ffffff"],
-      "maxBlob": 6,
-      "locked": true
+      "maxBlob": 8,
+      "locked": true,
+      "marks": ["000000", "49246e"],
+      "ringedBy": ["000000", "49246e", "8e55a1", "de87ce"]
+    }
+  },
+  "paint": {
+    "pengym_mini": {
+      "art": "2f3914ea28e7",
+      "frames": {
+        "0": {
+          "feathers/fill": "8:11 9:11"
+        },
+        "1": {
+          "feathers/fill": "9:11 10:11"
+        }
+      }
     }
   },
   "variants": {
@@ -42,10 +57,8 @@
           "f5c1df": "a5c1e9",
           "ffffff": "f4faff",
           "de87ce": "6188c2",
-          "000000": "000000",
           "ffe0ee": "cedff5",
-          "8e55a1": "1c2b4f",
-          "49246e": "0a1328"
+          "8e55a1": "1c2b4f"
         },
         "feathers/outline": {
           "000000": "000000",
@@ -60,9 +73,6 @@
           "d4f7ff": "fcd1c1",
           "abd5ff": "e1b56e",
           "8282ff": "878800"
-        },
-        "board/outline": {
-          "000000": "000000"
         }
       }
     }

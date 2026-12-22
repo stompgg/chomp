@@ -5,7 +5,8 @@
       "colors": ["3b7d4f", "2f5753", "63ab3f", "0f3834", "77c08d", "0d312d", "1b1f21", "000000"]
     },
     "skin": {
-      "colors": ["e3e6ff", "b9bffb", "8188c9", "3e4699", "1b1f21", "000000"]
+      "colors": ["e3e6ff", "b9bffb", "8188c9", "3e4699", "1b1f21", "000000"],
+      "marks": ["2f5753"]
     },
     "dress": {
       "colors": ["f5a097", "e86a73", "9e3d44", "1b1f21", "000000"]
@@ -13,10 +14,23 @@
     "eyes": {
       "colors": ["ffffff"],
       "maxBlob": 12,
-      "locked": true
+      "locked": true,
+      "marks": ["000000"],
+      "ringedBy": ["000000"]
     }
   },
   "paint": {
+    "malalien_front": {
+      "art": "7f5cc481d03c",
+      "frames": {
+        "2": {
+          "skin/fill": "52:32 53:32 54:54 55:54"
+        },
+        "3": {
+          "skin/fill": "52:33 53:33 54:53 55:53"
+        }
+      }
+    },
     "malalien_mini": {
       "art": "8bb5f347af98",
       "frames": {
@@ -85,9 +99,9 @@
           "000000": "000000"
         },
         "skin/fill": {
+          "2f5753": "604a33",
           "e3e6ff": "d5efe0",
           "b9bffb": "94d6b2",
-          "000000": "000000",
           "3e4699": "006236",
           "8188c9": "55a078",
           "ffffff": "ffffff"
@@ -97,13 +111,12 @@
           "e86a73": "489af5",
           "9e3d44": "2363a9"
         },
-        "dress/contour": {
-          "1b1f21": "1d1f1e",
-          "000000": "000000"
-        },
         "skin/contour": {
           "1b1f21": "1d1f1e",
           "000000": "000000"
+        },
+        "dress/contour": {
+          "1b1f21": "1d1f1e"
         },
         "dress/outline": {
           "1b1f21": "1c1f1f"

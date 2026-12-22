@@ -16,7 +16,41 @@
     "eyes": {
       "colors": ["ffffff"],
       "maxBlob": 4,
-      "locked": true
+      "locked": true,
+      "marks": ["000000"],
+      "ringedBy": ["000000", "838194"]
+    }
+  },
+  "paint": {
+    "sofabbi_back": {
+      "art": "cc240a3b49f8",
+      "frames": {
+        "1": {
+          "fur/fill": "95:65"
+        }
+      }
+    },
+    "sofabbi_front_damage": {
+      "art": "3c95e57b7d90",
+      "frames": {
+        "1": {
+          "fur/fill": "27:51"
+        },
+        "3": {
+          "fur/fill": "38:35-36 38:46-47"
+        }
+      }
+    },
+    "sofabbi_mini": {
+      "art": "9f312308b509",
+      "frames": {
+        "0": {
+          "fur/fill": "19:4"
+        },
+        "1": {
+          "fur/fill": "19:5 24:22"
+        }
+      }
     }
   },
   "variants": {
