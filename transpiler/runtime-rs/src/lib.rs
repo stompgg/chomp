@@ -42,6 +42,12 @@ impl SolOps for U256 {
     }
     #[inline(always)]
     fn sol_mul(self, rhs: Self) -> Self {
+        // Most products are of small numbers; the wide multiply is several times slower.
+        let (a, b) = (self.as_limbs(), rhs.as_limbs());
+        if a[1] | a[2] | a[3] | b[1] | b[2] | b[3] == 0 {
+            let product = a[0] as u128 * b[0] as u128;
+            return U256::from_limbs([product as u64, (product >> 64) as u64, 0, 0]);
+        }
         self.checked_mul(rhs).expect("panic: arithmetic overflow (0x11)")
     }
     #[inline(always)]
@@ -995,6 +1001,16 @@ mod tests {
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    #[test]
+    fn sol_mul_matches_the_wide_multiply() {
+        let edges = [U256::ZERO, U256::from(1u8), U256::from(u64::MAX), U256::from(1u8) << 64, U256::from(u128::MAX)];
+        for a in edges {
+            for b in edges {
+                assert_eq!(a.sol_mul(b), a.checked_mul(b).unwrap());
+            }
+        }
     }
 
     #[test]

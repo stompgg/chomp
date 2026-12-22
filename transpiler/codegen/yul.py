@@ -88,7 +88,8 @@ _ZERO_OPS = frozenset({
 # Raw calldata reads. These have no faithful equivalent in the simulation's value
 # model — `bytes` are JS strings and there is no calldata address space — so a
 # function whose assembly uses them is stubbed (throws) rather than mistranslated.
-_CALLDATA_OPS = frozenset({'calldataload', 'calldatacopy', 'calldatasize'})
+# Reading another contract's code is stubbed too: deployed code isn't modelled.
+_UNMODELABLE_OPS = frozenset({'calldataload', 'calldatacopy', 'calldatasize', 'extcodecopy'})
 
 
 class YulTranspiler:
@@ -278,7 +279,7 @@ class YulTranspiler:
             self._unmodelable = True
             return
         if isinstance(node, YulFunctionCall):
-            if node.name in _CALLDATA_OPS:
+            if node.name in _UNMODELABLE_OPS:
                 self._unmodelable = True
             for arg in node.arguments:
                 self._scan_unmodelable(arg)

@@ -5,6 +5,7 @@ pragma solidity ^0.8.0;
 import "../../src/Structs.sol";
 
 import {ITeamRegistry} from "../../src/game-layer/ITeamRegistry.sol";
+import {MonPageLib} from "../../src/lib/MonPageLib.sol";
 
 contract TestTeamRegistry is ITeamRegistry {
     // Legacy: single team per player (for backwards compatibility)
@@ -77,6 +78,29 @@ contract TestTeamRegistry is ITeamRegistry {
         return teams[player];
     }
 
+    address internal page;
+
+    /// @dev Serves both players' current teams from a mon page, as production battles are.
+    function publishPage(address p0, address p1) external {
+        Mon[][2] memory both = [teams[p0], teams[p1]];
+        uint256[] memory rows = new uint256[]((both[0].length + both[1].length) * MonPageLib.ROW_WORDS);
+        uint256 id;
+        for (uint256 side; side < 2; ++side) {
+            uint256 roster;
+            for (uint256 i; i < both[side].length; ++i) {
+                uint256 lanes = 0xFFFF;
+                rows[id * MonPageLib.ROW_WORDS + MonPageLib.ABILITY] = both[side][i].ability;
+                for (uint256 j; j < both[side][i].moves.length && j < 4; ++j) {
+                    rows[id * MonPageLib.ROW_WORDS + MonPageLib.FIRST_LANE + j] = both[side][i].moves[j];
+                    lanes ^= (0xF ^ j) << (4 * j);
+                }
+                roster |= (id++ | (lanes << 12)) << (32 * i);
+            }
+            rosters[side == 0 ? p0 : p1] = roster;
+        }
+        page = MonPageLib.deploy(rows);
+    }
+
     /// @dev Sets the roster word getTeams reports for a player.
     function setRoster(address player, uint256 roster) external {
         rosters[player] = roster;
@@ -85,11 +109,11 @@ contract TestTeamRegistry is ITeamRegistry {
     function getTeams(address p0, uint256 p0TeamIndex, address p1, uint256 p1TeamIndex)
         external
         view
-        returns (Mon[] memory, Mon[] memory, uint256, uint256)
+        returns (Mon[] memory, Mon[] memory, uint256, uint256, address)
     {
         Mon[] memory team0 = hasIndexedTeam[p0][p0TeamIndex] ? indexedTeams[p0][p0TeamIndex] : teams[p0];
         Mon[] memory team1 = hasIndexedTeam[p1][p1TeamIndex] ? indexedTeams[p1][p1TeamIndex] : teams[p1];
-        return (team0, team1, rosters[p0], rosters[p1]);
+        return (team0, team1, rosters[p0], rosters[p1], page);
     }
 
     function getTeamCount(address player) external view returns (uint256) {

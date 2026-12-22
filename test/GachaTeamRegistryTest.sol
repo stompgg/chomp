@@ -353,7 +353,7 @@ contract GachaTeamRegistryTest is Test {
 
         uint256 aliceTeamIdx = _aliceTeamIndex();
         uint256 cpuTeamIdx = uint256(uint16(uint160(ALICE)));
-        (Mon[] memory aliceTeam, Mon[] memory cpuTeam,,) =
+        (Mon[] memory aliceTeam, Mon[] memory cpuTeam,,,) =
             gachaTeamRegistry.getTeams(ALICE, aliceTeamIdx, CPU, cpuTeamIdx);
 
         // Alice (human) has no assigned facets → stats remain at base values.
@@ -535,7 +535,7 @@ contract GachaTeamRegistryTest is Test {
         gachaTeamRegistry.assignFacets(ids, facetIds);
 
         _bobOwnsTeam();
-        (Mon[] memory aliceTeam, Mon[] memory bobTeam,,) = gachaTeamRegistry.getTeams(ALICE, teamIdx, BOB, 0);
+        (Mon[] memory aliceTeam, Mon[] memory bobTeam,,,) = gachaTeamRegistry.getTeams(ALICE, teamIdx, BOB, 0);
         assertEq(aliceTeam[0].stats.hp, 105, "Alice mon 0 HP boosted by facet 1");
         assertEq(aliceTeam[1].stats.hp, 100, "Alice mon 1 unaffected (no facet)");
         assertEq(bobTeam[0].stats.hp, 100, "Bob unaffected (human, no unlocked facets)");

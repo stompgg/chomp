@@ -84,6 +84,7 @@ contract ProdPvPGasBenchmark is BattleHelper, BatchHelper, GasMeasure {
         defaultRegistry.setTeam(p0, team);
         mon.stats.speed = 50;
         defaultRegistry.setTeam(p1, team);
+        defaultRegistry.publishPage(p0, p1);
     }
 
     function _beginMeasure() internal {

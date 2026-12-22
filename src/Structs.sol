@@ -201,6 +201,11 @@ struct BattleConfig {
     // Lane index = side*8 + monIndex; one uint16 lane per mon fills one word exactly.
     // Appended after mappings so existing BattleConfig mapping roots remain stable.
     uint256 playerEffectStepsByMon;
+    // The registry's mon page (MonPageLib) as of the start; while set, moves and abilities are read from it
+    // through the rosters, and the team lanes hold only stats. Zero for sub-games and unpaged registries.
+    address monPage;
+    // Roster words, a half per side: [0] = p0's and p1's lanes 0-3, [1] = their lanes 4-7 (rosters past 4 mons only).
+    uint256[2] pageRosters;
 }
 
 struct EffectInstance {
