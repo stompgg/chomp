@@ -203,9 +203,8 @@ fn lands(sim: &mut Sim, seat: Seat, bk: B256, n_opp: usize, before: i64, lane: u
 }
 
 /// [`Board::lands`] for each payoff lane (damaging or cash-in) of the own active; other lanes read
-/// true. The fork counter is restored, so the probe leaves later fork keys unchanged.
+/// true.
 fn probe_lands(sim: &mut Sim, seat: Seat, bk: B256, b: &Board, opp: Option<Mv>) -> [bool; 4] {
-    let fc = sim.fork_counter();
     let n_opp = b.opp_hp.len();
     let before = opp_hp_sum(sim, seat, bk, n_opp);
     let mut out = [true; 4];
@@ -215,7 +214,6 @@ fn probe_lands(sim: &mut Sim, seat: Seat, bk: B256, b: &Board, opp: Option<Mv>) 
             out[l as usize] = lands(sim, seat, bk, n_opp, before, l, opp);
         }
     }
-    sim.set_fork_counter(fc);
     out
 }
 

@@ -36,6 +36,7 @@ import {TypeCalculator} from "../src/types/TypeCalculator.sol";
 
 import {IEngineHook} from "../src/IEngineHook.sol";
 import {IRuleset} from "../src/IRuleset.sol";
+import {CPU} from "../src/cpu/CPU.sol";
 import {BattleOfferLib} from "../src/matchmaker/BattleOfferLib.sol";
 import {SignedMatchmaker} from "../src/matchmaker/SignedMatchmaker.sol";
 import {IMoveResolver} from "../src/moves/IMoveResolver.sol";
@@ -118,6 +119,7 @@ contract MainnetReplayGasTest is
         _deployStack();
         registry.setTeam(p0, _buildTeam(P0_IDS, _p0Stats()));
         registry.setTeam(p1, _buildTeam(P1_IDS, _p1Stats()));
+        registry.publishPage(p0, p1);
     }
 
     function _deployStack() internal {
@@ -524,6 +526,7 @@ contract MainnetReplayGasTest is
         }
         gachaReg.seedTeam(p0, p0Ids, p0Facets);
         gachaReg.seedTeam(p1, p1Ids, p1Facets);
+        gachaReg.publishMonPage();
     }
 
     function _startDoublesBattle() private returns (bytes32 key) {
@@ -737,6 +740,82 @@ contract MainnetReplayGasTest is
         vm.snapshotValue("MainnetReplay_PerTurnTx_megaEthGas", megaEthTotal);
         console.log("PER-TURN replay (one tx per turn) rawGas :", total);
         console.log("PER-TURN replay (one tx per turn) megaEthGas :", megaEthTotal);
+    }
+
+    /// @dev The replayed game as a player pays for it: the real CPU host and registry, one start and one play tx.
+    function test_mainnetReplay_cpuHost() public {
+        SeedableTeamRegistry reg = new SeedableTeamRegistry(4, 4, IEngine(address(engine)), IGachaRNG(address(0)));
+        CPU cpu = new CPU(engine, reg, new address[](0));
+        address[] memory cpus = new address[](1);
+        cpus[0] = address(cpu);
+        reg.setWhitelistedOpponents(cpus, new address[](0));
+        vm.prank(p0);
+        engine.updateMatchmakers(cpus, new address[](0));
+
+        // One catalog entry per fielded mon, holding its stats as played: p0's are 0-3, the CPU's 4-7.
+        for (uint256 i; i < 8; ++i) {
+            Mon memory mon = registry.getTeam(i < 4 ? p0 : p1, 0)[i & 3];
+            uint256[] memory abilities = new uint256[](1);
+            abilities[0] = mon.ability;
+            reg.createMon(i, mon.stats, mon.moves, abilities, new bytes32[](0), new bytes32[](0));
+        }
+        reg.publishMonPage();
+        uint256[] memory ids = new uint256[](4);
+        for (uint256 i; i < 4; ++i) {
+            ids[i] = i;
+        }
+        reg.seedTeam(p0, ids, new uint8[](4));
+        for (uint256 i; i < 4; ++i) {
+            ids[i] = 7 - i;
+        }
+        reg.seedTeam(p0, ids, new uint8[](4));
+
+        bytes memory game;
+        uint256[] memory entries = _entries();
+        for (uint256 i; i < entries.length; ++i) {
+            uint256 e = entries[i];
+            game = abi.encodePacked(game, uint8(e), uint16(e >> 8), uint104(e >> 24), uint8(e >> 128), uint16(e >> 136));
+        }
+        uint256 asPlayed = 4 | (5 << 24) | (6 << 48) | (7 << 72);
+        (bytes32 battleKey, uint256 start, uint256 play) = _cpuGame(cpu, reg, asPlayed, game);
+        vm.snapshotValue("MainnetCpuGame_Virgin_start_megaEthGas", start);
+        vm.snapshotValue("MainnetCpuGame_Virgin_play_megaEthGas", play);
+        assertTrue(engine.getWinner(battleKey) != address(0), "replay must finish");
+        console.log("CPU host, first game: start", start, "play", play);
+
+        // Leave different teams in the row, so the measured start overwrites rather than rewrites.
+        uint256 other = 3 | (2 << 24) | (1 << 48) | (0 << 72) | (1 << 96);
+        _cpuGame(cpu, reg, other, "");
+        (battleKey, start, play) = _cpuGame(cpu, reg, asPlayed, game);
+        assertTrue(engine.getWinner(battleKey) != address(0), "replay must finish");
+        vm.snapshotValue("MainnetCpuGame_Reused_start_megaEthGas", start);
+        vm.snapshotValue("MainnetCpuGame_Reused_play_megaEthGas", play);
+        console.log("CPU host, later game: start", start, "play", play);
+    }
+
+    function _cpuGame(CPU cpu, SeedableTeamRegistry reg, uint256 setup, bytes memory game)
+        private
+        returns (bytes32 battleKey, uint256 start, uint256 play)
+    {
+        (battleKey,) = engine.computeBattleKey(p0, address(cpu));
+        vm.warp(vm.getBlockTimestamp() + 1);
+        start = _megaTx(cpu, reg, abi.encodeCall(cpu.startBattle, (setup, IRuleset(INLINE_STAMINA_REGEN_RULESET))));
+        vm.warp(vm.getBlockTimestamp() + 1);
+        play = _megaTx(cpu, reg, abi.encodeCall(cpu.executeGame, (battleKey, game)));
+    }
+
+    function _megaTx(CPU cpu, SeedableTeamRegistry reg, bytes memory cd) private returns (uint256 gas_) {
+        vm.cool(address(engine));
+        vm.cool(address(reg));
+        vm.cool(address(cpu));
+        vm.recordLogs();
+        vm.prank(p0);
+        uint256 g0 = gasleft();
+        (bool ok,) = address(cpu).call(cd);
+        gas_ = g0 - gasleft();
+        require(ok, "CPU tx reverted");
+        gas_ += _megaEthExtra(cd, vm.getRecordedLogs());
+        engine.resetCallContext();
     }
 
     function test_mainnetReplay_batchedExecute() public {

@@ -13,6 +13,7 @@
 //!   `keccak256`/`sha256` return `B256`. Golden vectors in the tests below
 //!   pin these against values computed by solc/viem.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -31,6 +32,30 @@ pub trait SolOps: Sized {
     fn sol_rem(self, rhs: Self) -> Self;
 }
 
+/// `v` as a `u64`, if it fits.
+#[inline(always)]
+fn small(v: &U256) -> Option<u64> {
+    let l = v.as_limbs();
+    if l[1] | l[2] | l[3] == 0 { Some(l[0]) } else { None }
+}
+
+/// `v % m` for a nonzero one-limb divisor: rolls and percentages reduce a full hash by a small number.
+#[inline]
+fn rem_small(v: &U256, m: u64) -> u64 {
+    let l = v.as_limbs();
+    if let Some(v) = small(v) {
+        return v % m;
+    }
+    if m <= u32::MAX as u64 {
+        // Native 64-bit steps over 32-bit digits: no 128-by-64 division.
+        return l.iter().rev().fold(0, |r, &d| {
+            let hi = ((r << 32) | (d >> 32)) % m;
+            ((hi << 32) | (d & 0xffff_ffff)) % m
+        });
+    }
+    l.iter().rev().fold(0, |r, &d| ((((r as u128) << 64) | d as u128) % m as u128) as u64)
+}
+
 impl SolOps for U256 {
     #[inline(always)]
     fn sol_add(self, rhs: Self) -> Self {
@@ -42,14 +67,25 @@ impl SolOps for U256 {
     }
     #[inline(always)]
     fn sol_mul(self, rhs: Self) -> Self {
+        // Most products are of small numbers; the wide multiply is several times slower.
+        if let (Some(a), Some(b)) = (small(&self), small(&rhs)) {
+            let product = a as u128 * b as u128;
+            return U256::from_limbs([product as u64, (product >> 64) as u64, 0, 0]);
+        }
         self.checked_mul(rhs).expect("panic: arithmetic overflow (0x11)")
     }
     #[inline(always)]
     fn sol_div(self, rhs: Self) -> Self {
+        if let (Some(a), Some(b @ 1..)) = (small(&self), small(&rhs)) {
+            return U256::from_limbs([a / b, 0, 0, 0]);
+        }
         self.checked_div(rhs).expect("panic: division by zero (0x12)")
     }
     #[inline(always)]
     fn sol_rem(self, rhs: Self) -> Self {
+        if let Some(b @ 1..) = small(&rhs) {
+            return U256::from_limbs([rem_small(&self, b), 0, 0, 0]);
+        }
         self.checked_rem(rhs).expect("panic: division by zero (0x12)")
     }
 }
@@ -413,7 +449,7 @@ pub enum Token {
     Bool(bool),
     Address(Address),
     FixedBytes(B256),
-    Str(String),
+    Str(Cow<'static, str>),
     Bytes(Vec<u8>),
 }
 
@@ -450,52 +486,54 @@ impl Token {
         if self.is_dynamic() { 32 + self.tail_data().len().div_ceil(32) * 32 } else { 0 }
     }
 
-    fn write_tail(&self, out: &mut Vec<u8>) {
-        let data = self.tail_data();
-        out.extend_from_slice(&U256::from(data.len()).to_be_bytes::<32>());
-        out.extend_from_slice(data);
-        let pad = data.len().div_ceil(32) * 32 - data.len();
-        out.resize(out.len() + pad, 0);
-    }
 }
 
 /// Solidity `abi.encode(...)`: 32-byte head slots; dynamic values put an
 /// offset (relative to the start of the encoding) in the head and their
 /// length-prefixed, 32-byte-padded payload in the tail.
 pub fn abi_encode(tokens: &[Token]) -> Vec<u8> {
-    let head_len = 32 * tokens.len();
-    let tail_len: usize = tokens.iter().map(Token::tail_len).sum();
-    // One exact-size allocation: heads first, then the tails they point at.
-    let mut out: Vec<u8> = Vec::with_capacity(head_len + tail_len);
-    let mut offset = head_len;
-    for t in tokens {
-        if t.is_dynamic() {
-            out.extend_from_slice(&U256::from(offset).to_be_bytes::<32>());
-            offset += t.tail_len();
-        } else {
-            out.extend_from_slice(&t.head_word());
-        }
-    }
-    for t in tokens {
-        if t.is_dynamic() {
-            t.write_tail(&mut out);
-        }
-    }
+    let mut out = vec![0u8; encoded_len(tokens)];
+    encode_into(tokens, &mut out);
     out
 }
 
-const ABI_STACK_WORDS: usize = 8;
+fn encoded_len(tokens: &[Token]) -> usize {
+    tokens.iter().map(|t| 32 + t.tail_len()).sum()
+}
 
-/// `keccak256(abi.encode(...))`; all-static encodings of up to 8 words skip the heap buffer.
+/// Encode into a zeroed buffer of exactly [`encoded_len`] bytes.
+#[inline]
+fn encode_into(tokens: &[Token], out: &mut [u8]) {
+    let mut tail = 32 * tokens.len();
+    for (i, t) in tokens.iter().enumerate() {
+        let head = &mut out[32 * i..32 * (i + 1)];
+        if !t.is_dynamic() {
+            head.copy_from_slice(&t.head_word());
+            continue;
+        }
+        head[24..].copy_from_slice(&(tail as u64).to_be_bytes());
+        let data = t.tail_data();
+        out[tail + 24..tail + 32].copy_from_slice(&(data.len() as u64).to_be_bytes());
+        out[tail + 32..tail + 32 + data.len()].copy_from_slice(data);
+        tail += t.tail_len();
+    }
+}
+
+/// `keccak256(abi.encode(...))`; encodings short enough to memoize skip the heap buffer.
 pub fn keccak256_abi(tokens: &[Token]) -> B256 {
-    if tokens.len() > ABI_STACK_WORDS || tokens.iter().any(Token::is_dynamic) {
+    let mut buf = [0u8; KECCAK_MEMO_MAX_INPUT];
+    if tokens.len() <= KECCAK_MEMO_MAX_INPUT / 32 && !tokens.iter().any(Token::is_dynamic) {
+        for (word, t) in buf.chunks_exact_mut(32).zip(tokens) {
+            word.copy_from_slice(&t.head_word());
+        }
+        return keccak256(&buf[..32 * tokens.len()]);
+    }
+    let len = encoded_len(tokens);
+    if len > KECCAK_MEMO_MAX_INPUT {
         return keccak256(&abi_encode(tokens));
     }
-    let mut buf = [0u8; 32 * ABI_STACK_WORDS];
-    for (word, t) in buf.chunks_exact_mut(32).zip(tokens) {
-        word.copy_from_slice(&t.head_word());
-    }
-    keccak256(&buf[..32 * tokens.len()])
+    encode_into(tokens, &mut buf[..len]);
+    keccak256(&buf[..len])
 }
 
 /// Head word `i` of an ABI encoding, for `abi.decode` over static tuples
@@ -588,16 +626,21 @@ impl std::hash::Hasher for FxHasher {
 
 type FxBuild = std::hash::BuildHasherDefault<FxHasher>;
 
+const NO_CACHED_SLOT: u32 = u32::MAX;
+
 /// Storage mapping: a key -> slot index plus a slab of values. Removed slots keep their stale
 /// value for reuse, so forking a battle can `clone_from` into recycled storage and disposing one
-/// moves nothing. A one-entry cache of the last resolved key skips hashing for the common case of
-/// engine code re-indexing the same storage key statement after statement.
+/// moves nothing. The last two resolved slots are tried before hashing: engine code re-indexes the same
+/// storage key statement after statement, and forks alternate parent and child.
 #[derive(Debug)]
 pub struct Mapping<K: Eq + Hash + Copy, V: Clone + Default> {
     index: HashMap<K, u32, FxBuild>,
     slots: Vec<V>,
+    /// Key bound to each slot; a freed slot keeps its old one, so the cache must forget it.
+    keys: Vec<K>,
     free: Vec<u32>,
-    last: Cell<Option<(K, u32)>>,
+    last: Cell<u32>,
+    prev: Cell<u32>,
 }
 
 /// A resolved [`Mapping`] entry: see [`Mapping::slot`]. Debug builds carry the key to check the
@@ -613,20 +656,22 @@ pub struct Slot<K: Copy> {
 
 impl<K: Eq + Hash + Copy, V: Clone + Default> Clone for Mapping<K, V> {
     fn clone(&self) -> Self {
-        Mapping { index: self.index.clone(), slots: self.slots.clone(), free: self.free.clone(), last: Cell::new(None) }
+        Mapping { index: self.index.clone(), slots: self.slots.clone(), keys: self.keys.clone(), free: self.free.clone(), last: Cell::new(NO_CACHED_SLOT), prev: Cell::new(NO_CACHED_SLOT) }
     }
 
     fn clone_from(&mut self, src: &Self) {
         self.index.clone_from(&src.index);
         self.slots.clone_from(&src.slots);
+        self.keys.clone_from(&src.keys);
         self.free.clone_from(&src.free);
-        self.last.set(None);
+        self.last.set(NO_CACHED_SLOT);
+        self.prev.set(NO_CACHED_SLOT);
     }
 }
 
 impl<K: Eq + Hash + Copy, V: Clone + Default> Default for Mapping<K, V> {
     fn default() -> Self {
-        Mapping { index: HashMap::default(), slots: Vec::new(), free: Vec::new(), last: Cell::new(None) }
+        Mapping { index: HashMap::default(), slots: Vec::new(), keys: Vec::new(), free: Vec::new(), last: Cell::new(NO_CACHED_SLOT), prev: Cell::new(NO_CACHED_SLOT) }
     }
 }
 
@@ -638,13 +683,18 @@ impl<K: Eq + Hash + Copy, V: Clone + Default> Mapping<K, V> {
     /// Slot holding `key`, if present.
     #[inline]
     fn slot_of(&self, key: &K) -> Option<usize> {
-        if let Some((k, i)) = self.last.get() {
-            if k == *key {
-                return Some(i as usize);
-            }
+        let i = self.last.get();
+        if self.keys.get(i as usize) == Some(key) {
+            return Some(i as usize);
         }
-        let i = *self.index.get(key)?;
-        self.last.set(Some((*key, i)));
+        self.slot_of_uncached(key)
+    }
+
+    #[inline(never)]
+    fn slot_of_uncached(&self, key: &K) -> Option<usize> {
+        let prev = self.prev.get();
+        let i = if self.keys.get(prev as usize) == Some(key) { prev } else { *self.index.get(key)? };
+        self.prev.set(self.last.replace(i));
         Some(i as usize)
     }
 
@@ -653,14 +703,18 @@ impl<K: Eq + Hash + Copy, V: Clone + Default> Mapping<K, V> {
     #[inline(never)]
     fn claim_slot(&mut self, key: K) -> usize {
         let i = match self.free.pop() {
-            Some(i) => i,
+            Some(i) => {
+                self.keys[i as usize] = key;
+                i
+            }
             None => {
                 self.slots.push(V::default());
+                self.keys.push(key);
                 (self.slots.len() - 1) as u32
             }
         };
         self.index.insert(key, i);
-        self.last.set(Some((key, i)));
+        self.prev.set(self.last.replace(i));
         i as usize
     }
 
@@ -755,7 +809,8 @@ impl<K: Eq + Hash + Copy, V: Clone + Default> Mapping<K, V> {
     pub fn remove(&mut self, key: &K) {
         if let Some(i) = self.index.remove(key) {
             self.free.push(i);
-            self.last.set(None);
+            self.last.set(NO_CACHED_SLOT);
+        self.prev.set(NO_CACHED_SLOT);
         }
     }
 }
@@ -825,7 +880,9 @@ impl<K: DenseKey, V: Clone + Default> Clone for DenseMapping<K, V> {
         if src.pages.len() > self.pages.len() {
             self.pages.extend_from_slice(&src.pages[self.pages.len()..]);
         }
-        self.spill.clone_from(&src.spill);
+        if !(self.spill.slots.is_empty() && src.spill.slots.is_empty()) {
+            self.spill.clone_from(&src.spill);
+        }
     }
 }
 
@@ -998,6 +1055,39 @@ mod tests {
     }
 
     #[test]
+    fn sol_mul_matches_the_wide_multiply() {
+        let edges = [U256::ZERO, U256::from(1u8), U256::from(u64::MAX), U256::from(1u8) << 64, U256::from(u128::MAX)];
+        for a in edges {
+            for b in edges {
+                assert_eq!(a.sol_mul(b), a.checked_mul(b).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn sol_div_and_rem_match_the_wide_division() {
+        let edges = [
+            U256::ZERO,
+            U256::from(1u8),
+            U256::from(100u8),
+            U256::from(u32::MAX),
+            U256::from(1u64 << 32),
+            U256::from(u64::MAX),
+            U256::from(1u8) << 64,
+            U256::MAX - U256::from(6u8),
+            U256::MAX,
+        ];
+        for a in edges {
+            for b in edges.into_iter().filter(|b| !b.is_zero()) {
+                assert_eq!(a.sol_div(b), a.checked_div(b).unwrap(), "{a} / {b}");
+                assert_eq!(a.sol_rem(b), a.checked_rem(b).unwrap(), "{a} % {b}");
+            }
+            assert!(std::panic::catch_unwind(|| a.sol_div(U256::ZERO)).is_err());
+            assert!(std::panic::catch_unwind(|| a.sol_rem(U256::ZERO)).is_err());
+        }
+    }
+
+    #[test]
     fn keccak_of_abi_encoded_one() {
         // keccak256(abi.encode(uint256(1))) — canonical vector
         let enc = abi_encode(&[Token::Uint(U256::from(1u8), 256)]);
@@ -1029,7 +1119,7 @@ mod tests {
         let enc = abi_encode(&[
             Token::Uint(U256::from(7u8), 256),
             Token::Uint(U256::from(1u8), 256),
-            Token::Str("EFFECT".to_string()),
+            Token::Str("EFFECT".into()),
         ]);
         assert_eq!(enc.len(), 160);
         let h = hex(&enc);
@@ -1048,7 +1138,7 @@ mod tests {
             let tokens: Vec<Token> = (0..n).map(word).collect();
             assert_eq!(keccak256_abi(&tokens), keccak256(&abi_encode(&tokens)), "{n} words");
         }
-        let mixed = [Token::Int(I256::MINUS_ONE, 32), Token::Bool(true), Token::Str("x".to_string())];
+        let mixed = [Token::Int(I256::MINUS_ONE, 32), Token::Bool(true), Token::Str("x".into())];
         assert_eq!(keccak256_abi(&mixed), keccak256(&abi_encode(&mixed)));
     }
 
@@ -1056,7 +1146,7 @@ mod tests {
     fn abi_encode_two_dynamic_tokens() {
         // abi.encode("a", uint256(5), bytes(33 x 0xff)): offsets 0x60 and 0xa0, second tail padded to 64.
         let enc = abi_encode(&[
-            Token::Str("a".to_string()),
+            Token::Str("a".into()),
             Token::Uint(U256::from(5u8), 256),
             Token::Bytes(vec![0xff; 33]),
         ]);
@@ -1076,7 +1166,7 @@ mod tests {
     fn sha256_move_miss_event_type() {
         // bytes32 constant MOVE_MISS_EVENT_TYPE = sha256(abi.encode("MoveMiss"));
         // abi.encode("MoveMiss") = offset(0x20) ++ len(8) ++ "MoveMiss" padded
-        let enc = abi_encode(&[Token::Str("MoveMiss".to_string())]);
+        let enc = abi_encode(&[Token::Str("MoveMiss".into())]);
         assert_eq!(enc.len(), 96);
         let digest = sha256(&enc);
         // Pinned digest of sha256(offset(0x20) ++ len(8) ++ padded "MoveMiss").
@@ -1168,6 +1258,11 @@ mod tests {
         m.clone_entry(&2, 4);
         assert_eq!(m.get(&4), vec![5]);
         assert_eq!(m.get(&1), Vec::<u8>::new());
+        // A removed key is forgotten even while its slot is unclaimed.
+        m.get(&4);
+        m.get(&2);
+        m.remove(&4);
+        assert!(m.get(&4).is_empty());
     }
 
     #[test]
@@ -1273,7 +1368,7 @@ mod tests {
         let enc = abi_encode_packed(&[
             Token::Uint(U256::from(0xABCDu16), 16),
             Token::Bool(true),
-            Token::Str("ab".to_string()),
+            Token::Str("ab".into()),
         ]);
         assert_eq!(enc, vec![0xAB, 0xCD, 0x01, b'a', b'b']);
     }

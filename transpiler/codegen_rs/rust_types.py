@@ -23,6 +23,7 @@ The semantic contract (each rule verified empirically against alloy-primitives
 
 from typing import Optional
 
+from ..type_system.slots import WORD_BITS
 from .soltypes import SolType, UNKNOWN
 
 # Rust keywords that CAN be raw identifiers (r#name)
@@ -36,6 +37,17 @@ _RAW_OK_KEYWORDS = {
 }
 # Keywords that cannot even be raw identifiers -> suffix with `_`
 _NO_RAW_KEYWORDS = {'self', 'Self', 'super', 'crate', 'extern', '_'}
+
+
+def slot_free_type(layout) -> str:
+    """Smallest type holding a slot's undeclared bits (stored shifted down to bit 0)."""
+    width = WORD_BITS - layout.free_offset
+    return next((f'u{n}' for n in (8, 16, 32, 64, 128) if width <= n), 'U256')
+
+
+def slot_free_zero(layout) -> str:
+    t = slot_free_type(layout)
+    return 'U256::ZERO' if t == 'U256' else f'0{t}'
 
 
 def rust_ident(name: str) -> str:

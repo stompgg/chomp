@@ -181,6 +181,7 @@ contract DoublesGasBenchmark is BatchHelper, GasMeasure {
         bTeam[2] = _mkMon(1000, 5, weakAttack, 1);
         registry.setTeam(p0, aTeam);
         registry.setTeam(p1, bTeam);
+        registry.publishPage(p0, p1);
 
         Battle memory battle = defaultBattle(p0, p1, registry, moveManager, IMatchmaker(address(this)));
         battle.ruleset = IRuleset(INLINE_STAMINA_REGEN_RULESET);
@@ -318,6 +319,7 @@ contract DoublesGasBenchmark is BatchHelper, GasMeasure {
         bTeam[1] = _mkMon(4000, 10, weakAttack, 1);
         registry.setTeam(p0, aTeam);
         registry.setTeam(p1, bTeam);
+        registry.publishPage(p0, p1);
         Battle memory battle = defaultBattle(p0, p1, registry, address(this), IMatchmaker(address(this)));
         battle.ruleset = IRuleset(INLINE_STAMINA_REGEN_RULESET);
         (bytes32 battleKey,) = engine.computeBattleKey(p0, p1);

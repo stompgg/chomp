@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import "../Structs.sol";
 import {EnumerableSetLib} from "../lib/EnumerableSetLib.sol";
+import {MonPageLib} from "../lib/MonPageLib.sol";
 import {Ownable} from "../lib/Ownable.sol";
 import {ITeamRegistry} from "./ITeamRegistry.sol";
 
@@ -34,6 +35,8 @@ abstract contract MonRegistry is ITeamRegistry, Ownable {
     ///      createMon/modifyMon enforce it rather than silently dropping extras.
     mapping(uint256 monId => uint256) internal monAbility;
     mapping(uint256 monId => mapping(bytes32 => bytes32)) internal monMetadata;
+    /// @notice The catalog as contract code (MonPageLib); zero when an edit has made it out of date.
+    address public monPage;
 
     function createMon(
         uint256 monId,
@@ -52,6 +55,7 @@ abstract contract MonRegistry is ITeamRegistry, Ownable {
         if (existingMon.hp != 0 && existingMon.stamina != 0) {
             revert MonAlreadyCreated();
         }
+        delete monPage;
         monIds.add(monId);
         monStats[monId] = _monStats;
         uint256 numMoves = allowedMoves.length;
@@ -84,6 +88,7 @@ abstract contract MonRegistry is ITeamRegistry, Ownable {
         if (existingMon.hp == 0 && existingMon.stamina == 0) {
             revert MonNotyetCreated();
         }
+        delete monPage;
         monStats[monId] = _monStats;
         // Rebuild the move row in memory (owner-only cold path — clarity over micro-gas):
         // drop removals, keep order, append additions, then write all lanes back.
@@ -134,6 +139,31 @@ abstract contract MonRegistry is ITeamRegistry, Ownable {
                 monAbility[monId] = abilitiesToAdd[0];
             }
         }
+    }
+
+    /// @notice Publishes the catalog as a page for battles to read. Any later edit drops it, and battles started
+    ///         until the next publish copy their mons from storage instead.
+    function publishMonPage() external onlyOwner {
+        uint256 count = monIds.length();
+        uint256[] memory rows = new uint256[](count * MonPageLib.ROW_WORDS);
+        for (uint256 monId; monId < count; ++monId) {
+            uint256 row = monId * MonPageLib.ROW_WORDS;
+            MonStats storage stats = monStats[monId];
+            uint256 statsWord;
+            assembly ("memory-safe") {
+                statsWord := sload(stats.slot)
+            }
+            for (uint256 lane; lane < CATALOG_MOVE_LANES; ++lane) {
+                uint256 move = monMoveRows[monId][lane];
+                if (move != 0) {
+                    rows[row + MonPageLib.FIRST_LANE + lane] = move;
+                    statsWord |= 1 << (MonPageLib.LANE_MASK_SHIFT + lane);
+                }
+            }
+            rows[row + MonPageLib.STATS] = statsWord;
+            rows[row + MonPageLib.ABILITY] = monAbility[monId];
+        }
+        monPage = MonPageLib.deploy(rows);
     }
 
     function modifyMonMetadata(uint256 monId, bytes32[] memory keys, bytes32[] memory values) external onlyOwner {
@@ -308,6 +338,40 @@ abstract contract MonRegistry is ITeamRegistry, Ownable {
         vals[5] = row[5];
         vals[6] = row[6];
         vals[7] = row[7];
+    }
+
+    /// @dev One mon's stats and its non-empty catalog lanes, bit i for lane i.
+    function _pageStats(address page, uint256 monId) internal view returns (MonStats memory stats, uint256 lanes) {
+        uint256 w = MonPageLib.word(page, monId, MonPageLib.STATS);
+        stats = MonStats({
+            hp: uint32(w),
+            stamina: uint32(w >> 32),
+            speed: uint32(w >> 64),
+            attack: uint32(w >> 96),
+            defense: uint32(w >> 128),
+            specialAttack: uint32(w >> 160),
+            specialDefense: uint32(w >> 192),
+            type1: Type(uint8(w >> 224)),
+            type2: Type(uint8(w >> 232)),
+            critBonus: uint8(w >> 240)
+        });
+        lanes = w >> MonPageLib.LANE_MASK_SHIFT;
+    }
+
+    /// @dev The `lanes` word _resolveCatalogMoves would return, from the mon's non-empty lanes alone.
+    function _pickLanes(uint256 available, uint8 bitmap, uint256 maxMoves) internal pure returns (uint256 lanes) {
+        if (bitmap != 0) {
+            available &= bitmap;
+        }
+        uint256 w;
+        for (uint256 lane; available != 0 && w < maxMoves; ++lane) {
+            if (available & 1 != 0) {
+                lanes |= lane << (w << 2);
+                ++w;
+            }
+            available >>= 1;
+        }
+        lanes = uint16(lanes | (0xFFFF << (w << 2)));
     }
 
     /// @dev Batched team-mon read for getTeams: stats + full lane-indexed move rows + single

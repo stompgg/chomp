@@ -41,7 +41,7 @@ abstract contract MappingAllocator {
         return freeKey;
     }
 
-    function _getStorageKey(bytes32 battleKey) internal view returns (bytes32) {
+    function _getStorageKey(bytes32 battleKey) internal view virtual returns (bytes32) {
         bytes32 storageKey = battleKeyToStorageKey[battleKey];
         if (storageKey == bytes32(0)) {
             return battleKey;
