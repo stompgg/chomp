@@ -17,7 +17,7 @@ from typing import List, Optional, TYPE_CHECKING
 
 from ..parser.ast_nodes import EnumDefinition, StateVariableDeclaration, StructDefinition
 from ..type_system.slots import SLOT0_FREE_FIELD
-from .rust_types import rust_ident
+from .rust_types import rust_ident, slot_free_type, slot_free_zero
 from .soltypes import SolType
 
 if TYPE_CHECKING:
@@ -110,7 +110,7 @@ class RustDefinitionGenerator:
             lines.append(
                 '    /// carries what the typed fields cannot represent.'
             )
-            lines.append(f'    pub {SLOT0_FREE_FIELD}: U256,')
+            lines.append(f'    pub {SLOT0_FREE_FIELD}: {slot_free_type(overlay)},')
         lines.append('}')
         lines.append('')
         if not all_copy:
@@ -137,7 +137,7 @@ class RustDefinitionGenerator:
         for fname, ftype in fields:
             lines.append(f'            {rust_ident(fname)}: {self._types.default_value(ftype)},')
         if overlay is not None:
-            lines.append(f'            {SLOT0_FREE_FIELD}: U256::ZERO,')
+            lines.append(f'            {SLOT0_FREE_FIELD}: {slot_free_zero(overlay)},')
         lines.append('        }')
         lines.append('    }')
         lines.append('}')

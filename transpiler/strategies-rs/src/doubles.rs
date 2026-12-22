@@ -1270,7 +1270,7 @@ mod pilot_tests {
                 if turn.t == 0 || turn.flag != 2 {
                     return;
                 }
-                let (bk, fc) = (sim.battle_key, sim.fork_counter());
+                let bk = sim.battle_key;
                 let mut bm = 0;
                 let (mut spent, mut fell_back, mut wanted) = (0, false, None);
                 let got = sparse_styled(sim, bk, 0, &mut bm, &mut |sim: &mut Sim, jv: &mut JointValues| {
@@ -1286,7 +1286,6 @@ mod pilot_tests {
                     wanted = Some((jv.rows[last], jv.rows[jv.fallback()]));
                     last
                 });
-                sim.set_fork_counter(fc);
                 let (last, fallback) = wanted.expect("a normal turn runs the policy");
                 assert!(spent < EXTRA_FORKS + 200, "the persona's work spent {spent} forks");
                 if fell_back {

@@ -151,9 +151,9 @@ pub struct Sim {
     team_ids: (Vec<u32>, Vec<u32>),
     /// BATTLE_MODE_SINGLES / DOUBLES — which execute path a turn takes.
     battle_mode: BattleMode,
-    /// Per-battle fork counter (keys are map identities scoped to THIS
-    /// world, so no cross-Sim coordination is needed).
-    fork_counter: u64,
+    /// Keys of disposed forks, whose entries the next forks overwrite in place, and how many keys were made.
+    free_forks: Vec<B256>,
+    fork_keys: u64,
     /// Every fork made so far, never restored (the personas' fork budget reads it).
     forks: u64,
     /// [`Sim::forks`] when the decision being asked began (`game::ask`; None outside one).
@@ -222,7 +222,7 @@ impl Sim {
         let ts = world.Engine.battleConfig.get_mut(&sk).teamSizes;
         let team_sizes = ((ts & 0x0f) as usize, (ts >> 4) as usize);
         let [p0_ids, p1_ids] = ids;
-        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode: mode, fork_counter: 0, forks: 0, decision_from: None, has_sloddite }
+        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode: mode, free_forks: Vec::new(), fork_keys: 0, forks: 0, decision_from: None, has_sloddite }
     }
 
     /// A world for P0's self-play run (`Engine.playSubGame`'s held key), with no battle open yet:
@@ -230,7 +230,7 @@ impl Sim {
     pub fn new_run(book: &HashMap<String, Address>) -> Sim {
         let ext = HarnessExt { p0_team: Vec::new(), p1_team: Vec::new(), ruleset_effects: Vec::new() };
         let (world, engine_addr) = deployed_world(ext, book);
-        Sim { world, battle_key: B256::ZERO, engine_addr, team_sizes: (0, 0), team_ids: (Vec::new(), Vec::new()), battle_mode: BattleMode::Singles, fork_counter: 0, forks: 0, decision_from: None, has_sloddite: false }
+        Sim { world, battle_key: B256::ZERO, engine_addr, team_sizes: (0, 0), team_ids: (Vec::new(), Vec::new()), battle_mode: BattleMode::Singles, free_forks: Vec::new(), fork_keys: 0, forks: 0, decision_from: None, has_sloddite: false }
     }
 
     /// Open the run's next sub-game as `Engine._startSubGame` does (boundary rules, then `patch`
@@ -307,17 +307,7 @@ impl Sim {
         ids.get(slot).copied().unwrap_or(0)
     }
 
-    /// Fork counter snapshot/restore — lets a throwaway counterfactual decision (which forks then
-    /// disposes) leave the counter exactly where the live decision expects it. Keys are unique by
-    /// construction, so this is belt-and-suspenders; it keeps a narrated game bit-identical.
-    pub fn fork_counter(&self) -> u64 {
-        self.fork_counter
-    }
-    pub fn set_fork_counter(&mut self, v: u64) {
-        self.fork_counter = v;
-    }
-
-    /// Forks made so far on this Sim: monotonic (unlike [`Sim::fork_counter`], never restored), so
+    /// Forks made so far on this Sim: monotonic, so
     /// a decision can count what its own work spends.
     pub fn forks(&self) -> u64 {
         self.forks
@@ -334,14 +324,14 @@ impl Sim {
 
     /// Run `f` with a reverting hypothetical (an Engine panic) contained: on a panic the world's
     /// transient write gates are reset (the revert escaped mid-execute, so its trailing reset never
-    /// ran), the fork counter and the decision's start are restored, and the result is None.
+    /// ran), the decision's start is restored, and the result is None.
     pub fn contained<R>(&mut self, f: impl FnOnce(&mut Sim) -> R) -> Option<R> {
-        let (fc, from) = (self.fork_counter, self.decision_from);
+        let from = self.decision_from;
         match catch_unwind(AssertUnwindSafe(|| f(self))) {
             Ok(r) => Some(r),
             Err(_) => {
                 self.world.reset_transient();
-                (self.fork_counter, self.decision_from) = (fc, from);
+                self.decision_from = from;
                 None
             }
         }
@@ -402,15 +392,18 @@ impl Sim {
         world.reset_transient();
     }
 
-    /// Fork key: tag nibbles + counter — can never collide with a real
+    /// Fork key: a disposed one, or tag nibbles + counter — can never collide with a real
     /// keccak battle key in practice (mirrors the TS forward-model's scheme).
     fn next_fork_key(&mut self) -> B256 {
-        self.fork_counter += 1;
         self.forks += 1;
+        if let Some(key) = self.free_forks.pop() {
+            return key;
+        }
+        self.fork_keys += 1;
         let mut b = [0u8; 32];
         b[0] = 0xf0;
         b[1] = 0xfc;
-        b[24..32].copy_from_slice(&self.fork_counter.to_be_bytes());
+        b[24..32].copy_from_slice(&self.fork_keys.to_be_bytes());
         B256::new(b)
     }
 
@@ -495,12 +488,10 @@ impl Sim {
         }
     }
 
-    /// Reclaim a fork's cloned state.
+    /// Hand a fork's entries to the next fork. Its state is stale from here on.
     pub fn dispose_fork(&mut self, fork: B256) {
-        self.world.Engine.battleData.remove(&fork);
-        self.world.Engine.battleConfig.remove(&fork);
-        self.world.Engine.globalKV.remove(&fork);
-        self.world.Engine.globalKVKeySlots.remove(&fork);
+        debug_assert!(!self.free_forks.contains(&fork), "fork disposed twice");
+        self.free_forks.push(fork);
     }
 }
 

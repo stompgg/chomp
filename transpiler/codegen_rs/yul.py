@@ -44,7 +44,7 @@ from ..parser.yul import (
     walk_yul,
 )
 from ..type_system.slots import SLOT0_FREE_FIELD
-from .rust_types import rust_ident
+from .rust_types import rust_ident, slot_free_type
 from .soltypes import SolType
 
 
@@ -512,7 +512,10 @@ class RustYulLowering:
                 raise YulLoweringError(f'sload of {slot.base}: member {f.name} is not modelled', line)
             terms.append(conv if f.bit_offset == 0 else f'({conv} << {f.bit_offset}usize)')
         if slot.index == 0 and layout.has_free_bits:
-            terms.append(f'{p}.{SLOT0_FREE_FIELD}')
+            free = f'{p}.{SLOT0_FREE_FIELD}'
+            if slot_free_type(layout) != 'U256':
+                free = f'U256::from({free})'
+            terms.append(f'({free} << {layout.free_offset}usize)')
         packed = ' | '.join(terms) if terms else 'U256::ZERO'
         return f'{{ let {p} = &{place}; {packed} }}'
 
@@ -531,7 +534,10 @@ class RustYulLowering:
                     f'sstore to {slot.base}: member {f.name} is not modelled', call.line)
             assigns.append(f'{p}.{rust_ident(f.name)} = {conv};')
         if slot.index == 0 and layout.has_free_bits:
-            assigns.append(f'{p}.{SLOT0_FREE_FIELD} = {v} & {u256_literal(layout.free_mask)};')
+            free = f'({v} >> {layout.free_offset}usize)'
+            if slot_free_type(layout) != 'U256':
+                free = f'{free}.wrapping_to::<{slot_free_type(layout)}>()'
+            assigns.append(f'{p}.{SLOT0_FREE_FIELD} = {free};')
         return f'{self._ind()}{{ let {v} = {value}; let {p} = &mut {place}; {" ".join(assigns)} }}'
 
     # ------------------------------------------------------------------

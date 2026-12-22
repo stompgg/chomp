@@ -717,13 +717,11 @@ class RustStatementGenerator:
                 if self._ctx.unchecked and lhs_t.kind == 'int':
                     method = 'wrapping_div' if op == '/' else 'wrapping_rem'
                     return compound(lambda l, r: f'{l}.{method}({r})')
-                if lhs_t.kind == 'int':
-                    # alloy's raw I256 Div/Rem only debug_assert on overflow
-                    # (release would silently wrap MIN /= -1); route through
-                    # the checked helpers like the expression path does.
-                    method = 'sol_div' if op == '/' else 'sol_rem'
-                    return compound(lambda l, r: f'{l}.{method}({r})')
-                return compound(lambda l, r: f'{l} {op} ({r})')
+                # alloy's raw I256 Div/Rem only debug_assert on overflow
+                # (release would silently wrap MIN /= -1); route through
+                # the checked helpers like the expression path does.
+                method = 'sol_div' if op == '/' else 'sol_rem'
+                return compound(lambda l, r: f'{l}.{method}({r})')
             return compound(lambda l, r: f'{l} {op} ({r})')
 
         # native
