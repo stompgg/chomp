@@ -13,6 +13,7 @@ import {EffectCommandLib} from "./effects/EffectCommandLib.sol";
 import {IEffectResolver} from "./effects/IEffectResolver.sol";
 import {IStatusEffect} from "./effects/status/IStatusEffect.sol";
 import {IRunRewards} from "./game-layer/IRunRewards.sol";
+import {BattleKeyLib} from "./lib/BattleKeyLib.sol";
 import {ECDSA} from "./lib/ECDSA.sol";
 import {EIP712} from "./lib/EIP712.sol";
 import {MappingAllocator} from "./lib/MappingAllocator.sol";
@@ -207,7 +208,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     /// @notice startBattle with an explicit BATTLE_MODE_*; MULTI requires seats p2/p3, other
     ///         modes forbid them.
-    function startBattleWithMode(Battle memory battle, uint8 battleMode) external {
+    function startBattleWithMode(Battle memory battle, uint8 battleMode) external returns (bytes32 battleKey) {
         if (battleMode > BATTLE_MODE_MULTI) {
             revert InvalidBattleConfig();
         }
@@ -218,7 +219,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         } else if (battle.p2 != address(0) || battle.p3 != address(0)) {
             revert InvalidBattleConfig();
         }
-        _startBattle(battle, battleMode);
+        battleKey = _startBattle(battle, battleMode);
     }
 
     function _initBattleData(
@@ -354,7 +355,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    function _startBattle(Battle memory battle, uint8 battleMode) internal {
+    function _startBattle(Battle memory battle, uint8 battleMode) internal returns (bytes32 battleKey) {
         // Approving a matchmaker trusts that contract to check consent, so only it may start the battle.
         if (msg.sender != address(battle.matchmaker)) {
             revert WrongCaller();
@@ -375,7 +376,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
 
         // Multi keys off all four sorted seats (D33)
-        bytes32 battleKey;
         bytes32 pairHash;
         if (battleMode == BATTLE_MODE_MULTI) {
             (battleKey, pairHash) = computePartyKey(battle.p0, battle.p1, battle.p2, battle.p3);
@@ -3552,30 +3552,18 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    /// @notice Multi battle key: keccak over the four SORTED seats + the shared nonce mapping
-    ///         (a 4-address preimage cannot collide with computeBattleKey's 2-address one — D33).
-    ///         Reverts on duplicate seats (D21): sorting makes that an adjacent-equality check.
+    /// @notice Multi battle key: hash of the four sorted seats + the shared nonce mapping (D33).
+    ///         Reverts on duplicate seats (D21).
     function computePartyKey(address p0, address p1, address p2, address p3)
         public
         view
         returns (bytes32 battleKey, bytes32 partyHash)
     {
-        address[4] memory seats = [p0, p1, p2, p3];
-        for (uint256 i = 1; i < 4; ++i) {
-            address key = seats[i];
-            uint256 j = i;
-            while (j > 0 && uint160(seats[j - 1]) > uint160(key)) {
-                seats[j] = seats[j - 1];
-                unchecked {
-                    --j;
-                }
-            }
-            seats[j] = key;
-        }
-        if (seats[0] == seats[1] || seats[1] == seats[2] || seats[2] == seats[3]) {
+        bool distinct;
+        (partyHash, distinct) = BattleKeyLib.partyHash(p0, p1, p2, p3);
+        if (!distinct) {
             revert InvalidBattleConfig();
         }
-        partyHash = keccak256(abi.encode(seats[0], seats[1], seats[2], seats[3]));
         battleKey = keccak256(abi.encode(partyHash, pairHashNonces[partyHash], address(this)));
     }
 
@@ -3595,9 +3583,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (p0 == p1) {
             revert InvalidBattleConfig();
         }
-        // Order the pair first, hash once (was: hash then conditionally re-hash swapped).
-        (address lo, address hi) = uint256(uint160(p0)) > uint256(uint160(p1)) ? (p1, p0) : (p0, p1);
-        pairHash = keccak256(abi.encode(lo, hi));
+        pairHash = BattleKeyLib.pairHash(p0, p1);
         uint256 pairHashNonce = pairHashNonces[pairHash];
         battleKey = keccak256(abi.encode(pairHash, pairHashNonce, address(this)));
     }

@@ -1,7 +1,7 @@
 {
-  "DoublesFloor_AllAttack8_rawGas": "699819",
+  "DoublesFloor_AllAttack8_rawGas": "699820",
   "DoublesFloor_AllAttack_perTurn": "87477",
-  "DoublesFloor_AllRest8_rawGas": "317093",
+  "DoublesFloor_AllRest8_rawGas": "317094",
   "DoublesFloor_AllRest_perTurn": "39636",
   "DoublesFloor_OneAttack8_rawGas": "585839",
   "DoublesFloor_OneAttack_perTurn": "73229",
@@ -58,7 +58,7 @@
   "Doubles_KitBatch10_totalSstore": "67",
   "Doubles_KitBatch10_updateStateCalls": "0",
   "Doubles_KitBatch10_zToNz": "6",
-  "Doubles_Stage6_coldGas": "392411",
+  "Doubles_Stage6_coldGas": "392413",
   "Doubles_Stage6_coldSload": "18",
   "Doubles_Stage6_extraAccounts": "6",
   "Doubles_Stage6_noop": "0",

@@ -49,10 +49,9 @@ contract CPU is CPUMoveManager, IMatchmaker {
         }
         IPhantomTeamRegistry(address(TEAM_REGISTRY)).setOpponentTeamFor(msg.sender, monIds, facetIds, moveSelections);
 
-        (battleKey,) = ENGINE.computeBattleKey(msg.sender, address(this));
         IEngineHook[] memory hooks = new IEngineHook[](1);
         hooks[0] = IEngineHook(address(TEAM_REGISTRY));
-        ENGINE.startBattleWithMode(
+        battleKey = ENGINE.startBattleWithMode(
             Battle({
                 p0: msg.sender,
                 p0TeamIndex: uint16(setup >> 96),
@@ -91,8 +90,7 @@ contract CPU is CPUMoveManager, IMatchmaker {
         uint96 p2TeamIndex = _configureSeat(p.teamRegistry, p.p0, p.p2, p.seatConfigs[1], p.p2TeamIndex, phantomKey);
         uint96 p3TeamIndex = _configureSeat(p.teamRegistry, p.p0, p.p3, p.seatConfigs[2], p.p3TeamIndex, phantomKey);
 
-        (battleKey,) = ENGINE.computePartyKey(p.p0, p.p1, p.p2, p.p3);
-        ENGINE.startBattleWithMode(
+        battleKey = ENGINE.startBattleWithMode(
             Battle({
                 p0: p.p0,
                 p0TeamIndex: p.p0TeamIndex,

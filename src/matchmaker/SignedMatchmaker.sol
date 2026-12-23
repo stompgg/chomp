@@ -6,6 +6,7 @@ import {IEngine} from "../IEngine.sol";
 import {BattleOffer, SeatPhantomConfig} from "../Structs.sol";
 import {IPhantomTeamRegistry} from "../game-layer/IPhantomTeamRegistry.sol";
 import {ITeamRegistry} from "../game-layer/ITeamRegistry.sol";
+import {BattleKeyLib} from "../lib/BattleKeyLib.sol";
 import {ECDSA} from "../lib/ECDSA.sol";
 import {EIP712} from "../lib/EIP712.sol";
 import {BattleOfferLib} from "./BattleOfferLib.sol";
@@ -112,10 +113,11 @@ contract SignedMatchmaker is IMatchmaker, EIP712 {
         } else {
             bytes32 partyOrPairHash;
             if (offer.battleMode == BATTLE_MODE_MULTI) {
-                (, partyOrPairHash) =
-                    ENGINE.computePartyKey(offer.battle.p0, offer.battle.p1, offer.battle.p2, offer.battle.p3);
+                // Duplicate seats are left for the engine to reject.
+                (partyOrPairHash,) =
+                    BattleKeyLib.partyHash(offer.battle.p0, offer.battle.p1, offer.battle.p2, offer.battle.p3);
             } else {
-                (, partyOrPairHash) = ENGINE.computeBattleKey(offer.battle.p0, offer.battle.p1);
+                partyOrPairHash = BattleKeyLib.pairHash(offer.battle.p0, offer.battle.p1);
             }
             if (ENGINE.pairHashNonces(partyOrPairHash) != offer.pairHashNonce) {
                 revert InvalidNonce();

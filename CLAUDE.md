@@ -77,7 +77,7 @@ chomp/
 │   │   ├── IGachaPointsAssigner.sol / IExpAssigner.sol  # Owner-allowlisted off-band grants
 │   │   └── IPhantomTeamRegistry.sol  # CPU-relayer entry for writing user phantom team configs
 │   ├── hooks/              # Engine hooks (e.g. SimplePM)
-│   ├── lib/                # Utility libraries: ECDSA, EIP712, Ownable, EnumerableSetLib,
+│   ├── lib/                # Utility libraries: BattleKeyLib (seat hashes), ECDSA, EIP712, Ownable, EnumerableSetLib,
 │   │                       # MappingAllocator, MerkleProofLib, MoveStreamLib (packed whole-game moves),
 │   │                       # Multicall3, RNGLib, SignedCommitLib (turn-buffer signatures), StaminaRegenLogic,
 │   │                       # StatBoostLib, SubGameLib (sub-game header + patch ops), SwitchTargetLib,

@@ -93,7 +93,7 @@ interface IEngine {
         external
         returns (address winner);
     // 2-slot battles (Doubles/Multi)
-    function startBattleWithMode(Battle memory battle, uint8 battleMode) external;
+    function startBattleWithMode(Battle memory battle, uint8 battleMode) external returns (bytes32 battleKey);
     function executeWithSlotMoves(bytes32 battleKey, uint256 side0Packed, uint256 side1Packed)
         external
         returns (address winner);
