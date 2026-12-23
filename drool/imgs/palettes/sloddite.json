@@ -34,47 +34,5 @@
         }
       }
     }
-  },
-  "variants": {
-    "shiny": {
-      "colors": {
-        "leaves/fill": {
-          "93d050": "ffa066",
-          "3f9f4e": "bf7400",
-          "17505a": "3c4e2c",
-          "dcf06a": "ffd9ce",
-          "1f7560": "766322",
-          "0f3344": "193622",
-          "fff6d0": "fff2f2"
-        },
-        "leaves/outline": {
-          "17122b": "0e1628",
-          "0f3344": "123539"
-        },
-        "casing/fill": {
-          "343e5c": "2a2118",
-          "c6d3df": "c1b192",
-          "ffffff": "efe2c2",
-          "56647f": "504332",
-          "93a4b8": "927f61"
-        },
-        "casing/outline": {
-          "17122b": "130f1d"
-        },
-        "leaves/contour": {
-          "17122b": "091827",
-          "0f3344": "143534"
-        },
-        "casing/contour": {
-          "17122b": "110e17"
-        },
-        "signal/fill": {
-          "ffffff": "ffffff",
-          "fff6d0": "e0fbff",
-          "ffc64a": "00edeb",
-          "f0683c": "2eb453"
-        }
-      }
-    }
   }
 }

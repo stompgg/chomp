@@ -37,29 +37,5 @@
         }
       }
     }
-  },
-  "variants": {
-    "shiny": {
-      "colors": {
-        "coat/fill": {
-          "4a433d": "9e4928",
-          "301d24": "3b1a1a",
-          "73675e": "e8a566",
-          "000000": "000000"
-        },
-        "coat/outline": {
-          "000000": "000000"
-        },
-        "coat/contour": {
-          "000000": "000000"
-        },
-        "flame/fill": {
-          "ffffff": "ffffff",
-          "7dccdd": "ccb0e7",
-          "4877a8": "9a5d7f",
-          "ccfff9": "f1f2ff"
-        }
-      }
-    }
   }
 }

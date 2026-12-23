@@ -51,33 +51,5 @@
         }
       }
     }
-  },
-  "variants": {
-    "shiny": {
-      "colors": {
-        "fur/fill": {
-          "838194": "34303f",
-          "ffffff": "8f8aa0",
-          "cfdae3": "706b80"
-        },
-        "fur/outline": {
-          "000000": "000000"
-        },
-        "fur/contour": {
-          "000000": "000000"
-        },
-        "carrot/fill": {
-          "f5831f": "c684f5",
-          "f5cd56": "ffb9df",
-          "cc4c2f": "7c65d8"
-        },
-        "carrot/outline": {
-          "000000": "000000"
-        },
-        "carrot/contour": {
-          "000000": "000000"
-        }
-      }
-    }
   }
 }

@@ -7,43 +7,5 @@
     "gold": {
       "colors": ["e8a735", "f9db47", "fff7cf", "d18d16", "edca1e", "de9c28", "f4d435", "ffee9a", "fff3b8", "7a6246", "523426", "000000"]
     }
-  },
-  "variants": {
-    "shiny": {
-      "colors": {
-        "gold/fill": {
-          "523426": "3a4a6b",
-          "e8a735": "bdcce3",
-          "f9db47": "dfe8f4",
-          "fff7cf": "f6fbff",
-          "d18d16": "a7bbd8",
-          "edca1e": "d1dded",
-          "de9c28": "b3c5df",
-          "f4d435": "d9e3f1",
-          "ffee9a": "eef4fb",
-          "fff3b8": "f2f8fd"
-        },
-        "gold/outline": {
-          "000000": "000000"
-        },
-        "gold/contour": {
-          "000000": "000000"
-        },
-        "hide/outline": {
-          "000000": "000000",
-          "261c17": "1d1414"
-        },
-        "hide/fill": {
-          "523426": "1e1420",
-          "000000": "000000",
-          "6e4e37": "553d5c",
-          "7a6246": "7d5f86"
-        },
-        "hide/contour": {
-          "000000": "000000",
-          "261c17": "191113"
-        }
-      }
-    }
   }
 }

@@ -10,28 +10,5 @@
     "wood": {
       "colors": ["784b22", "4c341f", "ab6b30", "bd8d35", "242424", "000000"]
     }
-  },
-  "variants": {
-    "shiny": {
-      "colors": {
-        "flame/fill": {
-          "ff40f9": "00bdb5",
-          "d904d2": "009994",
-          "a019b5": "00796c",
-          "ff9ce1": "00dde4",
-          "fdffe6": "fffbfe",
-          "ffffff": "ffffff"
-        },
-        "wood/fill": {
-          "784b22": "2a4554",
-          "4c341f": "16242c",
-          "ab6b30": "597b86",
-          "bd8d35": "86a8a8"
-        },
-        "wood/contour": {
-          "242424": "181c1f"
-        }
-      }
-    }
   }
 }

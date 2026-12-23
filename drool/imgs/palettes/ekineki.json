@@ -13,25 +13,5 @@
     "pink": {
       "colors": ["e3b0eb"]
     }
-  },
-  "variants": {
-    "shiny": {
-      "colors": {
-        "linework/fill": {
-          "ffffff": "ffffff",
-          "95d1fb": "efb4db"
-        },
-        "bubble/fill": {
-          "72a3d6": "ca87a6"
-        },
-        "cat/fill": {
-          "4a85c2": "b3648a",
-          "416ccd": "b94167"
-        },
-        "pink/fill": {
-          "e3b0eb": "6fd8e0"
-        }
-      }
-    }
   }
 }

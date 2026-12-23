@@ -29,32 +29,5 @@
         }
       }
     }
-  },
-  "variants": {
-    "shiny": {
-      "colors": {
-        "feathers/fill": {
-          "f5c1df": "a5c1e9",
-          "ffffff": "f4faff",
-          "de87ce": "6188c2",
-          "ffe0ee": "cedff5",
-          "8e55a1": "1c2b4f"
-        },
-        "feathers/outline": {
-          "000000": "000000",
-          "49246e": "331f54"
-        },
-        "feathers/contour": {
-          "000000": "000000",
-          "49246e": "2a1c49"
-        },
-        "board/fill": {
-          "ffffff": "ebebeb",
-          "d4f7ff": "fcd1c1",
-          "abd5ff": "e1b56e",
-          "8282ff": "878800"
-        }
-      }
-    }
   }
 }

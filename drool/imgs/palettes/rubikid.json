@@ -43,36 +43,5 @@
         }
       }
     }
-  },
-  "variants": {
-    "shiny": {
-      "colors": {
-        "blue tiles/fill": {
-          "3a4c9c": "8f2e2b",
-          "4060a4": "994448",
-          "4a7fae": "a76276",
-          "4d4a8a": "823c25",
-          "5470b8": "ae5454"
-        },
-        "teal tiles/fill": {
-          "2f9a94": "c8a864"
-        },
-        "blue tiles/outline": {
-          "1b1530": "211522",
-          "2a2456": "38243e"
-        },
-        "teal tiles/outline": {
-          "1b1530": "192333"
-        },
-        "blue tiles/contour": {
-          "1b1530": "24151c",
-          "2a2456": "3d2333"
-        },
-        "teal tiles/contour": {
-          "1b1530": "182935",
-          "2a2456": "1c4153"
-        }
-      }
-    }
   }
 }
