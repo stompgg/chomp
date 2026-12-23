@@ -10,29 +10,6 @@
   },
   "variants": {
     "shiny": {
-      "recipe": {
-        "outline": 0.35,
-        "contour": 0.5,
-        "tint": 0,
-        "parts": {
-          "gold": {
-            "mode": "shift",
-            "hue": 75,
-            "chroma": 1,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          },
-          "cloak": {
-            "mode": "shift",
-            "hue": 75,
-            "chroma": 1.6,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          }
-        }
-      },
       "colors": {
         "gold/fill": {
           "252030": "301d1f",

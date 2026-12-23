@@ -17,7 +17,6 @@
     "eyes and teeth": {
       "colors": ["ffffff", "949fa6", "b6cbcc", "dff0df", "00edff"],
       "maxBlob": 30,
-      "locked": true,
       "marks": ["000000"]
     }
   },
@@ -78,25 +77,6 @@
   },
   "variants": {
     "shiny": {
-      "recipe": {
-        "outline": 0.35,
-        "contour": 0.5,
-        "tint": 0,
-        "parts": {
-          "fur": {
-            "mode": "ramp",
-            "stops": ["1d2230", "4b566e", "97a6bd"]
-          },
-          "skin": {
-            "mode": "ramp",
-            "stops": ["3a2f3a", "8d7f8c", "cfc2cc"]
-          },
-          "headband": {
-            "mode": "ramp",
-            "stops": ["8a1f1f", "d94a3a", "ffd0a8"]
-          }
-        }
-      },
       "colors": {
         "fur/fill": {
           "454031": "1d2230",

@@ -16,7 +16,6 @@
     "eye": {
       "colors": ["ffffff"],
       "maxBlob": 260,
-      "locked": true,
       "marks": ["1b1530", "3a4c9c", "d6b3a6"],
       "ringedBy": ["1b1530", "2a2456", "4d4a8a", "3a4c9c"]
     }
@@ -47,29 +46,6 @@
   },
   "variants": {
     "shiny": {
-      "recipe": {
-        "outline": 0.35,
-        "contour": 0.5,
-        "tint": 0,
-        "parts": {
-          "blue tiles": {
-            "mode": "shift",
-            "hue": 115,
-            "chroma": 1,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          },
-          "teal tiles": {
-            "mode": "shift",
-            "hue": -105,
-            "chroma": 1,
-            "light": 0.12,
-            "contrast": 1,
-            "twist": 0
-          }
-        }
-      },
       "colors": {
         "blue tiles/fill": {
           "3a4c9c": "8f2e2b",

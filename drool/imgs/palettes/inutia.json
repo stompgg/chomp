@@ -14,7 +14,6 @@
     "eyes": {
       "colors": ["4877a8", "7dccdd", "ccfff9", "ffffff", "bdc9d9"],
       "maxBlob": 14,
-      "locked": true,
       "marks": ["000000"]
     }
   },
@@ -41,25 +40,6 @@
   },
   "variants": {
     "shiny": {
-      "recipe": {
-        "outline": 0.35,
-        "contour": 0.5,
-        "tint": 0,
-        "parts": {
-          "coat": {
-            "mode": "ramp",
-            "stops": ["3b1a1a", "a04a28", "e8a566"]
-          },
-          "flame": {
-            "mode": "shift",
-            "hue": 95,
-            "chroma": 1,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          }
-        }
-      },
       "colors": {
         "coat/fill": {
           "4a433d": "9e4928",

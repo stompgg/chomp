@@ -3,11 +3,12 @@
 
 The editor recolours sprites by zone rather than by colour (see spriteZones.py), so the white of an
 eye can stay put while the same white in the fur changes. Each mon's zones and named variants are
-saved to drool/imgs/palettes/<mon>.json. A variant holds both the sliders it was made with and the
-colours they came out as; exporting only reads the colours.
+saved to drool/imgs/palettes/<mon>.json. A variant maps each original colour to a new one, separately
+for every part and role.
 
 Usage:
     python processing/spritePalettes.py edit [--port 8778] [--no-open]
+    python processing/spritePalettes.py import <palettes.json>   # add what the editor's Export wrote
     python processing/spritePalettes.py export [variant ...]     # default: every variant
     python processing/spritePalettes.py site <dir>               # the editor as static files
 
@@ -71,7 +72,7 @@ def editor_record(name: str) -> dict:
         anims[anim.view] = record
     return {
         "name": name, "colors": mon.colors, "lines": mon.lines, "warnings": mon.warnings,
-        "parts": [{"name": p["name"], "locked": p.get("locked", False)} for p in mon.parts],
+        "parts": [{"name": p["name"]} for p in mon.parts],
         "config": {"lines": mon.lines, "parts": {p["name"]: _without_name(p) for p in mon.parts}, **mon.config},
         "anims": anims,
     }
@@ -125,6 +126,30 @@ def save_config(name: str, config: dict) -> list[str]:
         PALETTES_DIR.mkdir(exist_ok=True)
         spriteZones.config_path(name).write_text(compact_json(config) + "\n")
     return errors
+
+
+def import_palettes(path: Path) -> bool:
+    """Add palettes the editor exported. A palette of the same name is replaced; the rest are kept."""
+    configs, errors = {}, []
+    for name, new in json.loads(path.read_text()).items():
+        if name not in mon_names():
+            errors.append(f"unknown mon {name!r}")
+            continue
+        file = spriteZones.config_path(name)
+        config = json.loads(file.read_text()) if file.exists() else editor_record(name)["config"]
+        variants = config.pop("variants", {}) | new["variants"]
+        if "parts" in new:  # the sections were corrected too, so they come as a whole
+            config.pop("paint", None)
+            config |= {k: new[k] for k in ("parts", "paint") if k in new}
+        configs[name] = config | {"variants": variants}
+        errors += [f"{name}: {e}" for e in check_config(configs[name])]
+    if errors:
+        print("Nothing imported:\n" + "\n".join(f"⚠ {e}" for e in errors))
+        return False
+    for name, config in configs.items():
+        save_config(name, config)
+        print(f"✅ {name}: {', '.join(config['variants'])}")
+    return True
 
 
 # ---- export ----
@@ -281,6 +306,8 @@ def main():
     p = commands.add_parser("edit", help="open the visual editor")
     p.add_argument("--port", type=int, default=8778, help="Port to serve on (default: 8778)")
     p.add_argument("--no-open", action="store_true", help="Do not open a browser window")
+    p = commands.add_parser("import", help="add palettes exported from the editor")
+    p.add_argument("file", type=Path)
     p = commands.add_parser("export", help="write gifs and sheets for saved variants")
     p.add_argument("variants", nargs="*", help="variant names (default: all)")
     p = commands.add_parser("site", help="write the editor as static files")
@@ -289,6 +316,8 @@ def main():
 
     if args.command == "edit":
         edit(args.port, not args.no_open)
+    elif args.command == "import":
+        sys.exit(0 if import_palettes(args.file) else 1)
     elif args.command == "export":
         sys.exit(0 if export(args.variants) else 1)
     else:

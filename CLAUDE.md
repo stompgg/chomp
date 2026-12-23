@@ -126,7 +126,7 @@ chomp/
 │   ├── generateSolidity.py          # Generate script/mons/Setup<Mon>.s.sol from CSV data
 │   ├── editData.py                  # Local visual editor: mon stats, move rows (writes + resyncs)
 │   ├── dataEditor.html              # Browser UI served by editData.py
-│   ├── spritePalettes.py            # Alternate sprite palettes: `edit` (visual editor), `export` (gifs + sheets per variant)
+│   ├── spritePalettes.py            # Alternate sprite palettes: `edit` (visual editor), `import` (add its exported palettes), `export` (gifs + sheets per variant)
 │   ├── spriteZones.py               # Splits sprites into part + role zones, so one source colour can recolour by context
 │   ├── paletteEditor.html           # Browser UI served by spritePalettes.py; owns the colour maths
 │   ├── test_spritePalettes.py       # Tests for the two above

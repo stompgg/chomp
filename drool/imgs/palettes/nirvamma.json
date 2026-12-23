@@ -18,7 +18,6 @@
     },
     "eyes": {
       "colors": [],
-      "locked": true,
       "marks": ["060608", "060606"]
     }
   },
@@ -89,21 +88,6 @@
   },
   "variants": {
     "shiny": {
-      "recipe": {
-        "outline": 0.35,
-        "contour": 0.5,
-        "tint": 0,
-        "parts": {
-          "hide": {
-            "mode": "ramp",
-            "stops": ["2a2433", "7a7488", "dcd8e4"]
-          },
-          "trousers": {
-            "mode": "ramp",
-            "stops": ["3a0f1c", "7a2233", "b04a4a"]
-          }
-        }
-      },
       "colors": {
         "hide/fill": {
           "442521": "2a2433",

@@ -16,45 +16,6 @@
   },
   "variants": {
     "shiny": {
-      "recipe": {
-        "outline": 0.35,
-        "contour": 0.5,
-        "tint": 0,
-        "parts": {
-          "bubble": {
-            "mode": "shift",
-            "hue": 100,
-            "chroma": 1,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          },
-          "cat": {
-            "mode": "shift",
-            "hue": 100,
-            "chroma": 1,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          },
-          "linework": {
-            "mode": "shift",
-            "hue": 100,
-            "chroma": 1,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          },
-          "pink": {
-            "mode": "shift",
-            "hue": -120,
-            "chroma": 1,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          }
-        }
-      },
       "colors": {
         "linework/fill": {
           "ffffff": "ffffff",

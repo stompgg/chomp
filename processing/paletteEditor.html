@@ -1,81 +1,100 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mon palette editor</title>
-<meta name="claude:search" content="A palette editor for pixel-art monster sprites. Pick a mon, choose a part such as fur, flame or horns, and shift, tint or remap its colour ramp while the front, back, damage, mini and micro sprites animate beside the originals. Outlines, inner lines and eyes are held separately. A zones view repaints which pixels belong to which part. Neutral grey tool, like a recolour or palette swap editor.">
+<meta name="claude:search" content="A colour palette editor for pixel art battle monsters. Pick a mon, tap a section of its large front sprite, such as fur, eyes or flame, and set each shade of that section with a colour picker while the sprite updates live. Palettes can be named, saved and exported. Dark, plain tool layout with a sprite recolouring canvas.">
 <style>
-/* Neutral greys throughout, so the page never biases how a sprite's colours read. */
 :root{color-scheme:dark;--bg:#1c1c1c;--panel:#262626;--well:#141414;--line:#404040;--ink:#f0f0f0;--dim:#b4b4b4;--on:#f0f0f0;--on-ink:#141414;--warn:#ffcf66}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;display:flex;flex-direction:column}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;display:flex;flex-direction:column}
 canvas{image-rendering:pixelated;display:block}
-h1{font-size:16px;margin:0;font-weight:600}
-h2{font-size:14px;margin:0;font-weight:600}
+h1{font-size:20px;margin:0;font-weight:650;text-transform:capitalize}
+h2{font-size:15px;margin:0;font-weight:600}
 p{margin:0}
 button,select,input,textarea{font:inherit;color:inherit}
-button,select,input[type=text]{background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:5px 10px;min-height:32px}
+button,select,input[type=text]{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 12px;min-height:36px}
 button{cursor:pointer}
 button:hover:not(:disabled){border-color:var(--dim)}
 button:disabled{opacity:.4;cursor:default}
 button[aria-pressed=true]{background:var(--on);color:var(--on-ink);border-color:var(--on)}
-:focus-visible{outline:2px solid #7db7ff;outline-offset:1px}
-input[type=range]{width:100%;accent-color:var(--ink);margin:0}
+:focus-visible{outline:2px solid #7db7ff;outline-offset:2px}
 .dim{color:var(--dim)} .warn{color:var(--warn)} [hidden]{display:none!important}
 .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-header{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid var(--line);flex:none}
+.group{display:flex;flex-direction:column;gap:6px}
+header{display:flex;gap:8px 16px;align-items:center;flex-wrap:wrap;padding:8px 16px;border-bottom:1px solid var(--line);flex:none}
 header .end{margin-left:auto}
-#msg{padding:6px 14px;background:var(--panel);border-bottom:1px solid var(--line);white-space:pre-line}
-main{flex:1;min-height:0;display:grid;grid-template-columns:84px minmax(0,1fr) 380px}
+#msg{padding:6px 16px;background:var(--panel);border-bottom:1px solid var(--line);white-space:pre-line;flex:none}
+main{flex:1;min-height:0;display:grid;grid-template-columns:84px minmax(0,1fr) 400px}
 #rail{overflow-y:auto;border-right:1px solid var(--line);padding:4px}
 #rail button{display:block;width:100%;padding:4px 0;border-color:transparent;background:none;font-size:13px;text-align:center}
 #rail button canvas{width:48px;height:48px;margin:auto}
 #rail button[aria-pressed=true]{background:var(--panel);color:inherit;border-color:var(--dim)}
 #rail i{font-style:normal;color:var(--warn)}
-#center{overflow-y:auto;display:flex;flex-direction:column}
+#center{display:flex;flex-direction:column;min-height:0}
+#colourView{flex:1;min-height:0;display:flex;flex-direction:column}
+#zoneView{flex:1;overflow-y:auto}
 #side{overflow-y:auto;border-left:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:14px}
-.bar{padding:8px 14px;border-bottom:1px solid var(--line);display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center}
-#stage{display:flex;flex-wrap:wrap;gap:14px;padding:14px;align-items:flex-end;background:var(--stage)}
-#stage figure{margin:0;display:flex;flex-direction:column;gap:4px}
-#stage figure>div{display:flex;gap:6px}
-#stage canvas{flex:none}
-#stage figcaption{font-size:13px;color:var(--stage-ink)}
-#stage.solo .was{display:none}
-#ideas{padding:12px 14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
-#thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:6px}
-#thumbs button{padding:4px;background:var(--stage);color:var(--stage-ink);font-size:13px}
-#thumbs canvas{width:96px;height:96px;margin:auto}
-.part{border:1px solid var(--line);border-radius:6px;padding:6px}
-.part.on{border-color:var(--on);background:var(--panel)}
-.part .name{flex:1;text-align:left;background:none;border-color:transparent;padding-left:4px;font-weight:600}
-.ramp{display:flex;gap:2px;margin-top:4px}
-.ramp div{flex:1;max-width:44px}
-.ramp span{display:block;height:12px;border-radius:2px 2px 0 0}
-.ramp input{display:block;width:100%;height:24px;border:0;padding:0;background:none;cursor:pointer}
-.ramp input::-webkit-color-swatch-wrapper{padding:0}
-.ramp input::-webkit-color-swatch{border:0;border-radius:0 0 2px 2px}
-.ramp input::-moz-color-swatch{border:0;border-radius:0 0 2px 2px}
-.ramp .fixed input{box-shadow:0 3px 0 var(--warn)}
-#parts{display:flex;flex-direction:column;gap:6px}
-.slide{display:grid;grid-template-columns:104px 1fr 48px;gap:8px;align-items:center;min-height:30px}
-.slide output{text-align:right;font-variant-numeric:tabular-nums}
-.group{display:flex;flex-direction:column;gap:4px}
-#stops{display:flex;gap:8px}#stops label{flex:1}#stops input{display:block;width:100%;height:36px;padding:0;border:0;background:none}
+.bar{padding:8px 16px;border-bottom:1px solid var(--line);display:flex;gap:6px 14px;flex-wrap:wrap;align-items:center;flex:none}
+#names{display:flex;gap:6px;flex-wrap:wrap}
+#names i{font-style:normal;color:var(--warn)}#names [aria-pressed=true] i{color:#a35b00}
+#rename input{width:130px}
+#stage{flex:1;min-height:240px;position:relative;background:var(--stage);color:var(--stage-ink);overflow:hidden}
+#big{position:absolute;inset:0;margin:auto;cursor:pointer;touch-action:manipulation}
+#under{position:absolute;left:16px;right:16px;bottom:8px;text-align:center;pointer-events:none}
+#stageBar{border-top:1px solid var(--line)}
+#backs button{width:36px;padding:0}
+#views{display:flex;gap:6px;padding:8px 16px;overflow-x:auto;flex:none}
+#views button{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:2px;min-width:84px;padding:6px 8px;font-size:13px}
+#views small{font-size:13px;color:var(--dim)}#views [aria-pressed=true] small{color:inherit}
+.part{border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.part.on{border-color:var(--key)}
+.part header{padding:0;border:0;flex-wrap:nowrap;gap:10px}
+.part header canvas{flex:none;background:var(--stage);border-radius:4px}
+.part header h2{flex:1;border-left:4px solid var(--key);padding-left:8px;text-transform:capitalize}
+#parts{display:flex;flex-direction:column;gap:8px}
+.ramps{display:flex;flex-wrap:wrap;gap:8px 16px}
+.ramps>div{flex:0 1 auto}.ramps>.fill{flex:1 1 100%}
+.ramps span{font-size:13px;color:var(--dim)}
+.ramp{display:flex;border-radius:6px;margin-top:2px}
+.ramp button{border:0;border-radius:0;min-width:32px;height:44px;padding:0;background:var(--c);position:relative;box-shadow:inset 0 0 0 1px #ffffff26}
+.lines .ramp button{height:36px;width:40px}
+.ramp button:first-child{border-radius:6px 0 0 6px}.ramp button:last-child{border-radius:0 6px 6px 0}.ramp button:only-child{border-radius:6px}
+.ramp button[aria-pressed=true]{background:var(--c);z-index:1;box-shadow:0 0 0 2px var(--bg),0 0 0 4px #fff}
+.ramp .new::after,.ramp .edited::before{content:'';position:absolute;border-radius:50%;width:8px;height:8px;top:4px;right:4px;background:#fff;box-shadow:0 0 0 1px #000}
+.ramp .new::after{border-radius:0;top:auto;bottom:4px;right:4px}
+#picker{scroll-margin:12px;display:grid;gap:10px;background:var(--well);border-radius:6px;padding:10px}
+#sv{position:relative;height:150px;border-radius:4px;cursor:crosshair;touch-action:none;background:linear-gradient(#0000,#000),linear-gradient(90deg,#fff,hsl(var(--h) 100% 50%))}
+#sv i{position:absolute;width:18px;height:18px;margin:-9px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #000,inset 0 0 0 1px #000;pointer-events:none}
+#hue{-webkit-appearance:none;appearance:none;width:100%;height:24px;margin:0;border-radius:4px;background:linear-gradient(90deg,red,#ff0,lime,cyan,blue,#f0f,red)}
+#hue::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:32px;border-radius:4px;border:2px solid #fff;background:hsl(var(--h) 100% 50%);box-shadow:0 0 0 1px #000}
+#hue::-moz-range-thumb{width:10px;height:28px;border-radius:4px;border:2px solid #fff;background:hsl(var(--h) 100% 50%);box-shadow:0 0 0 1px #000}
+#hex{width:100px;font-family:ui-monospace,monospace;font-size:16px}
+#orig::before{content:'';display:inline-block;width:14px;height:14px;border-radius:3px;margin-right:6px;vertical-align:-2px;background:var(--was);box-shadow:0 0 0 1px #ffffff40}
+#link input{width:20px;height:20px;margin:0;accent-color:var(--ink)}
 #zoneWrap{padding:14px;background:var(--stage);overflow:auto}
 #zoneCanvas{cursor:crosshair;touch-action:none;margin:auto}
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;width:min(620px,92vw)}
 dialog::backdrop{background:#000a}
-textarea{width:100%;height:260px;background:var(--well);border:1px solid var(--line);font:13px/1.4 ui-monospace,monospace}
+textarea{width:100%;height:200px;background:var(--well);border:1px solid var(--line);font:13px/1.4 ui-monospace,monospace}
 #load{padding:40px;font-size:16px}
 @media(max-width:1000px){
   html,body{height:auto}
+  body{display:block}
   main{display:block}
+  #center,#colourView{display:contents}
   #rail{display:flex;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line)}
   #rail button{flex:none;width:72px}
+  #stage{position:sticky;top:0;z-index:5;height:min(40vh,420px);min-height:200px}
   #side{border-left:0;border-top:1px solid var(--line)}
-  button,select,input[type=text]{min-height:40px}
+  button,select,input[type=text]{min-height:44px;font-size:16px}
+  .bar{padding:8px 12px}#rename{flex:1 1 190px;flex-wrap:nowrap}#rename input{flex:1;width:0}
+  .lines .ramp button{height:44px;width:44px}
+  #sv{height:130px}#hue{height:36px}
+  #picker{scroll-margin-top:calc(min(40vh,420px) + 72px);gap:8px;padding:8px}
+  .part{gap:6px}
 }
 </style>
 </head>
@@ -83,78 +102,79 @@ textarea{width:100%;height:260px;background:var(--well);border:1px solid var(--l
 <div id="load">Loading sprites…</div>
 <header hidden id="head">
   <h1 id="title"></h1>
-  <label class="row">Variant <select id="variant"></select></label>
-  <button id="newVariant">New from this</button>
-  <button id="dropVariant">Remove from this mon</button>
+  <button id="fix"></button>
   <span class="row end">
     <button id="undo">Undo</button><button id="redo">Redo</button>
-    <button id="save"></button>
+    <button id="save">Save</button><button id="export">Export</button>
   </span>
 </header>
 <p id="msg" role="status" hidden></p>
 <main hidden id="main">
   <nav id="rail" aria-label="Mons"></nav>
   <section id="center">
-    <div class="bar">
-      <span class="row" id="tabs"><button data-tab="colour">Colours</button><button data-tab="zones">Zones</button></span>
-      <span class="row" id="colourBar">
-        <button id="compare">Show originals</button>
-      </span>
-      <button id="play">Play</button>
-      <span class="row" id="backs" role="group" aria-label="Backdrop"></span>
-    </div>
     <div id="colourView">
-      <div id="stage"></div>
-      <div id="ideas">
-        <div class="row"><h2 id="ideasFor"></h2><span class="row" id="ideaTabs"></span><button id="reroll">Shuffle</button></div>
-        <div id="thumbs"></div>
+      <div class="bar">
+        <span id="names" role="group" aria-label="Palettes"></span>
+        <button id="newPalette"></button>
+        <form class="row" id="rename"><input type="text" id="paletteName" aria-label="Palette name"><button>Rename</button></form>
+        <button id="dropPalette">Delete</button>
       </div>
+      <div id="stage"><canvas id="big" role="img"></canvas><div id="under"></div></div>
+      <div class="bar" id="stageBar">
+        <button id="outline">Outline sections</button>
+        <button id="peek">Hold for original</button>
+        <button id="play"></button>
+        <span class="row" id="backs" role="group" aria-label="Backdrop"></span>
+      </div>
+      <div id="views" role="group" aria-label="Sprites"></div>
     </div>
     <div id="zoneView">
       <div class="bar">
         <label class="row">Sprite <select id="zAnim"></select></label>
         <span class="row"><button id="zPrev" aria-label="Previous frame">‹</button><span id="zFrame"></span><button id="zNext" aria-label="Next frame">›</button></span>
         <span class="row" id="zShow" role="group" aria-label="Show"></span>
-        <span id="zInfo" class="dim">Point at a pixel to see its zone</span>
+        <span id="zInfo" class="dim">Point at a pixel to see its section</span>
       </div>
       <div id="zoneWrap"><canvas id="zoneCanvas"></canvas></div>
     </div>
   </section>
   <aside id="side">
-    <div id="colourSide" class="group" style="gap:14px">
-      <div class="group">
-        <div class="row"><h2 style="flex:1">Parts</h2><button id="selAll">Select all</button></div>
-        <p class="dim">Shift-click to select several. Click a colour's lower half to set it by hand.</p>
-      </div>
+    <div id="colourSide" class="group" style="gap:12px">
+      <p class="dim" id="hint"></p>
       <div id="parts"></div>
-      <div class="group" id="controls"></div>
-      <div class="group" id="lineControls"><h2>Lines</h2>
-        <p class="dim">How far outlines and inner lines follow the part they belong to. At 0 they never change.</p></div>
     </div>
     <div id="zoneSide" class="group" style="gap:14px">
+      <p class="dim">For when a pixel belongs to the wrong section. This changes the sections, not the colours.</p>
       <div class="group"><h2>Tool</h2><div class="row" id="zTool"></div></div>
       <div class="group"><h2>Move pixels to</h2><div class="row" id="zPart"></div>
-        <form class="row" id="addPart"><input type="text" id="partName" placeholder="New part name" aria-label="New part name" style="flex:1"><button>Add part</button></form></div>
+        <form class="row" id="addPart"><input type="text" id="partName" placeholder="New section name" aria-label="New section name" style="flex:1"><button>Add section</button></form></div>
       <div class="group"><h2>As</h2><div class="row" id="zRole"></div></div>
       <div class="group"><h2>Apply to</h2><div class="row" id="zScope"></div></div>
-      <p class="dim">An area is one connected patch of a single colour in a single zone. The micro icon takes its zones from the mini, so it has no canvas here.</p>
-      <button id="zReset">Reset this sprite to the automatic zones</button>
+      <p class="dim">An area is one connected patch of a single colour in a single section. The micro icon takes its sections from the mini, so it has no canvas here.</p>
+      <button id="zReset">Reset this sprite to the automatic sections</button>
     </div>
   </aside>
 </main>
+<div id="picker" hidden>
+  <div id="sv" tabindex="0" role="application" aria-label="Saturation and brightness. Use the arrow keys."><i></i></div>
+  <input type="range" id="hue" min="0" max="359" aria-label="Hue">
+  <div class="row"><input type="text" id="hex" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Hex colour"><button id="orig"></button></div>
+  <label class="row" id="link"><input type="checkbox" id="linkBox"><span id="linkText"></span></label>
+</div>
 <dialog id="copyBox">
-  <div class="group" style="gap:10px"><h2 id="copyTitle"></h2>
-  <p>This page can't write to the repo. Replace the file with this text, or paste it to Claude and ask for it to be saved.</p>
+  <div class="group" style="gap:12px"><h2>Export</h2>
+  <p id="copyAbout"></p>
   <textarea id="copyText" readonly aria-label="Palette file"></textarea>
-  <div class="row"><button id="copyBtn">Copy</button><button id="copyClose">Close</button><button id="discard">Discard my changes to this mon</button></div></div>
+  <div class="row"><button id="copyBtn">Copy</button><button id="fileBtn">Download file</button><button id="pngBtn">Download this sprite as PNG</button><button id="copyClose">Close</button></div>
+  <p id="copyMsg" role="status" class="warn"></p>
+  <button id="discard">Discard my unsaved changes to this mon</button></div>
 </dialog>
 
 <script>
-// ---- Colour maths (OKLab / OKLCh) ----
+// ---- Colour maths ----
 const ROLES = ['fill', 'outline', 'contour'], CLEAR = 255;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
-const rad = d => d * Math.PI / 180;
+const polar = (L, C, h) => [L, C * Math.cos(h * Math.PI / 180), C * Math.sin(h * Math.PI / 180)];
 
 function toLab(hex) {
   const [r, g, b] = [0, 2, 4].map(i => { const v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; });
@@ -173,82 +193,45 @@ function toHex([L, a, b]) {
   if (!fits(1)) { let lo = 0, hi = 1; for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; } k = lo; }
   return toLinear([L, a * k, b * k]).map(v => { v = clamp(v, 0, 1); return Math.round(255 * (v <= .0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - .055)).toString(16).padStart(2, '0'); }).join('');
 }
-const chromaOf = lab => Math.hypot(lab[1], lab[2]);
-const hueOf = lab => (Math.atan2(lab[2], lab[1]) * 180 / Math.PI + 360) % 360;
-const polar = (L, C, h) => [L, C * Math.cos(rad(h)), C * Math.sin(rad(h))];
-
-// ---- Recipes: what a variant's sliders mean ----
-const NEW_RECIPE = () => ({ outline: .35, contour: .5, tint: 0, parts: {} });
-const SHIFT = { mode: 'shift', hue: 0, chroma: 1, light: 0, contrast: 1, twist: 0 };
-const TINT = { mode: 'tint', hue: 250, chroma: .1, light: 0, contrast: 1, twist: 0 };
-
-/** The part's own fill shades, dark to light. Lines are left out, or black would set every ramp's floor. */
-function rampOf(mon, p) {
-  const used = [...slotsOf(mon)].filter(([z]) => z / 3 === p).flatMap(([, m]) => [...m.keys()]);
-  const shades = used.filter(i => !mon.lines.includes(mon.colors[i - 1]));
-  const all = [...slotsOf(mon)].filter(([z]) => Math.floor(z / 3) === p).flatMap(([, m]) => [...m.keys()]);
-  return [...new Set(shades.length ? shades : all)].sort((a, b) => mon.lab[a][0] - mon.lab[b][0]);
+function toHsv(hex) {
+  const [r, g, b] = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255), v = Math.max(r, g, b), d = v - Math.min(r, g, b);
+  const h = !d ? 0 : v === r ? ((g - b) / d + 6) % 6 : v === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, v ? d / v : 0, v];
 }
-function rampInfo(mon, p) {
-  mon.info ??= [];
-  if (!mon.info[p]) {
-    const ramp = rampOf(mon, p), labs = ramp.map(i => mon.lab[i]), n = labs.length || 1;
-    const mean = [0, 1, 2].map(k => labs.reduce((s, l) => s + l[k], 0) / n);
-    mon.info[p] = { ramp, lo: labs[0]?.[0] ?? 0, hi: labs.at(-1)?.[0] ?? 1, mean, hue: hueOf(mean), chroma: labs.reduce((s, l) => s + chromaOf(l), 0) / n };
-  }
-  return mon.info[p];
-}
-function shade(info, r, hex, lab) {
-  if (r?.swaps?.[hex]) return toLab(r.swaps[hex]);
-  if (!r || !r.mode) return lab;
-  const { lo, hi } = info, t = hi > lo ? clamp((lab[0] - lo) / (hi - lo), 0, 1) : .5;
-  if (r.mode === 'ramp') {
-    const [a, b, c] = r.stops.map(toLab), out = t < .5 ? mix(a, b, t * 2) : mix(b, c, t * 2 - 1);
-    // Anything darker than the ramp itself (a black line) stays proportionally darker than its end.
-    return lab[0] < lo ? out.map(v => v * lab[0] / lo) : out;
-  }
-  const mid = (lo + hi) / 2, L = lab[0] === 0 ? 0 : clamp(mid + (lab[0] - mid) * r.contrast + r.light * Math.min(1, lab[0] * 4), 0, 1);
-  const twist = r.twist * (2 * t - 1);
-  if (r.mode === 'tint') return polar(L, r.chroma * Math.min(1, (4 * L * (1 - L)) ** .5 * 1.15), r.hue + twist);
-  return polar(L, chromaOf(lab) * r.chroma, hueOf(lab) + r.hue + twist);
-}
-const isPlain = r => !r || (!Object.keys(r.swaps ?? {}).length && (!r.mode || (r.mode === 'shift' && !(r.hue % 360) && r.chroma === 1 && !r.light && r.contrast === 1 && !r.twist)));
-const isLocked = (mon, recipe, p) => recipe.parts[mon.parts[p].name]?.locked ?? mon.parts[p].locked;
+const fromHsv = ([h, s, v]) => [5, 3, 1].map(n => { const k = (n + h / 60) % 6; return Math.round(255 * (v - v * s * Math.max(0, Math.min(k, 4 - k, 1)))).toString(16).padStart(2, '0'); }).join('');
 
-/** Every colour a recipe changes, as {"part/role": {from: to}}. This is what gets saved and exported. */
-function resolve(mon, recipe) {
+// ---- Palettes ----
+// A palette is {"section/role": {original hex: new hex}}. In memory it holds only what differs from the original.
+function changesIn(colors) {
   const out = {};
-  for (const [zone, used] of slotsOf(mon)) {
-    const p = Math.floor(zone / 3), role = zone % 3, part = mon.parts[p], r = recipe.parts[part.name];
-    if (isLocked(mon, recipe, p) || (isPlain(r) && !(recipe.tint > 0))) continue;
-    const info = rampInfo(mon, p), colors = {};
-    for (const i of [...used.keys()].sort((a, b) => a - b)) {
-      const from = mon.colors[i - 1], lab = mon.lab[i];
-      let to = shade(info, r, from, lab);
-      if (role) {
-        to = mix(lab, to, recipe[ROLES[role]]);
-        if (recipe.tint > 0) {
-          const body = shade(info, r, '', info.mean), c = polar(0, .1 * recipe.tint * Math.min(1, chromaOf(body) / .06), hueOf(body));
-          to = [to[0] + .2 * recipe.tint * (1 - to[0]), to[1] * (1 - recipe.tint) + c[1], to[2] * (1 - recipe.tint) + c[2]];
-        }
-      }
-      colors[from] = to === lab ? from : toHex(to);
-    }
-    out[`${part.name}/${ROLES[role]}`] = colors;
+  for (const slot of Object.keys(colors).sort()) {
+    const list = Object.entries(colors[slot]).filter(([from, to]) => from !== to).sort(([a], [b]) => a < b ? -1 : 1);
+    if (list.length) out[slot] = Object.fromEntries(list);
+  }
+  return out;
+}
+/** The saved form also lists the unchanged colours of every section it touches, so export can tell "left alone" from "never seen". */
+function fullColors(mon, changes) {
+  const out = {}, touched = new Set(Object.keys(changes).map(s => s.split('/')[0]));
+  for (const [zone, used] of [...slotsOf(mon)].sort(([a], [b]) => a - b)) {
+    const part = mon.parts[Math.floor(zone / 3)].name, slot = `${part}/${ROLES[zone % 3]}`; if (!touched.has(part)) continue;
+    out[slot] = Object.fromEntries([...used.keys()].sort((a, b) => a - b).map(i => [mon.colors[i - 1], changes[slot]?.[mon.colors[i - 1]] ?? mon.colors[i - 1]]));
   }
   return out;
 }
 
 // ---- Sprites ----
-function slotsOf(mon) {
-  if (!mon.slots) {
-    mon.slots = new Map();
-    for (const a of Object.values(mon.anims)) for (let i = 0; i < a.index.length; i++) if (a.index[i]) {
-      const z = a.zones[i]; let m = mon.slots.get(z); if (!m) mon.slots.set(z, m = new Map());
+/** zone -> colour index -> pixels, over every sprite of the mon or in one of them. */
+function slotsOf(mon, view = '') {
+  mon.slots ??= {};
+  if (!mon.slots[view]) {
+    const all = mon.slots[view] = new Map();
+    for (const a of view ? [mon.anims[view]] : Object.values(mon.anims)) for (let i = 0; i < a.index.length; i++) if (a.index[i]) {
+      const z = a.zones[i]; let m = all.get(z); if (!m) all.set(z, m = new Map());
       m.set(a.index[i], (m.get(a.index[i]) ?? 0) + 1);
     }
   }
-  return mon.slots;
+  return mon.slots[view];
 }
 const abgr = hex => (0xff000000 | parseInt(hex.slice(4, 6), 16) << 16 | parseInt(hex.slice(2, 4), 16) << 8 | parseInt(hex.slice(0, 2), 16)) >>> 0;
 /** zone * 64 + colour index -> pixel */
@@ -270,6 +253,15 @@ function deriveMicro(mon) {
   const { mini, micro } = mon.anims;
   if (micro) micro.zones = micro.zones.map((z, i) => micro.index[i] ? mini.zones[micro.source[i]] : CLEAR);
 }
+/** The box the art ever fills, with a pixel to spare, so previews aren't mostly empty space. */
+function boxOf(a) {
+  if (!a.box) {
+    let l = a.width, t = a.height, r = 0, b = 0; const n = a.width * a.height;
+    a.index.forEach((c, i) => { if (c) { const x = i % a.width, y = Math.floor(i % n / a.width); l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); b = Math.max(b, y); } });
+    a.box = { x: l - 1, y: t - 1, w: r - l + 3, h: b - t + 3 };
+  }
+  return a.box;
+}
 </script>
 
 <script>
@@ -277,11 +269,13 @@ function deriveMicro(mon) {
 const $ = id => document.getElementById(id), LOCAL = ['127.0.0.1', 'localhost'].includes(location.hostname);
 const VIEWS = { front: 'Front', back: 'Back', front_damage: 'Front, hit', front_damage_2: 'Front, hit 2', mini: 'Mini', micro: 'Micro' };
 const BACKS = [['Slate', '#6e828a', '#111'], ['Dark', '#15161c', '#ddd'], ['Light', '#e8e8e4', '#222'], ['Grass', '#5f8f4e', '#111']];
-const PART_HUES = [25, 245, 95, 145, 310, 60, 195, 0, 275, 120];
-let mons = [], M, V = 'alt', tab = 'colour', sel = new Set([0]), playing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
-let ideas = 'hue', seed = 1, clock = 0, back = 0;
+const ROLE_NAMES = ['Shades', 'Outline', 'Inner lines'], ONE = ['shade', 'outline', 'inner line'], PART_HUES = [25, 245, 95, 145, 310, 60, 195, 0, 275, 120];
+const key = p => '#' + toHex(polar(.72, .17, PART_HUES[p % 10]));
+let mons = [], M, V = null, tab = 'colour', view = 'front', sel = null, playing = false, outlined = true, peeking = false, clock = 0, back = 0;
+let hot = null, flash = 0, linked = false, hsv = [0, 0, 0], drag = null, db = null, downloads = null;
 const zone = { anim: 'front', frame: 0, tool: 'area', part: 0, role: 'keep', scope: 'frames', show: 'both', hover: null };
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const btn = (label, on, click) => el('button', { type: 'button', textContent: label, ariaPressed: String(on), onclick: click });
 const say = (text, bad) => { $('msg').hidden = !text; $('msg').textContent = text ?? ''; $('msg').className = bad ? 'warn' : ''; };
 
 // ---- Loading ----
@@ -303,8 +297,10 @@ async function load() {
       for (const k of ['index', 'zones', 'auto', 'source']) if (a[k]) a[k] = await unpack(a[k]);
       if (a.source) a.source = new Int32Array(a.source.buffer);
     }));
-    mon.config.variants ??= {};
-    mon.past = []; mon.future = []; mon.saved = JSON.stringify({ ...configOf(mon), variants: mon.config.variants }); mon.original = { config: mon.saved, parts: structuredClone(mon.parts), zones: Object.fromEntries(Object.entries(mon.anims).map(([k, a]) => [k, a.zones.slice()])) };
+    mon.pal = {}; mon.base = {}; mon.outlines = {}; mon.past = []; mon.future = [];
+    for (const [name, v] of Object.entries(mon.config.variants ?? {})) { mon.pal[name] = changesIn(v.colors); mon.base[name] = JSON.stringify(mon.pal[name]); }
+    mon.repo = { ...mon.base }; mon.repoZones = mon.baseZones = zonesText(mon);
+    mon.original = { parts: mon.parts, configParts: mon.config.parts, zones: Object.fromEntries(Object.entries(mon.anims).map(([k, a]) => [k, a.zones.slice()])) };
     restoreDraft(mon);
   }));
 }
@@ -327,47 +323,77 @@ function runsOf(a) {
 }
 const M_of = a => mons.find(m => Object.values(m.anims).includes(a));
 const zoneName = (mon, z) => `${mon.parts[Math.floor(z / 3)].name}/${ROLES[z % 3]}`;
-function configOf(mon) {
+function zonesOf(mon) {
   const paint = {};
-  for (const [view, a] of Object.entries(mon.anims)) if (a.auto) { const frames = runsOf(a); if (Object.keys(frames).length) paint[`${mon.name}_${view}`] = { art: a.art, frames }; }
-  const variants = {};
-  for (const [name, v] of Object.entries(mon.config.variants)) variants[name] = { recipe: v.recipe, colors: resolve(mon, v.recipe) };
-  return { lines: mon.config.lines, parts: mon.config.parts, ...(Object.keys(paint).length && { paint }), variants };
+  for (const [v, a] of Object.entries(mon.anims)) if (a.auto) { const frames = runsOf(a); if (Object.keys(frames).length) paint[`${mon.name}_${v}`] = { art: a.art, frames }; }
+  return { parts: mon.config.parts, ...(Object.keys(paint).length && { paint }) };
 }
-const snapshot = mon => JSON.stringify(configOf(mon));
-const isDirty = mon => (mon.dirty ??= snapshot(mon) !== mon.saved);
+const zonesText = mon => mon.zoneText ??= JSON.stringify(zonesOf(mon));
+const variantsOf = (mon, names) => Object.fromEntries(names.map(n => [n, { colors: fullColors(mon, mon.pal[n]) }]));
+const configOf = mon => ({ lines: mon.config.lines, ...zonesOf(mon), variants: variantsOf(mon, Object.keys(mon.pal).filter(n => Object.keys(mon.pal[n]).length)) });
+const palText = (mon, n) => mon.pal[n] && JSON.stringify(mon.pal[n]);
+const unsaved = mon => [...new Set([...Object.keys(mon.pal), ...Object.keys(mon.base)])].filter(n => (palText(mon, n) ?? '{}') !== (mon.base[n] ?? '{}'));
+const zonesMovedIn = mon => zonesText(mon) !== mon.baseZones;
+const isDirty = mon => unsaved(mon).length > 0 || (LOCAL && zonesMovedIn(mon));
 
-const draftKey = mon => `chomp-palettes:${mon.name}`;
+/** Unsaved work is kept in this browser as it happens, so a reload loses nothing. */
+const draftKey = mon => `chomp-palettes-2:${mon.name}`;
 function keepDraft(mon) {
   if (LOCAL) return;
   try {
-    if (!isDirty(mon)) return localStorage.removeItem(draftKey(mon));
+    const names = unsaved(mon), moved = zonesMovedIn(mon); if (!names.length && !moved) return localStorage.removeItem(draftKey(mon));
     const zones = {};
-    for (const [k, a] of Object.entries(mon.anims)) if (a.auto) zones[k] = { art: a.art, px: [...a.zones].flatMap((z, i) => z !== a.auto[i] ? [i, z] : []) };
-    localStorage.setItem(draftKey(mon), JSON.stringify({ parts: mon.parts, config: mon.config, zones }));
+    if (moved) for (const [k, a] of Object.entries(mon.anims)) if (a.auto) zones[k] = { art: a.art, px: [...a.zones].flatMap((z, i) => z !== a.auto[i] ? [i, z] : []) };
+    localStorage.setItem(draftKey(mon), JSON.stringify({ palettes: Object.fromEntries(names.map(n => [n, mon.pal[n] ?? null])), ...(moved && { parts: mon.parts, configParts: mon.config.parts, zones }) }));
   } catch { /* private window: the page still works, it just forgets */ }
 }
 function restoreDraft(mon) {
   if (LOCAL) return;
   try {
     const d = JSON.parse(localStorage.getItem(draftKey(mon))); if (!d) return;
-    if (Object.entries(d.zones).some(([k, z]) => mon.anims[k]?.art !== z.art)) return;
-    mon.parts = d.parts; mon.config = d.config;
-    for (const [k, z] of Object.entries(d.zones)) { const a = mon.anims[k]; a.zones = a.auto.slice(); for (let i = 0; i < z.px.length; i += 2) a.zones[z.px[i]] = z.px[i + 1]; }
-    deriveMicro(mon); mon.slots = mon.info = null;
+    if (d.zones && Object.entries(d.zones).every(([k, z]) => mon.anims[k]?.art === z.art)) {
+      mon.parts = d.parts; mon.config.parts = d.configParts;
+      for (const [k, z] of Object.entries(d.zones)) { const a = mon.anims[k]; a.zones = a.auto.slice(); for (let i = 0; i < z.px.length; i += 2) a.zones[z.px[i]] = z.px[i + 1]; }
+      zonesMoved(mon);
+    }
+    for (const [n, colors] of Object.entries(d.palettes)) if (colors) mon.pal[n] = changesIn(colors); else delete mon.pal[n];
   } catch { /* unreadable draft: start from the saved palettes */ }
 }
+/** Palettes saved to this page. One the person has already changed here keeps their version, as unsaved. */
+async function openStore() {
+  if (LOCAL || !window.claude?.use) return;
+  window.claude.use('downloads').then(d => { downloads = d; });
+  const store = await window.claude.use('db'); if (!store) return;
+  const { docs } = await store.collection('palettes').get();
+  for (const doc of docs) try {
+    const d = doc.data(), mon = mons.find(m => m.name === d.mon); if (!mon || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(d.name)) continue;
+    const colors = JSON.parse(d.colors); if (Object.values(colors).some(m => Object.entries(m).flat().some(c => !/^[0-9a-f]{6}$/.test(c)))) continue;
+    const saved = changesIn(colors), mine = (palText(mon, d.name) ?? '{}') !== (mon.base[d.name] ?? '{}');
+    mon.base[d.name] = JSON.stringify(saved); if (!mine) mon.pal = { ...mon.pal, [d.name]: saved }; mon.lut = null;
+  } catch { /* skip a damaged entry */ }
+  db = store; mons.forEach(keepDraft); refresh();
+}
 async function save() {
-  if (!LOCAL) {
-    $('copyTitle').textContent = `drool/imgs/palettes/${M.name}.json`; $('copyText').value = pretty(configOf(M)) + '\n'; $('copyBtn').textContent = 'Copy'; $('copyBox').showModal(); return;
-  }
-  const mon = M, text = snapshot(mon);
+  const mon = M, names = unsaved(mon);
+  $('save').disabled = true;
   try {
-    const res = await fetch('save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mon: mon.name, config: JSON.parse(text) }) });
-    const { errors } = await res.json();
-    if (errors.length) return say(`Not saved.\n${errors.join('\n')}`, true);
-    mon.saved = text; mon.dirty = null; say(`Saved drool/imgs/palettes/${mon.name}.json. Write the sprites with: python processing/spritePalettes.py export`); refresh();
-  } catch (e) { say(`Not saved: the editor server didn't answer (${e.message}).`, true); }
+    if (LOCAL) {
+      const config = configOf(mon), done = { ...mon.pal }, zones = zonesText(mon);
+      const res = await fetch('save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mon: mon.name, config }) }), { errors } = await res.json();
+      if (errors.length) { say(`Not saved.\n${errors.join('\n')}`, true); return refresh(); }
+      mon.base = Object.fromEntries(Object.entries(done).map(([n, c]) => [n, JSON.stringify(c)])); mon.baseZones = zones;
+      say(`Saved to drool/imgs/palettes/${mon.name}.json. Write the sprites with: python processing/spritePalettes.py export`);
+    } else if (!db) say('Your changes are kept in this browser, but this view can\'t save them to the page. Use Export to keep a copy.', true);
+    else {
+      for (const n of names) {
+        const text = palText(mon, n), doc = db.doc(`palettes/${mon.name}:${n}`);
+        if (text && text !== '{}') { await doc.set({ mon: mon.name, name: n, colors: JSON.stringify(fullColors(mon, JSON.parse(text))) }); mon.base[n] = text; }
+        else { await doc.delete(); delete mon.base[n]; }
+      }
+      keepDraft(mon); say(`Saved ${names.join(', ')} for ${mon.name}.`);
+    }
+  } catch (e) { say(LOCAL ? `Not saved: the editor server didn't answer (${e.message}).` : `Not saved to the page (${e.code ?? e.message}). Your changes are still kept in this browser; use Export to keep a copy.`, true); }
+  refresh();
 }
 function pretty(v, pad = '') {
   if (Array.isArray(v) || v === null || typeof v !== 'object') return JSON.stringify(v);
@@ -375,140 +401,182 @@ function pretty(v, pad = '') {
   return rows.length ? `{\n${rows.join(',\n')}\n${pad}}` : '{}';
 }
 
-// ---- Editing, with undo ----
-const recipeOf = (mon = M) => mon.config.variants[V]?.recipe ?? NEW_RECIPE();
-function changed(mon) { mon.dirty = null; mon.lut = null; keepDraft(mon); }
-function push(step) { M.past.push(step); M.future = []; changed(M); refresh(); }
-/** Edits the current variant. `live` changes (a slider mid-drag) join the step opened when the drag began. */
-let drag = null;
-function editRecipe(change, live) {
-  const before = drag ?? JSON.stringify(M.config.variants);
-  const variants = JSON.parse(JSON.stringify(M.config.variants)), v = variants[V] ??= { recipe: NEW_RECIPE() };
-  change(v.recipe); M.config.variants = variants; M.lut = null; M.dirty = null;
-  if (live) { drag = before; paintAll(); return; }
-  drag = null; const after = JSON.stringify(variants);
-  if (before !== after) push({ undo: m => m.config.variants = JSON.parse(before), redo: m => m.config.variants = JSON.parse(after) }); else refresh();
+/** Everything that isn't in the repo yet, in the form `spritePalettes.py import` reads. */
+function exportText() {
+  const out = {};
+  for (const mon of mons) {
+    const names = Object.keys(mon.pal).filter(n => palText(mon, n) !== '{}' && palText(mon, n) !== mon.repo[n]), moved = zonesText(mon) !== mon.repoZones;
+    if (names.length || moved) out[mon.name] = { ...(moved && zonesOf(mon)), variants: variantsOf(mon, names) };
+  }
+  return Object.keys(out).length ? pretty(out) + '\n' : '';
 }
+async function saveFile(filename, data) {
+  $('copyMsg').textContent = '';
+  if (!downloads) { const a = el('a', { href: URL.createObjectURL(new Blob([data])), download: filename }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); return; }
+  try { await downloads.save({ filename, data }); } catch (e) { if (e.code !== 'declined') $('copyMsg').textContent = `The file couldn't be saved here (${e.code ?? e.message}).${filename.endsWith('json') ? ' Use Copy instead.' : ''}`; }
+}
+function openExport() {
+  const text = exportText(), names = Object.keys(text ? JSON.parse(text) : {});
+  $('copyText').value = text; $('copyText').hidden = !text; $('copyBtn').disabled = $('fileBtn').disabled = !text; $('copyBtn').textContent = 'Copy'; $('copyMsg').textContent = '';
+  $('fileBtn').hidden = $('pngBtn').hidden = !LOCAL && !downloads; $('discard').hidden = !isDirty(M) && !zonesMovedIn(M);
+  $('copyAbout').textContent = text ? `New work on ${names.join(', ')}. Add it to the game's palettes with: python processing/spritePalettes.py import palettes.json` : 'There are no new palettes to export yet.';
+  $('copyBox').showModal();
+}
+function pngOf() {
+  const a = M.anims[view], b = boxOf(a), s = a.width === 96 ? 8 : 16, small = el('canvas'), c = el('canvas', { width: b.w * s, height: b.h * s }), g = c.getContext('2d');
+  draw(small, a, frameOf(a), lut(M)); g.imageSmoothingEnabled = false; g.drawImage(small, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
+  return new Promise(done => c.toBlob(done));
+}
+
+// ---- Editing, with undo ----
+const now = () => (V && M.pal[V]) || {};
+function push(step) { M.past.push(step); M.future = []; M.lut = null; keepDraft(M); refresh(); }
 function step(from, to, way) {
   const s = M[from].pop(); if (!s) return;
-  s[way](M); M[to].push(s); changed(M); refresh();
+  s[way](M); M[to].push(s); M.lut = null; keepDraft(M); refresh();
 }
-const targets = () => [...sel].filter(p => p < M.parts.length && !isLocked(M, recipeOf(), p));
-const editParts = (change, live) => editRecipe(r => { for (const p of targets()) { const name = M.parts[p].name, was = r.parts[name] ?? {}; r.parts[name] = { ...change(was, p), ...(was.swaps && { swaps: was.swaps }), ...('locked' in was && { locked: was.locked }) }; } }, live);
+/** Each change is [palette name, before, after]; undefined means the palette doesn't exist. */
+function changePalettes(changes) {
+  const put = side => m => { const pal = { ...m.pal }; for (const c of changes) { if (c[side]) { pal[c[0]] = c[side]; V = c[0]; } else delete pal[c[0]]; } m.pal = pal; if (V && !pal[V]) V = null; };
+  put(2)(M); push({ undo: put(1), redo: put(2) });
+}
+const freeName = stem => { let k = 1; while (M.pal[`${stem}-${k}`] || M.base[`${stem}-${k}`]) k++; return `${stem}-${k}`; };
+const slotName = s => `${M.parts[s.p].name}/${ROLES[s.r]}`;
+const colourAt = s => now()[slotName(s)]?.[M.colors[s.i - 1]] ?? M.colors[s.i - 1];
+/** The same original colour in the other roles of the section: a dark shade that is also its outline, say. */
+const twins = s => [0, 1, 2].filter(r => r !== s.r && slotsOf(M).get(s.p * 3 + r)?.has(s.i)).map(r => ({ ...s, r }));
+/** `live` changes (a drag on the picker) join the undo step opened when the drag began. */
+function recolour(hex, live) {
+  drag ??= { name: V ?? freeName('palette'), before: V ? M.pal[V] : undefined };
+  const next = structuredClone(drag.before ?? {}), from = M.colors[sel.i - 1];
+  for (const s of [sel, ...(linked ? twins(sel) : [])]) (next[slotName(s)] ??= {})[from] = hex;
+  const after = changesIn(next), { name, before } = drag;
+  if (live) { M.pal = { ...M.pal, [name]: after }; V = name; M.lut = null; paintAll(); return; }
+  drag = null;
+  if (JSON.stringify(before ?? {}) !== JSON.stringify(after)) changePalettes([[name, before, after]]);
+  else { M.pal = { ...M.pal }; if (before) M.pal[name] = before; else { delete M.pal[name]; V = null; } M.lut = null; refresh(); }
+}
 
-// ---- Ideas ----
-const MATERIALS = { Ember: ['4a0d1e', 'd9481c', 'ffe08a'], Gold: ['5c3209', 'd99a1e', 'fff3b0'], Moss: ['1d3326', '5d8a3a', 'd6e68a'], Lagoon: ['0c2c4a', '1f93a8', 'c4fbe6'], Ice: ['3a5a9c', '8ec8ee', 'f6fdff'], Amethyst: ['2a1550', '8a4fd0', 'f0c8ff'], Rose: ['5a1838', 'd8587e', 'ffd9d2'], Bone: ['4a4038', 'b5a58a', 'fbf4de'], Ash: ['26262c', '74767e', 'dcdde2'], Obsidian: ['0b0a14', '2f2c48', '8d86b8'], Rust: ['33170f', '9a4a24', 'e8b27a'], Toxic: ['16332a', '4fc22e', 'f1ff70'] };
-const FINISHES = { Deeper: { light: -.12, chroma: 1.1 }, Lighter: { light: .1, chroma: .9 }, Pastel: { light: .14, chroma: .6, contrast: .65 }, Muted: { chroma: .45 }, Grey: { chroma: 0 }, Vivid: { chroma: 1.6, contrast: 1.1 }, 'High contrast': { contrast: 1.35 }, Flat: { contrast: .6 }, 'Cool shadows': { twist: 45 }, 'Warm shadows': { twist: -45 }, Rainbow: { twist: 90, chroma: 1.25 }, Night: { hue: 0, light: -.2, chroma: .7, contrast: .8 } };
-const random = s => () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; };
-const hueRecipe = (p, h) => { const i = rampInfo(M, p); return i.chroma < .035 ? { ...TINT, hue: h, chroma: .08, light: i.hi > .93 ? -.07 : 0 } : { ...SHIFT, hue: ((h - i.hue + 540) % 360) - 180 }; };
-function ideaList() {
-  if (ideas === 'hue') return Array.from({ length: 12 }, (_, k) => [`${k * 30}°`, (was, p) => hueRecipe(p, k * 30)]);
-  if (ideas === 'finish') return Object.entries(FINISHES).map(([n, f]) => [n, was => was.mode && was.mode !== 'ramp' ? { ...was, ...f, ...(was.mode === 'tint' && 'chroma' in f && { chroma: was.chroma * f.chroma }) } : { ...SHIFT, ...f }]);
-  if (ideas === 'material') return Object.entries(MATERIALS).map(([n, stops]) => [n, () => ({ mode: 'ramp', stops })]);
-  // Schemes place every unlocked part around one base hue, biggest part first.
-  const kinds = { Analogous: [0, 35, -35, 70], Complementary: [0, 180, 20, 200], Triad: [0, 120, 240, 60], Split: [0, 150, 210, 30] }, rnd = random(seed * 7919);
-  const size = p => [...slotsOf(M)].reduce((s, [z, m]) => s + (Math.floor(z / 3) === p ? [...m.values()].reduce((a, b) => a + b, 0) : 0), 0);
-  const order = targets().sort((a, b) => size(b) - size(a));
-  return Array.from({ length: 12 }, (_, k) => { const name = Object.keys(kinds)[k % 4], base = rnd() * 360, twist = Math.round(rnd() * 50 - 15);
-    return [name, (was, p) => ({ ...hueRecipe(p, (base + kinds[name][order.indexOf(p) % 4] + 360) % 360), twist })]; });
-}
-
-// ---- Drawing the page ----
-function lut(mon) { return mon.lut ??= lutFor(mon, resolve(mon, mon.config.variants[V]?.recipe ?? NEW_RECIPE())); }
-function buildStage() {
-  $('stage').replaceChildren(...Object.keys(VIEWS).filter(v => M.anims[v]).map(v => {
-    const was = el('canvas', { className: 'was' }), now = el('canvas'); Object.assign(now.dataset, { v }); Object.assign(was.dataset, { v });
-    return el('figure', {}, el('div', {}, was, now), el('figcaption', { textContent: VIEWS[v] }));
-  }));
-  sizeStage();
-}
-// Zoom each view as far as the before/after pair fits, in whole device pixels so every art pixel is the same size.
-function sizeStage() {
-  const across = $('stage').classList.contains('solo') ? 1 : 2, room = $('stage').clientWidth - 28 - (across - 1) * 6, dpr = devicePixelRatio || 1;
-  for (const c of $('stage').querySelectorAll('canvas')) {
-    const a = M.anims[c.dataset.v], want = a.width === 96 ? (c.dataset.v === 'front' ? 3 : 2) : 4, fit = room / across / a.width;
-    const z = fit >= want ? want : Math.max(1, Math.floor(fit * dpr)) / dpr;
-    c.style.width = a.width * z + 'px'; c.style.height = a.height * z + 'px';
-  }
-}
+// ---- Drawing the sprite ----
+const lut = mon => mon.lut ??= lutFor(mon, V ? mon.pal[V] : null), plain = mon => mon.plain ??= lutFor(mon);
 const frameOf = a => Math.floor(clock / a.ms) % a.frames;
+/** Lines just inside the edge of every section, as one path per section. */
+function outlinesOf(a, f, s) {
+  const id = `${view}:${f}:${s}`; if (M.outlines[id]) return M.outlines[id];
+  const b = boxOf(a), o = f * a.width * a.height, t = Math.max(1, Math.round(s * .2)), paths = M.parts.map(() => new Path2D());
+  const at = (x, y) => x < 0 || y < 0 || x >= a.width || y >= a.height || !a.index[o + y * a.width + x] ? -1 : Math.floor(a.zones[o + y * a.width + x] / 3);
+  for (let y = Math.max(0, b.y); y < a.height; y++) for (let x = Math.max(0, b.x); x < a.width; x++) {
+    const p = at(x, y); if (p < 0) continue; const X = (x - b.x) * s, Y = (y - b.y) * s, q = paths[p];
+    if (at(x, y - 1) !== p) q.rect(X, Y, s, t); if (at(x, y + 1) !== p) q.rect(X, Y + s - t, s, t);
+    if (at(x - 1, y) !== p) q.rect(X, Y, t, s); if (at(x + 1, y) !== p) q.rect(X + s - t, Y, t, s);
+  }
+  return M.outlines[id] = paths;
+}
+const small = el('canvas');
 function drawStage() {
-  const plain = M.plain ??= lutFor(M);
-  for (const c of $('stage').querySelectorAll('canvas')) { const a = M.anims[c.dataset.v]; draw(c, a, frameOf(a), c.className ? plain : lut(M)); }
+  const c = $('big'), room = $('stage'), a = M.anims[view], b = boxOf(a), dpr = devicePixelRatio || 1, f = frameOf(a);
+  // Whole device pixels per art pixel, as many as fit, so every pixel stays square and equal.
+  const s = Math.max(1, Math.floor(Math.min((room.clientWidth - 32) / b.w, (room.clientHeight - 56) / b.h) * dpr));
+  if (c.width !== b.w * s || c.height !== b.h * s) { c.width = b.w * s; c.height = b.h * s; c.style.width = c.width / dpr + 'px'; c.style.height = c.height / dpr + 'px'; }
+  const g = c.getContext('2d'); draw(small, a, f, peeking ? plain(M) : lut(M));
+  g.imageSmoothingEnabled = false; g.clearRect(0, 0, c.width, c.height); g.drawImage(small, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
+  c.dataset.s = s / dpr; c.ariaLabel = `${M.name}, ${VIEWS[view].toLowerCase()}`;
+  if (peeking || drag) return;
+  const lit = hot ?? (performance.now() < flash ? sel : null);
+  if (lit && lit.dim !== false) {
+    const o = f * a.width * a.height; g.fillStyle = BACKS[back][1]; g.globalAlpha = .8;
+    for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++) {
+      const ax = x + b.x, ay = y + b.y, k = o + ay * a.width + ax; if (ax < 0 || ay < 0 || ax >= a.width || ay >= a.height || !a.index[k]) continue;
+      const z = a.zones[k], on = Math.floor(z / 3) === lit.p && (lit.i === undefined || (z % 3 === lit.r && a.index[k] === lit.i)); if (!on) g.fillRect(x * s, y * s, s, s);
+    }
+    g.globalAlpha = 1;
+  }
+  if (outlined) outlinesOf(a, f, s).forEach((path, p) => { if (lit && lit.p !== p) return; g.fillStyle = key(p); g.fill(path); });
 }
-const btn = (label, on, click) => el('button', { type: 'button', textContent: label, ariaPressed: String(on), onclick: click });
-function buildRail() {
-  $('rail').replaceChildren(...mons.map(m => { const b = el('button', { onclick: () => pick(m) }, el('canvas'), el('span', { textContent: m.name })); return b; }));
+/** A sprite cropped to its art, at a fixed size on the page. */
+function drawSmall(c, a, table, size) {
+  const b = boxOf(a), s = Math.max(1, Math.ceil(size * 2 / Math.max(b.w, b.h))); draw(small, a, 0, table);
+  c.width = b.w * s; c.height = b.h * s; const g = c.getContext('2d'); g.imageSmoothingEnabled = false; g.drawImage(small, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
+  const k = size / Math.max(b.w, b.h); c.style.width = b.w * k + 'px'; c.style.height = b.h * k + 'px';
 }
+
+// ---- Rail, views and sections ----
+function buildRail() { $('rail').replaceChildren(...mons.map(m => el('button', { onclick: () => pick(m) }, el('canvas'), el('span')))); }
 function drawRail() {
-  [...$('rail').children].forEach((b, i) => { const m = mons[i]; b.ariaPressed = String(m === M); if (m.anims.mini) draw(b.firstChild, m.anims.mini, 0, lut(m));
+  [...$('rail').children].forEach((b, i) => { const m = mons[i]; b.ariaPressed = String(m === M);
+    const table = lutFor(m, V ? m.pal[V] : null); draw(b.firstChild, m.anims.mini, 0, table);
     b.lastChild.replaceChildren(m.name, ...(isDirty(m) ? [el('i', { textContent: ' •', title: 'Unsaved changes' })] : [])); });
 }
-function drawParts() {
-  const recipe = recipeOf(), resolved = resolve(M, recipe);
-  $('parts').replaceChildren(...M.parts.map((part, p) => {
-    const { ramp } = rampInfo(M, p), locked = isLocked(M, recipe, p), swaps = recipe.parts[part.name]?.swaps ?? {}, fill = resolved[`${part.name}/fill`] ?? {};
-    const name = el('button', { className: 'name', textContent: part.name, onclick: e => { if (e.shiftKey || e.metaKey || e.ctrlKey) { sel.has(p) && sel.size > 1 ? sel.delete(p) : sel.add(p); } else sel = new Set([p]); refresh(); } });
-    const lock = btn(locked ? 'Locked' : 'Lock', locked, () => editRecipe(r => { r.parts[part.name] = { ...r.parts[part.name], locked: !locked }; }));
-    const chips = ramp.map(i => {
-      const from = M.colors[i - 1], to = shade(rampInfo(M, p), recipe.parts[part.name], from, M.lab[i]), hex = locked ? from : fill[from] ?? toHex(to), input = el('input', { type: 'color', value: '#' + hex, disabled: locked, title: `#${from} becomes #${hex}`, ariaLabel: `${part.name} #${from}` });
-      input.oninput = () => editRecipe(r => { const q = r.parts[part.name] ??= {}; q.swaps = { ...q.swaps, [from]: input.value.slice(1) }; }, true);
-      input.onchange = () => editRecipe(r => { const q = r.parts[part.name] ??= {}; q.swaps = { ...q.swaps, [from]: input.value.slice(1) }; });
-      const was = el('span'); was.style.background = '#' + from;
-      return el('div', { className: swaps[from] ? 'fixed' : '' }, was, input);
+const inFront = (z, i) => slotsOf(M, 'front').get(z)?.has(i);
+const extras = v => [...slotsOf(M, v)].reduce((n, [z, m]) => n + [...m.keys()].filter(i => !inFront(z, i)).length, 0);
+function buildViews() {
+  $('views').replaceChildren(...Object.keys(VIEWS).filter(v => M.anims[v]).map(v => {
+    const n = v === 'front' ? 0 : extras(v), b = el('button', { type: 'button', onclick: () => { view = v; hot = null; if (sel && !slotsOf(M, v).get(sel.p * 3 + sel.r)?.has(sel.i)) sel = null; buildParts(); refresh(); } }, el('canvas'), el('span', { textContent: VIEWS[v] }));
+    b.dataset.v = v; if (n) b.append(el('small', { textContent: `+${n} colour${n > 1 ? 's' : ''}` })); return b;
+  }));
+}
+function buildParts() {
+  document.body.append($('picker')); const slots = slotsOf(M, view), n = view === 'front' ? 0 : extras(view);
+  $('hint').textContent = 'Tap a section on the sprite, or any colour below, to change it.' + (n ? ` Colours marked with a white square aren't on the front sprite.` : '');
+  $('parts').replaceChildren(...M.parts.flatMap((part, p) => {
+    if (![0, 1, 2].some(r => slots.has(p * 3 + r))) return [];
+    const ramps = [0, 1, 2].filter(r => slots.has(p * 3 + r)).map(r => {
+      const used = [...slots.get(p * 3 + r)].sort(([a], [b]) => M.lab[a][0] - M.lab[b][0]);
+      return el('div', { className: r ? 'lines' : 'fill' }, el('span', { textContent: ROLE_NAMES[r] }), el('div', { className: 'ramp' }, ...used.map(([i, count]) => {
+        const s = { p, r, i }, b = el('button', { type: 'button', onclick: () => choose(s) }); b.colour = s; if (!r) b.style.flex = `${Math.sqrt(count).toFixed(1)} 1 32px`;
+        if (view !== 'front' && !inFront(p * 3 + r, i)) b.classList.add('new');
+        b.onpointerenter = e => { if (e.pointerType === 'mouse') { hot = s; drawStage(); } }; b.onpointerleave = () => { if (hot === s) { hot = null; drawStage(); } };
+        return b;
+      })));
     });
-    const outs = ramp.map(i => toLab(fill[M.colors[i - 1]] ?? M.colors[i - 1])), gap = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]));
-    const merged = ramp.filter((c, i) => i && gap(outs[i], outs[i - 1]) < .018 && gap(M.lab[c], M.lab[ramp[i - 1]]) >= .018).length;
-    const box = el('div', { className: 'part' + (sel.has(p) ? ' on' : '') }, el('div', { className: 'row' }, name,
-      ...(Object.keys(swaps).length ? [btn('Clear hand-set', false, () => editRecipe(r => { delete r.parts[part.name].swaps; }))] : []), lock), el('div', { className: 'ramp' }, ...chips));
-    if (merged) box.append(el('p', { className: 'warn', textContent: `${merged === 1 ? 'Two neighbouring shades have' : merged + ' pairs of shades have'} become hard to tell apart` }));
-    if (!ramp.length) box.append(el('p', { className: 'dim', textContent: 'No pixels yet. Add some in Zones.' }));
-    return box;
+    const reset = el('button', { type: 'button', className: 'reset', textContent: 'Reset', onclick: () => { const next = structuredClone(now()); for (const role of ROLES) delete next[`${part.name}/${role}`]; changePalettes([[V, M.pal[V], next]]); } });
+    const card = el('section', { className: 'part' }, el('header', {}, el('canvas'), el('h2', { textContent: part.name }), reset), el('div', { className: 'ramps' }, ...ramps));
+    card.section = p; card.style.setProperty('--key', key(p)); return [card];
   }));
 }
-function slider(label, value, min, max, stepBy, show, set) {
-  const out = el('output', { textContent: show(value) }), input = el('input', { type: 'range', min, max, step: stepBy, value, ariaLabel: label });
-  input.oninput = () => { out.textContent = show(+input.value); set(+input.value, true); }; input.onchange = () => set(+input.value, false);
-  return el('label', { className: 'slide' }, el('span', { textContent: label }), input, out);
+/** Repaints the section cards in place, so a colour being dragged never loses the pointer. */
+function paintParts() {
+  const a = M.anims[view], table = lut(M), ghost = 0x38000000;
+  for (const card of $('parts').children) {
+    const p = card.section, only = table.map((v, k) => Math.floor((k >> 6) / 3) === p ? v : ghost);
+    drawSmall(card.querySelector('canvas'), a, only, 52); card.classList.toggle('on', sel?.p === p);
+    card.querySelector('.reset').hidden = !ROLES.some(r => now()[`${M.parts[p].name}/${r}`]);
+    for (const b of card.querySelectorAll('.ramp button')) {
+      const s = b.colour, hex = colourAt(s), from = M.colors[s.i - 1], on = sel && sel.p === s.p && sel.r === s.r && sel.i === s.i;
+      b.style.setProperty('--c', '#' + hex); b.classList.toggle('edited', hex !== from); b.ariaPressed = String(!!on);
+      b.ariaLabel = `${M.parts[p].name}, ${ROLE_NAMES[s.r].toLowerCase()}, #${hex}${hex !== from ? `, was #${from}` : ''}`; b.title = '#' + hex;
+    }
+  }
+  const home = sel && [...$('parts').children].find(c => c.section === sel.p);
+  $('picker').hidden = !home; if (home && $('picker').parentNode !== home) home.append($('picker'));
 }
-const pct = v => `${Math.round(v * 100)}%`, deg = v => `${Math.round(v)}°`, signed = v => (v > 0 ? '+' : '') + Math.round(v * 100);
-function drawControls() {
-  const box = $('controls'), live = targets(), names = live.map(p => M.parts[p].name);
-  if (!live.length) { box.replaceChildren(el('h2', { textContent: 'Ramp' }), el('p', { className: 'dim', textContent: 'The selected part is locked, so it keeps its original colours. Unlock it to change them.' })); return; }
-  const p = live[0], info = rampInfo(M, p), own = recipeOf().parts[M.parts[p].name] ?? {}, r = own.mode ? own : SHIFT;
-  const set = key => (v, l) => editParts(was => ({ ...(was.mode ? was : SHIFT), [key]: v }), l);
-  const out = i => toHex(shade(info, own, M.colors[i - 1], M.lab[i]));
-  const modes = el('div', { className: 'row' },
-    btn('Shift', r.mode === 'shift', () => editParts(() => ({ ...SHIFT }))),
-    btn('Tint', r.mode === 'tint', () => editParts((was, q) => ({ ...TINT, hue: Math.round(rampInfo(M, q).hue), chroma: +Math.max(.06, rampInfo(M, q).chroma).toFixed(3) }))),
-    btn('Remap', r.mode === 'ramp', () => editParts(() => ({ mode: 'ramp', stops: [info.ramp[0], info.ramp[info.ramp.length >> 1], info.ramp.at(-1)].map(out) }))),
-    btn('Reset', false, () => editRecipe(rec => { for (const q of live) { const name = M.parts[q].name, keep = rec.parts[name]?.locked; delete rec.parts[name]; if (keep !== undefined) rec.parts[name] = { locked: keep }; } })));
-  const about = { shift: 'Moves the existing colours and keeps their differences in hue.', tint: 'Gives every shade one hue. Use this on whites, greys and blacks.', ramp: 'Replaces the ramp with a new one, from shadow to highlight.' };
-  const rows = [el('h2', { textContent: `Ramp: ${names.join(', ')}` }), modes, el('p', { className: 'dim', textContent: about[r.mode] })];
-  if (r.mode === 'ramp') rows.push(el('div', { id: 'stops' }, ...['Shadow', 'Middle', 'Highlight'].map((label, k) => {
-    const input = el('input', { type: 'color', value: '#' + r.stops[k] }), put = l => editParts(was => ({ mode: 'ramp', stops: (was.stops ?? r.stops).map((s, j) => j === k ? input.value.slice(1) : s) }), l);
-    input.oninput = () => put(true); input.onchange = () => put(false); return el('label', {}, label, input);
-  }))); else rows.push(
-    r.mode === 'shift' ? slider('Hue shift', r.hue, -180, 180, 1, deg, set('hue')) : slider('Hue', r.hue, 0, 360, 1, deg, set('hue')),
-    r.mode === 'shift' ? slider('Saturation', r.chroma, 0, 2.5, .01, pct, set('chroma')) : slider('Saturation', r.chroma, 0, .3, .002, v => pct(v / .3), set('chroma')),
-    slider('Lightness', r.light, -.4, .4, .01, signed, set('light')), slider('Contrast', r.contrast, .2, 1.8, .01, pct, set('contrast')),
-    slider('Hue spread', r.twist, -120, 120, 1, deg, set('twist')), el('p', { className: 'dim', textContent: 'Hue spread turns shadows one way and highlights the other.' }));
-  box.replaceChildren(...rows);
+function choose(s) {
+  sel = s; hsv = toHsv(colourAt(s)); flash = performance.now() + 900; hot = null; refresh();
+  setTimeout(drawStage, 920);
+  $('picker').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
-function drawLines() {
-  const r = recipeOf(), set = k => (v, l) => editRecipe(x => { x[k] = v; }, l), box = $('lineControls');
-  box.replaceChildren(...[...box.children].slice(0, 2), slider('Outlines', r.outline, 0, 1, .01, pct, set('outline')), slider('Inner lines', r.contour, 0, 1, .01, pct, set('contour')), slider('Tint black lines', r.tint, 0, 1, .01, pct, set('tint')));
+function paintPicker() {
+  if (!sel) return; const hex = colourAt(sel), from = M.colors[sel.i - 1], also = twins(sel);
+  // The hue is kept through greys and black, which have none of their own.
+  if (fromHsv(hsv) !== hex) { const next = toHsv(hex); hsv = [next[1] ? next[0] : hsv[0], next[1], next[2]]; }
+  const [h, s, v] = hsv;
+  $('picker').style.setProperty('--h', h); $('sv').firstElementChild.style.cssText = `left:${s * 100}%;top:${(1 - v) * 100}%;background:#${hex}`;
+  $('hue').value = Math.round(h) % 360; if (document.activeElement !== $('hex')) $('hex').value = '#' + hex;
+  $('orig').style.setProperty('--was', '#' + from); $('orig').textContent = 'Original'; $('orig').title = $('orig').ariaLabel = `Back to the original #${from}`; $('orig').disabled = hex === from;
+  $('link').hidden = !also.length; $('linkBox').checked = linked; $('linkText').textContent = `Also change this colour in the section's ${also.map(t => ROLE_NAMES[t.r].toLowerCase()).join(' and ')}`;
 }
-function drawIdeas() {
-  const live = targets(), names = live.map(p => M.parts[p].name);
-  $('ideasFor').textContent = live.length ? `Try on ${names.length === M.parts.length ? 'everything' : names.join(', ')}` : 'Unlock a part to try ideas on it';
-  $('ideaTabs').replaceChildren(...[['hue', 'Hues'], ['finish', 'Finishes'], ['material', 'Ramps'], ['scheme', 'Schemes']].map(([k, n]) => btn(n, ideas === k, () => { ideas = k; if (k === 'scheme') sel = new Set(M.parts.map((_, p) => p)); refresh(); })));
-  $('reroll').hidden = ideas !== 'scheme';
-  $('thumbs').replaceChildren(...(live.length ? ideaList() : []).map(([label, make]) => {
-    const r = structuredClone(recipeOf()); for (const p of live) { const n = M.parts[p].name, was = r.parts[n] ?? {}; r.parts[n] = { ...make(was, p), ...('locked' in was && { locked: was.locked }) }; }
-    const c = el('canvas'); draw(c, M.anims.front, 0, lutFor(M, resolve(M, r)));
-    return el('button', { type: 'button', onclick: () => editParts(make) }, c, el('span', { textContent: label }));
-  }));
+/** Everything that shows the current colours. */
+function paintAll() {
+  drawStage(); paintParts(); paintPicker();
+  for (const b of $('views').children) { b.ariaPressed = String(b.dataset.v === view); drawSmall(b.firstChild, M.anims[b.dataset.v], lut(M), b.dataset.v === 'micro' ? 32 : 52); }
+  const s = hot ?? sel; $('under').textContent = s ? `${M.parts[s.p].name}${s.i ? `, ${ONE[s.r]} #${colourAt(s)}` : ''}` : '';
+}
+function drawNames() {
+  const list = [...new Set([...Object.keys(M.repo), ...Object.keys(M.pal)])].filter(n => M.pal[n]), fresh = new Set(unsaved(M));
+  const show = n => () => { V = n; for (const m of mons) m.lut = null; if (sel) hsv = toHsv(colourAt(sel)); say(''); refresh(); };
+  $('names').replaceChildren(btn('Original', !V, show(null)), ...list.map(n => { const b = btn(n, n === V, show(n)); if (fresh.has(n)) b.append(el('i', { textContent: ' •', title: 'Not saved yet' })); return b; }));
+  $('newPalette').textContent = V ? 'New from this' : 'New palette';
+  const fixed = !V || (!LOCAL && V in M.repo); $('rename').hidden = $('dropPalette').hidden = fixed; if (V && document.activeElement !== $('paletteName')) $('paletteName').value = V;
 }
 
 // ---- Zones ----
@@ -563,7 +631,7 @@ function paint(i, stroke) {
   const step = stroke ?? []; for (const [b, k] of hits) { const to = zone.part * 3 + (zone.role === 'keep' ? b.zones[k] % 3 : +zone.role); if (to !== b.zones[k]) { step.push([b, k, b.zones[k], to]); b.zones[k] = to; } }
   zonesMoved(M); if (!stroke) commitPaint(step); else drawZones();
 }
-function zonesMoved(mon) { deriveMicro(mon); mon.slots = mon.info = mon.lut = mon.dirty = null; }
+function zonesMoved(mon) { deriveMicro(mon); mon.slots = mon.lut = mon.zoneText = null; mon.outlines = {}; }
 function commitPaint(step) {
   if (!step.length) return;
   push({ undo: m => { for (const [a, k, was] of [...step].reverse()) a.zones[k] = was; zonesMoved(m); }, redo: m => { for (const [a, k, , to] of step) a.zones[k] = to; zonesMoved(m); } });
@@ -579,51 +647,65 @@ function drawZoneSide() {
   $('zAnim').replaceChildren(...Object.keys(VIEWS).filter(v => M.anims[v]?.auto).map(v => el('option', { value: v, textContent: VIEWS[v], selected: v === zone.anim })));
 }
 
+
 // ---- Wiring ----
-function paintAll() { drawStage(); const r = recipeOf(), res = resolve(M, r); M.parts.forEach((part, p) => { const inputs = $('parts').children[p]?.querySelectorAll('.ramp input') ?? [], fill = res[`${part.name}/fill`]; rampInfo(M, p).ramp.forEach((i, k) => { if (inputs[k] && inputs[k] !== document.activeElement) inputs[k].value = '#' + (fill?.[M.colors[i - 1]] ?? M.colors[i - 1]); }); }); }
 function refresh() {
-  const names = [...new Set([V, ...mons.flatMap(m => Object.keys(m.config.variants))])].sort();
-  $('title').textContent = M.name; $('variant').replaceChildren(...names.map(n => el('option', { value: n, selected: n === V, textContent: M.config.variants[n] ? n : `${n} (not made for this mon)` })));
-  $('dropVariant').disabled = !M.config.variants[V]; $('undo').disabled = !M.past.length; $('redo').disabled = !M.future.length;
-  $('save').textContent = LOCAL ? 'Save' : 'Get file'; $('save').disabled = LOCAL && !isDirty(M);
-  for (const b of $('tabs').children) b.ariaPressed = String(b.dataset.tab === tab);
-  for (const [id, t] of [['colourView', 'colour'], ['colourSide', 'colour'], ['colourBar', 'colour'], ['play', 'colour'], ['zoneView', 'zones'], ['zoneSide', 'zones']]) $(id).hidden = tab !== t;
-  $('play').textContent = playing ? 'Pause' : 'Play'; $('compare').ariaPressed = String(!$('stage').classList.contains('solo'));
-  $('backs').replaceChildren(...BACKS.map(([n], i) => btn(n, back === i, () => { back = i; refresh(); })));
+  $('title').textContent = M.name; $('undo').disabled = !M.past.length; $('redo').disabled = !M.future.length; $('save').disabled = !isDirty(M);
+  $('fix').textContent = tab === 'zones' ? 'Back to colours' : 'Fix sections'; $('fix').ariaPressed = String(tab === 'zones');
+  for (const [id, t] of [['colourView', 'colour'], ['colourSide', 'colour'], ['zoneView', 'zones'], ['zoneSide', 'zones']]) $(id).hidden = tab !== t;
+  $('play').textContent = playing ? 'Pause' : 'Play'; $('outline').ariaPressed = String(outlined);
+  $('backs').replaceChildren(...BACKS.map(([n, bg], i) => { const b = btn('', back === i, () => { back = i; refresh(); }); b.ariaLabel = b.title = n; b.style.background = bg; if (back === i) b.style.boxShadow = '0 0 0 2px #1c1c1c,0 0 0 4px #fff'; return b; }));
   document.documentElement.style.setProperty('--stage', BACKS[back][1]); document.documentElement.style.setProperty('--stage-ink', BACKS[back][2]);
   drawRail();
-  if (tab === 'colour') { drawStage(); drawParts(); drawControls(); drawLines(); drawIdeas(); } else { drawZoneSide(); drawZones(); }
+  if (tab === 'colour') { drawNames(); paintAll(); } else { drawZoneSide(); drawZones(); }
 }
 function pick(mon) {
-  M = mon; sel = new Set([0]); zone.anim = 'front'; zone.frame = 0; zone.part = 0; zone.hover = null;
-  buildStage(); say(M.warnings.join('\n'), true); refresh();
+  M = mon; if (V && !M.pal[V]) V = null; for (const m of mons) m.lut = null; view = 'front'; sel = hot = null; clock = 0; zone.anim = 'front'; zone.frame = 0; zone.part = 0; zone.hover = null;
+  buildViews(); buildParts(); say(M.warnings.join('\n'), true); refresh();
   try { localStorage.setItem('chomp-palettes-open', M.name); } catch { /* fine */ }
 }
-function askName() {
-  const name = $('variantName'); if (name) return name.focus();
-  const input = el('input', { type: 'text', id: 'variantName', placeholder: 'e.g. midnight', ariaLabel: 'New variant name' }), form = el('form', { className: 'row' }, input, el('button', { textContent: 'Create' }));
-  form.onsubmit = e => {
-    e.preventDefault(); const n = input.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); if (!n) return input.focus();
-    if (mons.some(m => m.config.variants[n])) return say(`There is already a variant called ${n}.`, true);
-    const recipe = structuredClone(recipeOf()); form.remove(); V = n; say(''); for (const m of mons) m.lut = null; editRecipe(r => Object.assign(r, recipe));
-  };
-  input.onkeydown = e => { if (e.key === 'Escape') form.remove(); }; $('newVariant').after(form); input.focus();
+function bindPicker() {
+  const sv = $('sv'), put = (next, live) => { hsv = next; recolour(fromHsv(next), live); };
+  const at = e => { const r = sv.getBoundingClientRect(); return [hsv[0], clamp((e.clientX - r.left) / r.width, 0, 1), 1 - clamp((e.clientY - r.top) / r.height, 0, 1)]; };
+  let down = false;
+  sv.onpointerdown = e => { down = true; sv.setPointerCapture(e.pointerId); put(at(e), true); };
+  sv.onpointermove = e => { if (down) put(at(e), true); };
+  sv.onpointerup = sv.onpointercancel = () => { if (down) { down = false; put(hsv, false); } };
+  sv.onkeydown = e => { const d = { ArrowLeft: [-.02, 0], ArrowRight: [.02, 0], ArrowUp: [0, .02], ArrowDown: [0, -.02] }[e.key]; if (!d) return; e.preventDefault(); put([hsv[0], clamp(hsv[1] + d[0], 0, 1), clamp(hsv[2] + d[1], 0, 1)], false); };
+  $('hue').oninput = e => put([+e.target.value, hsv[1], hsv[2]], true); $('hue').onchange = e => put([+e.target.value, hsv[1], hsv[2]], false);
+  const typed = () => { let t = $('hex').value.trim().replace(/^#/, '').toLowerCase(); if (/^[0-9a-f]{3}$/.test(t)) t = [...t].map(c => c + c).join(''); return /^[0-9a-f]{6}$/.test(t) ? t : null; };
+  $('hex').oninput = () => { const t = $('hex').value.trim().replace(/^#/, '').length === 6 && typed(); if (t) recolour(t, true); };
+  $('hex').onchange = () => { const t = typed(); if (t) recolour(t, false); else if (drag) recolour(colourAt(sel), false); $('hex').value = '#' + colourAt(sel); };
+  $('hex').onkeydown = e => { if (e.key === 'Enter') $('hex').blur(); };
+  $('orig').onclick = () => recolour(M.colors[sel.i - 1], false);
+  $('linkBox').onchange = e => { linked = e.target.checked; if (linked && colourAt(sel) !== M.colors[sel.i - 1]) recolour(colourAt(sel), false); };
+}
+function bindStage() {
+  const c = $('big'), at = e => { const r = c.getBoundingClientRect(), a = M.anims[view], b = boxOf(a), s = +c.dataset.s, x = Math.floor((e.clientX - r.left) / s) + b.x, y = Math.floor((e.clientY - r.top) / s) + b.y, k = frameOf(a) * a.width * a.height + y * a.width + x;
+    return x < 0 || y < 0 || x >= a.width || y >= a.height || !a.index[k] ? null : { p: Math.floor(a.zones[k] / 3), r: a.zones[k] % 3, i: a.index[k] }; };
+  c.onclick = e => { const s = at(e); if (s) choose(s); };
+  c.onpointermove = e => { if (e.pointerType !== 'mouse') return; const s = at(e); $('under').textContent = s ? M.parts[s.p].name : ''; };
+  c.onpointerleave = () => paintAll();
+  const peek = on => () => { if (peeking !== on) { peeking = on; $('peek').ariaPressed = String(on); drawStage(); } }, b = $('peek');
+  b.onpointerdown = peek(true); b.onpointerup = b.onpointercancel = b.onpointerleave = b.onblur = peek(false);
+  b.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); peek(true)(); } }; b.onkeyup = peek(false); b.oncontextmenu = e => e.preventDefault();
+  new ResizeObserver(() => { if (tab === 'colour') drawStage(); }).observe($('stage'));
 }
 function bind() {
-  $('variant').onchange = e => { V = e.target.value; for (const m of mons) m.lut = null; refresh(); };
-  $('newVariant').onclick = askName;
-  $('dropVariant').onclick = () => { const before = JSON.stringify(M.config.variants), name = V, after = JSON.parse(before); delete after[name]; M.config.variants = after; push({ undo: m => m.config.variants = JSON.parse(before), redo: m => { const v = JSON.parse(before); delete v[name]; m.config.variants = v; } }); };
-  $('undo').onclick = () => step('past', 'future', 'undo'); $('redo').onclick = () => step('future', 'past', 'redo'); $('save').onclick = save;
+  bindPicker(); bindStage();
+  $('newPalette').onclick = () => { const n = freeName('palette'); changePalettes([[n, undefined, structuredClone(now())]]); $('paletteName').focus(); $('paletteName').select(); };
+  $('rename').onsubmit = e => { e.preventDefault(); const n = $('paletteName').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); $('paletteName').blur(); if (!n || n === V) return refresh();
+    if (M.pal[n] || M.base[n]) return say(`${M.name} already has a palette called ${n}.`, true); say(''); changePalettes([[V, M.pal[V], undefined], [n, undefined, M.pal[V]]]); };
+  $('dropPalette').onclick = () => { const n = V; changePalettes([[n, M.pal[n], undefined]]); say(`Deleted ${n}. Undo brings it back.`); };
+  $('undo').onclick = () => step('past', 'future', 'undo'); $('redo').onclick = () => step('future', 'past', 'redo'); $('save').onclick = save; $('export').onclick = openExport;
   addEventListener('keydown', e => { if (!(e.ctrlKey || e.metaKey) || /^(text|textarea)$/.test(e.target.type)) return; const k = e.key.toLowerCase(); if (k === 'z') { e.preventDefault(); $(e.shiftKey ? 'redo' : 'undo').click(); } if (k === 's') { e.preventDefault(); $('save').click(); } });
   if (LOCAL) addEventListener('beforeunload', e => { if (mons.some(isDirty)) e.preventDefault(); });
-  for (const b of $('tabs').children) b.onclick = () => { tab = b.dataset.tab; refresh(); };
-  $('compare').onclick = () => { $('stage').classList.toggle('solo'); sizeStage(); refresh(); };
-  $('play').onclick = () => { playing = !playing; refresh(); };
-  $('selAll').onclick = () => { sel = new Set(M.parts.map((_, p) => p)); refresh(); };
-  $('reroll').onclick = () => { seed++; drawIdeas(); };
+  $('fix').onclick = () => { tab = tab === 'zones' ? 'colour' : 'zones'; sel = hot = null; if (tab === 'colour') { buildViews(); buildParts(); } refresh(); };
+  $('outline').onclick = () => { outlined = !outlined; refresh(); }; $('play').onclick = () => { playing = !playing; refresh(); };
   $('copyBtn').onclick = async () => { try { await navigator.clipboard.writeText($('copyText').value); $('copyBtn').textContent = 'Copied'; } catch { $('copyText').select(); $('copyBtn').textContent = 'Press Ctrl+C or Cmd+C'; } };
+  $('fileBtn').onclick = () => saveFile('palettes.json', $('copyText').value); $('pngBtn').onclick = async () => saveFile(`${M.name}-${view}-${V ?? 'original'}.png`, await pngOf());
   $('copyClose').onclick = () => $('copyBox').close();
-  $('discard').onclick = () => { M.parts = structuredClone(M.original.parts); const c = JSON.parse(M.original.config); M.config = { ...M.config, parts: c.parts, variants: c.variants }; for (const [k, z] of Object.entries(M.original.zones)) M.anims[k].zones = z.slice(); M.past = []; M.future = []; zonesMoved(M); changed(M); $('copyBox').close(); refresh(); };
+  $('discard').onclick = () => { M.parts = M.original.parts; M.config.parts = M.original.configParts; for (const [k, z] of Object.entries(M.original.zones)) M.anims[k].zones = z.slice(); M.pal = Object.fromEntries(Object.entries(M.base).map(([n, t]) => [n, JSON.parse(t)])); M.past = []; M.future = []; zonesMoved(M); keepDraft(M); $('copyBox').close(); pick(M); };
   $('zAnim').onchange = e => { zone.anim = e.target.value; zone.frame = 0; zone.hover = null; drawZones(); };
   $('zPrev').onclick = () => { zone.frame = (zone.frame + Z().frames - 1) % Z().frames; zone.hover = null; drawZones(); }; $('zNext').onclick = () => { zone.frame = (zone.frame + 1) % Z().frames; zone.hover = null; drawZones(); };
   const c = $('zoneCanvas'), at = e => { const r = c.getBoundingClientRect(), a = Z(), s = +c.dataset.s, x = Math.floor((e.clientX - r.left) / s), y = Math.floor((e.clientY - r.top) / s); return x < 0 || y < 0 || x >= a.width || y >= a.height ? -1 : y * a.width + x; };
@@ -631,25 +713,25 @@ function bind() {
   c.onpointerdown = e => { const i = at(e); if (i < 0) return; if (zone.tool === 'brush') { stroke = []; c.setPointerCapture(e.pointerId); } paint(i, stroke); };
   c.onpointermove = e => { const i = at(e), a = Z(), o = zone.frame * a.width * a.height; if (stroke) { if (i >= 0) paint(i, stroke); return; }
     const on = i >= 0 && a.index[o + i]; zone.hover = !on ? null : zone.tool === 'brush' ? [i] : patch(a, zone.frame, i);
-    $('zInfo').textContent = on ? `${zoneName(M, a.zones[o + i]).replace('contour', 'inner line').replace('/', ', ')}, #${M.colors[a.index[o + i] - 1]}` : 'Point at a pixel to see its zone'; drawZones(); };
+    $('zInfo').textContent = on ? `${zoneName(M, a.zones[o + i]).replace('contour', 'inner line').replace('/', ', ')}, #${M.colors[a.index[o + i] - 1]}` : 'Point at a pixel to see its section'; drawZones(); };
   c.onpointerup = c.onpointercancel = () => { if (stroke) { const s = stroke; stroke = null; commitPaint(s); } };
   c.onpointerleave = () => { if (!stroke) { zone.hover = null; drawZones(); } };
   $('addPart').onsubmit = e => { e.preventDefault(); const n = $('partName').value.trim().replaceAll('/', ' '); if (!n || M.parts.some(p => p.name === n)) return $('partName').focus();
-    const old = M.parts, cfg = M.config.parts, parts = [...old, { name: n, locked: false }], next = { ...cfg, [n]: { colors: [] } }; M.parts = parts; M.config.parts = next; $('partName').value = ''; zone.part = parts.length - 1; M.info = null;
-    push({ undo: m => { m.parts = old; m.config.parts = cfg; m.info = null; zone.part = 0; }, redo: m => { m.parts = parts; m.config.parts = next; m.info = null; } }); };
+    const old = M.parts, cfg = M.config.parts, parts = [...old, { name: n }], next = { ...cfg, [n]: { colors: [] } }; M.parts = parts; M.config.parts = next; M.zoneText = null; $('partName').value = ''; zone.part = parts.length - 1;
+    push({ undo: m => { m.parts = old; m.config.parts = cfg; m.zoneText = null; zone.part = 0; }, redo: m => { m.parts = parts; m.config.parts = next; m.zoneText = null; } }); };
   $('zReset').onclick = () => { const a = Z(), list = []; for (let i = 0; i < a.zones.length; i++) if (a.zones[i] !== a.auto[i]) { list.push([a, i, a.zones[i], a.auto[i]]); a.zones[i] = a.auto[i]; } zonesMoved(M); commitPaint(list); };
-  addEventListener('resize', () => { sizeStage(); if (tab === 'zones') drawZones(); });
+  addEventListener('resize', () => { if (tab === 'zones') drawZones(); });
 }
-function tick(now) {
-  const dt = Math.min(100, now - (tick.last ?? now)); tick.last = now;
+function tick(at) {
+  const dt = Math.min(100, at - (tick.last ?? at)); tick.last = at;
   if (playing && tab === 'colour') { const was = Math.floor(clock / 50); clock += dt; if (Math.floor(clock / 50) !== was) drawStage(); }
   requestAnimationFrame(tick);
 }
 load().then(() => {
-  const names = [...new Set(mons.flatMap(m => Object.keys(m.config.variants)))].sort(); if (names.length) V = names[0];
   let open; try { open = localStorage.getItem('chomp-palettes-open'); } catch { /* fine */ }
   buildRail(); bind(); $('load').hidden = true; $('head').hidden = $('main').hidden = false;
   pick(mons.find(m => m.name === open) ?? mons.find(m => m.name === 'inutia') ?? mons[0]); requestAnimationFrame(tick);
+  openStore().catch(e => say(`Palettes saved to this page didn't load (${e.code ?? e.message}). Reload to try again.`, true));
 }).catch(e => { $('load').textContent = `The sprites didn't load (${e.message}). Reload the page to try again.`; });
 }
 </script>

@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Tests for the sprite zones and palette export. Run: python processing/test_spritePalettes.py"""
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 import spriteZones as sz
-from spritePalettes import check_config, recolor
+from spritePalettes import check_config, import_palettes, recolor
 
 
 def segment(rows: list, parts: list[dict], colors: dict[str, str], lines: list[str]) -> sz.Anim:
@@ -142,6 +145,29 @@ class SavedFiles(unittest.TestCase):
         self.assertEqual(check_config(good), [])
         for variants in ({"../up": {}}, {"a": {"colors": {"tail/fill": {}}}}, {"a": {"colors": {"fur/fill": {"ffffff": "red"}}}}):
             self.assertTrue(check_config({"parts": parts, "variants": variants}), variants)
+
+    def test_importing_adds_palettes_and_keeps_the_rest(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sz, "PALETTES_DIR", Path(tmp)):
+            name, file, sent = "aurox", sz.config_path("aurox"), Path(tmp) / "palettes.json"
+            old = {"lines": ["000000"], "parts": {"hide": {"colors": ["523426"]}},
+                   "paint": {"aurox_front": {"art": "x", "frames": {}}}, "variants": {"shiny": {"colors": {}}}}
+            red = {"red": {"colors": {"hide/fill": {"523426": "ff0000"}}}}
+            file.write_text(json.dumps(old))
+
+            sent.write_text(json.dumps({name: {"variants": red}}))
+            self.assertTrue(import_palettes(sent))
+            self.assertEqual(json.loads(file.read_text()), old | {"variants": old["variants"] | red})
+
+            parts = {"hide": {"colors": ["523426"]}, "horns": {"colors": []}}
+            sent.write_text(json.dumps({name: {"parts": parts, "variants": {}}}))
+            self.assertTrue(import_palettes(sent))
+            now = json.loads(file.read_text())
+            self.assertEqual((now["parts"], now.get("paint"), set(now["variants"])), (parts, None, {"shiny", "red"}))
+
+            before = file.read_text()
+            sent.write_text(json.dumps({name: {"variants": {"Bad Name": {"colors": {}}}}}))
+            self.assertFalse(import_palettes(sent))
+            self.assertEqual(file.read_text(), before)
 
     def test_runs(self):
         self.assertEqual(list(sz.parse_runs("3:1-2 4:7")), [(3, 1), (3, 2), (4, 7)])

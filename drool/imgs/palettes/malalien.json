@@ -14,7 +14,6 @@
     "eyes": {
       "colors": ["ffffff"],
       "maxBlob": 12,
-      "locked": true,
       "marks": ["000000"],
       "ringedBy": ["000000"]
     }
@@ -45,37 +44,6 @@
   },
   "variants": {
     "shiny": {
-      "recipe": {
-        "outline": 0.35,
-        "contour": 0.5,
-        "tint": 0,
-        "parts": {
-          "hair": {
-            "mode": "shift",
-            "hue": -150,
-            "chroma": 1,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          },
-          "skin": {
-            "mode": "shift",
-            "hue": -120,
-            "chroma": 1,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          },
-          "dress": {
-            "mode": "shift",
-            "hue": -125,
-            "chroma": 1,
-            "light": 0,
-            "contrast": 1,
-            "twist": 0
-          }
-        }
-      },
       "colors": {
         "hair/outline": {
           "1b1f21": "1d1f1f",

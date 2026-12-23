@@ -11,7 +11,6 @@ A pixel keeps its zone from one frame to the next, round the loop, while it and 
 keep their colours.
 
 Parts live in drool/imgs/palettes/<mon>.json, as {name: {"colors": [...]}} plus, optionally:
-  locked    — recipes leave the part alone unless they say otherwise (eyes)
   maxBlob   — the part claims only details up to this many pixels (at 96px) that are ringed by dark
               colours, or by `ringedBy` when given. This is how an eye glint is told from white fur.
   marks     — colours the part owns only as small details it surrounds: the creases of a hand,
@@ -579,7 +578,7 @@ def load_mon(name: str) -> Mon:
     unlisted = [c for c in colors if not any(c in p["colors"] for p in mon.parts)]
     if unlisted:
         mon.warnings.append(f"colours in no part, kept as they are: {', '.join(unlisted)}")
-        mon.parts = mon.parts + [{"name": "unlisted", "colors": unlisted, "locked": True}]
+        mon.parts = mon.parts + [{"name": "unlisted", "colors": unlisted}]
 
     for anim in anims.values():
         if anim.source is None:

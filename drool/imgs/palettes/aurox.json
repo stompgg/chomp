@@ -10,21 +10,6 @@
   },
   "variants": {
     "shiny": {
-      "recipe": {
-        "outline": 0.35,
-        "contour": 0.5,
-        "tint": 0,
-        "parts": {
-          "hide": {
-            "mode": "ramp",
-            "stops": ["1e1420", "4a3350", "7d5f86"]
-          },
-          "gold": {
-            "mode": "ramp",
-            "stops": ["3a4a6b", "9fb4d4", "f6fbff"]
-          }
-        }
-      },
       "colors": {
         "gold/fill": {
           "523426": "3a4a6b",
