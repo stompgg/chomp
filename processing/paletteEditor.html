@@ -5,6 +5,14 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mon palette editor</title>
 <meta name="claude:search" content="A colour palette editor for pixel art battle monsters. Pick a mon, tap a section of its large front sprite, such as fur, eyes or flame, and set each shade of that section with a colour picker while the sprite updates live. Palettes can be named, saved and exported. Dark, plain tool layout with a sprite recolouring canvas.">
+<script>
+// The build fills in the version of sprites.json, so a copy kept by an earlier visit is used without asking the server.
+const SPRITES = '';
+const fetchSprites = async () => { const res = await fetch('sprites.json'); if (!res.ok) throw new Error(`sprites.json: ${res.status}`); return res.text(); };
+let kept = null; try { if (SPRITES && localStorage.getItem('chomp-sprites-version') === SPRITES) kept = localStorage.getItem('chomp-sprites'); } catch { /* no storage: always fetch */ }
+const sprites = kept ? Promise.resolve(kept) : fetchSprites();
+sprites.catch(() => {}); // load() reports it
+</script>
 <style>
 :root{color-scheme:dark;--bg:#1c1c1c;--panel:#262626;--well:#141414;--line:#404040;--ink:#f0f0f0;--dim:#b4b4b4;--on:#f0f0f0;--on-ink:#141414;--warn:#ffcf66}
 *{box-sizing:border-box;min-width:0}
@@ -223,41 +231,58 @@ function fullColors(mon, changes) {
 // ---- Sprites ----
 /** zone -> colour index -> pixels, over every sprite of the mon or in one of them. */
 function slotsOf(mon, view = '') {
-  mon.slots ??= {};
-  if (!mon.slots[view]) {
-    const all = mon.slots[view] = new Map();
-    for (const a of view ? [mon.anims[view]] : Object.values(mon.anims)) for (let i = 0; i < a.index.length; i++) if (a.index[i]) {
-      const z = a.zones[i]; let m = all.get(z); if (!m) all.set(z, m = new Map());
-      m.set(a.index[i], (m.get(a.index[i]) ?? 0) + 1);
-    }
+  return (mon.slots ??= {})[view] ??= (() => {
+    const counts = new Uint32Array(256 * 64), all = new Map();
+    for (const a of view ? [mon.anims[view]] : Object.values(mon.anims)) { const { index, zones } = a; for (let i = 0; i < index.length; i++) counts[zones[i] * 64 + index[i]]++; }
+    counts.forEach((n, k) => { if (!n || !(k & 63)) return; const z = k >> 6; if (!all.has(z)) all.set(z, new Map()); all.get(z).set(k & 63, n); });
+    return all;
+  })();
+}
+async function inflate(text) {
+  const bytes = Uint8Array.from(atob(text), c => c.charCodeAt(0));
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+}
+/** Gives each sprite its colour index, zone and automatic zone per pixel. `first` keeps the zones as they came. */
+async function unpack(mon) {
+  const { mini, micro } = mon.anims, [px, source] = await Promise.all([inflate(mon.pixels), micro && inflate(micro.source)]);
+  const [I, Z, A] = [0, 1, 2].map(k => Uint8Array.from(mon.slots, s => s[k])); let at = 0;
+  for (const a of Object.values(mon.anims)) if (a !== micro) {
+    const n = a.frames * a.width * a.height; a.index = new Uint8Array(n); a.zones = new Uint8Array(n); a.auto = new Uint8Array(n);
+    for (let i = 0; i < n; i++) { const k = px[at++]; a.index[i] = I[k]; a.zones[i] = Z[k]; a.auto[i] = A[k]; }
+    a.first = a.zones.slice();
   }
-  return mon.slots[view];
+  if (micro) { micro.source = new Int32Array(source.buffer); micro.index = Uint8Array.from(micro.source, k => k ? mini.index[k - 1] : 0); deriveMicro(mon); }
+  mon.pixels = mon.slots = null;
 }
 const abgr = hex => (0xff000000 | parseInt(hex.slice(4, 6), 16) << 16 | parseInt(hex.slice(2, 4), 16) << 8 | parseInt(hex.slice(0, 2), 16)) >>> 0;
-/** zone * 64 + colour index -> pixel */
+/** A table of zone * 64 + colour index -> pixel. */
 function lutFor(mon, colors) {
-  const lut = new Uint32Array(256 * 64);
-  mon.colors.forEach((hex, c) => { for (let z = 0; z < 255; z++) lut[z * 64 + c + 1] = abgr(hex); });
+  const lut = new Uint32Array(mon.parts.length * 3 * 64);
+  mon.colors.forEach((hex, c) => { const px = abgr(hex); for (let k = c + 1; k < lut.length; k += 64) lut[k] = px; });
   mon.parts.forEach((part, p) => ROLES.forEach((role, r) => {
     for (const [from, to] of Object.entries(colors?.[`${part.name}/${role}`] ?? {})) lut[(p * 3 + r) * 64 + mon.colors.indexOf(from) + 1] = abgr(to);
   }));
   return lut;
 }
-function draw(canvas, a, frame, lut) {
-  if (canvas.width !== a.width || canvas.height !== a.height) { canvas.width = a.width; canvas.height = a.height; }
-  const n = a.width * a.height, img = new ImageData(a.width, a.height), px = new Uint32Array(img.data.buffer);
-  for (let i = 0, o = frame * n; i < n; i++, o++) if (a.index[o]) px[i] = lut[a.zones[o] * 64 + a.index[o]];
-  canvas.getContext('2d').putImageData(img, 0, 0);
+/** One frame at one canvas pixel per art pixel, whole or cropped to a box; CSS does the scaling. */
+function draw(canvas, a, frame, lut, box = { x: 0, y: 0, w: a.width, h: a.height }) {
+  if (canvas.width !== box.w || canvas.height !== box.h) { canvas.width = box.w; canvas.height = box.h; }
+  const n = a.width * a.height, { index, zones } = a; a.img ??= new ImageData(a.width, a.height); a.px ??= new Uint32Array(a.img.data.buffer);
+  const px = a.px.fill(0);
+  for (let i = 0, o = frame * n; i < n; i++, o++) if (index[o]) px[i] = lut[zones[o] * 64 + index[o]];
+  const g = canvas.getContext('2d'); g.clearRect(0, 0, box.w, box.h); g.putImageData(a.img, -box.x, -box.y);
 }
-function deriveMicro(mon) {
-  const { mini, micro } = mon.anims;
-  if (micro) micro.zones = micro.zones.map((z, i) => micro.index[i] ? mini.zones[micro.source[i]] : CLEAR);
+function deriveMicro({ anims: { mini, micro } }) {
+  if (micro) micro.zones = Uint8Array.from(micro.source, k => k ? mini.zones[k - 1] : CLEAR);
 }
 /** The box the art ever fills, with a pixel to spare, so previews aren't mostly empty space. */
 function boxOf(a) {
   if (!a.box) {
-    let l = a.width, t = a.height, r = 0, b = 0; const n = a.width * a.height;
-    a.index.forEach((c, i) => { if (c) { const x = i % a.width, y = Math.floor(i % n / a.width); l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); b = Math.max(b, y); } });
+    let l = a.width, t = a.height, r = 0, b = 0;
+    for (let i = 0, y = 0, x = 0; i < a.index.length; i++) {
+      if (a.index[i]) { if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > b) b = y; }
+      if (++x === a.width) { x = 0; if (++y === a.height) y = 0; }
+    }
     a.box = { x: l - 1, y: t - 1, w: r - l + 3, h: b - t + 3 };
   }
   return a.box;
@@ -270,76 +295,63 @@ const $ = id => document.getElementById(id), LOCAL = ['127.0.0.1', 'localhost'].
 const VIEWS = { front: 'Front', back: 'Back', front_damage: 'Front, hit', front_damage_2: 'Front, hit 2', mini: 'Mini', micro: 'Micro' };
 const BACKS = [['Slate', '#6e828a', '#111'], ['Dark', '#15161c', '#ddd'], ['Light', '#e8e8e4', '#222'], ['Grass', '#5f8f4e', '#111']];
 const ROLE_NAMES = ['Shades', 'Outline', 'Inner lines'], ONE = ['shade', 'outline', 'inner line'], PART_HUES = [25, 245, 95, 145, 310, 60, 195, 0, 275, 120];
-const key = p => '#' + toHex(polar(.72, .17, PART_HUES[p % 10]));
+const KEYS = PART_HUES.map(h => '#' + toHex(polar(.72, .17, h))), key = p => KEYS[p % 10];
 let mons = [], M, V = null, tab = 'colour', view = 'front', sel = null, playing = false, outlined = true, peeking = false, clock = 0, back = 0;
-let hot = null, flash = 0, linked = false, hsv = [0, 0, 0], drag = null, db = null, downloads = null;
+let hot = null, flash = 0, linked = false, hsv = [0, 0, 0], drag = null, db = null, downloads = null, onDisk = SPRITES, awaited = null;
 const zone = { anim: 'front', frame: 0, tool: 'area', part: 0, role: 'keep', scope: 'frames', show: 'both', hover: null };
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const btn = (label, on, click) => el('button', { type: 'button', textContent: label, ariaPressed: String(on), onclick: click });
 const say = (text, bad) => { $('msg').hidden = !text; $('msg').textContent = text ?? ''; $('msg').className = bad ? 'warn' : ''; };
 
 // ---- Loading ----
-async function unpack(text) {
-  const bytes = Uint8Array.from(atob(text), c => c.charCodeAt(0));
-  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
-}
-async function readSprites() {
-  const res = await fetch('sprites.json'); if (!res.ok) throw new Error(`sprites.json: ${res.status}`);
-  const reader = res.body.getReader(), chunks = []; let got = 0;
-  for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; $('load').textContent = `Loading sprites… ${Math.round(got / 1024)} KB`; }
-  return JSON.parse(await new Blob(chunks).text());
-}
 async function load() {
-  mons = await readSprites();
-  await Promise.all(mons.map(async mon => {
-    mon.lab = [null, ...mon.colors.map(toLab)];
-    await Promise.all(Object.values(mon.anims).map(async a => {
-      for (const k of ['index', 'zones', 'auto', 'source']) if (a[k]) a[k] = await unpack(a[k]);
-      if (a.source) a.source = new Int32Array(a.source.buffer);
-    }));
-    mon.pal = {}; mon.base = {}; mon.outlines = {}; mon.past = []; mon.future = [];
+  let text = await sprites;
+  try { mons = JSON.parse(text); await Promise.all(mons.map(unpack)); }
+  catch (e) { if (!kept) throw e; text = await fetchSprites(); kept = null; mons = JSON.parse(text); await Promise.all(mons.map(unpack)); }
+  for (const mon of mons) {
+    mon.lab = [null, ...mon.colors.map(toLab)]; mon.pal = {}; mon.base = {}; mon.outlines = {}; mon.past = []; mon.future = [];
     for (const [name, v] of Object.entries(mon.config.variants ?? {})) { mon.pal[name] = changesIn(v.colors); mon.base[name] = JSON.stringify(mon.pal[name]); }
-    mon.repo = { ...mon.base }; mon.repoZones = mon.baseZones = zonesText(mon);
-    mon.original = { parts: mon.parts, configParts: mon.config.parts, zones: Object.fromEntries(Object.entries(mon.anims).map(([k, a]) => [k, a.zones.slice()])) };
+    mon.repo = { ...mon.base }; mon.original = { parts: mon.parts, configParts: mon.config.parts };
     restoreDraft(mon);
-  }));
+  }
+  if (SPRITES && !kept) setTimeout(() => { try { localStorage.setItem('chomp-sprites', text); localStorage.setItem('chomp-sprites-version', SPRITES); } catch { /* no room: it is fetched again next time */ } }, 500);
 }
 
 // ---- What gets saved ----
-function runsOf(a) {
+function runsOf(mon, a, zones) {
   const frames = {}, n = a.width * a.height;
   for (let f = 0; f < a.frames; f++) {
-    const zones = {};
+    const runs = {};
     for (let y = 0; y < a.height; y++) for (let x = 0; x < a.width; x++) {
-      const z = a.zones[f * n + y * a.width + x];
+      const z = zones[f * n + y * a.width + x];
       if (z === a.auto[f * n + y * a.width + x]) continue;
-      const list = zones[z] ??= [], last = list.at(-1);
+      const list = runs[z] ??= [], last = list.at(-1);
       if (last && last[0] === y && last[2] === x - 1) last[2] = x; else list.push([y, x, x]);
     }
-    const named = Object.entries(zones).map(([z, l]) => [zoneName(M_of(a), z), l.map(([y, p, q]) => p === q ? `${y}:${p}` : `${y}:${p}-${q}`).join(' ')]);
+    const named = Object.entries(runs).map(([z, l]) => [zoneName(mon, z), l.map(([y, p, q]) => p === q ? `${y}:${p}` : `${y}:${p}-${q}`).join(' ')]);
     if (named.length) frames[f] = Object.fromEntries(named);
   }
   return frames;
 }
-const M_of = a => mons.find(m => Object.values(m.anims).includes(a));
 const zoneName = (mon, z) => `${mon.parts[Math.floor(z / 3)].name}/${ROLES[z % 3]}`;
-function zonesOf(mon) {
+/** The sections and every pixel moved by hand, as they are now or as they came. */
+function zonesOf(mon, first) {
   const paint = {};
-  for (const [v, a] of Object.entries(mon.anims)) if (a.auto) { const frames = runsOf(a); if (Object.keys(frames).length) paint[`${mon.name}_${v}`] = { art: a.art, frames }; }
-  return { parts: mon.config.parts, ...(Object.keys(paint).length && { paint }) };
+  for (const [v, a] of Object.entries(mon.anims)) if (a.auto) { const frames = runsOf(mon, a, first ? a.first : a.zones); if (Object.keys(frames).length) paint[`${mon.name}_${v}`] = { art: a.art, frames }; }
+  return { parts: first ? mon.original.configParts : mon.config.parts, ...(Object.keys(paint).length && { paint }) };
 }
-const zonesText = mon => mon.zoneText ??= JSON.stringify(zonesOf(mon));
+const zonesText = mon => mon.zoneText ??= JSON.stringify(zonesOf(mon)), repoZones = mon => mon.repoZones ??= JSON.stringify(zonesOf(mon, true));
 const variantsOf = (mon, names) => Object.fromEntries(names.map(n => [n, { colors: fullColors(mon, mon.pal[n]) }]));
 const configOf = mon => ({ lines: mon.config.lines, ...zonesOf(mon), variants: variantsOf(mon, Object.keys(mon.pal).filter(n => Object.keys(mon.pal[n]).length)) });
 const palText = (mon, n) => mon.pal[n] && JSON.stringify(mon.pal[n]);
 const unsaved = mon => [...new Set([...Object.keys(mon.pal), ...Object.keys(mon.base)])].filter(n => (palText(mon, n) ?? '{}') !== (mon.base[n] ?? '{}'));
-const zonesMovedIn = mon => zonesText(mon) !== mon.baseZones;
+/** `fixed` says someone touched the sections at all; only then is it worth comparing every pixel. */
+const zonesMovedIn = (mon, since = mon.baseZones) => !!mon.fixed && zonesText(mon) !== (since ?? repoZones(mon));
 const isDirty = mon => unsaved(mon).length > 0 || (LOCAL && zonesMovedIn(mon));
 
 /** Unsaved work is kept in this browser as it happens, so a reload loses nothing. */
 const draftKey = mon => `chomp-palettes-2:${mon.name}`;
 function keepDraft(mon) {
-  if (LOCAL) return;
   try {
     const names = unsaved(mon), moved = zonesMovedIn(mon); if (!names.length && !moved) return localStorage.removeItem(draftKey(mon));
     const zones = {};
@@ -348,7 +360,6 @@ function keepDraft(mon) {
   } catch { /* private window: the page still works, it just forgets */ }
 }
 function restoreDraft(mon) {
-  if (LOCAL) return;
   try {
     const d = JSON.parse(localStorage.getItem(draftKey(mon))); if (!d) return;
     if (d.zones && Object.entries(d.zones).every(([k, z]) => mon.anims[k]?.art === z.art)) {
@@ -369,9 +380,9 @@ async function openStore() {
     const d = doc.data(), mon = mons.find(m => m.name === d.mon); if (!mon || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(d.name)) continue;
     const colors = JSON.parse(d.colors); if (Object.values(colors).some(m => Object.entries(m).flat().some(c => !/^[0-9a-f]{6}$/.test(c)))) continue;
     const saved = changesIn(colors), mine = (palText(mon, d.name) ?? '{}') !== (mon.base[d.name] ?? '{}');
-    mon.base[d.name] = JSON.stringify(saved); if (!mine) mon.pal = { ...mon.pal, [d.name]: saved }; mon.lut = null;
+    mon.base[d.name] = JSON.stringify(saved); if (!mine) mon.pal = { ...mon.pal, [d.name]: saved };
   } catch { /* skip a damaged entry */ }
-  db = store; mons.forEach(keepDraft); refresh();
+  db = store; mons.forEach(keepDraft); if (awaited && !V && M.pal[awaited]) V = awaited; awaited = null; refresh();
 }
 async function save() {
   const mon = M, names = unsaved(mon);
@@ -379,9 +390,9 @@ async function save() {
   try {
     if (LOCAL) {
       const config = configOf(mon), done = { ...mon.pal }, zones = zonesText(mon);
-      const res = await fetch('save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mon: mon.name, config }) }), { errors } = await res.json();
+      const res = await fetch('save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mon: mon.name, config }) }), { errors, version } = await res.json();
       if (errors.length) { say(`Not saved.\n${errors.join('\n')}`, true); return refresh(); }
-      mon.base = Object.fromEntries(Object.entries(done).map(([n, c]) => [n, JSON.stringify(c)])); mon.baseZones = zones;
+      mon.base = Object.fromEntries(Object.entries(done).map(([n, c]) => [n, JSON.stringify(c)])); mon.baseZones = zones; onDisk = version; keepDraft(mon);
       say(`Saved to drool/imgs/palettes/${mon.name}.json. Write the sprites with: python processing/spritePalettes.py export`);
     } else if (!db) say('Your changes are kept in this browser, but this view can\'t save them to the page. Use Export to keep a copy.', true);
     else {
@@ -405,7 +416,7 @@ function pretty(v, pad = '') {
 function exportText() {
   const out = {};
   for (const mon of mons) {
-    const names = Object.keys(mon.pal).filter(n => palText(mon, n) !== '{}' && palText(mon, n) !== mon.repo[n]), moved = zonesText(mon) !== mon.repoZones;
+    const names = Object.keys(mon.pal).filter(n => palText(mon, n) !== '{}' && palText(mon, n) !== mon.repo[n]), moved = zonesMovedIn(mon, repoZones(mon));
     if (names.length || moved) out[mon.name] = { ...(moved && zonesOf(mon)), variants: variantsOf(mon, names) };
   }
   return Object.keys(out).length ? pretty(out) + '\n' : '';
@@ -423,17 +434,17 @@ function openExport() {
   $('copyBox').showModal();
 }
 function pngOf() {
-  const a = M.anims[view], b = boxOf(a), s = a.width === 96 ? 8 : 16, small = el('canvas'), c = el('canvas', { width: b.w * s, height: b.h * s }), g = c.getContext('2d');
-  draw(small, a, frameOf(a), lut(M)); g.imageSmoothingEnabled = false; g.drawImage(small, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
+  const a = M.anims[view], b = boxOf(a), s = a.width === 96 ? 8 : 16, c = el('canvas', { width: b.w * s, height: b.h * s }), g = c.getContext('2d');
+  draw(small, a, frameOf(a), lut(M), b); g.imageSmoothingEnabled = false; g.drawImage(small, 0, 0, c.width, c.height);
   return new Promise(done => c.toBlob(done));
 }
 
 // ---- Editing, with undo ----
-const now = () => (V && M.pal[V]) || {};
-function push(step) { M.past.push(step); M.future = []; M.lut = null; keepDraft(M); refresh(); }
+const NONE = {}, palOf = mon => (V && mon.pal[V]) || NONE, now = () => palOf(M);
+function push(step) { M.past.push(step); M.future = []; keepDraft(M); refresh(); }
 function step(from, to, way) {
   const s = M[from].pop(); if (!s) return;
-  s[way](M); M[to].push(s); M.lut = null; keepDraft(M); refresh();
+  s[way](M); M[to].push(s); keepDraft(M); refresh();
 }
 /** Each change is [palette name, before, after]; undefined means the palette doesn't exist. */
 function changePalettes(changes) {
@@ -451,14 +462,20 @@ function recolour(hex, live) {
   const next = structuredClone(drag.before ?? {}), from = M.colors[sel.i - 1];
   for (const s of [sel, ...(linked ? twins(sel) : [])]) (next[slotName(s)] ??= {})[from] = hex;
   const after = changesIn(next), { name, before } = drag;
-  if (live) { M.pal = { ...M.pal, [name]: after }; V = name; M.lut = null; paintAll(); return; }
+  if (live) { M.pal = { ...M.pal, [name]: after }; V = name; paintColours(true); return; }
   drag = null;
   if (JSON.stringify(before ?? {}) !== JSON.stringify(after)) changePalettes([[name, before, after]]);
-  else { M.pal = { ...M.pal }; if (before) M.pal[name] = before; else { delete M.pal[name]; V = null; } M.lut = null; refresh(); }
+  else { M.pal = { ...M.pal }; if (before) M.pal[name] = before; else { delete M.pal[name]; V = null; } refresh(); }
 }
 
 // ---- Drawing the sprite ----
-const lut = mon => mon.lut ??= lutFor(mon, V ? mon.pal[V] : null), plain = mon => mon.plain ??= lutFor(mon);
+/** The colour table for the palette on show. Palettes are replaced, never edited, so the same object means the same colours. */
+function lut(mon, pal = palOf(mon)) {
+  const c = mon.table; if (c?.pal === pal && c.parts === mon.parts) return c.lut;
+  const made = lutFor(mon, pal); if (pal === palOf(mon)) mon.table = { pal, parts: mon.parts, lut: made }; return made;
+}
+/** A colour table that keeps the pixels `on(zone, colour index)` accepts and gives the rest one colour. */
+const only = (table, on, rest) => table.map((v, k) => on(k >> 6, k & 63) ? v : rest);
 const frameOf = a => Math.floor(clock / a.ms) % a.frames;
 /** Lines just inside the edge of every section, as one path per section. */
 function outlinesOf(a, f, s) {
@@ -478,40 +495,36 @@ function drawStage() {
   // Whole device pixels per art pixel, as many as fit, so every pixel stays square and equal.
   const s = Math.max(1, Math.floor(Math.min((room.clientWidth - 32) / b.w, (room.clientHeight - 56) / b.h) * dpr));
   if (c.width !== b.w * s || c.height !== b.h * s) { c.width = b.w * s; c.height = b.h * s; c.style.width = c.width / dpr + 'px'; c.style.height = c.height / dpr + 'px'; }
-  const g = c.getContext('2d'); draw(small, a, f, peeking ? plain(M) : lut(M));
-  g.imageSmoothingEnabled = false; g.clearRect(0, 0, c.width, c.height); g.drawImage(small, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
+  const g = c.getContext('2d'); let table = lut(M, peeking ? NONE : now());
+  const lit = peeking || drag ? null : hot ?? (performance.now() < flash ? sel : null);
+  if (lit) table = only(table, (z, i) => Math.floor(z / 3) === lit.p && z % 3 === lit.r && i === lit.i, abgr(BACKS[back][1].slice(1)) & 0xffffff | 0xcc000000);
+  g.imageSmoothingEnabled = false; g.clearRect(0, 0, c.width, c.height);
+  if (lit) { draw(small, a, f, lut(M), b); g.drawImage(small, 0, 0, c.width, c.height); }
+  draw(small, a, f, table, b); g.drawImage(small, 0, 0, c.width, c.height);
   c.dataset.s = s / dpr; c.ariaLabel = `${M.name}, ${VIEWS[view].toLowerCase()}`;
   if (peeking || drag) return;
-  const lit = hot ?? (performance.now() < flash ? sel : null);
-  if (lit && lit.dim !== false) {
-    const o = f * a.width * a.height; g.fillStyle = BACKS[back][1]; g.globalAlpha = .8;
-    for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++) {
-      const ax = x + b.x, ay = y + b.y, k = o + ay * a.width + ax; if (ax < 0 || ay < 0 || ax >= a.width || ay >= a.height || !a.index[k]) continue;
-      const z = a.zones[k], on = Math.floor(z / 3) === lit.p && (lit.i === undefined || (z % 3 === lit.r && a.index[k] === lit.i)); if (!on) g.fillRect(x * s, y * s, s, s);
-    }
-    g.globalAlpha = 1;
-  }
   if (outlined) outlinesOf(a, f, s).forEach((path, p) => { if (lit && lit.p !== p) return; g.fillStyle = key(p); g.fill(path); });
 }
 /** A sprite cropped to its art, at a fixed size on the page. */
 function drawSmall(c, a, table, size) {
-  const b = boxOf(a), s = Math.max(1, Math.ceil(size * 2 / Math.max(b.w, b.h))); draw(small, a, 0, table);
-  c.width = b.w * s; c.height = b.h * s; const g = c.getContext('2d'); g.imageSmoothingEnabled = false; g.drawImage(small, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
-  const k = size / Math.max(b.w, b.h); c.style.width = b.w * k + 'px'; c.style.height = b.h * k + 'px';
+  const b = boxOf(a), k = size / Math.max(b.w, b.h); draw(c, a, 0, table, b);
+  c.style.width = b.w * k + 'px'; c.style.height = b.h * k + 'px';
 }
 
 // ---- Rail, views and sections ----
 function buildRail() { $('rail').replaceChildren(...mons.map(m => el('button', { onclick: () => pick(m) }, el('canvas'), el('span')))); }
 function drawRail() {
-  [...$('rail').children].forEach((b, i) => { const m = mons[i]; b.ariaPressed = String(m === M);
-    const table = lutFor(m, V ? m.pal[V] : null); draw(b.firstChild, m.anims.mini, 0, table);
-    b.lastChild.replaceChildren(m.name, ...(isDirty(m) ? [el('i', { textContent: ' •', title: 'Unsaved changes' })] : [])); });
+  [...$('rail').children].forEach((b, i) => {
+    const m = mons[i], table = lut(m), label = m.name + (isDirty(m) ? ' •' : ''); b.ariaPressed = String(m === M);
+    if (b.table !== table) { b.table = table; draw(b.firstChild, m.anims.mini, 0, table); }
+    if (b.label !== label) { b.label = label; b.lastChild.replaceChildren(m.name, ...(isDirty(m) ? [el('i', { textContent: ' •', title: 'Unsaved changes' })] : [])); }
+  });
 }
 const inFront = (z, i) => slotsOf(M, 'front').get(z)?.has(i);
 const extras = v => [...slotsOf(M, v)].reduce((n, [z, m]) => n + [...m.keys()].filter(i => !inFront(z, i)).length, 0);
 function buildViews() {
   $('views').replaceChildren(...Object.keys(VIEWS).filter(v => M.anims[v]).map(v => {
-    const n = v === 'front' ? 0 : extras(v), b = el('button', { type: 'button', onclick: () => { view = v; hot = null; if (sel && !slotsOf(M, v).get(sel.p * 3 + sel.r)?.has(sel.i)) sel = null; buildParts(); refresh(); } }, el('canvas'), el('span', { textContent: VIEWS[v] }));
+    const n = v === 'front' ? 0 : extras(v), b = el('button', { type: 'button', onclick: () => { view = v; hot = null; if (!has(sel)) sel = null; buildParts(); refresh(); } }, el('canvas'), el('span', { textContent: VIEWS[v] }));
     b.dataset.v = v; if (n) b.append(el('small', { textContent: `+${n} colour${n > 1 ? 's' : ''}` })); return b;
   }));
 }
@@ -535,11 +548,11 @@ function buildParts() {
   }));
 }
 /** Repaints the section cards in place, so a colour being dragged never loses the pointer. */
-function paintParts() {
-  const a = M.anims[view], table = lut(M), ghost = 0x38000000;
+function paintParts(live) {
+  const a = M.anims[view], table = lut(M);
   for (const card of $('parts').children) {
-    const p = card.section, only = table.map((v, k) => Math.floor((k >> 6) / 3) === p ? v : ghost);
-    drawSmall(card.querySelector('canvas'), a, only, 52); card.classList.toggle('on', sel?.p === p);
+    const p = card.section; if (live && p !== sel.p) continue; // a drag only changes its own section
+    drawSmall(card.querySelector('canvas'), a, only(table, z => Math.floor(z / 3) === p, 0x38000000), 52); card.classList.toggle('on', sel?.p === p);
     card.querySelector('.reset').hidden = !ROLES.some(r => now()[`${M.parts[p].name}/${r}`]);
     for (const b of card.querySelectorAll('.ramp button')) {
       const s = b.colour, hex = colourAt(s), from = M.colors[s.i - 1], on = sel && sel.p === s.p && sel.r === s.r && sel.i === s.i;
@@ -566,14 +579,15 @@ function paintPicker() {
   $('link').hidden = !also.length; $('linkBox').checked = linked; $('linkText').textContent = `Also change this colour in the section's ${also.map(t => ROLE_NAMES[t.r].toLowerCase()).join(' and ')}`;
 }
 /** Everything that shows the current colours. */
-function paintAll() {
-  drawStage(); paintParts(); paintPicker();
-  for (const b of $('views').children) { b.ariaPressed = String(b.dataset.v === view); drawSmall(b.firstChild, M.anims[b.dataset.v], lut(M), b.dataset.v === 'micro' ? 32 : 52); }
-  const s = hot ?? sel; $('under').textContent = s ? `${M.parts[s.p].name}${s.i ? `, ${ONE[s.r]} #${colourAt(s)}` : ''}` : '';
+function paintColours(live) {
+  drawStage(); paintParts(live); paintPicker(); const table = lut(M);
+  for (const b of $('views').children) { b.ariaPressed = String(b.dataset.v === view); if (b.table !== table) { b.table = table; drawSmall(b.firstChild, M.anims[b.dataset.v], table, b.dataset.v === 'micro' ? 32 : 52); } }
+  paintUnder();
 }
+function paintUnder() { const s = hot ?? sel; $('under').textContent = s ? `${M.parts[s.p].name}, ${ONE[s.r]} #${colourAt(s)}` : ''; }
 function drawNames() {
   const list = [...new Set([...Object.keys(M.repo), ...Object.keys(M.pal)])].filter(n => M.pal[n]), fresh = new Set(unsaved(M));
-  const show = n => () => { V = n; for (const m of mons) m.lut = null; if (sel) hsv = toHsv(colourAt(sel)); say(''); refresh(); };
+  const show = n => () => { V = n; awaited = null; if (sel) hsv = toHsv(colourAt(sel)); say(''); refresh(); };
   $('names').replaceChildren(btn('Original', !V, show(null)), ...list.map(n => { const b = btn(n, n === V, show(n)); if (fresh.has(n)) b.append(el('i', { textContent: ' •', title: 'Not saved yet' })); return b; }));
   $('newPalette').textContent = V ? 'New from this' : 'New palette';
   const fixed = !V || (!LOCAL && V in M.repo); $('rename').hidden = $('dropPalette').hidden = fixed; if (V && document.activeElement !== $('paletteName')) $('paletteName').value = V;
@@ -584,7 +598,7 @@ const Z = () => M.anims[zone.anim];
 function drawZones() {
   const a = Z(), c = $('zoneCanvas'), n = a.width * a.height, o = zone.frame * n, s = Math.max(1, Math.floor(Math.min(($('zoneWrap').clientWidth - 28) / a.width, Math.max(420, innerHeight - 190) / a.height)));
   c.width = a.width * s; c.height = a.height * s;
-  const g = c.getContext('2d'), t = document.createElement('canvas'); draw(t, a, zone.frame, M.plain ??= lutFor(M));
+  const g = c.getContext('2d'), t = document.createElement('canvas'); draw(t, a, zone.frame, lut(M, NONE));
   g.imageSmoothingEnabled = false; if (zone.show !== 'zones') g.drawImage(t, 0, 0, c.width, c.height);
   if (zone.show !== 'art') for (let i = 0; i < n; i++) if (a.index[o + i]) {
     const z = a.zones[o + i], x = i % a.width * s, y = Math.floor(i / a.width) * s, role = z % 3, L = M.lab[a.index[o + i]][0], colour = '#' + toHex(polar(role ? .5 : .5 + .35 * L, .16, PART_HUES[Math.floor(z / 3) % 10]));
@@ -631,7 +645,7 @@ function paint(i, stroke) {
   const step = stroke ?? []; for (const [b, k] of hits) { const to = zone.part * 3 + (zone.role === 'keep' ? b.zones[k] % 3 : +zone.role); if (to !== b.zones[k]) { step.push([b, k, b.zones[k], to]); b.zones[k] = to; } }
   zonesMoved(M); if (!stroke) commitPaint(step); else drawZones();
 }
-function zonesMoved(mon) { deriveMicro(mon); mon.slots = mon.lut = mon.zoneText = null; mon.outlines = {}; }
+function zonesMoved(mon) { deriveMicro(mon); mon.fixed = true; mon.table = mon.slots = mon.zoneText = null; mon.outlines = {}; }
 function commitPaint(step) {
   if (!step.length) return;
   push({ undo: m => { for (const [a, k, was] of [...step].reverse()) a.zones[k] = was; zonesMoved(m); }, redo: m => { for (const [a, k, , to] of step) a.zones[k] = to; zonesMoved(m); } });
@@ -654,15 +668,25 @@ function refresh() {
   $('fix').textContent = tab === 'zones' ? 'Back to colours' : 'Fix sections'; $('fix').ariaPressed = String(tab === 'zones');
   for (const [id, t] of [['colourView', 'colour'], ['colourSide', 'colour'], ['zoneView', 'zones'], ['zoneSide', 'zones']]) $(id).hidden = tab !== t;
   $('play').textContent = playing ? 'Pause' : 'Play'; $('outline').ariaPressed = String(outlined);
-  $('backs').replaceChildren(...BACKS.map(([n, bg], i) => { const b = btn('', back === i, () => { back = i; refresh(); }); b.ariaLabel = b.title = n; b.style.background = bg; if (back === i) b.style.boxShadow = '0 0 0 2px #1c1c1c,0 0 0 4px #fff'; return b; }));
+  [...$('backs').children].forEach((b, i) => { b.ariaPressed = String(back === i); b.style.boxShadow = back === i ? '0 0 0 2px #1c1c1c,0 0 0 4px #fff' : ''; });
   document.documentElement.style.setProperty('--stage', BACKS[back][1]); document.documentElement.style.setProperty('--stage-ink', BACKS[back][2]);
   drawRail();
-  if (tab === 'colour') { drawNames(); paintAll(); } else { drawZoneSide(); drawZones(); }
+  if (tab === 'colour') { drawNames(); paintColours(); } else { drawZoneSide(); drawZones(); }
+  keepPlace();
 }
-function pick(mon) {
-  M = mon; if (V && !M.pal[V]) V = null; for (const m of mons) m.lut = null; view = 'front'; sel = hot = null; clock = 0; zone.anim = 'front'; zone.frame = 0; zone.part = 0; zone.hover = null;
+/** What is open is remembered too, so a reload, or a new version of the page, comes back to the same spot. */
+function keepPlace() { try { localStorage.setItem('chomp-palettes-place', JSON.stringify({ mon: M.name, V, view, sel, outlined, back })); } catch { /* fine */ } }
+function restorePlace() {
+  let was = {}; try { was = JSON.parse(localStorage.getItem('chomp-palettes-place')) ?? {}; } catch { /* fine */ }
+  outlined = was.outlined ?? true; back = BACKS[was.back] ? was.back : 0; V = was.V ?? null;
+  const mon = mons.find(m => m.name === was.mon) ?? mons.find(m => m.name === 'inutia') ?? mons[0]; pick(mon, mon.anims[was.view] && was.view, was.sel);
+  if (was.V && !V) awaited = was.V; // saved to the page, so openStore() brings it
+}
+const has = s => s && slotsOf(M, view).get(s.p * 3 + s.r)?.has(s.i);
+function pick(mon, open = 'front', chosen = null) {
+  M = mon; awaited = null; if (V && !M.pal[V]) V = null; view = open || 'front'; hot = null; sel = has(chosen) ? chosen : null; clock = 0; zone.anim = 'front'; zone.frame = 0; zone.part = 0; zone.hover = null;
+  if (sel) hsv = toHsv(colourAt(sel));
   buildViews(); buildParts(); say(M.warnings.join('\n'), true); refresh();
-  try { localStorage.setItem('chomp-palettes-open', M.name); } catch { /* fine */ }
 }
 function bindPicker() {
   const sv = $('sv'), put = (next, live) => { hsv = next; recolour(fromHsv(next), live); };
@@ -685,7 +709,7 @@ function bindStage() {
     return x < 0 || y < 0 || x >= a.width || y >= a.height || !a.index[k] ? null : { p: Math.floor(a.zones[k] / 3), r: a.zones[k] % 3, i: a.index[k] }; };
   c.onclick = e => { const s = at(e); if (s) choose(s); };
   c.onpointermove = e => { if (e.pointerType !== 'mouse') return; const s = at(e); $('under').textContent = s ? M.parts[s.p].name : ''; };
-  c.onpointerleave = () => paintAll();
+  c.onpointerleave = paintUnder;
   const peek = on => () => { if (peeking !== on) { peeking = on; $('peek').ariaPressed = String(on); drawStage(); } }, b = $('peek');
   b.onpointerdown = peek(true); b.onpointerup = b.onpointercancel = b.onpointerleave = b.onblur = peek(false);
   b.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); peek(true)(); } }; b.onkeyup = peek(false); b.oncontextmenu = e => e.preventDefault();
@@ -693,19 +717,21 @@ function bindStage() {
 }
 function bind() {
   bindPicker(); bindStage();
+  $('backs').append(...BACKS.map(([n, bg], i) => { const b = btn('', false, () => { back = i; refresh(); }); b.ariaLabel = b.title = n; b.style.background = bg; return b; }));
   $('newPalette').onclick = () => { const n = freeName('palette'); changePalettes([[n, undefined, structuredClone(now())]]); $('paletteName').focus(); $('paletteName').select(); };
   $('rename').onsubmit = e => { e.preventDefault(); const n = $('paletteName').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); $('paletteName').blur(); if (!n || n === V) return refresh();
     if (M.pal[n] || M.base[n]) return say(`${M.name} already has a palette called ${n}.`, true); say(''); changePalettes([[V, M.pal[V], undefined], [n, undefined, M.pal[V]]]); };
   $('dropPalette').onclick = () => { const n = V; changePalettes([[n, M.pal[n], undefined]]); say(`Deleted ${n}. Undo brings it back.`); };
   $('undo').onclick = () => step('past', 'future', 'undo'); $('redo').onclick = () => step('future', 'past', 'redo'); $('save').onclick = save; $('export').onclick = openExport;
   addEventListener('keydown', e => { if (!(e.ctrlKey || e.metaKey) || /^(text|textarea)$/.test(e.target.type)) return; const k = e.key.toLowerCase(); if (k === 'z') { e.preventDefault(); $(e.shiftKey ? 'redo' : 'undo').click(); } if (k === 's') { e.preventDefault(); $('save').click(); } });
-  if (LOCAL) addEventListener('beforeunload', e => { if (mons.some(isDirty)) e.preventDefault(); });
-  $('fix').onclick = () => { tab = tab === 'zones' ? 'colour' : 'zones'; sel = hot = null; if (tab === 'colour') { buildViews(); buildParts(); } refresh(); };
-  $('outline').onclick = () => { outlined = !outlined; refresh(); }; $('play').onclick = () => { playing = !playing; refresh(); };
+  // Back from editing a gif: pick up the new art. Unsaved palettes are in the draft, so nothing is lost.
+  if (LOCAL) addEventListener('focus', async () => { try { const res = await fetch('version'); if (res.ok && await res.text() !== onDisk) location.reload(); } catch { /* server stopped */ } });
+  $('fix').onclick = () => { tab = tab === 'zones' ? 'colour' : 'zones'; playing = false; sel = hot = null; if (tab === 'colour') { buildViews(); buildParts(); } refresh(); };
+  $('outline').onclick = () => { outlined = !outlined; refresh(); }; $('play').onclick = () => { playing = !playing; refresh(); if (playing) requestAnimationFrame(tick); };
   $('copyBtn').onclick = async () => { try { await navigator.clipboard.writeText($('copyText').value); $('copyBtn').textContent = 'Copied'; } catch { $('copyText').select(); $('copyBtn').textContent = 'Press Ctrl+C or Cmd+C'; } };
   $('fileBtn').onclick = () => saveFile('palettes.json', $('copyText').value); $('pngBtn').onclick = async () => saveFile(`${M.name}-${view}-${V ?? 'original'}.png`, await pngOf());
   $('copyClose').onclick = () => $('copyBox').close();
-  $('discard').onclick = () => { M.parts = M.original.parts; M.config.parts = M.original.configParts; for (const [k, z] of Object.entries(M.original.zones)) M.anims[k].zones = z.slice(); M.pal = Object.fromEntries(Object.entries(M.base).map(([n, t]) => [n, JSON.parse(t)])); M.past = []; M.future = []; zonesMoved(M); keepDraft(M); $('copyBox').close(); pick(M); };
+  $('discard').onclick = () => { M.parts = M.original.parts; M.config.parts = M.original.configParts; for (const a of Object.values(M.anims)) if (a.first) a.zones = a.first.slice(); M.pal = Object.fromEntries(Object.entries(M.base).map(([n, t]) => [n, JSON.parse(t)])); M.past = []; M.future = []; zonesMoved(M); keepDraft(M); $('copyBox').close(); pick(M); };
   $('zAnim').onchange = e => { zone.anim = e.target.value; zone.frame = 0; zone.hover = null; drawZones(); };
   $('zPrev').onclick = () => { zone.frame = (zone.frame + Z().frames - 1) % Z().frames; zone.hover = null; drawZones(); }; $('zNext').onclick = () => { zone.frame = (zone.frame + 1) % Z().frames; zone.hover = null; drawZones(); };
   const c = $('zoneCanvas'), at = e => { const r = c.getBoundingClientRect(), a = Z(), s = +c.dataset.s, x = Math.floor((e.clientX - r.left) / s), y = Math.floor((e.clientY - r.top) / s); return x < 0 || y < 0 || x >= a.width || y >= a.height ? -1 : y * a.width + x; };
@@ -717,20 +743,20 @@ function bind() {
   c.onpointerup = c.onpointercancel = () => { if (stroke) { const s = stroke; stroke = null; commitPaint(s); } };
   c.onpointerleave = () => { if (!stroke) { zone.hover = null; drawZones(); } };
   $('addPart').onsubmit = e => { e.preventDefault(); const n = $('partName').value.trim().replaceAll('/', ' '); if (!n || M.parts.some(p => p.name === n)) return $('partName').focus();
-    const old = M.parts, cfg = M.config.parts, parts = [...old, { name: n }], next = { ...cfg, [n]: { colors: [] } }; M.parts = parts; M.config.parts = next; M.zoneText = null; $('partName').value = ''; zone.part = parts.length - 1;
-    push({ undo: m => { m.parts = old; m.config.parts = cfg; m.zoneText = null; zone.part = 0; }, redo: m => { m.parts = parts; m.config.parts = next; m.zoneText = null; } }); };
+    const old = M.parts, cfg = M.config.parts, parts = [...old, { name: n }], next = { ...cfg, [n]: { colors: [] } }; M.parts = parts; M.config.parts = next; zonesMoved(M); $('partName').value = ''; zone.part = parts.length - 1;
+    push({ undo: m => { m.parts = old; m.config.parts = cfg; zonesMoved(m); zone.part = 0; }, redo: m => { m.parts = parts; m.config.parts = next; zonesMoved(m); } }); };
   $('zReset').onclick = () => { const a = Z(), list = []; for (let i = 0; i < a.zones.length; i++) if (a.zones[i] !== a.auto[i]) { list.push([a, i, a.zones[i], a.auto[i]]); a.zones[i] = a.auto[i]; } zonesMoved(M); commitPaint(list); };
   addEventListener('resize', () => { if (tab === 'zones') drawZones(); });
 }
 function tick(at) {
-  const dt = Math.min(100, at - (tick.last ?? at)); tick.last = at;
-  if (playing && tab === 'colour') { const was = Math.floor(clock / 50); clock += dt; if (Math.floor(clock / 50) !== was) drawStage(); }
+  if (!playing || tab !== 'colour') { tick.last = null; return; }
+  const was = Math.floor(clock / 50); clock += Math.min(100, at - (tick.last ?? at)); tick.last = at;
+  if (Math.floor(clock / 50) !== was) drawStage();
   requestAnimationFrame(tick);
 }
 load().then(() => {
-  let open; try { open = localStorage.getItem('chomp-palettes-open'); } catch { /* fine */ }
   buildRail(); bind(); $('load').hidden = true; $('head').hidden = $('main').hidden = false;
-  pick(mons.find(m => m.name === open) ?? mons.find(m => m.name === 'inutia') ?? mons[0]); requestAnimationFrame(tick);
+  restorePlace();
   openStore().catch(e => say(`Palettes saved to this page didn't load (${e.code ?? e.message}). Reload to try again.`, true));
 }).catch(e => { $('load').textContent = `The sprites didn't load (${e.message}). Reload the page to try again.`; });
 }

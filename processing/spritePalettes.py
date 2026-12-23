@@ -19,6 +19,7 @@ their original colours in the sheets.
 
 import argparse
 import base64
+import hashlib
 import json
 import re
 import shutil
@@ -58,23 +59,25 @@ def _zones(part: np.ndarray, role: np.ndarray) -> np.ndarray:
 def editor_record(name: str) -> dict:
     """Everything the editor page needs about one mon."""
     mon = load_mon(name)
-    anims = {}
+    anims, pixels = {}, []
     for anim in mon.anims.values():
         frames, height, width = anim.index.shape
-        record = {
-            "frames": frames, "width": width, "height": height, "ms": anim.duration,
-            "art": anim.digest, "index": _pack(anim.index), "zones": _pack(_zones(anim.part, anim.role)),
-        }
-        if anim.source is not None:
-            record["source"] = _pack(anim.source.astype("<i4"))
+        record = {"frames": frames, "width": width, "height": height, "ms": anim.duration, "art": anim.digest}
+        if anim.source is not None:  # the page looks its pixels up in the mini; 0 is transparent
+            record["source"] = _pack(np.where(anim.index > 0, anim.source + 1, 0).astype("<i4"))
         else:
-            record["auto"] = _pack(_zones(anim.auto_part, anim.auto_role))
+            zones = [_zones(anim.part, anim.role), _zones(anim.auto_part, anim.auto_role)]
+            pixels.append(np.stack([anim.index, *zones], -1).reshape(-1, 3))
         anims[anim.view] = record
+    # A mon only has a few dozen (colour, zone, automatic zone) combinations, so each pixel is one byte.
+    slots, ids = np.unique(np.concatenate(pixels), axis=0, return_inverse=True)
+    if len(slots) > 256:
+        raise ValueError(f"{name}: {len(slots)} colour and zone combinations; the editor's format holds 256")
+    config = {"lines": mon.lines, "parts": {p["name"]: _without_name(p) for p in mon.parts}, **mon.config}
+    config.pop("paint", None)  # already in the zones
     return {
-        "name": name, "colors": mon.colors, "lines": mon.lines, "warnings": mon.warnings,
-        "parts": [{"name": p["name"]} for p in mon.parts],
-        "config": {"lines": mon.lines, "parts": {p["name"]: _without_name(p) for p in mon.parts}, **mon.config},
-        "anims": anims,
+        "name": name, "colors": mon.colors, "warnings": mon.warnings, "parts": [{"name": p["name"]} for p in mon.parts],
+        "config": config, "anims": anims, "slots": slots.tolist(), "pixels": _pack(ids.astype(np.uint8)),
     }
 
 
@@ -82,11 +85,36 @@ def _without_name(part: dict) -> dict:
     return {k: v for k, v in part.items() if k != "name"}
 
 
+def _record_line(name: str) -> str:
+    return json.dumps(editor_record(name), separators=(",", ":"))
+
+
+_lines: dict[str, tuple[list, str]] = {}  # mon -> (its files when read, its line of the data)
+
+
 def editor_data() -> bytes:
-    """A JSON array with one mon per line."""
-    with ProcessPoolExecutor() as pool:
-        records = pool.map(editor_record, mon_names())
-        return ("[\n" + ",\n".join(json.dumps(r, separators=(",", ":")) for r in records) + "\n]\n").encode()
+    """A JSON array with one mon per line. Only mons whose files changed since the last call are read again."""
+    files = {name: [spriteZones.config_path(name)] for name in mon_names()}
+    for path in IMGS_DIR.glob("*_*.gif"):
+        files[path.name.lower().split("_")[0]].append(path)
+    seen = {name: sorted((str(p), p.stat().st_mtime_ns) for p in paths if p.exists()) for name, paths in files.items()}
+    stale = [name for name in files if _lines.get(name, (None,))[0] != seen[name]]
+    if len(stale) > 1:
+        with ProcessPoolExecutor() as pool:
+            fresh = list(pool.map(_record_line, stale))
+    else:
+        fresh = map(_record_line, stale)
+    _lines.update((name, (seen[name], line)) for name, line in zip(stale, fresh))
+    return ("[\n" + ",\n".join(_lines[name][1] for name in files) + "\n]\n").encode()
+
+
+def data_version(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
+def editor_page(data: bytes) -> bytes:
+    """The page, told which sprites.json goes with it so that it can reuse the copy it kept."""
+    return EDITOR_HTML.read_bytes().replace(b"const SPRITES = ''", f"const SPRITES = '{data_version(data)}'".encode(), 1)
 
 
 def check_config(config: dict) -> list[str]:
@@ -188,7 +216,8 @@ def _sheet_cells(layout: dict):
 
 
 def export(names: list[str] | None = None) -> bool:
-    mons = {name: load_mon(name) for name in mon_names()}
+    with ProcessPoolExecutor() as pool:
+        mons = {mon.name: mon for mon in pool.map(load_mon, mon_names())}
     known = sorted({v for mon in mons.values() for v in mon.config.get("variants", {})})
     unknown = [n for n in names or [] if n not in known]
     if unknown or not known:
@@ -247,9 +276,11 @@ class EditorHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         if self.path in ("/", "/index.html"):
-            self._send(EDITOR_HTML.read_bytes(), "text/html; charset=utf-8")
+            self._send(editor_page(editor_data()), "text/html; charset=utf-8")
         elif self.path == "/sprites.json":
             self._send(editor_data(), "application/json")
+        elif self.path == "/version":
+            self._send(data_version(editor_data()).encode(), "text/plain")
         else:
             self.send_error(404)
 
@@ -263,7 +294,8 @@ class EditorHandler(SimpleHTTPRequestHandler):
             errors = save_config(payload["mon"], payload["config"])
         except (KeyError, TypeError, AttributeError, ValueError) as e:
             errors = [f"{type(e).__name__}: {e}"]
-        self._send(json.dumps({"errors": errors}).encode(), "application/json", 400 if errors else 200)
+        reply = {"errors": errors} if errors else {"errors": [], "version": data_version(editor_data())}
+        self._send(json.dumps(reply).encode(), "application/json", 400 if errors else 200)
 
     def log_message(self, fmt, *args):
         if self.command == "POST":
@@ -281,6 +313,7 @@ class EditorHandler(SimpleHTTPRequestHandler):
 def edit(port: int, open_browser: bool) -> None:
     url = f"http://127.0.0.1:{port}"
     server = HTTPServer(("127.0.0.1", port), EditorHandler)
+    editor_data()  # so the first page load is as quick as the rest
     print(f"chomp palette editor: {url}")
     print("Saving writes drool/imgs/palettes/<mon>.json. Ctrl-C to stop.")
     if open_browser:
@@ -295,8 +328,9 @@ def edit(port: int, open_browser: bool) -> None:
 
 def write_site(target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
-    (target / "index.html").write_bytes(EDITOR_HTML.read_bytes())
-    (target / "sprites.json").write_bytes(editor_data())
+    data = editor_data()
+    (target / "index.html").write_bytes(editor_page(data))
+    (target / "sprites.json").write_bytes(data)
     print(f"✅ Static editor -> {target}")
 
 

@@ -294,10 +294,11 @@ def _size_limit(pixels: int, width: int) -> int:
 
 def _grow(mask: np.ndarray, diagonal: bool = False) -> np.ndarray:
     grown = mask.copy()
-    for dy in (-1, 0, 1):
-        for dx in (-1, 0, 1):
-            if (dy or dx) and (diagonal or not (dy and dx)):
-                grown |= _shift(mask, dy, dx, False)
+    grown[..., 1:] |= mask[..., :-1]
+    grown[..., :-1] |= mask[..., 1:]
+    rows = grown.copy() if diagonal else mask
+    grown[..., 1:, :] |= rows[..., :-1, :]
+    grown[..., :-1, :] |= rows[..., 1:, :]
     return grown
 
 
