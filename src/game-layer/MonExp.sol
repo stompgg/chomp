@@ -26,6 +26,7 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
     uint256 internal constant EXP_BITS_PER_MON = 16;
     uint256 internal constant EXP_PER_MON_MASK = (1 << EXP_BITS_PER_MON) - 1;
     uint256 internal constant EXP_PER_MON_CAP = EXP_PER_MON_MASK; // 65535
+    uint256 internal constant MAX_LEVEL = 12; // top of _levelForExp
 
     mapping(address player => mapping(uint256 monBucket => uint256 packedExp)) public packedExpForMon;
 
@@ -38,10 +39,11 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
     // Per-mon selection field: an 8-bit *set* bitmap (bit i = "catalog lane i is in my battle set").
     // Battle-slot order is derived (ascending lane), not stored. Whole-mon value 0 = unconfigured →
     // resolves to the default lanes [0, MOVES_PER_MON). Stride is 16 bits / 16 mons per bucket to
-    // align with the exp & facet buckets (only the low 8 bits are used; high 8 reserved), so
+    // align with the exp & facet buckets (the high 8 bits hold the mon's variant, see Variants.sol), so
     // migrate() copies all three in one bucket loop and the getTeams/assignMoves bucket math is shared.
     uint256 internal constant MOVE_SEL_BITS_PER_MON = 16;
     uint256 internal constant MOVE_SEL_MASK = 0xFF;
+    uint256 internal constant MOVE_LANE_MASK = 0xFFFF;
     mapping(address player => mapping(uint256 monBucket => uint256 packed)) public selectedMoveBitmap;
 
     // =====================================================================
@@ -411,7 +413,7 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
         if (exp < 180) {
             return 11;
         }
-        return 12;
+        return MAX_LEVEL;
     }
 
     /// @dev `facetLoaded` lets the caller reuse a previously-loaded facet bucket so we don't

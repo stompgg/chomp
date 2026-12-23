@@ -21,6 +21,7 @@ import {IGachaPointsAssigner} from "./IGachaPointsAssigner.sol";
 abstract contract PlayerProfile is IGachaPointsAssigner, Ownable {
     error NotAssigner();
     error PointsOverflow();
+    error InsufficientPoints();
 
     uint256 internal constant BONUS_AWARDED_BIT = 1 << 255;
     uint256 internal constant IS_CPU_BIT = 1 << 254;
@@ -113,5 +114,13 @@ abstract contract PlayerProfile is IGachaPointsAssigner, Ownable {
             revert PointsOverflow();
         }
         playerData[player] = (data & ~POINTS_MASK_128) | newPoints;
+    }
+
+    function _spendPoints(address player, uint256 amount) internal {
+        uint256 data = playerData[player];
+        if ((data & POINTS_MASK_128) < amount) {
+            revert InsufficientPoints();
+        }
+        playerData[player] = data - amount;
     }
 }

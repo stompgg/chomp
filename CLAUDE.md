@@ -71,6 +71,7 @@ chomp/
 │   │   ├── Facets.sol              # 12-facet ± stat tradeoff system (abstract)
 │   │   ├── MonExp.sol              # Packed exp, level curve, level-up facet draws, assignExp
 │   │   ├── Quests.sol              # Daily quest pool + packed predicate evaluator (abstract)
+│   │   ├── Variants.sol           # Mon variants (alternate palettes): paid attempts, reveal, equip (cosmetic)
 │   │   ├── RunRewards.sol          # Points + global exp for finished runs; spending global exp on mons
 │   │   ├── ReturnerGift.sol        # Daily-return points + exp gift contract (assigner)
 │   │   ├── ITeamRegistry.sol       # Public read/write surface that the leaf exposes
@@ -296,10 +297,10 @@ Layouts are documented at the event declarations in `Engine.sol`.
 | `BattleCompleteWithBatchTurns` / `...SlotTurns` | Winner and every turn of a one-tx CPU game (always ends by KO) |
 | `SubGameComplete` | A whole campaign sub-game: player, run position, rosters, winner and every turn |
 
-A roster word has one 32-bit lane per roster index, `[monId 8 | facet 4 | catalog move lanes 4x4 | boon 4]`. Ordinary
-battles get it from `ITeamRegistry.getTeams`, so it is what was played; in a sub-game the caller supplies it, and the
-patch in the calldata is authoritative. Battle keys hash the Engine's address, so a redeploy doesn't repeat them;
-sub-game ids do repeat, so pair them with the emitting address.
+A roster word has one 32-bit lane per roster index, `[monId 8 | facet 4 | catalog move lanes 4x4 | variant 4]`
+(the top 4 bits are a boon in sub-games). Ordinary battles get it from `ITeamRegistry.getTeams`, so it is what was
+played; in a sub-game the caller supplies it, and the patch in the calldata is authoritative. Battle keys hash the
+Engine's address, so a redeploy doesn't repeat them; sub-game ids do repeat, so pair them with the emitting address.
 
 ### Key Interfaces
 

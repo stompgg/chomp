@@ -14,6 +14,7 @@ import "./PackedTeamStore.sol";
 import "./PlayerProfile.sol";
 import "./Quests.sol";
 import {RunRewards} from "./RunRewards.sol";
+import {Variants} from "./Variants.sol";
 
 import {
     CLEARED_MON_STATE_SENTINEL,
@@ -43,7 +44,8 @@ contract GachaTeamRegistry is
     PlayerProfile,
     MonExp,
     Quests,
-    RunRewards
+    RunRewards,
+    Variants
 {
     /// @dev Disambiguates the PlayerProfile implementation against the ITeamRegistry surface.
     function isWhitelistedOpponent(address addr) public view override(PlayerProfile, ITeamRegistry) returns (bool) {
@@ -435,14 +437,14 @@ contract GachaTeamRegistry is
             _applyFacetToStats(stats[i], p0FacetId);
             _applyFacetToStats(stats[i + MONS_PER_TEAM], p1FacetId);
 
-            uint8 p0MoveSel = p0IsCpu
-                ? uint8((p0CpuMoves >> (i * OPP_MOVE_BITS_PER_SLOT)) & OPP_MOVE_SLOT_MASK)
-                : _moveSelectionForMonCached(p0, ids[i], p0MoveBucket);
-            uint8 p1MoveSel = p1IsCpu
-                ? uint8((p1CpuMoves >> (i * OPP_MOVE_BITS_PER_SLOT)) & OPP_MOVE_SLOT_MASK)
-                : _moveSelectionForMonCached(p1, ids[i + MONS_PER_TEAM], p1MoveBucket);
+            uint256 p0Kit = p0IsCpu
+                ? (p0CpuMoves >> (i * OPP_MOVE_BITS_PER_SLOT)) & OPP_MOVE_SLOT_MASK
+                : _kitForMonCached(p0, ids[i], p0MoveBucket);
+            uint256 p1Kit = p1IsCpu
+                ? (p1CpuMoves >> (i * OPP_MOVE_BITS_PER_SLOT)) & OPP_MOVE_SLOT_MASK
+                : _kitForMonCached(p1, ids[i + MONS_PER_TEAM], p1MoveBucket);
 
-            p0Roster |= _battleMon(page, p0Team[i], ids[i], stats[i], extras[i], p0FacetId, p0MoveSel) << (i * 32);
+            p0Roster |= _battleMon(page, p0Team[i], ids[i], stats[i], extras[i], p0FacetId, p0Kit) << (i * 32);
             p1Roster |= _battleMon(
                 page,
                 p1Team[i],
@@ -450,7 +452,7 @@ contract GachaTeamRegistry is
                 stats[i + MONS_PER_TEAM],
                 extras[i + MONS_PER_TEAM],
                 p1FacetId,
-                p1MoveSel
+                p1Kit
             ) << (i * 32);
             unchecked {
                 ++i;
@@ -467,8 +469,9 @@ contract GachaTeamRegistry is
         MonStats memory stats,
         uint256 extra,
         uint8 facetId,
-        uint8 moveSelection
+        uint256 kit
     ) private view returns (uint256) {
+        uint8 moveSelection = uint8(kit);
         mon.stats = stats;
         uint256 lanes;
         if (page == address(0)) {
@@ -477,7 +480,8 @@ contract GachaTeamRegistry is
         } else {
             lanes = _pickLanes(extra, moveSelection, MOVES_PER_MON);
         }
-        return monId | (uint256(facetId) << 8) | (lanes << 12);
+        uint256 variant = kit & VARIANT_EQUIPPED_BIT == 0 ? 0 : 1;
+        return monId | (uint256(facetId) << 8) | (lanes << 12) | (variant << 28);
     }
 
     struct MoveBucketCache {
@@ -485,19 +489,19 @@ contract GachaTeamRegistry is
         uint256 word;
     }
 
-    /// @dev Reads a human player's stored move-selection bitmap for `monId`, caching the bucket
-    /// word. Returns the raw stored value (0 = unconfigured → _resolveCatalogMoves applies default).
-    function _moveSelectionForMonCached(address player, uint256 monId, MoveBucketCache memory cache)
+    /// @dev Reads a human player's `selectedMoveBitmap` lane for `monId`, caching the bucket word: the raw
+    /// move selection (0 = unconfigured → _resolveCatalogMoves applies default) under the variant bits.
+    function _kitForMonCached(address player, uint256 monId, MoveBucketCache memory cache)
         private
         view
-        returns (uint8)
+        returns (uint256)
     {
         uint256 bucket = monId / MONS_PER_EXP_BUCKET;
         if (bucket != cache.idx) {
             cache.idx = bucket;
             cache.word = selectedMoveBitmap[player][bucket];
         }
-        return uint8((cache.word >> ((monId % MONS_PER_EXP_BUCKET) * MOVE_SEL_BITS_PER_MON)) & MOVE_SEL_MASK);
+        return (cache.word >> ((monId % MONS_PER_EXP_BUCKET) * MOVE_SEL_BITS_PER_MON)) & MOVE_LANE_MASK;
     }
 
     struct FacetBucketCache {
@@ -651,6 +655,13 @@ contract GachaTeamRegistry is
         // Run progress postdates earlier registries: one without the getter has none to copy.
         try prev.runData(player) returns (uint256 data) {
             runData[player] = data;
+        } catch {}
+
+        // Variants themselves ride in selectedMoveBitmap. An unrevealed attempt carries over too.
+        try prev.variantAttempts(player) returns (
+            uint64 pendingBlock, uint64 lastAttemptAt, uint8 pendingMonId, uint8 misses
+        ) {
+            variantAttempts[player] = VariantAttempts(pendingBlock, lastAttemptAt, pendingMonId, misses);
         } catch {}
 
         // Ownership — monsOwned is an EnumerableSet, so re-add each id (no slot copy).
@@ -1012,6 +1023,14 @@ contract GachaTeamRegistry is
         returns (MonStats[] memory stats, uint256[][] memory moves, uint256[][] memory abilities)
     {
         return _getMonDataBatch(ids);
+    }
+
+    function _assertVariantAdmin() internal view override {
+        _checkOwner();
+    }
+
+    function _chargePoints(address player, uint256 amount) internal override {
+        _spendPoints(player, amount);
     }
 
     function _assertExpAssigner() internal view override {
