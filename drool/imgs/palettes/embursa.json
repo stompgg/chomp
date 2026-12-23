@@ -1,0 +1,38 @@
+{
+  "lines": ["000000"],
+  "parts": {
+    "fur": {
+      "colors": ["312c29", "4a433d", "1e1618", "7a7569", "404040", "000000"]
+    },
+    "smoke": {
+      "colors": ["aaa79f", "6b6963"]
+    },
+    "muzzle": {
+      "colors": ["d7c09c", "ab8a60", "000000"],
+      "marks": ["1e1618", "312c29", "4a433d", "404040"]
+    },
+    "honeycomb": {
+      "colors": ["fcb029", "ffdf00", "c47a16", "ffffff", "000000"],
+      "marks": ["1e1618", "312c29"]
+    },
+    "eyes": {
+      "colors": ["4877a8", "ffffff"],
+      "maxBlob": 30,
+      "marks": ["000000"],
+      "ringedBy": ["000000", "1e1618", "312c29", "4a433d", "d7c09c", "ab8a60"]
+    }
+  },
+  "paint": {
+    "embursa_mini": {
+      "art": "8014c70f1397",
+      "frames": {
+        "0": {
+          "muzzle/fill": "11:15-16"
+        },
+        "1": {
+          "muzzle/fill": "12:15-16"
+        }
+      }
+    }
+  }
+}

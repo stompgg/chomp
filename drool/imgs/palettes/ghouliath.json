@@ -1,0 +1,14 @@
+{
+  "lines": ["242424", "000000"],
+  "parts": {
+    "flame": {
+      "colors": ["ff40f9", "d904d2", "a019b5", "ff9ce1", "ffffff", "fdffe6"]
+    },
+    "bone": {
+      "colors": ["fdffe3", "bebfaa", "aaab98", "838576", "6a6b5f", "fdffe6", "ffffff", "242424", "000000"]
+    },
+    "wood": {
+      "colors": ["784b22", "4c341f", "ab6b30", "bd8d35", "242424", "000000"]
+    }
+  }
+}

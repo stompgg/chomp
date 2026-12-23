@@ -25,7 +25,7 @@
     "contentBottom": 96,
     "contentLeft": 0,
     "contentRight": 69,
-    "frames": [[960, 0], [1056, 0], [1152, 0], [0, 96]]
+    "frames": [[960, 0], [1056, 0], [1152, 0], [1248, 0]]
   },
   "ekineki_front.gif": {
     "msPerFrame": 100,
@@ -33,19 +33,19 @@
     "contentBottom": 79,
     "contentLeft": 16,
     "contentRight": 80,
-    "frames": [[96, 96], [192, 96], [288, 96], [384, 96]],
+    "frames": [[1344, 0], [0, 96], [96, 96], [192, 96]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[480, 96], [576, 96], [672, 96], [768, 96]]
+      "frames": [[288, 96], [384, 96], [480, 96], [576, 96]]
     }
   },
   "embursa_back.gif": {
     "msPerFrame": 200,
     "contentTop": 1,
     "contentBottom": 96,
-    "contentLeft": 0,
-    "contentRight": 83,
-    "frames": [[864, 96], [960, 96]]
+    "contentLeft": 1,
+    "contentRight": 86,
+    "frames": [[672, 96], [768, 96]]
   },
   "embursa_front.gif": {
     "msPerFrame": 200,
@@ -53,10 +53,10 @@
     "contentBottom": 95,
     "contentLeft": 16,
     "contentRight": 82,
-    "frames": [[1056, 96], [1152, 96], [0, 192], [96, 192]],
+    "frames": [[864, 96], [960, 96], [1056, 96], [1152, 96]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[192, 192], [288, 192], [384, 192], [480, 192]]
+      "frames": [[1248, 96], [1344, 96], [0, 192], [96, 192]]
     }
   },
   "ghouliath_back.gif": {
@@ -65,7 +65,7 @@
     "contentBottom": 96,
     "contentLeft": 2,
     "contentRight": 79,
-    "frames": [[576, 192], [672, 192]]
+    "frames": [[192, 192], [288, 192]]
   },
   "ghouliath_front.gif": {
     "msPerFrame": 100,
@@ -73,10 +73,10 @@
     "contentBottom": 78,
     "contentLeft": 21,
     "contentRight": 74,
-    "frames": [[768, 192], [864, 192], [960, 192], [1056, 192]],
+    "frames": [[384, 192], [480, 192], [576, 192], [672, 192]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[1152, 192], [0, 288], [96, 288], [192, 288]]
+      "frames": [[768, 192], [864, 192], [960, 192], [1056, 192]]
     }
   },
   "glob_back.gif": {
@@ -85,7 +85,7 @@
     "contentBottom": 96,
     "contentLeft": 0,
     "contentRight": 84,
-    "frames": [[288, 288], [384, 288], [480, 288], [576, 288]]
+    "frames": [[1152, 192], [1248, 192], [1344, 192], [0, 288]]
   },
   "glob_front.gif": {
     "msPerFrame": 100,
@@ -93,19 +93,19 @@
     "contentBottom": 81,
     "contentLeft": 12,
     "contentRight": 82,
-    "frames": [[672, 288], [768, 288], [864, 288], [960, 288]],
+    "frames": [[96, 288], [192, 288], [288, 288], [384, 288]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[1056, 288], [1152, 288], [0, 384], [96, 384]]
+      "frames": [[480, 288], [576, 288], [672, 288], [768, 288]]
     }
   },
   "gorillax_back.gif": {
     "msPerFrame": 200,
     "contentTop": 7,
     "contentBottom": 96,
-    "contentLeft": 0,
-    "contentRight": 94,
-    "frames": [[192, 384], [288, 384]]
+    "contentLeft": 1,
+    "contentRight": 95,
+    "frames": [[864, 288], [960, 288]]
   },
   "gorillax_front.gif": {
     "msPerFrame": 100,
@@ -113,10 +113,10 @@
     "contentBottom": 89,
     "contentLeft": 16,
     "contentRight": 79,
-    "frames": [[384, 384], [480, 384], [576, 384], [672, 384]],
+    "frames": [[1056, 288], [1152, 288], [1248, 288], [1344, 288]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[768, 384], [864, 384], [960, 384], [1056, 384]]
+      "frames": [[0, 384], [96, 384], [192, 384], [288, 384]]
     }
   },
   "iblivion_back.gif": {
@@ -125,7 +125,7 @@
     "contentBottom": 96,
     "contentLeft": 0,
     "contentRight": 93,
-    "frames": [[1152, 384], [0, 480]]
+    "frames": [[384, 384], [480, 384]]
   },
   "iblivion_front.gif": {
     "msPerFrame": 100,
@@ -133,19 +133,19 @@
     "contentBottom": 81,
     "contentLeft": 18,
     "contentRight": 79,
-    "frames": [[96, 480], [192, 480], [288, 480], [384, 480]],
+    "frames": [[576, 384], [672, 384], [768, 384], [864, 384]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[480, 480], [576, 480], [672, 480], [768, 480]]
+      "frames": [[960, 384], [1056, 384], [1152, 384], [1248, 384]]
     }
   },
   "inutia_back.gif": {
     "msPerFrame": 200,
     "contentTop": 19,
     "contentBottom": 96,
-    "contentLeft": 0,
-    "contentRight": 78,
-    "frames": [[864, 480], [960, 480]]
+    "contentLeft": 1,
+    "contentRight": 81,
+    "frames": [[1344, 384], [0, 480]]
   },
   "inutia_front.gif": {
     "msPerFrame": 100,
@@ -153,10 +153,10 @@
     "contentBottom": 76,
     "contentLeft": 16,
     "contentRight": 77,
-    "frames": [[1056, 480], [1152, 480], [0, 576], [96, 576]],
+    "frames": [[96, 480], [192, 480], [288, 480], [384, 480]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[192, 576], [288, 576], [384, 576], [480, 576]]
+      "frames": [[480, 480], [576, 480], [672, 480], [768, 480]]
     }
   },
   "malalien_back.gif": {
@@ -165,7 +165,7 @@
     "contentBottom": 96,
     "contentLeft": 5,
     "contentRight": 65,
-    "frames": [[576, 576], [672, 576]]
+    "frames": [[864, 480], [960, 480]]
   },
   "malalien_front.gif": {
     "msPerFrame": 100,
@@ -173,10 +173,10 @@
     "contentBottom": 80,
     "contentLeft": 29,
     "contentRight": 64,
-    "frames": [[768, 576], [864, 576], [960, 576], [1056, 576]],
+    "frames": [[1056, 480], [1152, 480], [1248, 480], [1344, 480]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[1152, 576], [0, 672], [96, 672], [192, 672]]
+      "frames": [[0, 576], [96, 576], [192, 576], [288, 576]]
     }
   },
   "mulong_back.gif": {
@@ -185,7 +185,7 @@
     "contentBottom": 96,
     "contentLeft": 0,
     "contentRight": 96,
-    "frames": [[288, 672], [384, 672], [480, 672], [576, 672]]
+    "frames": [[384, 576], [480, 576], [576, 576], [672, 576]]
   },
   "mulong_front.gif": {
     "msPerFrame": 100,
@@ -193,10 +193,10 @@
     "contentBottom": 86,
     "contentLeft": 2,
     "contentRight": 90,
-    "frames": [[672, 672], [768, 672], [864, 672], [960, 672], [1056, 672], [1152, 672], [0, 768], [96, 768]],
+    "frames": [[768, 576], [864, 576], [960, 576], [1056, 576], [1152, 576], [1248, 576], [1344, 576], [0, 672]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[192, 768], [288, 768], [384, 768], [480, 768]]
+      "frames": [[96, 672], [192, 672], [288, 672], [384, 672]]
     }
   },
   "nirvamma_back.gif": {
@@ -205,7 +205,7 @@
     "contentBottom": 96,
     "contentLeft": 0,
     "contentRight": 65,
-    "frames": [[576, 768], [672, 768]]
+    "frames": [[480, 672], [576, 672]]
   },
   "nirvamma_front.gif": {
     "msPerFrame": 100,
@@ -213,10 +213,10 @@
     "contentBottom": 93,
     "contentLeft": 20,
     "contentRight": 79,
-    "frames": [[768, 768], [864, 768], [960, 768], [1056, 768], [1152, 768], [0, 864], [96, 864], [192, 864]],
+    "frames": [[672, 672], [768, 672], [864, 672], [960, 672], [1056, 672], [1152, 672], [1248, 672], [1344, 672]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[288, 864], [384, 864], [480, 864], [576, 864]]
+      "frames": [[0, 768], [96, 768], [192, 768], [288, 768]]
     }
   },
   "pengym_back.gif": {
@@ -225,7 +225,7 @@
     "contentBottom": 96,
     "contentLeft": 0,
     "contentRight": 91,
-    "frames": [[672, 864], [768, 864]]
+    "frames": [[384, 768], [480, 768]]
   },
   "pengym_front.gif": {
     "msPerFrame": 100,
@@ -233,10 +233,50 @@
     "contentBottom": 88,
     "contentLeft": 19,
     "contentRight": 75,
-    "frames": [[864, 864], [960, 864], [1056, 864], [1152, 864]],
+    "frames": [[576, 768], [672, 768], [768, 768], [864, 768]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[0, 960], [96, 960], [192, 960], [288, 960]]
+      "frames": [[960, 768], [1056, 768], [1152, 768], [1248, 768]]
+    }
+  },
+  "rubikid_back.gif": {
+    "msPerFrame": 200,
+    "contentTop": 3,
+    "contentBottom": 96,
+    "contentLeft": 1,
+    "contentRight": 95,
+    "frames": [[1344, 768], [0, 864]]
+  },
+  "rubikid_front.gif": {
+    "msPerFrame": 220,
+    "contentTop": 13,
+    "contentBottom": 92,
+    "contentLeft": 22,
+    "contentRight": 76,
+    "frames": [[96, 864], [192, 864], [288, 864], [384, 864]],
+    "damageFront": {
+      "msPerFrame": 100,
+      "frames": [[480, 864], [576, 864], [672, 864], [768, 864]]
+    }
+  },
+  "sloddite_back.gif": {
+    "msPerFrame": 200,
+    "contentTop": 8,
+    "contentBottom": 96,
+    "contentLeft": 2,
+    "contentRight": 94,
+    "frames": [[864, 864], [960, 864], [1056, 864], [1152, 864]]
+  },
+  "sloddite_front.gif": {
+    "msPerFrame": 100,
+    "contentTop": 6,
+    "contentBottom": 94,
+    "contentLeft": 7,
+    "contentRight": 80,
+    "frames": [[1248, 864], [1344, 864], [0, 960], [96, 960], [192, 960], [288, 960], [384, 960], [480, 960], [576, 960], [672, 960], [768, 960], [864, 960], [960, 960], [1056, 960], [1152, 960], [1248, 960]],
+    "damageFront": {
+      "msPerFrame": 100,
+      "frames": [[1344, 960], [0, 1056], [96, 1056], [192, 1056]]
     }
   },
   "sofabbi_back.gif": {
@@ -245,7 +285,7 @@
     "contentBottom": 96,
     "contentLeft": 1,
     "contentRight": 90,
-    "frames": [[384, 960], [480, 960]]
+    "frames": [[288, 1056], [384, 1056]]
   },
   "sofabbi_front.gif": {
     "msPerFrame": 200,
@@ -253,19 +293,19 @@
     "contentBottom": 80,
     "contentLeft": 20,
     "contentRight": 69,
-    "frames": [[576, 960], [672, 960], [768, 960], [864, 960]],
+    "frames": [[480, 1056], [576, 1056], [672, 1056], [768, 1056]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[960, 960], [1056, 960], [1152, 960], [0, 1056]]
+      "frames": [[864, 1056], [960, 1056], [1056, 1056], [1152, 1056]]
     }
   },
   "volthare_back.gif": {
     "msPerFrame": 200,
     "contentTop": 0,
     "contentBottom": 96,
-    "contentLeft": 0,
-    "contentRight": 87,
-    "frames": [[96, 1056], [192, 1056]]
+    "contentLeft": 1,
+    "contentRight": 95,
+    "frames": [[1248, 1056], [1344, 1056]]
   },
   "volthare_front.gif": {
     "msPerFrame": 100,
@@ -273,10 +313,10 @@
     "contentBottom": 85,
     "contentLeft": 23,
     "contentRight": 74,
-    "frames": [[288, 1056], [384, 1056], [480, 1056], [576, 1056]],
+    "frames": [[0, 1152], [96, 1152], [192, 1152], [288, 1152]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[672, 1056], [768, 1056], [864, 1056], [960, 1056]]
+      "frames": [[384, 1152], [480, 1152], [576, 1152], [672, 1152]]
     }
   },
   "xmon_back.gif": {
@@ -285,7 +325,7 @@
     "contentBottom": 96,
     "contentLeft": 0,
     "contentRight": 93,
-    "frames": [[1056, 1056], [1152, 1056]]
+    "frames": [[768, 1152], [864, 1152]]
   },
   "xmon_front.gif": {
     "msPerFrame": 100,
@@ -293,10 +333,10 @@
     "contentBottom": 85,
     "contentLeft": 10,
     "contentRight": 86,
-    "frames": [[0, 1152], [96, 1152], [192, 1152], [288, 1152]],
+    "frames": [[960, 1152], [1056, 1152], [1152, 1152], [1248, 1152]],
     "damageFront": {
       "msPerFrame": 100,
-      "frames": [[384, 1152], [480, 1152], [576, 1152], [672, 1152]]
+      "frames": [[1344, 1152], [0, 1248], [96, 1248], [192, 1248]]
     }
   },
   "aurox_mini.gif": {
@@ -395,15 +435,15 @@
       "frames": [[64, 48], [80, 48]]
     }
   },
-  "sofabbi_mini.gif": {
-    "msPerFrame": 200,
+  "rubikid_mini.gif": {
+    "msPerFrame": 440,
     "frames": [[0, 128], [32, 128]],
     "micro": {
-      "msPerFrame": 200,
+      "msPerFrame": 440,
       "frames": [[0, 64], [16, 64]]
     }
   },
-  "volthare_mini.gif": {
+  "sloddite_mini.gif": {
     "msPerFrame": 200,
     "frames": [[64, 128], [96, 128]],
     "micro": {
@@ -411,12 +451,28 @@
       "frames": [[32, 64], [48, 64]]
     }
   },
-  "xmon_mini.gif": {
+  "sofabbi_mini.gif": {
     "msPerFrame": 200,
     "frames": [[128, 128], [160, 128]],
     "micro": {
       "msPerFrame": 200,
       "frames": [[64, 64], [80, 64]]
+    }
+  },
+  "volthare_mini.gif": {
+    "msPerFrame": 200,
+    "frames": [[0, 160], [32, 160]],
+    "micro": {
+      "msPerFrame": 200,
+      "frames": [[0, 80], [16, 80]]
+    }
+  },
+  "xmon_mini.gif": {
+    "msPerFrame": 200,
+    "frames": [[64, 160], [96, 160]],
+    "micro": {
+      "msPerFrame": 200,
+      "frames": [[32, 80], [48, 80]]
     }
   }
 }

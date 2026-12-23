@@ -1,0 +1,47 @@
+{
+  "lines": ["1b1530", "2a2456"],
+  "parts": {
+    "blue tiles": {
+      "colors": ["3a4c9c", "4060a4", "4a7fae", "5470b8", "4d4a8a", "2a2456", "1b1530"]
+    },
+    "cream tiles": {
+      "colors": ["f1dab6", "fdf4dc", "d6b3a6", "e3c9b0", "a87c8c", "ffffff", "1b1530", "2a2456"]
+    },
+    "teal tiles": {
+      "colors": ["2f9a94", "1b1530", "2a2456"]
+    },
+    "tongue": {
+      "colors": ["cf8436", "e39a3c", "b9713c", "1b1530"]
+    },
+    "eye": {
+      "colors": ["ffffff"],
+      "maxBlob": 260,
+      "marks": ["1b1530", "3a4c9c", "d6b3a6"],
+      "ringedBy": ["1b1530", "2a2456", "4d4a8a", "3a4c9c"]
+    }
+  },
+  "paint": {
+    "rubikid_back": {
+      "art": "ca21990f4b15",
+      "frames": {
+        "0": {
+          "cream tiles/fill": "33:69-74 34:63-72 35:57-61"
+        },
+        "1": {
+          "cream tiles/fill": "34:69-74 35:63-72 36:57-61"
+        }
+      }
+    },
+    "rubikid_mini": {
+      "art": "e02d028f5806",
+      "frames": {
+        "0": {
+          "blue tiles/fill": "13:6-8 14:6 18:6-7 19:6-7"
+        },
+        "1": {
+          "blue tiles/fill": "14:6-8 15:6 19:6-7 20:6-7 20:14 21:8-14 22:12-13"
+        }
+      }
+    }
+  }
+}

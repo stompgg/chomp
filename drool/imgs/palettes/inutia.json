@@ -1,0 +1,41 @@
+{
+  "lines": ["000000"],
+  "parts": {
+    "coat": {
+      "colors": ["4a433d", "301d24", "73675e", "000000"]
+    },
+    "white fur": {
+      "colors": ["ffffff", "bdc9d9", "a7acb4", "000000"],
+      "marks": ["73675e", "4a433d"]
+    },
+    "flame": {
+      "colors": ["7dccdd", "ccfff9", "4877a8", "ffffff"]
+    },
+    "eyes": {
+      "colors": ["4877a8", "7dccdd", "ccfff9", "ffffff", "bdc9d9"],
+      "maxBlob": 14,
+      "marks": ["000000"]
+    }
+  },
+  "paint": {
+    "inutia_back": {
+      "art": "c3acaf769f01",
+      "frames": {
+        "0": {
+          "flame/fill": "72:29 73:30"
+        }
+      }
+    },
+    "inutia_mini": {
+      "art": "98e6f89b680c",
+      "frames": {
+        "0": {
+          "eyes/fill": "9:8 9:12 10:8 10:12"
+        },
+        "1": {
+          "eyes/fill": "10:8 10:12 11:8 11:12"
+        }
+      }
+    }
+  }
+}

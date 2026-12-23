@@ -126,6 +126,10 @@ chomp/
 │   ├── generateSolidity.py          # Generate script/mons/Setup<Mon>.s.sol from CSV data
 │   ├── editData.py                  # Local visual editor: mon stats, move rows (writes + resyncs)
 │   ├── dataEditor.html              # Browser UI served by editData.py
+│   ├── spritePalettes.py            # Alternate sprite palettes: `edit` (visual editor), `import` (add its exported palettes), `export` (gifs + sheets per variant)
+│   ├── spriteZones.py               # Splits sprites into part + role zones, so one source colour can recolour by context
+│   ├── paletteEditor.html           # Browser UI served by spritePalettes.py; owns the colour maths
+│   ├── test_spritePalettes.py       # Tests for the two above
 │   ├── csvTable.py                  # Quote-preserving CSV read/write for drool/*.csv
 │   ├── validateMoves.py             # Validate move contracts match CSV data (`--check`: no prompt, exit 1 on mismatch)
 │   ├── validateEffectBitmaps.py     # Validate IEffect contracts set ALWAYS_APPLIES_BIT correctly
@@ -172,6 +176,7 @@ chomp/
 │   ├── types.csv           # Type chart data
 │   ├── type-metadata.csv   # Per-type display fields (kanji, colours, abbreviations)
 │   └── imgs/               # Sprites (front/back/mini GIFs, spritesheets)
+│       └── palettes/       # Per-mon zones, hand corrections and colour variants (see spriteZones.py)
 ├── docs/                   # Design docs and notes
 ├── snapshots/              # Foundry gas snapshots (JSON)
 ├── lib/                    # Git submodules (forge-std)

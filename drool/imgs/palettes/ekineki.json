@@ -1,0 +1,17 @@
+{
+  "lines": [],
+  "parts": {
+    "bubble": {
+      "colors": ["72a3d6"]
+    },
+    "cat": {
+      "colors": ["4a85c2", "416ccd"]
+    },
+    "linework": {
+      "colors": ["ffffff", "95d1fb"]
+    },
+    "pink": {
+      "colors": ["e3b0eb"]
+    }
+  }
+}

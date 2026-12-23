@@ -1,0 +1,33 @@
+{
+  "lines": ["000000", "49246e"],
+  "parts": {
+    "feathers": {
+      "colors": ["f5c1df", "ffffff", "ffe0ee", "de87ce", "8e55a1", "49246e", "000000"]
+    },
+    "board": {
+      "colors": ["d4f7ff", "abd5ff", "8282ff", "ffffff", "000000"]
+    },
+    "beak and feet": {
+      "colors": ["fa8d39", "ffd491", "f7cabf"]
+    },
+    "eyes": {
+      "colors": ["ffffff"],
+      "maxBlob": 8,
+      "marks": ["000000", "49246e"],
+      "ringedBy": ["000000", "49246e", "8e55a1", "de87ce"]
+    }
+  },
+  "paint": {
+    "pengym_mini": {
+      "art": "2f3914ea28e7",
+      "frames": {
+        "0": {
+          "feathers/fill": "8:11 9:11"
+        },
+        "1": {
+          "feathers/fill": "9:11 10:11"
+        }
+      }
+    }
+  }
+}

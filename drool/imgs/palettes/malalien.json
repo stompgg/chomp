@@ -1,0 +1,45 @@
+{
+  "lines": ["1b1f21", "000000", "0d312d"],
+  "parts": {
+    "hair": {
+      "colors": ["3b7d4f", "2f5753", "63ab3f", "0f3834", "77c08d", "0d312d", "1b1f21", "000000"]
+    },
+    "skin": {
+      "colors": ["e3e6ff", "b9bffb", "8188c9", "3e4699", "1b1f21", "000000"],
+      "marks": ["2f5753"]
+    },
+    "dress": {
+      "colors": ["f5a097", "e86a73", "9e3d44", "1b1f21", "000000"]
+    },
+    "eyes": {
+      "colors": ["ffffff"],
+      "maxBlob": 12,
+      "marks": ["000000"],
+      "ringedBy": ["000000"]
+    }
+  },
+  "paint": {
+    "malalien_front": {
+      "art": "7f5cc481d03c",
+      "frames": {
+        "2": {
+          "skin/fill": "52:32 53:32 54:54 55:54"
+        },
+        "3": {
+          "skin/fill": "52:33 53:33 54:53 55:53"
+        }
+      }
+    },
+    "malalien_mini": {
+      "art": "8bb5f347af98",
+      "frames": {
+        "0": {
+          "skin/fill": "14:14-15"
+        },
+        "1": {
+          "skin/fill": "15:14-15"
+        }
+      }
+    }
+  }
+}
