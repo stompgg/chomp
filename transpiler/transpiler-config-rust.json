@@ -10,6 +10,7 @@
     "types/TypeCalcLib.sol",
     "types/TypeCalculator.sol",
     "rng/DefaultRandomnessOracle.sol",
+    "lib/BattleKeyLib.sol",
     "lib/RNGLib.sol",
     "lib/StatBoostLib.sol",
     "lib/SubGameLib.sol",
