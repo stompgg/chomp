@@ -20,14 +20,14 @@ contract RunRewardsTest is SubGameHelper {
     GachaTeamRegistry registry;
     uint256[2] rosters;
 
-    uint8[8] points = [1, 2, 3, 4, 5, 6, 6, 6];
-    uint16[8] exp = [2, 4, 6, 8, 10, 400, 12, 12];
+    uint8[8] points = [0, 2, 6, 9, 13, 20, 20, 20];
+    uint16[8] exp = [0, 8, 12, 18, 26, 400, 40, 40];
 
     function setUp() public {
         vm.warp(10 days);
         engine = new SubGameEngine();
         registry = new GachaTeamRegistry(4, 4, engine, new MockGachaRNG(), GachaTeamRegistry(address(0)));
-        registry.setRunRewards(points, exp, 2);
+        registry.setRunRewards(points, exp);
         uint256[] memory moves = new uint256[](1);
         moves[0] = 1 << 200;
         uint256[] memory abilities = new uint256[](1);
@@ -72,10 +72,10 @@ contract RunRewardsTest is SubGameHelper {
         _singlesTurn(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 0);
         _singlesTurn(NO_OP_MOVE_INDEX, 0, 0, targetBits(0));
         vm.expectEmit(address(registry));
-        emit RunRewards.RunSettled(PLAYER, 1, 2, 4);
+        emit RunRewards.RunSettled(PLAYER, 1, 2, 8);
         engine.playSubGame(_header(address(0), BATTLE_MODE_SINGLES, 0, 1, 1), rosters, patch, stream);
         assertEq(registry.pointsBalance(PLAYER), 2);
-        assertEq(registry.globalExp(PLAYER), 4);
+        assertEq(registry.globalExp(PLAYER), 8);
     }
 
     function test_onlyTheEngineSettles() public {
@@ -83,27 +83,21 @@ contract RunRewardsTest is SubGameHelper {
         registry.settleRun(PLAYER, 5);
     }
 
-    function test_tiersClampAtTheLast() public {
+    function test_noWinsPaysNothingAndTiersClampAtTheLast() public {
         _settle(0);
-        assertEq(registry.pointsBalance(PLAYER), 1);
-        assertEq(registry.globalExp(PLAYER), 2);
+        assertEq(registry.pointsBalance(PLAYER), 0);
+        assertEq(registry.globalExp(PLAYER), 0);
         _settle(200);
-        assertEq(registry.pointsBalance(PLAYER), 7);
-        assertEq(registry.globalExp(PLAYER), 14);
+        assertEq(registry.pointsBalance(PLAYER), 20);
+        assertEq(registry.globalExp(PLAYER), 40);
     }
 
-    function test_dailyLimit() public {
-        _settle(0);
-        _settle(0);
-        vm.expectEmit(address(registry));
-        emit RunRewards.RunSettled(PLAYER, 5, 0, 0);
-        _settle(5);
-        assertEq(registry.pointsBalance(PLAYER), 2);
-        assertEq(registry.globalExp(PLAYER), 4);
-        vm.warp(11 days);
-        _settle(0);
-        assertEq(registry.pointsBalance(PLAYER), 3);
-        assertEq(registry.globalExp(PLAYER), 6);
+    function test_everyRunPays() public {
+        for (uint256 i; i < 10; ++i) {
+            _settle(4);
+        }
+        assertEq(registry.pointsBalance(PLAYER), 130);
+        assertEq(registry.globalExp(PLAYER), 260);
     }
 
     function test_spendGlobalExp() public {
@@ -116,10 +110,8 @@ contract RunRewardsTest is SubGameHelper {
         // Levels bought this way draw facets like any other level-up.
         assertGt(registry.getLevel(PLAYER, 0), 0);
         assertNotEq(registry.facetData(PLAYER, 0) & 0xFFF, 0);
-        // The daily count is untouched by spending.
-        _settle(0);
-        _settle(0);
-        assertEq(registry.globalExp(PLAYER), 42);
+        _settle(1);
+        assertEq(registry.globalExp(PLAYER), 48);
     }
 
     function test_spendGlobalExp_reverts() public {
@@ -146,20 +138,19 @@ contract RunRewardsTest is SubGameHelper {
     function test_unconfiguredPaysNothing() public {
         uint8[8] memory noPoints;
         uint16[8] memory noExp;
-        registry.setRunRewards(noPoints, noExp, 0);
+        registry.setRunRewards(noPoints, noExp);
         _settle(5);
         assertEq(registry.pointsBalance(PLAYER), 0);
         vm.prank(PLAYER);
         vm.expectRevert(Ownable.Unauthorized.selector);
-        registry.setRunRewards(points, exp, 255);
+        registry.setRunRewards(points, exp);
     }
 
-    function test_migrationCarriesRunData() public {
+    function test_migrationCarriesGlobalExp() public {
         _settle(5);
         GachaTeamRegistry next = new GachaTeamRegistry(4, 4, engine, new MockGachaRNG(), registry);
         vm.prank(PLAYER);
         next.migrate();
         assertEq(next.globalExp(PLAYER), 400);
-        assertEq(next.runData(PLAYER), registry.runData(PLAYER));
     }
 }

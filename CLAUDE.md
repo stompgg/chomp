@@ -265,8 +265,8 @@ Every battle runs in one of three modes (a `uint8` in `BattleConfig.battleMode`,
 
 `Engine.playSubGame(header, rosters, patch, moves)` starts and finishes one singles or doubles battle
 against `SELF_PLAY` in a single transaction. A *run* is a sequence of them whose mons carry over. The
-caller supplies both teams and both sides' moves, so nothing about the matchup is checked; what a run can
-earn is bounded by the registry's daily limit.
+caller supplies both teams and both sides' moves, so nothing about the matchup is checked. Every
+run that wins a battle pays, so rewards are farmable; that is accepted for now.
 
 - **Storage**: each player has one held key outside the `MappingAllocator` pool, their address as a `bytes32`,
   which is the battle key and the storage key of all their sub-games. A finished sub-game stays readable there
