@@ -11,7 +11,6 @@ import {Engine} from "../src/Engine.sol";
 import {IEngine} from "../src/IEngine.sol";
 import {IAbility} from "../src/abilities/IAbility.sol";
 import {IEffect} from "../src/effects/IEffect.sol";
-import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
 import {AlwaysRejectsEffect} from "./mocks/AlwaysRejectsEffect.sol";
@@ -34,13 +33,11 @@ contract EngineOptimizationTest is Test, BattleHelper {
     Engine engine;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
 
     function setUp() public {
         mockOracle = new MockRandomnessOracle();
         engine = new Engine(GAME_MOVES_PER_MON);
         defaultRegistry = new TestTeamRegistry();
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     /// @dev ALWAYS_APPLIES_BIT skips shouldApply; without it, a refusal stands.
@@ -53,7 +50,7 @@ contract EngineOptimizationTest is Test, BattleHelper {
             team[0] = _switchBattleMon(move, 10, 0);
             defaultRegistry.setTeam(ALICE, team);
             defaultRegistry.setTeam(BOB, team);
-            bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+            bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry);
             _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
             _playTurn(engine, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
             (EffectInstance[] memory effects,) = engine.getEffects(battleKey, 1, 0);
@@ -71,7 +68,7 @@ contract EngineOptimizationTest is Test, BattleHelper {
         bob[1] = _switchBattleMon(koMove, 1, uint160(address(new KOOpponentOnSwitchAbility())));
         defaultRegistry.setTeam(ALICE, alice);
         defaultRegistry.setTeam(BOB, bob);
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry);
         _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
 
         vm.expectRevert(Engine.NotSinglePlayerTurn.selector);

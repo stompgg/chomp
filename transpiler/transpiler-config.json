@@ -95,7 +95,7 @@
   "interfaceAliases": {
     "IEngine": "Engine",
     "ITypeCalculator": "TypeCalculator",
-    "IMatchmaker": "DefaultMatchmaker",
+    "IMatchmaker": null,
     "IRandomnessOracle": "DefaultRandomnessOracle",
     "IRuleset": "DefaultRuleset",
     "IGachaRNG": null
@@ -111,7 +111,6 @@
     "hooks/SimplePM.sol",
     "matchmaker/SignedMatchmaker.sol",
     "matchmaker/BattleOfferLib.sol",
-    "matchmaker/DefaultMatchmaker.sol",
     "game-layer/GachaTeamRegistry.sol",
     "game-layer/Facets.sol",
     "game-layer/Quests.sol",

@@ -9,17 +9,16 @@ import "../src/Enums.sol";
 import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
-import {IEngineHook} from "../src/IEngineHook.sol";
-import {IRuleset} from "../src/IRuleset.sol";
 import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
-import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
+import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
 
 import {GasMeasure} from "./abstract/GasMeasure.sol";
+import {defaultBattle} from "./abstract/SlotWire.sol";
 import {MockGachaRNG} from "./mocks/MockGachaRNG.sol";
 import {MockRandomnessOracle} from "./mocks/MockRandomnessOracle.sol";
 
 /// @notice Step-0 measurement for the startBattle optimization (PLAN_STARTBATTLE.md).
-///         Measures Engine.startBattle (via matchmaker confirmBattle) against the REAL
+///         Measures Engine.startBattle, called by its matchmaker (this contract), against the REAL
 ///         GachaTeamRegistry with a facet on every mon, so getTeams does the full facet-delta fold.
 ///         Reports a per-account (engine = team-store/clear, registry = getTeams) SSTORE/SLOAD
 ///         breakdown for two regimes:
@@ -39,7 +38,6 @@ contract StartBattleGasTest is Test, GasMeasure {
     GachaTeamRegistry registry;
     MockGachaRNG mockRNG;
     MockRandomnessOracle mockOracle;
-    DefaultMatchmaker matchmaker;
 
     uint256[] aliceTeam;
     uint96 cpuPhantomIndex;
@@ -51,7 +49,6 @@ contract StartBattleGasTest is Test, GasMeasure {
         mockOracle = new MockRandomnessOracle();
         mockRNG = new MockGachaRNG();
         registry = new GachaTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));
-        matchmaker = new DefaultMatchmaker(engine);
 
         while (registry.getQuestPoolLength() > 0) {
             registry.removeQuest(0);
@@ -123,7 +120,7 @@ contract StartBattleGasTest is Test, GasMeasure {
 
         // Authorize matchmaker for both sides.
         address[] memory mk = new address[](1);
-        mk[0] = address(matchmaker);
+        mk[0] = address(this);
         vm.prank(ALICE);
         engine.updateMatchmakers(mk, none);
         vm.prank(CPU);
@@ -142,35 +139,34 @@ contract StartBattleGasTest is Test, GasMeasure {
         registry.setOpponentTeam(CPU, cpuMons, cpuFacets, cpuMoves);
     }
 
-    /// @dev propose + accept (unmeasured); caller measures confirmBattle (-> startBattle) alone.
-    function _proposeAndAccept(bytes32 salt) internal returns (bytes32 battleKey) {
-        uint96 ti = 0;
-        uint256[] memory ids = registry.getMonRegistryIndicesForTeam(ALICE, ti);
-        bytes32 teamHash = keccak256(abi.encodePacked(salt, ti, ids));
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: ti,
-            p0TeamHash: teamHash,
-            p1: CPU,
-            p1TeamIndex: cpuPhantomIndex,
-            teamRegistry: registry,
-            rngOracle: mockOracle,
-            ruleset: IRuleset(address(0)),
-            moveManager: address(this),
-            matchmaker: matchmaker,
-            engineHooks: new IEngineHook[](0)
-        });
-        vm.prank(ALICE);
-        battleKey = matchmaker.proposeBattle(proposal);
-        bytes32 integrity = matchmaker.getBattleProposalIntegrityHash(proposal);
-        vm.prank(CPU);
-        matchmaker.acceptBattle(battleKey, cpuPhantomIndex, integrity);
+    /// @dev Starts ALICE vs CPU with everything cold and reports it; returns the gas used and the battle's keys.
+    function _measureStart(string memory label, string memory snapName)
+        internal
+        returns (uint256 gasUsed, bytes32 battleKey, bytes32 storageKey)
+    {
+        Battle memory battle = defaultBattle(ALICE, CPU, registry, address(this), IMatchmaker(address(this)));
+        (battle.p1TeamIndex, battle.rngOracle) = (cpuPhantomIndex, mockOracle);
+        (battleKey,) = engine.computeBattleKey(ALICE, CPU);
+        _coolAll();
+        vm.startStateDiffRecording();
+        gasUsed = gasleft();
+        engine.startBattle(battle);
+        gasUsed -= gasleft();
+        Vm.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+        storageKey = engine.getStorageKey(battleKey);
+        _report(label, snapName, accesses, gasUsed);
     }
 
-    function _coolAll4() internal {
+    /// @dev Frees the battle's storage key for the next start.
+    function _end(bytes32 battleKey) internal {
+        vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
+        engine.end(battleKey);
+        engine.resetCallContext();
+    }
+
+    function _coolAll() internal {
         vm.cool(address(engine));
         vm.cool(address(registry));
-        vm.cool(address(matchmaker));
     }
 
     function _accountTally(Vm.AccountAccess[] memory acc, address who)
@@ -209,7 +205,7 @@ contract StartBattleGasTest is Test, GasMeasure {
         _snapScenario(snapName, t, gasUsed);
         console.log("");
         console.log(label);
-        console.log("  confirmBattle->startBattle gas         :", gasUsed);
+        console.log("  startBattle gas                        :", gasUsed);
         console.log("  ENGINE  SSTORE total                   :", eS);
         console.log("  ENGINE  SSTORE z->nz / nz->nz / noop   :", eZ, eN, eNo);
         console.log("  ENGINE  SLOAD  total                   :", eL);
@@ -218,67 +214,27 @@ contract StartBattleGasTest is Test, GasMeasure {
     }
 
     function test_startBattle_breakdown() public {
-        // ---- COLD: first battle on a fresh storageKey (z->nz everywhere). CPU team = T1 {1,2,6,7}. ----
-        bytes32 k1 = _proposeAndAccept("s1");
-        _coolAll4();
-        vm.startStateDiffRecording();
-        uint256 g1 = gasleft();
-        vm.prank(ALICE);
-        matchmaker.confirmBattle(k1, "s1", 0);
-        uint256 coldGas = g1 - gasleft();
-        Vm.AccountAccess[] memory acc1 = vm.stopAndReturnStateDiff();
-        bytes32 sk1 = engine.getStorageKey(k1);
-        _report("=== COLD (first-ever key, z->nz) ===", "StartBattle_Cold", acc1, coldGas);
+        // First battle on a fresh storage key: z->nz everywhere.
+        (, bytes32 battleKey, bytes32 storageKey) =
+            _measureStart("=== COLD (first-ever key, z->nz) ===", "StartBattle_Cold");
+        _end(battleKey);
 
-        // Free the key; swap the CPU team to DISTINCT mons T2 {8,9,10,11} so the recycled config is
-        // genuinely overwritten on the p1 (CPU) side.
-        vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
-        engine.end(k1);
-        engine.resetCallContext();
+        // Recycled key, different CPU mons: that side is overwritten nz->nz, Alice's is a no-op.
         _setCpuTeam([uint256(8), 9, 10, 11]);
-
-        // ---- WARM STEADY: recycled key; CPU side stores DIFFERENT mons -> nz->nz. ALICE side is the
-        //      same team -> no-op. So the CPU side (28 slots) shows the true per-slot nz->nz team-store
-        //      cost; a fully-different matchup (both sides) is ~2x that delta. ----
-        bytes32 k2 = _proposeAndAccept("s2");
-        _coolAll4();
-        vm.startStateDiffRecording();
-        uint256 g2 = gasleft();
-        vm.prank(ALICE);
-        matchmaker.confirmBattle(k2, "s2", 0);
-        uint256 warmGas = g2 - gasleft();
-        Vm.AccountAccess[] memory acc2 = vm.stopAndReturnStateDiff();
-        require(engine.getStorageKey(k2) == sk1, "storageKey reuse (warm steady)");
-        _report(
-            "=== WARM STEADY (recycled key, CPU team differs -> CPU-side nz->nz) ===",
-            "StartBattle_WarmSteady",
-            acc2,
-            warmGas
+        uint256 differentTeam;
+        bytes32 reused;
+        (differentTeam, battleKey, reused) = _measureStart(
+            "=== WARM STEADY (recycled key, CPU team differs -> CPU-side nz->nz) ===", "StartBattle_WarmSteady"
         );
+        assertEq(reused, storageKey);
+        _end(battleKey);
 
-        // ---- WARM SAME: recycle again, CPU team UNCHANGED (T2) -> team-store all no-op. Baseline so
-        //      (WARM_DIFF - WARM_SAME) isolates the 28-slot CPU team-store nz->nz cost. ----
-        vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
-        engine.end(k2);
-        engine.resetCallContext();
-        bytes32 k3 = _proposeAndAccept("s3");
-        _coolAll4();
-        vm.startStateDiffRecording();
-        uint256 g3 = gasleft();
-        vm.prank(ALICE);
-        matchmaker.confirmBattle(k3, "s3", 0);
-        uint256 sameGas = g3 - gasleft();
-        Vm.AccountAccess[] memory acc3 = vm.stopAndReturnStateDiff();
-        require(engine.getStorageKey(k3) == sk1, "storageKey reuse (warm same)");
-        _report(
-            "=== WARM SAME (recycled key, CPU team unchanged -> team-store all no-op) ===",
-            "StartBattle_WarmSame",
-            acc3,
-            sameGas
+        // Recycled key, same teams: the team store is all no-op.
+        uint256 sameTeam;
+        (sameTeam,, reused) = _measureStart(
+            "=== WARM SAME (recycled key, CPU team unchanged -> team-store all no-op) ===", "StartBattle_WarmSame"
         );
-
-        console.log("");
-        console.log("  28-slot CPU team-store nz->nz cost (WARM_DIFF - WARM_SAME) :", warmGas - sameGas);
-        console.log("  => fully-different matchup team-store ~= WARM_SAME + 2x that delta");
+        assertEq(reused, storageKey);
+        console.log("  CPU team-store nz->nz cost (WARM_DIFF - WARM_SAME) :", differentTeam - sameTeam);
     }
 }

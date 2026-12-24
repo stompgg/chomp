@@ -9,7 +9,6 @@ import {Engine} from "../src/Engine.sol";
 import {MonStateIndexName, Type} from "../src/Enums.sol";
 import {IEffect} from "../src/effects/IEffect.sol";
 import {TargetLib} from "../src/lib/TargetLib.sol";
-import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
 import {defaultBattle, sideWord} from "./abstract/SlotWire.sol";
@@ -30,7 +29,6 @@ contract TurnOrderTest is BattleHelper {
     Engine engine;
     MockRandomnessOracle oracle;
     TestTeamRegistry registry;
-    DefaultMatchmaker matchmaker;
     OrderLog log_;
     OrderProbeMove probe;
     InstallEffectMove installGlobal;
@@ -42,7 +40,6 @@ contract TurnOrderTest is BattleHelper {
         oracle = new MockRandomnessOracle();
         registry = new TestTeamRegistry();
         engine = new Engine(GAME_MOVES_PER_MON);
-        matchmaker = new DefaultMatchmaker(engine);
         log_ = new OrderLog();
         probe = new OrderProbeMove(DEFAULT_PRIORITY, log_);
         SidePriorityEffect side0 = new SidePriorityEffect(0);
@@ -86,7 +83,7 @@ contract TurnOrderTest is BattleHelper {
         b[0].moves[LOCAL] = uint256(uint160(address(installIdle)));
         registry.setTeam(ALICE, a);
         registry.setTeam(BOB, b);
-        k = _startBattle(engine, oracle, registry, matchmaker);
+        k = _startBattle(engine, oracle, registry);
         _playTurn(engine, k, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
     }
 

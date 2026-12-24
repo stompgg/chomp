@@ -146,7 +146,7 @@ contract EffectTest is MonTestHelper {
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
         battleKey = _startBattle(
-            engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), new DefaultRuleset(engine, effects)
+            engine, mockOracle, defaultRegistry, new IEngineHook[](0), new DefaultRuleset(engine, effects)
         );
         _sendIn(battleKey);
         _turn(0, 0);

@@ -8,7 +8,6 @@ import "../../src/Structs.sol";
 
 import {AttackCalculator} from "../../src/moves/AttackCalculator.sol";
 
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {TypeCalculator} from "../../src/types/TypeCalculator.sol";
 import {BattleHelper} from "../abstract/BattleHelper.sol";
 import {MockRandomnessOracle} from "../mocks/MockRandomnessOracle.sol";
@@ -21,7 +20,6 @@ contract AttackCalculatorTest is Test, BattleHelper {
     MockRandomnessOracle defaultOracle;
     TestTeamRegistry defaultRegistry;
     MockRandomnessOracle mockOracle;
-    DefaultMatchmaker matchmaker;
 
     bytes32 battleKey;
 
@@ -31,7 +29,6 @@ contract AttackCalculatorTest is Test, BattleHelper {
         typeCalc = new TypeCalculator();
         mockOracle = new MockRandomnessOracle();
         defaultRegistry = new TestTeamRegistry();
-        matchmaker = new DefaultMatchmaker(engine);
 
         // Create a battle with two mons
         battleKey = _setupBattle();
@@ -83,7 +80,7 @@ contract AttackCalculatorTest is Test, BattleHelper {
         defaultRegistry.setTeam(BOB, bobTeam);
 
         // Start battle
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+        battleKey = _startBattle(engine, mockOracle, defaultRegistry);
         return battleKey;
     }
 

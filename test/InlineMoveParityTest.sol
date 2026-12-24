@@ -9,7 +9,6 @@ import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
 import {FrostbiteStatus} from "../src/effects/status/FrostbiteStatus.sol";
-import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
 import {MockRandomnessOracle} from "./mocks/MockRandomnessOracle.sol";
 import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
@@ -20,7 +19,6 @@ contract InlineMoveParityTest is Test, BattleHelper {
     Engine engine;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
 
     // Inline validation constants
     uint256 constant MONS_PER_TEAM = 1;
@@ -30,7 +28,6 @@ contract InlineMoveParityTest is Test, BattleHelper {
         mockOracle = new MockRandomnessOracle();
         engine = new Engine(MOVES_PER_MON);
         defaultRegistry = new TestTeamRegistry();
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     /// @notice Pack an inline move value from components
@@ -56,49 +53,7 @@ contract InlineMoveParityTest is Test, BattleHelper {
     function _startBattleInline(Mon[] memory aliceTeam, Mon[] memory bobTeam) internal returns (bytes32) {
         defaultRegistry.setTeam(ALICE, aliceTeam);
         defaultRegistry.setTeam(BOB, bobTeam);
-
-        uint256[] memory indices = new uint256[](aliceTeam.length);
-        for (uint256 i; i < aliceTeam.length; i++) {
-            indices[i] = i;
-        }
-        defaultRegistry.setIndices(indices);
-
-        vm.startPrank(ALICE);
-        address[] memory makersToAdd = new address[](1);
-        makersToAdd[0] = address(matchmaker);
-        engine.updateMatchmakers(makersToAdd, new address[](0));
-
-        vm.startPrank(BOB);
-        engine.updateMatchmakers(makersToAdd, new address[](0));
-
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        uint256[] memory teamIndices = defaultRegistry.getMonRegistryIndicesForTeam(ALICE, p0TeamIndex);
-        bytes32 p0TeamHash = keccak256(abi.encodePacked(salt, p0TeamIndex, teamIndices));
-
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            p0TeamHash: p0TeamHash,
-            p1: BOB,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: mockOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(this),
-            matchmaker: matchmaker
-        });
-
-        vm.startPrank(ALICE);
-        bytes32 battleKey = matchmaker.proposeBattle(proposal);
-        bytes32 integrityHash = matchmaker.getBattleProposalIntegrityHash(proposal);
-        vm.startPrank(BOB);
-        matchmaker.acceptBattle(battleKey, 0, integrityHash);
-        vm.startPrank(ALICE);
-        matchmaker.confirmBattle(battleKey, salt, 0);
-
-        return battleKey;
+        return _startBattle(engine, mockOracle, defaultRegistry);
     }
 
     /// @notice Test basePower=0 inline move (like ChillOut) deals no damage but applies effect

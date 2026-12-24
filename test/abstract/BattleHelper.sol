@@ -8,8 +8,9 @@ import {SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
 import {Engine} from "../../src/Engine.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {ITeamRegistry} from "../../src/game-layer/ITeamRegistry.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
+import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {IRandomnessOracle} from "../../src/rng/IRandomnessOracle.sol";
+import {defaultBattle} from "./SlotWire.sol";
 
 import {Test} from "forge-std/Test.sol";
 
@@ -39,78 +40,47 @@ abstract contract BattleHelper is Test {
         engine.resetCallContext();
     }
 
-    function _startBattle(
-        Engine engine,
-        IRandomnessOracle rngOracle,
-        ITeamRegistry defaultRegistry,
-        DefaultMatchmaker matchmaker
-    ) internal returns (bytes32) {
-        return _startBattle(engine, rngOracle, defaultRegistry, matchmaker, new IEngineHook[](0));
+    function _startBattle(Engine engine, IRandomnessOracle rngOracle, ITeamRegistry registry)
+        internal
+        returns (bytes32)
+    {
+        return _startBattle(engine, rngOracle, registry, new IEngineHook[](0), IRuleset(address(0)));
     }
 
+    /// @dev ALICE vs BOB with their registered teams, moves coming from this contract.
     function _startBattle(
         Engine engine,
         IRandomnessOracle rngOracle,
-        ITeamRegistry defaultRegistry,
-        DefaultMatchmaker matchmaker,
-        IEngineHook[] memory engineHooks
-    ) internal returns (bytes32) {
-        return _startBattle(engine, rngOracle, defaultRegistry, matchmaker, engineHooks, IRuleset(address(0)));
-    }
-
-    function _startBattle(
-        Engine engine,
-        IRandomnessOracle rngOracle,
-        ITeamRegistry defaultRegistry,
-        DefaultMatchmaker matchmaker,
+        ITeamRegistry registry,
         IEngineHook[] memory engineHooks,
         IRuleset ruleset
     ) internal returns (bytes32) {
-        // Both players authorize the matchmaker
-        vm.startPrank(ALICE);
-        address[] memory makersToAdd = new address[](1);
-        makersToAdd[0] = address(matchmaker);
-        address[] memory makersToRemove = new address[](0);
-        engine.updateMatchmakers(makersToAdd, makersToRemove);
+        return _startBattle(engine, rngOracle, registry, engineHooks, ruleset, ALICE, BOB, address(this));
+    }
 
-        vm.startPrank(BOB);
-        engine.updateMatchmakers(makersToAdd, makersToRemove);
+    /// @dev This contract is the matchmaker; both players approve it first.
+    function _startBattle(
+        Engine engine,
+        IRandomnessOracle rngOracle,
+        ITeamRegistry registry,
+        IEngineHook[] memory engineHooks,
+        IRuleset ruleset,
+        address p0,
+        address p1,
+        address moveManager
+    ) internal returns (bytes32 battleKey) {
+        vm.stopPrank();
+        address[] memory approve = new address[](1);
+        approve[0] = address(this);
+        vm.prank(p0);
+        engine.updateMatchmakers(approve, new address[](0));
+        vm.prank(p1);
+        engine.updateMatchmakers(approve, new address[](0));
 
-        // Compute p0 team hash
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        uint256[] memory p0TeamIndices = defaultRegistry.getMonRegistryIndicesForTeam(ALICE, p0TeamIndex);
-        bytes32 p0TeamHash = keccak256(abi.encodePacked(salt, p0TeamIndex, p0TeamIndices));
-
-        // Create proposal
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            p0TeamHash: p0TeamHash,
-            p1: BOB,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: rngOracle,
-            ruleset: ruleset,
-            engineHooks: engineHooks,
-            moveManager: address(this),
-            matchmaker: matchmaker
-        });
-
-        // Propose battle
-        vm.startPrank(ALICE);
-        bytes32 battleKey = matchmaker.proposeBattle(proposal);
-
-        // Accept battle
-        bytes32 battleIntegrityHash = matchmaker.getBattleProposalIntegrityHash(proposal);
-        vm.startPrank(BOB);
-        matchmaker.acceptBattle(battleKey, 0, battleIntegrityHash);
-
-        // Confirm and start battle
-        vm.startPrank(ALICE);
-        matchmaker.confirmBattle(battleKey, salt, p0TeamIndex);
-
-        return battleKey;
+        Battle memory battle = defaultBattle(p0, p1, registry, moveManager, IMatchmaker(address(this)));
+        (battle.rngOracle, battle.ruleset, battle.engineHooks) = (rngOracle, ruleset, engineHooks);
+        (battleKey,) = engine.computeBattleKey(p0, p1);
+        engine.startBattle(battle);
     }
 
     function _createMon() internal pure returns (Mon memory) {

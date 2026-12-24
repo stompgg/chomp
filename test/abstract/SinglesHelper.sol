@@ -4,7 +4,6 @@ pragma solidity ^0.8.0;
 import {GAME_MOVES_PER_MON, SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
 import {Engine} from "../../src/Engine.sol";
 import {Mon} from "../../src/Structs.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {IRandomnessOracle} from "../../src/rng/IRandomnessOracle.sol";
@@ -21,7 +20,6 @@ abstract contract SinglesHelper is BattleHelper {
     TestTypeCalculator typeCalc;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
     StandardAttackFactory attackFactory;
 
     function _setUpSingles() internal {
@@ -30,7 +28,6 @@ abstract contract SinglesHelper is BattleHelper {
         defaultRegistry = new TestTeamRegistry();
         engine = new Engine(GAME_MOVES_PER_MON);
         attackFactory = new StandardAttackFactory(typeCalc);
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     /// @dev Turn rng source: a settable mock unless a suite wants real salts.
@@ -40,7 +37,7 @@ abstract contract SinglesHelper is BattleHelper {
 
     /// @dev Starts a battle between the teams already registered for ALICE and BOB.
     function _start() internal returns (bytes32) {
-        return _startBattle(engine, _oracle(), defaultRegistry, matchmaker);
+        return _startBattle(engine, _oracle(), defaultRegistry);
     }
 
     function _start(Mon[] memory aliceTeam, Mon[] memory bobTeam) internal returns (bytes32) {

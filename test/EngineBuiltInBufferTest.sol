@@ -8,7 +8,6 @@ import "../src/Structs.sol";
 import {Engine} from "../src/Engine.sol";
 import {IEngineHook} from "../src/IEngineHook.sol";
 import {IRuleset} from "../src/IRuleset.sol";
-import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 import {BatchHelper} from "./abstract/BatchHelper.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
@@ -23,7 +22,6 @@ contract EngineBuiltInBufferTest is BattleHelper, BatchHelper {
     Engine engine;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
     TestMoveFactory moveFactory;
 
     // Private keys for signing (addresses derived via vm.addr)
@@ -39,7 +37,6 @@ contract EngineBuiltInBufferTest is BattleHelper, BatchHelper {
         mockOracle = new MockRandomnessOracle();
         defaultRegistry = new TestTeamRegistry();
         engine = new Engine(GAME_MOVES_PER_MON);
-        matchmaker = new DefaultMatchmaker(engine);
         moveFactory = new TestMoveFactory();
 
         _setupTeams();
@@ -66,58 +63,16 @@ contract EngineBuiltInBufferTest is BattleHelper, BatchHelper {
 
         defaultRegistry.setTeam(p0, team);
         defaultRegistry.setTeam(p1, team);
-
-        uint256[] memory indices = new uint256[](2);
-        indices[0] = 0;
-        indices[1] = 1;
-        defaultRegistry.setIndices(indices);
     }
 
     function _startBattleWith(address moveManager) internal returns (bytes32) {
-        vm.startPrank(p0);
-        address[] memory makersToAdd = new address[](1);
-        makersToAdd[0] = address(matchmaker);
-        address[] memory makersToRemove = new address[](0);
-        engine.updateMatchmakers(makersToAdd, makersToRemove);
-
-        vm.startPrank(p1);
-        engine.updateMatchmakers(makersToAdd, makersToRemove);
-
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        uint256[] memory p0TeamIndices = defaultRegistry.getMonRegistryIndicesForTeam(p0, p0TeamIndex);
-        bytes32 p0TeamHash = keccak256(abi.encodePacked(salt, p0TeamIndex, p0TeamIndices));
-
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: p0,
-            p0TeamIndex: 0,
-            p0TeamHash: p0TeamHash,
-            p1: p1,
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: mockOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: moveManager,
-            matchmaker: matchmaker
-        });
-
-        vm.startPrank(p0);
-        bytes32 battleKey = matchmaker.proposeBattle(proposal);
-
-        bytes32 battleIntegrityHash = matchmaker.getBattleProposalIntegrityHash(proposal);
-        vm.startPrank(p1);
-        matchmaker.acceptBattle(battleKey, 0, battleIntegrityHash);
-
-        vm.startPrank(p0);
-        matchmaker.confirmBattle(battleKey, salt, p0TeamIndex);
-
-        return battleKey;
+        return _startBattle(
+            engine, mockOracle, defaultRegistry, new IEngineHook[](0), IRuleset(address(0)), p0, p1, moveManager
+        );
     }
 
     function _startBuiltIn() internal returns (bytes32 battleKey) {
         battleKey = _startBattleWith(BUILTIN_DUAL_SIGNED_MANAGER);
-        vm.stopPrank(); // _startBattleWith leaves an active prank on p0
     }
 
     /// @dev Build the Engine-domain submit args and call submitTurnMoves (or the combined variant)

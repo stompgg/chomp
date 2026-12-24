@@ -11,21 +11,6 @@ import {ITeamRegistry} from "./game-layer/ITeamRegistry.sol";
 import {IMatchmaker} from "./matchmaker/IMatchmaker.sol";
 import {IRandomnessOracle} from "./rng/IRandomnessOracle.sol";
 
-// Used by DefaultMatchmaker
-struct ProposedBattle {
-    address p0;
-    uint96 p0TeamIndex;
-    bytes32 p0TeamHash;
-    address p1;
-    uint96 p1TeamIndex;
-    ITeamRegistry teamRegistry;
-    IRandomnessOracle rngOracle;
-    IRuleset ruleset;
-    address moveManager;
-    IMatchmaker matchmaker;
-    IEngineHook[] engineHooks;
-}
-
 // Used by CPU.startCustomMultiBattle: the 4-seat (Multi) start —
 // bundles the phantom-config writes for every CPU seat with the battle start. seatConfigs
 // aligns with (p1, p2, p3); a config is applied only when the registry whitelists that seat

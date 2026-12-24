@@ -14,7 +14,6 @@ contract TestTeamRegistry is ITeamRegistry {
     // New: multiple teams per player indexed by teamIndex
     mapping(address => mapping(uint256 => Mon[])) public indexedTeams;
     mapping(address => mapping(uint256 => bool)) public hasIndexedTeam;
-    uint256[] indices;
 
     mapping(address => bool) public isWhitelistedOpponent;
 
@@ -120,15 +119,9 @@ contract TestTeamRegistry is ITeamRegistry {
         return teams[player].length;
     }
 
-    function setIndices(uint256[] memory _indices) public {
-        indices = _indices;
-    }
+    function getMonRegistryIndicesForTeam(address, uint256) external pure returns (uint256[] memory) {}
 
-    function getMonRegistryIndicesForTeam(address, uint256) external view returns (uint256[] memory) {
-        return indices;
-    }
-
-    // ---- Mutation stubs (mock is set up directly via setTeamAt/setIndices in tests) ----
+    // ---- Mutation stubs (mock is set up directly via setTeam/setTeamAt in tests) ----
 
     function createTeam(uint256[] memory) external pure returns (uint256) {
         return 0;
@@ -243,33 +236,22 @@ contract TestTeamRegistry is ITeamRegistry {
 
     function getExpAndLevelsForTeam(address, uint256)
         external
-        view
-        returns (uint256[] memory ids, uint256[] memory exp, uint256[] memory levels)
-    {
-        ids = indices;
-        exp = new uint256[](indices.length);
-        levels = new uint256[](indices.length);
-    }
+        pure
+        returns (uint256[] memory, uint256[] memory, uint256[] memory)
+    {}
 
     function getExpAndLevelsForTeams(address, uint256, address, uint256)
         external
-        view
+        pure
         returns (
-            uint256[] memory p0MonIds,
-            uint256[] memory p0Exp,
-            uint256[] memory p0Levels,
-            uint256[] memory p1MonIds,
-            uint256[] memory p1Exp,
-            uint256[] memory p1Levels
+            uint256[] memory,
+            uint256[] memory,
+            uint256[] memory,
+            uint256[] memory,
+            uint256[] memory,
+            uint256[] memory
         )
-    {
-        p0MonIds = indices;
-        p1MonIds = indices;
-        p0Exp = new uint256[](indices.length);
-        p0Levels = new uint256[](indices.length);
-        p1Exp = new uint256[](indices.length);
-        p1Levels = new uint256[](indices.length);
-    }
+    {}
 
     /// @dev CPU hosts register their registry as an engine hook.
     function getStepsBitmap() external pure returns (uint16) {

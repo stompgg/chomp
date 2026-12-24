@@ -7,7 +7,6 @@ import "../src/Constants.sol";
 import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
-import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 
 import {BattleHelper} from "./abstract/BattleHelper.sol";
 import {MockKVWriterMove} from "./mocks/MockKVWriterMove.sol";
@@ -20,7 +19,6 @@ contract EngineGlobalKVTest is Test, BattleHelper {
     Engine engine;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
     MockKVWriterMove kvMove;
 
     // Arbitrary keys used throughout the tests.
@@ -35,7 +33,6 @@ contract EngineGlobalKVTest is Test, BattleHelper {
         mockOracle = new MockRandomnessOracle();
         defaultRegistry = new TestTeamRegistry();
         engine = new Engine(GAME_MOVES_PER_MON);
-        matchmaker = new DefaultMatchmaker(engine);
         kvMove = new MockKVWriterMove();
     }
 
@@ -58,7 +55,7 @@ contract EngineGlobalKVTest is Test, BattleHelper {
         Mon[] memory team = _buildTeam();
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+        battleKey = _startBattle(engine, mockOracle, defaultRegistry);
         _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
     }
 
@@ -67,7 +64,7 @@ contract EngineGlobalKVTest is Test, BattleHelper {
         Mon[] memory team = _buildTeam();
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
-        battleKey2 = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+        battleKey2 = _startBattle(engine, mockOracle, defaultRegistry);
         _playTurn(engine, battleKey2, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
     }
 
