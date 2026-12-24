@@ -25,8 +25,6 @@ abstract contract Variants is Ownable, MonExp {
     event VariantAttempt(address indexed player, uint256 monId, uint256 pointsSpent);
     /// @dev `misses` is the player's count after this result: 0 exactly when the attempt won.
     event VariantResult(address indexed player, uint256 monId, uint256 misses);
-    /// @dev Bitmaps over mon ids: the mons that were set, and which of them now wear their variant.
-    event VariantsAssigned(address indexed player, uint256 mons, uint256 equipped);
 
     uint256 private constant CHANCE_DENOM = 10_000;
 
@@ -67,7 +65,7 @@ abstract contract Variants is Ownable, MonExp {
     /// @notice Pays for a chance at `monId`'s variant. The result comes from `revealVariant`, a block later, except
     ///         that a guaranteed win is granted at once.
     function attemptVariant(uint256 monId) external {
-        if (!_isFacetMonOwned(msg.sender, monId)) {
+        if ((_ownedMons(msg.sender) >> monId) & 1 == 0) {
             revert NotVariantMonOwner();
         }
         if (_levelForExp(_getExp(msg.sender, monId)) < MAX_LEVEL) {
@@ -183,7 +181,6 @@ abstract contract Variants is Ownable, MonExp {
             }
             selectedMoveBitmap[msg.sender][bucket] = word;
         }
-        emit VariantsAssigned(msg.sender, mons, equipped & mons);
     }
 
     /// @notice A player's variants as bitmaps over mon ids.

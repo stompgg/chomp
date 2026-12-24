@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {EnumerableSetLib} from "../lib/EnumerableSetLib.sol";
-
-/// @notice Per-player mon ownership set.
+/// @notice Per-player mon ownership.
 abstract contract MonOwnership {
-    using EnumerableSetLib for *;
-
     error NotOwner();
 
-    mapping(address => EnumerableSetLib.Uint256Set) internal monsOwned;
+    /// @dev Bit per mon id. Team lanes hold 8-bit ids, so one word covers every mon.
+    mapping(address player => uint256 monBitmap) internal monsOwned;
 
     function isOwner(address player, uint256 monId) external view returns (bool) {
-        return monsOwned[player].contains(monId);
+        return (monsOwned[player] >> monId) & 1 != 0;
     }
 
     function isOwnerBatch(address player, uint256[] calldata ids) external view returns (bool) {
@@ -20,18 +17,30 @@ abstract contract MonOwnership {
     }
 
     function balanceOf(address player) external view returns (uint256) {
-        return monsOwned[player].length();
+        return getOwned(player).length;
     }
 
-    function getOwned(address player) external view returns (uint256[] memory) {
-        return monsOwned[player].values();
+    /// @notice The player's mon ids, ascending.
+    function getOwned(address player) public view returns (uint256[] memory ids) {
+        uint256 owned = monsOwned[player];
+        uint256 count;
+        for (uint256 rest = owned; rest != 0; rest &= rest - 1) {
+            ++count;
+        }
+        ids = new uint256[](count);
+        uint256 i;
+        for (uint256 monId; i < count; ++monId) {
+            if ((owned >> monId) & 1 != 0) {
+                ids[i++] = monId;
+            }
+        }
     }
 
     function _isOwnerBatch(address player, uint256[] memory ids) internal view returns (bool) {
-        EnumerableSetLib.Uint256Set storage owned = monsOwned[player];
+        uint256 owned = monsOwned[player];
         uint256 len = ids.length;
         for (uint256 i; i < len;) {
-            if (!owned.contains(ids[i])) {
+            if ((owned >> ids[i]) & 1 == 0) {
                 return false;
             }
             unchecked {

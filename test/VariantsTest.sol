@@ -257,8 +257,6 @@ contract VariantsTest is Test {
         _assign(1 | (1 << 17), 1 | (1 << 17));
         _attemptAndReveal(17, true);
 
-        vm.expectEmit(address(registry));
-        emit Variants.VariantsAssigned(ALICE, 1 | (1 << 17), 1 | (1 << 17));
         _assign(1 | (1 << 17), type(uint256).max);
         _assertVariants(1 | (1 << 17), 1 | (1 << 17));
         _assign(1 << 17, 0);

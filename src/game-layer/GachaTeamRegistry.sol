@@ -342,7 +342,7 @@ contract GachaTeamRegistry is
             uint8[] memory moveSelections
         )
     {
-        monIds = monsOwned[player].values();
+        monIds = getOwned(player);
         uint256 len = monIds.length;
         exp = new uint256[](len);
         levels = new uint256[](len);
@@ -554,7 +554,7 @@ contract GachaTeamRegistry is
     // =====================================================================
 
     function firstRoll(uint256 starterId) external returns (uint256[] memory rolledIds) {
-        if (monsOwned[msg.sender].length() > 0) {
+        if (monsOwned[msg.sender] != 0) {
             revert AlreadyFirstRolled();
         }
         if (starterId >= NUM_STARTERS) {
@@ -563,9 +563,8 @@ contract GachaTeamRegistry is
 
         rolledIds = new uint256[](INITIAL_ROLLS);
         rolledIds[0] = starterId;
-        monsOwned[msg.sender].add(starterId);
         // Remaining rolls are uniform across non-starter pool [NUM_STARTERS, numMons).
-        _rollInto(rolledIds, 1, NUM_STARTERS);
+        _rollInto(rolledIds, 1, NUM_STARTERS, 1 << starterId, monIds.length());
         emit Roll(msg.sender, rolledIds, 0);
 
         uint256[] memory starterTeam = rolledIds;
@@ -582,36 +581,37 @@ contract GachaTeamRegistry is
         // Owning nothing means the account skipped onboarding entirely: rolling here would
         // leave it with mons but no starter and no team, which nothing downstream repairs.
         // Both entry points (`firstRoll`, `migrate`) seed ownership, so one check covers them.
-        if (monsOwned[msg.sender].length() == 0) {
+        uint256 owned = monsOwned[msg.sender];
+        if (owned == 0) {
             revert NotFirstRolled();
         }
-        if (monsOwned[msg.sender].length() == monIds.length()) {
+        uint256 numMons = monIds.length();
+        if (owned == (1 << numMons) - 1) {
             revert NoMoreStock();
         }
         uint256 cost = numRolls * ROLL_COST;
         _spendPoints(msg.sender, cost);
         rolledIds = new uint256[](numRolls);
-        _rollInto(rolledIds, 0, 0);
+        _rollInto(rolledIds, 0, 0, owned, numMons);
         emit Roll(msg.sender, rolledIds, cost);
     }
 
     /// @dev Fills `out[startIdx..]` with unowned mon ids drawn uniformly from `[minId, numMons)`.
-    /// Linear probing stays inside the same window so it never lands on a starter.
-    function _rollInto(uint256[] memory out, uint256 startIdx, uint256 minId) internal {
-        uint256 numMons = monIds.length();
+    /// Linear probing stays inside the same window so it never lands on a starter. `owned` is the caller's
+    /// ownership bitmap so far; it is stored with the new mons added.
+    function _rollInto(uint256[] memory out, uint256 startIdx, uint256 minId, uint256 owned, uint256 numMons) internal {
         uint256 range = numMons - minId;
         bytes32 seed = keccak256(abi.encodePacked(blockhash(block.number - 1), msg.sender));
-        uint256 prng = RNG.getRNG(seed);
         for (uint256 i = startIdx; i < out.length; ++i) {
-            uint256 monId = (prng % range) + minId;
-            while (monsOwned[msg.sender].contains(monId)) {
+            uint256 monId = (RNG.getRNG(seed) % range) + minId;
+            while ((owned >> monId) & 1 != 0) {
                 monId = ((monId + 1 - minId) % range) + minId;
             }
             out[i] = monId;
-            monsOwned[msg.sender].add(monId);
+            owned |= 1 << monId;
             seed = keccak256(abi.encodePacked(seed));
-            prng = RNG.getRNG(seed);
         }
+        monsOwned[msg.sender] = owned;
     }
 
     // Default RNG implementation (used when constructed with address(0) RNG)
@@ -655,14 +655,13 @@ contract GachaTeamRegistry is
             globalExp[player] = balance;
         } catch {}
 
-        // Ownership — monsOwned is an EnumerableSet, so re-add each id (no slot copy).
-        uint256[] memory owned = prev.getOwned(player);
-        for (uint256 i; i < owned.length;) {
-            monsOwned[player].add(owned[i]);
-            unchecked {
-                ++i;
-            }
+        // Ownership — read as a list: earlier registries stored it as an EnumerableSet.
+        uint256[] memory ownedIds = prev.getOwned(player);
+        uint256 owned;
+        for (uint256 i; i < ownedIds.length; ++i) {
+            owned |= 1 << ownedIds[i];
         }
+        monsOwned[player] = owned;
 
         // Exp, facets, and move selections share the same 16-mon bucketing, so one loop copies all
         // three. Caveat: a move-selection bit i refers to catalog *lane i*, so a migrated selection
@@ -991,8 +990,8 @@ contract GachaTeamRegistry is
     // Subclass hook wiring
     // =====================================================================
 
-    function _isFacetMonOwned(address player, uint256 monId) internal view override returns (bool) {
-        return monsOwned[player].contains(monId);
+    function _ownedMons(address player) internal view override returns (uint256) {
+        return monsOwned[player];
     }
 
     function _getMonStatsForFacets(uint256 monId) internal view override returns (MonStats memory) {
@@ -1036,6 +1035,10 @@ contract GachaTeamRegistry is
 
     function _fullMoveRow(uint256 monId) internal view override returns (uint256[] memory) {
         return _catalogMoveLanes(monId);
+    }
+
+    function _nonEmptyMoveLanes(uint256 monId) internal view override returns (uint8) {
+        return _catalogLaneMask(monId);
     }
 
     /// @dev Quest opcode dispatch. Has direct access to registry storage and the engine.

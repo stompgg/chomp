@@ -217,6 +217,18 @@ contract MoveLearningTest is Test {
         assertEq(moves[3], 0, "trailing slot empty");
     }
 
+    /// @dev With a published page the lane checks read it instead of the catalog.
+    function test_assignMoves_checksLanesAgainstThePage() public {
+        registry.publishMonPage();
+        vm.startPrank(ALICE);
+        vm.expectRevert(MonExp.InvalidMoveLane.selector);
+        registry.assignMoves(_one(5), _bm(0x10));
+        vm.expectRevert(MonExp.MoveNotUnlocked.selector);
+        registry.assignMoves(_one(0), _bm(0x10));
+        registry.assignMoves(_one(0), _bm(0x07));
+        assertEq(registry.getMoveSelection(ALICE, 0), 0x07);
+    }
+
     function test_assignMoves_validationReverts() public {
         // Not the mon's owner.
         vm.prank(BOB);

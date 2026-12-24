@@ -64,7 +64,7 @@ chomp/
 │   │   ├── battlefield/    # Battlefield effects (Overclock)
 │   ├── game-layer/         # Team / mon registry, gacha, exp, facets, quests, gifts
 │   │   ├── GachaTeamRegistry.sol   # Concrete leaf: composes the abstracts below
-│   │   ├── MonOwnership.sol        # monsOwned set + ownership view/check helpers
+│   │   ├── MonOwnership.sol        # monsOwned bitmap + ownership view/check helpers
 │   │   ├── MonRegistry.sol         # Owner-managed mon catalog (stats / moves / abilities / metadata)
 │   │   ├── PlayerProfile.sol       # Packed playerData slot, CPU/whitelist flags, assigner allowlist
 │   │   ├── PackedTeamStore.sol     # Bit-packed team CRUD (4 teams per slot, 16 slots per player)

@@ -20,8 +20,6 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
     error InvalidMoveLane();
     error MoveNotUnlocked();
 
-    event MovesAssigned(address indexed player, uint256[] monIds);
-
     uint256 internal constant MONS_PER_EXP_BUCKET = 16;
     uint256 internal constant EXP_BITS_PER_MON = 16;
     uint256 internal constant EXP_PER_MON_MASK = (1 << EXP_BITS_PER_MON) - 1;
@@ -228,18 +226,11 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
         return FIRST_UNLOCK_LEVEL;
     }
 
-    /// @dev OR of (1 << lane) for every catalog lane with a non-zero move whose unlock level is
-    /// <= the player's current level for the mon. Excludes empty lanes via the non-zero check.
+    /// @dev The mon's non-empty catalog lanes whose unlock level the player's copy has reached.
     function _unlockedMoveMask(address player, uint256 monId) internal view returns (uint8 mask) {
-        uint256[] memory fullRow = _fullMoveRow(monId);
-        uint256 level = _levelForExp(_getExp(player, monId));
-        for (uint256 lane; lane < fullRow.length;) {
-            if (fullRow[lane] != 0 && _unlockLevelForLane(lane) <= level) {
-                mask |= uint8(1 << lane);
-            }
-            unchecked {
-                ++lane;
-            }
+        mask = _nonEmptyMoveLanes(monId);
+        if (_levelForExp(_getExp(player, monId)) < FIRST_UNLOCK_LEVEL) {
+            mask &= uint8((1 << MOVES_PER_MON) - 1);
         }
     }
 
@@ -309,13 +300,13 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
         if (monIds_.length != selectionBitmaps.length) {
             revert LengthMismatch();
         }
+        uint256 owned = _ownedMons(msg.sender);
         uint256 lastBucket = type(uint256).max;
         uint256 currentSlot;
-        bool dirty;
         for (uint256 i; i < monIds_.length;) {
             uint256 monId = monIds_[i];
             uint8 bitmap = selectionBitmaps[i];
-            if (!_isFacetMonOwned(msg.sender, monId)) {
+            if ((owned >> monId) & 1 == 0) {
                 revert NotMoveOwner();
             }
             if (bitmap == 0) {
@@ -325,47 +316,32 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
                 revert TooManyMovesSelected();
             }
 
-            // Every set bit must point at a non-empty, unlocked catalog lane. Split the two
-            // failure modes for precise errors (empty lane vs out-leveled lane).
-            {
-                uint256[] memory fullRow = _fullMoveRow(monId);
-                uint256 level = _levelForExp(_getExp(msg.sender, monId));
-                for (uint256 b; b < fullRow.length;) {
-                    if ((bitmap & uint8(1 << b)) != 0) {
-                        if (fullRow[b] == 0) {
-                            revert InvalidMoveLane();
-                        }
-                        if (_unlockLevelForLane(b) > level) {
-                            revert MoveNotUnlocked();
-                        }
-                    }
-                    unchecked {
-                        ++b;
-                    }
-                }
+            // Every set bit must point at a non-empty, unlocked catalog lane.
+            if (bitmap & ~_nonEmptyMoveLanes(monId) != 0) {
+                revert InvalidMoveLane();
+            }
+            if (bitmap >> MOVES_PER_MON != 0 && _levelForExp(_getExp(msg.sender, monId)) < FIRST_UNLOCK_LEVEL) {
+                revert MoveNotUnlocked();
             }
 
             uint256 bucket = monId / MONS_PER_EXP_BUCKET;
             uint256 lane = monId % MONS_PER_EXP_BUCKET;
             if (bucket != lastBucket) {
-                if (lastBucket != type(uint256).max && dirty) {
+                if (lastBucket != type(uint256).max) {
                     selectedMoveBitmap[msg.sender][lastBucket] = currentSlot;
                 }
                 currentSlot = selectedMoveBitmap[msg.sender][bucket];
                 lastBucket = bucket;
-                dirty = false;
             }
             uint256 shift = lane * MOVE_SEL_BITS_PER_MON;
             currentSlot = (currentSlot & ~(MOVE_SEL_MASK << shift)) | (uint256(bitmap) << shift);
-            dirty = true;
             unchecked {
                 ++i;
             }
         }
-        if (lastBucket != type(uint256).max && dirty) {
+        if (lastBucket != type(uint256).max) {
             selectedMoveBitmap[msg.sender][lastBucket] = currentSlot;
         }
-        emit MovesAssigned(msg.sender, monIds_);
     }
 
     // =====================================================================
@@ -502,4 +478,7 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
     /// @dev Full lane-indexed catalog move row (length CATALOG_MOVE_LANES, zeros included) for
     /// `monId`. Wired by the leaf to MonRegistry's catalog.
     function _fullMoveRow(uint256 monId) internal view virtual returns (uint256[] memory);
+
+    /// @dev Bit i set when catalog lane i holds a move.
+    function _nonEmptyMoveLanes(uint256 monId) internal view virtual returns (uint8);
 }

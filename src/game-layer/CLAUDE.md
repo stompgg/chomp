@@ -4,12 +4,12 @@
 
 | Abstract | Owns |
 |---|---|
-| `MonOwnership` | `monsOwned` per-player set; ownership view + bulk-check helpers (`_isOwnerBatch`, `_validateOwnership`). Satisfies the `_isFacetMonOwned` hook on `Facets`. |
+| `MonOwnership` | `monsOwned` per-player bitmap over mon ids (one slot); ownership view + bulk-check helpers (`_isOwnerBatch`, `_validateOwnership`). Backs the `_ownedMons` hook on `Facets`. |
 | `MonRegistry` | Owner-managed mon catalog (`monStats`, `monMoves`, `monAbilities`, `monMetadata`, sequential `monIds` set). Inherits `ITeamRegistry` so its `createMon`/`modifyMon`/batched-getters bind directly. Backs the `_getMonStatsForFacets` hook used by facet delta computation. |
 | `PlayerProfile` | Packed `playerData[address]` (one uint256 per player) + the owner-managed `isAssigner` allowlist. Exposes `pointsBalance`, `isWhitelistedOpponent`, the bulk admin flag setters, and `assignPoints` (IGachaPointsAssigner). |
 | `PackedTeamStore` | Bit-packed team CRUD: `teamGroupsPacked` (4 teams × 64 bits per slot), `teamOrderPacked` (16-slot live bitmap + display order). Constructor takes `MONS_PER_TEAM` / `MOVES_PER_MON` immutables. Subclass hooks: `_packedTeamValidateOwnership`, `_packedTeamIsCpuOpponent`, `_packedTeamGetMonData`. |
 | `Facets` | 12-facet ±5% stat tradeoff system (see below). Pure helpers, packed per-mon facet data, `assignFacets`. |
-| `MonExp` | Packed per-mon exp (`packedExpForMon`), level curve, level-up facet draws (`_processLevelUps`), public `getExp` / `getLevel` / `getExpAndLevelsFor*`, assigner-gated `assignExp`. Inherits `Facets` + `PackedTeamStore` because level-ups draw facets and team views need the lane helpers. Subclass hooks: `_assertExpAssigner`, `_monRegistrySize`. |
+| `MonExp` | Packed per-mon exp (`packedExpForMon`), level curve, level-up facet draws (`_processLevelUps`), public `getExp` / `getLevel` / `getExpAndLevelsFor*`, assigner-gated `assignExp`. Inherits `Facets` + `PackedTeamStore` because level-ups draw facets and team views need the lane helpers. Subclass hooks: `_assertExpAssigner`, `_monRegistrySize`, `_fullMoveRow`, `_nonEmptyMoveLanes`. |
 | `Quests` | Daily quest pool + packed predicate evaluator. Subclass hook: `_extract` (opcode dispatch implemented by the leaf since it sees Engine + all sub-systems). |
 | `RunRewards` | Pays finished runs and holds the global exp balance (see below). Subclass hooks: `_assertEngine`, `_creditExp`. |
 | `Variants` | Mon variants: alternate palettes (see below). Extends `MonExp`, whose `selectedMoveBitmap` lanes hold them. Subclass hooks: `_loadAttempt`, `_storeAttempt` (its 80 bits of `playerData`). |
@@ -37,6 +37,7 @@ playerData[address] (1 slot per player):
   bits 48-127   variant attempt: pendingBlock 32 | lastAttemptAt 32 | pendingMonId 8 | misses 8
   bits 0-47     pointsBalance (uint48)
 
+monsOwned[player]:                     bit per mon id (ids are 8-bit).
 packedExpForMon[player][monId / 16]: 16 mons × 16 bits each, capped at 65535.
 facetData[player][monId / 16]:        16 mons × 16 bits each
                                        (bits 0-11 unlockedBitmap, bits 12-15 assignedFacetId).
@@ -82,9 +83,9 @@ Both per-mon mappings share the same 16-mon bucketing so `_applyExpAndFacetDraws
 - `setVariantMons(bitmap)` lists the mons (ids below 184) whose variant can be won; none are until it is called, and zero turns attempts off.
 - `assignVariants(mons, equipped)` is a free toggle over mon-id bitmaps. The equipped bit reaches the battle's roster word (bit 28 of the mon's lane) at no extra storage read; CPU teams never have it.
 
-**Events.**
+**Events.** Equipping (`assignFacets`, `assignMoves`, `assignVariants`) emits nothing: the getters hold the state, and a battle's roster word records what was used.
 
 - `Roll(address indexed player, uint256[] monIds, uint256 pointsSpent)` — fires on both `firstRoll` (spend = 0) and paid `roll`.
 - `GachaEvent(bytes32 indexed battleKey, uint256 p0Packed, uint256 p1Packed)` — one per battle, carrying both sides' packed payloads (CPU side is 0). Layout sized for `MONS_PER_TEAM` up to 8: points (bits 0-15), per-mon exp gain (bits 16-79, 8 lanes × 8b), per-mon facets unlocked this battle (bits 80-175, 8 lanes × 12-bit bitmap = 1 bit per facet id), `BONUS_*` flags (bits 176-183: `FIRST_ROLL` (bit 0) | `FIRST_GAME` (bit 1) | bit 2 reserved/formerly `HARD_CPU` | `QUEST` (bit 3)), combined exp multiplier (bits 184-191), outcome (bits 192-199: 0=loss, 1=win, 2=draw), `streakDay` (bits 200-202). Lanes saturate so a future tuning blow-up can't bleed into neighbouring fields.
 - `RunSettled(address indexed player, uint256 battlesWon, uint256 points, uint256 globalExp)` and `GlobalExpSpent(address indexed player, uint256[] monIds, uint256[] amounts)`.
-- `VariantAttempt(address indexed player, uint256 monId, uint256 pointsSpent)`, `VariantResult(address indexed player, uint256 monId, uint256 misses)` (won exactly when `misses` is 0) and `VariantsAssigned(address indexed player, uint256 mons, uint256 equipped)` (mon-id bitmaps).
+- `VariantAttempt(address indexed player, uint256 monId, uint256 pointsSpent)` and `VariantResult(address indexed player, uint256 monId, uint256 misses)` (won exactly when `misses` is 0).

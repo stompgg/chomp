@@ -198,47 +198,44 @@ abstract contract Facets {
             revert FacetArgsLengthMismatch();
         }
         uint256 len = monIds.length;
+        uint256 owned = _ownedMons(msg.sender);
         uint256 lastBucket = type(uint256).max;
         uint256 currentSlot;
-        bool dirty;
         for (uint256 i; i < len;) {
             uint256 monId = monIds[i];
             uint8 facetId = facetIds[i];
             if (facetId > TOTAL_FACETS) {
                 revert InvalidFacetId();
             }
-            if (!_isFacetMonOwned(msg.sender, monId)) {
+            if ((owned >> monId) & 1 == 0) {
                 revert NotFacetOwner();
             }
             uint256 bucket = monId / MONS_PER_FACET_BUCKET;
             uint256 lane = monId % MONS_PER_FACET_BUCKET;
             if (bucket != lastBucket) {
-                if (lastBucket != type(uint256).max && dirty) {
+                if (lastBucket != type(uint256).max) {
                     facetData[msg.sender][lastBucket] = currentSlot;
                 }
                 currentSlot = facetData[msg.sender][bucket];
                 lastBucket = bucket;
-                dirty = false;
             }
             (uint16 unlockedBitmap,) = _readFacetSlotForMon(currentSlot, lane);
             if (facetId != 0 && (unlockedBitmap & uint16(1 << (facetId - 1))) == 0) {
                 revert FacetNotUnlocked();
             }
             currentSlot = _writeFacetSlotForMon(currentSlot, lane, unlockedBitmap, facetId);
-            dirty = true;
             unchecked {
                 ++i;
             }
         }
-        if (lastBucket != type(uint256).max && dirty) {
+        if (lastBucket != type(uint256).max) {
             facetData[msg.sender][lastBucket] = currentSlot;
         }
     }
 
     // ----- Subclass hooks -----
-    /// @dev Called by assignFacets to gate caller authority. Subclass plumbs into its
-    ///      ownership tracking (e.g. monsOwned set on GachaTeamRegistry).
-    function _isFacetMonOwned(address player, uint256 monId) internal view virtual returns (bool);
+    /// @dev Bitmap over mon ids of what `player` owns.
+    function _ownedMons(address player) internal view virtual returns (uint256);
 
     /// @dev Called by getFacetDeltaForMon to look up base stats for the delta computation.
     function _getMonStatsForFacets(uint256 monId) internal view virtual returns (MonStats memory);

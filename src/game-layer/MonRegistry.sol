@@ -340,6 +340,20 @@ abstract contract MonRegistry is Ownable, ITeamRegistry {
         vals[7] = row[7];
     }
 
+    /// @dev A mon's non-empty catalog lanes, bit i for lane i: one page read when the page is current.
+    function _catalogLaneMask(uint256 monId) internal view returns (uint8 mask) {
+        address page = monPage;
+        if (page != address(0)) {
+            return uint8(MonPageLib.word(page, monId, MonPageLib.STATS) >> MonPageLib.LANE_MASK_SHIFT);
+        }
+        uint256[CATALOG_MOVE_LANES] storage row = monMoveRows[monId];
+        for (uint256 lane; lane < CATALOG_MOVE_LANES; ++lane) {
+            if (row[lane] != 0) {
+                mask |= uint8(1 << lane);
+            }
+        }
+    }
+
     /// @dev One mon's stats and its non-empty catalog lanes, bit i for lane i.
     function _pageStats(address page, uint256 monId) internal view returns (MonStats memory stats, uint256 lanes) {
         uint256 w = MonPageLib.word(page, monId, MonPageLib.STATS);
