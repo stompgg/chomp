@@ -13,7 +13,7 @@ import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {MockGachaRNG} from "./mocks/MockGachaRNG.sol";
 import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
 
-import {defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {defaultBattle, playSlotTurn, sideWord, targetBits} from "./abstract/SlotWire.sol";
 import "./mocks/TestTeamRegistry.sol";
 import "src/Constants.sol";
 
@@ -362,14 +362,16 @@ contract GachaTest is Test, BattleHelper {
 
         // Turn 0: leads. Turn 1: Alice's two mons KO both of Bob's actives (side wipe).
         uint104 salt = uint104(0xD0B);
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, salt),
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, salt)
         );
         uint16 targetB0 = targetBits(2);
         uint16 targetB1 = targetBits(3);
-        address winner = engine.executeWithSlotMoves(
+        address winner = playSlotTurn(
+            engine,
             battleKey,
             sideWord(0, targetB0, 0, targetB1, salt),
             sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, salt)
@@ -450,13 +452,15 @@ contract GachaTest is Test, BattleHelper {
         uint16 targetB1 = targetBits(3);
         uint104 salt = uint104(0xD0B);
         // Turn 0: all four slots send in their quarter leads (0 and 4).
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 4, salt),
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 4, salt)
         );
         for (uint256 round; round < 4; ++round) {
-            engine.executeWithSlotMoves(
+            playSlotTurn(
+                engine,
                 battleKey,
                 sideWord(0, targetB0, 0, targetB1, salt),
                 sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, salt)
@@ -464,7 +468,8 @@ contract GachaTest is Test, BattleHelper {
             if (engine.getWinner(battleKey) != address(0)) {
                 break;
             }
-            engine.executeWithSlotMoves(
+            playSlotTurn(
+                engine,
                 battleKey,
                 sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, salt),
                 sideWord(SWITCH_MOVE_INDEX, uint16(round + 1), SWITCH_MOVE_INDEX, uint16(round + 5), salt)
@@ -616,7 +621,8 @@ contract GachaTest is Test, BattleHelper {
         uint16 targetB1 = targetBits(3);
 
         // Turn 0: quarter leads (0 and 4) everywhere.
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 4, salt),
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 4, salt)
@@ -624,11 +630,15 @@ contract GachaTest is Test, BattleHelper {
 
         // Round 1: BOB's speed-50 lead KOs CARL's lead first; side 0 then KOs it back. A1 is
         // dead before acting so B1 survives the round.
-        engine.executeWithSlotMoves(
-            battleKey, sideWord(0, targetB0, 0, targetB1, salt), sideWord(0, targetA1, NO_OP_MOVE_INDEX, 0, salt)
+        playSlotTurn(
+            engine,
+            battleKey,
+            sideWord(0, targetB0, 0, targetB1, salt),
+            sideWord(0, targetA1, NO_OP_MOVE_INDEX, 0, salt)
         );
         // Forced switches: A slot 1 refills from CARL's quarter (5), B slot 0 from BOB's (1).
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(NO_OP_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 5, salt),
             sideWord(SWITCH_MOVE_INDEX, 1, NO_OP_MOVE_INDEX, 0, salt)
@@ -638,7 +648,8 @@ contract GachaTest is Test, BattleHelper {
         // (2,5) (3,6) then 7; replacements are uniformly (round+2, round+5) — the final
         // forced turn's slot-0 lane is ignored (BOB's quarter is spent, slot skipped).
         for (uint256 round; round < 4; ++round) {
-            engine.executeWithSlotMoves(
+            playSlotTurn(
+                engine,
                 battleKey,
                 sideWord(0, targetB0, 0, targetB1, salt),
                 sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, salt)
@@ -646,7 +657,8 @@ contract GachaTest is Test, BattleHelper {
             if (engine.getWinner(battleKey) != address(0)) {
                 break;
             }
-            engine.executeWithSlotMoves(
+            playSlotTurn(
+                engine,
                 battleKey,
                 sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, salt),
                 sideWord(SWITCH_MOVE_INDEX, uint16(round + 2), SWITCH_MOVE_INDEX, uint16(round + 5), salt)

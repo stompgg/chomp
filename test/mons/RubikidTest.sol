@@ -8,7 +8,7 @@ import {
     MOVE_LANES_PER_MON,
     SWITCH_PRIORITY
 } from "../../src/Constants.sol";
-import {MonStateIndexName, Type} from "../../src/Enums.sol";
+import {MonStateIndexName} from "../../src/Enums.sol";
 import {IEngine} from "../../src/IEngine.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
@@ -21,7 +21,7 @@ import {TimeFlip} from "../../src/mons/rubikid/TimeFlip.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 
 import {MonTestHelper} from "../abstract/MonTestHelper.sol";
-import {defaultBattle, sideWord} from "../abstract/SlotWire.sol";
+import {defaultBattle, playSlotTurn, sideWord} from "../abstract/SlotWire.sol";
 import {BenchHitMove} from "../mocks/BenchHitMove.sol";
 import {OrderLog, OrderProbeMove} from "../mocks/OrderProbeMove.sol";
 
@@ -323,7 +323,7 @@ contract RubikidTest is MonTestHelper {
     /// @dev Slot 1 sends in mon 1; only B0 ever needs another payload. Returns the probes' order.
     function _slotTurn(uint8 a0, uint8 a1, uint8 b0, uint16 b0x, uint8 b1) internal returns (uint256[] memory) {
         uint256 turn = engine.getTurnIdForBattleState(battleKey);
-        engine.executeWithSlotMoves(battleKey, sideWord(a0, 0, a1, 1, 0xABC), sideWord(b0, b0x, b1, 1, 0xDEF));
+        playSlotTurn(engine, battleKey, sideWord(a0, 0, a1, 1, 0xABC), sideWord(b0, b0x, b1, 1, 0xDEF));
         return log_.orderOf(turn);
     }
 

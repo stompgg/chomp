@@ -17,6 +17,7 @@ import {ZapStatus} from "../../src/effects/status/ZapStatus.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
 
 import {MonTestHelper} from "../abstract/MonTestHelper.sol";
+import {playTurn} from "../abstract/SlotWire.sol";
 import {DirectStatWriteMove} from "../mocks/DirectStatWriteMove.sol";
 import {EffectAbility} from "../mocks/EffectAbility.sol";
 import {OnUpdateMonStateHealEffect} from "../mocks/OnUpdateMonStateHealEffect.sol";
@@ -168,6 +169,6 @@ contract EffectTest is MonTestHelper {
         Mon[] memory team = _team(_mon(20, 10, _moves(address(new DirectStatWriteMove()))));
         _begin(team, team);
         vm.expectRevert(Engine.StatRequiresStatBoost.selector);
-        engine.executeWithMoves(battleKey, 0, 0, 0, 0, 0, 0);
+        playTurn(engine, battleKey, 0, 0, 0, 0, 0, 0);
     }
 }

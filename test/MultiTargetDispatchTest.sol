@@ -7,11 +7,10 @@ import "../src/Constants.sol";
 import "../src/Enums.sol";
 import "../src/Structs.sol";
 
-import {IEngine} from "../src/IEngine.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 
 import {DoublesHelper} from "./abstract/DoublesHelper.sol";
-import {sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {playSlotTurn, sideWord, targetBits} from "./abstract/SlotWire.sol";
 import {SpreadAttack} from "./mocks/SpreadAttack.sol";
 
 /// @notice Engine.dispatchCustomAttackMulti — the spread variant that honors `targetBits` as a full
@@ -99,13 +98,13 @@ contract MultiTargetDispatchTest is DoublesHelper {
     ///      resolution, context building, type scaling and damage application.
     function test_multi_singleBitMask_matchesSingleTargetDispatch() public {
         _standardField(spread);
-        engine.executeWithSlotMoves(battleKey, _side(0, targetBits(B0), NO_OP_MOVE_INDEX, 0), _rest());
+        playSlotTurn(engine, battleKey, _side(0, targetBits(B0), NO_OP_MOVE_INDEX, 0), _rest());
         int32 multiDamage = _hp(1, 0);
         assertEq(multiDamage, -BASE_HIT, "spread path, one target");
         assertEq(_hp(1, 1), 0, "no bleed onto the unmasked slot");
 
         _standardField(single);
-        engine.executeWithSlotMoves(battleKey, _side(0, targetBits(B0), NO_OP_MOVE_INDEX, 0), _rest());
+        playSlotTurn(engine, battleKey, _side(0, targetBits(B0), NO_OP_MOVE_INDEX, 0), _rest());
         assertEq(_hp(1, 0), multiDamage, "single-target path lands identical damage");
         assertEq(_hp(1, 1), 0, "no bleed onto the unmasked slot");
     }
@@ -118,7 +117,7 @@ contract MultiTargetDispatchTest is DoublesHelper {
     function test_multi_hitsEverySetSlot() public {
         _standardField(spread);
         uint16 all = targetBits(A0) | targetBits(A1) | targetBits(B0) | targetBits(B1);
-        engine.executeWithSlotMoves(battleKey, _side(0, all, NO_OP_MOVE_INDEX, 0), _rest());
+        playSlotTurn(engine, battleKey, _side(0, all, NO_OP_MOVE_INDEX, 0), _rest());
 
         assertEq(_hp(0, 0), -BASE_HIT, "attacker hits itself when masked");
         assertEq(_hp(0, 1), -BASE_HIT, "ally hit");
@@ -129,8 +128,8 @@ contract MultiTargetDispatchTest is DoublesHelper {
     /// @dev A partial mask must leave unmasked slots untouched.
     function test_multi_partialMaskSkipsUnmaskedSlots() public {
         _standardField(spread);
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0) | targetBits(B1), NO_OP_MOVE_INDEX, 0), _rest()
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0) | targetBits(B1), NO_OP_MOVE_INDEX, 0), _rest()
         );
 
         assertEq(_hp(1, 0), -BASE_HIT, "masked");
@@ -142,7 +141,7 @@ contract MultiTargetDispatchTest is DoublesHelper {
     /// @dev An empty mask is a no-op, not a revert.
     function test_multi_emptyMaskIsNoOp() public {
         _standardField(spread);
-        engine.executeWithSlotMoves(battleKey, _side(0, 0, NO_OP_MOVE_INDEX, 0), _rest());
+        playSlotTurn(engine, battleKey, _side(0, 0, NO_OP_MOVE_INDEX, 0), _rest());
 
         assertEq(_hp(0, 0), 0, "nothing hit");
         assertEq(_hp(0, 1), 0, "nothing hit");
@@ -159,7 +158,8 @@ contract MultiTargetDispatchTest is DoublesHelper {
         Mon[] memory bTeam = new Mon[](1);
         bTeam[0] = _mkMon(1000, 20, 10, single);
         _startDoubles(aTeam, bTeam);
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, NO_CRIT_SALT),
             sideWord(SWITCH_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, NO_CRIT_SALT)
@@ -167,8 +167,8 @@ contract MultiTargetDispatchTest is DoublesHelper {
         assertEq(engine.getActiveSlots(battleKey)[B1], EMPTY_ACTIVE_LANE, "B1 lane is empty");
 
         uint16 all = targetBits(A0) | targetBits(A1) | targetBits(B0) | targetBits(B1);
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, all, NO_OP_MOVE_INDEX, 0), sideWord(NO_OP_MOVE_INDEX, 0, 0, 0, NO_CRIT_SALT)
+        playSlotTurn(
+            engine, battleKey, _side(0, all, NO_OP_MOVE_INDEX, 0), sideWord(NO_OP_MOVE_INDEX, 0, 0, 0, NO_CRIT_SALT)
         );
 
         assertEq(_hp(0, 0), -BASE_HIT, "occupied lanes still hit");
@@ -185,7 +185,7 @@ contract MultiTargetDispatchTest is DoublesHelper {
     function test_multi_targetsRollIndependently() public {
         _standardField(spreadVolatile);
         uint16 all = targetBits(A0) | targetBits(A1) | targetBits(B0) | targetBits(B1);
-        engine.executeWithSlotMoves(battleKey, _side(0, all, NO_OP_MOVE_INDEX, 0), _rest());
+        playSlotTurn(engine, battleKey, _side(0, all, NO_OP_MOVE_INDEX, 0), _rest());
 
         int32 d0 = _hp(0, 0);
         int32 d1 = _hp(0, 1);
@@ -200,7 +200,7 @@ contract MultiTargetDispatchTest is DoublesHelper {
     function test_multi_accuracyRolledPerTarget() public {
         _standardField(spreadCoinflip);
         uint16 all = targetBits(A0) | targetBits(A1) | targetBits(B0) | targetBits(B1);
-        engine.executeWithSlotMoves(battleKey, _side(0, all, NO_OP_MOVE_INDEX, 0), _rest());
+        playSlotTurn(engine, battleKey, _side(0, all, NO_OP_MOVE_INDEX, 0), _rest());
 
         uint256 hits;
         if (_hp(0, 0) < 0) hits++;
@@ -227,8 +227,8 @@ contract MultiTargetDispatchTest is DoublesHelper {
         _turn0Leads();
 
         uint16 all = targetBits(B0) | targetBits(B1);
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, all, 0, targetBits(B1)), sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, NO_CRIT_SALT)
+        playSlotTurn(
+            engine, battleKey, _side(0, all, 0, targetBits(B1)), sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, NO_CRIT_SALT)
         );
 
         assertTrue(
@@ -251,8 +251,8 @@ contract MultiTargetDispatchTest is DoublesHelper {
         _turn0Leads();
 
         uint16 all = targetBits(B0) | targetBits(B1);
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, all, NO_OP_MOVE_INDEX, 0), sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, NO_CRIT_SALT)
+        playSlotTurn(
+            engine, battleKey, _side(0, all, NO_OP_MOVE_INDEX, 0), sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, NO_CRIT_SALT)
         );
 
         assertEq(engine.getWinner(battleKey), ALICE, "sweep ended the battle");

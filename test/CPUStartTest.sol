@@ -11,7 +11,7 @@ import {SimplePM} from "../src/hooks/SimplePM.sol";
 import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
 
 import {CpuHostHelper} from "./abstract/CpuHostHelper.sol";
-import {defaultBattle} from "./abstract/SlotWire.sol";
+import {defaultBattle, playTurn} from "./abstract/SlotWire.sol";
 
 /// @notice Starting a CPU battle on the real host and registry, and the storage row each player reuses for them.
 contract CPUStartTest is CpuHostHelper {
@@ -80,7 +80,7 @@ contract CPUStartTest is CpuHostHelper {
         engine.forfeit(first);
         vm.prank(address(cpu));
         vm.expectRevert(Engine.GameAlreadyOver.selector);
-        engine.executeWithMoves(first, 0, 0, 0, 0, 0, 0);
+        playTurn(engine, first, 0, 0, 0, 0, 0, 0);
         engine.resetCallContext();
 
         bytes32 second = _start(ALICE);

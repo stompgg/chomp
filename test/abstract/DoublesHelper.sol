@@ -3,7 +3,7 @@ pragma solidity ^0.8.0;
 
 import {Test} from "forge-std/Test.sol";
 
-import {BATTLE_MODE_DOUBLES, GAME_MONS_PER_TEAM, GAME_MOVES_PER_MON, SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
+import {BATTLE_MODE_DOUBLES, GAME_MOVES_PER_MON, SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
 import {Engine} from "../../src/Engine.sol";
 import {MonStateIndexName, Type} from "../../src/Enums.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
@@ -13,7 +13,7 @@ import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 
 import {TestTeamRegistry} from "../mocks/TestTeamRegistry.sol";
 import {TestTypeCalculator} from "../mocks/TestTypeCalculator.sol";
-import {defaultBattle, sideWord} from "./SlotWire.sol";
+import {defaultBattle, playSlotTurn, sideWord} from "./SlotWire.sol";
 
 /// @dev Shared plumbing for 2-slot (Doubles / Multi) engine tests that drive the Engine directly:
 ///      this contract is the matchmaker and the move manager, so every turn's salts are chosen by
@@ -126,7 +126,8 @@ abstract contract DoublesHelper is Test {
 
     /// @dev Turn 0: each side sends roster mons 0 and 1 into slots 0 and 1.
     function _turn0Leads() internal {
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1),
             _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1)

@@ -16,6 +16,7 @@ import {DoublesHelper} from "./abstract/DoublesHelper.sol";
 import {BenchHitMove} from "./mocks/BenchHitMove.sol";
 import {EffectAbility} from "./mocks/EffectAbility.sol";
 import {HookCounterEffect} from "./mocks/HookCounterEffect.sol";
+import {playSlotTurn, playTurn} from "./abstract/SlotWire.sol";
 
 /// @notice A state change runs the changed mon's own effects, on the field or the bench, in every mode.
 contract BenchedMonEffectsTest is DoublesHelper {
@@ -54,12 +55,12 @@ contract BenchedMonEffectsTest is DoublesHelper {
     }
 
     function _turn(uint8 a, uint16 ax, uint8 b, uint16 bx) internal {
-        engine.executeWithMoves(battleKey, a, 1, ax, b, 2, bx);
+        playTurn(engine, battleKey, a, 1, ax, b, 2, bx);
         engine.resetCallContext();
     }
 
     function _slotTurn(uint256 side0, uint256 side1) internal {
-        engine.executeWithSlotMoves(battleKey, side0, side1);
+        playSlotTurn(engine, battleKey, side0, side1);
         engine.resetCallContext();
     }
 

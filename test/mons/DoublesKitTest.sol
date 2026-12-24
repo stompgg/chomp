@@ -19,7 +19,7 @@ import {CarrotHarvest} from "../../src/mons/sofabbi/CarrotHarvest.sol";
 import {Somniphobia} from "../../src/mons/xmon/Somniphobia.sol";
 
 import {DoublesHelper} from "../abstract/DoublesHelper.sol";
-import {sideWord, targetBits} from "../abstract/SlotWire.sol";
+import {playSlotTurn, sideWord, targetBits} from "../abstract/SlotWire.sol";
 import {CustomAttack} from "../mocks/CustomAttack.sol";
 
 /// @notice Doubles rulings on real kits (see docs/DOUBLES_KIT_RULINGS.md): Q5's slot-bound
@@ -49,7 +49,7 @@ contract DoublesKitTest is DoublesHelper {
     }
 
     function _turn(uint256 a, uint256 b) internal {
-        engine.executeWithSlotMoves(battleKey, a, b);
+        playSlotTurn(engine, battleKey, a, b);
     }
 
     function _rest() internal pure returns (uint256) {

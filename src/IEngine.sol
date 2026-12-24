@@ -80,23 +80,8 @@ interface IEngine {
         uint256 critRate
     ) external returns (int32 totalDamage);
     function switchActiveMon(uint256 playerIndex, uint256 monToSwitchIndex) external returns (bool);
-    function executeWithMoves(
-        bytes32 battleKey,
-        uint8 p0MoveIndex,
-        uint104 p0Salt,
-        uint16 p0ExtraData,
-        uint8 p1MoveIndex,
-        uint104 p1Salt,
-        uint16 p1ExtraData
-    ) external returns (address winner);
-    function executeWithSingleMove(bytes32 battleKey, uint8 moveIndex, uint104 salt, uint16 extraData)
-        external
-        returns (address winner);
     // 2-slot battles (Doubles/Multi)
     function startBattleWithMode(Battle memory battle, uint8 battleMode) external;
-    function executeWithSlotMoves(bytes32 battleKey, uint256 side0Packed, uint256 side1Packed)
-        external
-        returns (address winner);
     function setMoveForSlot(
         bytes32 battleKey,
         uint256 playerIndex,
@@ -130,7 +115,7 @@ interface IEngine {
         external
         view
         returns (uint64 numExecuted, uint256[] memory packedTurns);
-    // 2-slot variant: one wire word per side per turn (the executeWithSlotMoves layout)
+    // 2-slot variant: one wire word per side per turn (the executeBatchedSlotTurns layout)
     function submitSlotTurnMoves(
         bytes32 battleKey,
         uint256 committerSidePacked,

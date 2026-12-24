@@ -14,7 +14,7 @@ import {IMatchmaker} from "../../../src/matchmaker/IMatchmaker.sol";
 import {IMoveSet} from "../../../src/moves/IMoveSet.sol";
 
 import {DoublesHelper} from "../../abstract/DoublesHelper.sol";
-import {defaultBattle, sideWord, targetBits} from "../../abstract/SlotWire.sol";
+import {defaultBattle, playSlotTurn, playTurn, sideWord} from "../../abstract/SlotWire.sol";
 import {CustomAttack} from "../../mocks/CustomAttack.sol";
 
 /// @dev Shared plumbing for the battlefield-field tests: this contract is both the matchmaker and
@@ -112,7 +112,7 @@ abstract contract FieldHarness is DoublesHelper {
     function _singlesTurn(uint8 aMove, uint16 aExtra, uint104 aSalt, uint8 bMove, uint16 bExtra, uint104 bSalt)
         internal
     {
-        engine.executeWithMoves(battleKey, aMove, aSalt, aExtra, bMove, bSalt, bExtra);
+        playTurn(engine, battleKey, aMove, aSalt, aExtra, bMove, bSalt, bExtra);
     }
 
     /// @dev Singles turn 0: both sides send in roster mon 0.
@@ -121,7 +121,7 @@ abstract contract FieldHarness is DoublesHelper {
     }
 
     function _slotTurn(uint256 side0, uint256 side1) internal {
-        engine.executeWithSlotMoves(battleKey, side0, side1);
+        playSlotTurn(engine, battleKey, side0, side1);
     }
 
     /// @dev 2-slot turn 0: each slot sends in the lead of its own roster range.
