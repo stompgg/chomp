@@ -18,1703 +18,635 @@ import {PackedTeamStore} from "../src/game-layer/PackedTeamStore.sol";
 import {PlayerProfile} from "../src/game-layer/PlayerProfile.sol";
 import {Quests} from "../src/game-layer/Quests.sol";
 
+import {Ownable} from "../src/lib/Ownable.sol";
 import {MockGachaRNG} from "./mocks/MockGachaRNG.sol";
 
+/// @dev Teams have 2 mons. Alice owns {0, 3, 4, 5} and starts with no team; battle ends are driven through a mocked
+///      Engine context.
 contract GachaTeamRegistryTest is Test {
     address constant ALICE = address(1);
     address constant BOB = address(2);
     address constant CPU = address(0xC9);
-
-    GachaTeamRegistry gachaTeamRegistry;
-    Engine engine;
-    MockGachaRNG mockRNG;
-
-    uint256 constant MONS_PER_TEAM = 2;
-    uint256 constant MOVES_PER_MON = 1;
+    address constant PEER_CPU = address(0xCA);
+    address constant RELAYER = address(0xBEEF);
+    address constant ASSIGNER = address(0xA551);
     address constant MOVE_ADDRESS = address(111);
     address constant ABILITY_ADDRESS = address(222);
 
-    uint256 unownedMonId;
+    uint256 constant MONS_PER_TEAM = 2;
+    uint256 constant MOVES_PER_MON = 1;
+    uint256 constant UNOWNED_MON = 1;
+    uint8 constant ALL_KO = 0x3;
+    bytes32 constant BATTLE_KEY = bytes32(uint256(0xBA771E1));
+    bytes32 constant GACHA_EVENT_SIG = keccak256("GachaEvent(bytes32,uint256,uint256)");
 
-    // Gacha pts formula: (basePts + streakFlat) * gachaMult + (firstEver ? FIRST_GAME_EVER_BONUS : 0)
-
-    function _winPts(uint256 streakDay, bool questPasses, bool firstEver) internal pure returns (uint256) {
-        uint256 mult = questPasses ? QUEST_REWARD_MULT : 1;
-        uint256 pts = (GACHA_POINTS_PER_WIN + streakDay) * mult;
-        return firstEver ? pts + GACHA_FIRST_GAME_EVER_BONUS : pts;
-    }
-
-    function _lossPts(uint256 streakDay, bool firstEver) internal pure returns (uint256) {
-        // Quest is winner-only — never multiplies a loss.
-        uint256 pts = GACHA_POINTS_PER_LOSS + streakDay;
-        return firstEver ? pts + GACHA_FIRST_GAME_EVER_BONUS : pts;
-    }
+    GachaTeamRegistry registry;
+    Engine engine;
+    MockGachaRNG mockRNG;
 
     function setUp() public {
-        // Warp past the day boundary so currentDay > 0 — otherwise lastGameDay (initialized to 0)
-        // and currentDay (= block.timestamp / 1 days = 0 in Foundry's default state) collide and
-        // the daily-multiplier / quest-eligibility branches never trigger on the first battle.
-        vm.warp(2 days);
-
+        vm.warp(2 days); // a nonzero day, so nothing looks already played today
         engine = new Engine(GAME_MOVES_PER_MON);
         mockRNG = new MockGachaRNG();
-
-        gachaTeamRegistry =
-            new GachaTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));
-
-        // Constructor seeds 12 production quests; wipe so each test starts with an empty
-        // pool and gets length 1 (mod 1 == 0) the moment it adds its own quest. Keeps
-        // assertions about absolute pointsBalance stable without per-test day-alignment.
-        while (gachaTeamRegistry.getQuestPoolLength() > 0) {
-            gachaTeamRegistry.removeQuest(0);
+        registry = _newRegistry();
+        // Start from an empty quest pool, so a test's own quest is always the active one.
+        while (registry.getQuestPoolLength() > 0) {
+            registry.removeQuest(0);
         }
-
-        MonStats memory stats = MonStats({
-            hp: 100,
-            stamina: 10,
-            speed: 10,
-            attack: 10,
-            defense: 10,
-            specialAttack: 10,
-            specialDefense: 10,
-            type1: Type.Fire,
-            type2: Type.None,
-            critBonus: 0
-        });
-
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(MOVE_ADDRESS));
-
-        uint256[] memory abilities = new uint256[](1);
-        abilities[0] = uint160(ABILITY_ADDRESS);
-
-        bytes32[] memory keys = new bytes32[](0);
-        bytes32[] memory values = new bytes32[](0);
-
-        // Need NUM_STARTERS starters + (INITIAL_ROLLS - 1) non-starters = 6 mons minimum.
-        uint256 poolSize = gachaTeamRegistry.NUM_STARTERS() + gachaTeamRegistry.INITIAL_ROLLS() - 1;
-        for (uint256 i = 0; i < poolSize; i++) {
-            gachaTeamRegistry.createMon(i, stats, moves, abilities, keys, values);
-        }
-
-        // Pick starter 0; with mockRNG=0 and linear probing, Alice ends up owning {0, 3, 4, 5}.
-        // Use single-shot prank so setUp leaves no lingering prank state — tests opt in.
-        vm.prank(ALICE);
-        gachaTeamRegistry.firstRoll(0);
-        // firstRoll now seeds a starter team at slot 0; delete it so slot allocation in the
-        // tests below (which assume no team exists yet) is unaffected.
-        vm.prank(ALICE);
-        gachaTeamRegistry.deleteTeam(0);
-
-        // Mon id 1 is a starter Alice didn't pick → unowned. Mon id 2 is also unowned.
-        unownedMonId = 1;
+        _createMonsUpTo(6);
+        registry.setAssigners(_addrs(ASSIGNER), new address[](0));
+        registry.setWhitelistedOpponents(_addrs(CPU), new address[](0));
+        vm.startPrank(ALICE);
+        registry.firstRoll(0);
+        registry.deleteTeam(0);
+        vm.stopPrank();
     }
 
-    // After setUp Alice owns {0, 3, 4, 5}. Tests build 2-mon teams from this slice.
-    uint256 constant ALICE_TEAM_MON_0 = 0;
-    uint256 constant ALICE_TEAM_MON_1 = 3;
+    // ----- Builders -----
 
-    /*
-     * Test that createTeam reverts when attempting to use mons not owned by the caller.
-     * Verifies the ownership validation prevents unauthorized team creation.
-     */
-    function test_createTeam_revertsWithUnownedMon() public {
-        vm.startPrank(ALICE);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = unownedMonId;
-        vm.expectRevert(MonOwnership.NotOwner.selector);
-        gachaTeamRegistry.createTeam(monIndices);
+    function _newRegistry() internal returns (GachaTeamRegistry) {
+        return new GachaTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));
     }
 
-    function test_createTeamReturnsCorrectValues() public {
-        vm.startPrank(ALICE);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = ALICE_TEAM_MON_0;
-        monIndices[1] = ALICE_TEAM_MON_1;
-        gachaTeamRegistry.createTeam(monIndices);
-        assertEq(gachaTeamRegistry.getTeamCount(ALICE), 1);
-        Mon[] memory team = gachaTeamRegistry.getTeam(ALICE, 0);
-        for (uint256 i; i < MONS_PER_TEAM; i++) {
-            uint256[] memory moves = team[i].moves;
-            assertEq(address(uint160(moves[0])), MOVE_ADDRESS);
-            assertEq(address(uint160(team[i].ability)), ABILITY_ADDRESS);
+    function _createMonsUpTo(uint256 count) internal {
+        MonStats memory stats = MonStats(100, 10, 10, 10, 10, 10, 10, Type.Fire, Type.None, 0);
+        uint256[] memory moves = _ids(uint160(MOVE_ADDRESS));
+        uint256[] memory abilities = _ids(uint160(ABILITY_ADDRESS));
+        for (uint256 i = registry.getMonCount(); i < count; ++i) {
+            registry.createMon(i, stats, moves, abilities, new bytes32[](0), new bytes32[](0));
         }
     }
 
-    function test_updateTeam_revertsWithUnownedMon() public {
-        vm.startPrank(ALICE);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = ALICE_TEAM_MON_0;
-        monIndices[1] = ALICE_TEAM_MON_1;
-        gachaTeamRegistry.createTeam(monIndices);
-        uint256[] memory teamMonIndicesToOverride = new uint256[](1);
-        teamMonIndicesToOverride[0] = 0;
-        uint256[] memory newMonIndices = new uint256[](1);
-        newMonIndices[0] = unownedMonId;
-        vm.expectRevert(MonOwnership.NotOwner.selector);
-        gachaTeamRegistry.updateTeam(0, teamMonIndicesToOverride, newMonIndices);
+    function _ids(uint256 a) internal pure returns (uint256[] memory out) {
+        out = new uint256[](1);
+        out[0] = a;
     }
 
-    function _allowOnly(address opponent) internal {
-        address[] memory toAllow = new address[](1);
-        toAllow[0] = opponent;
-        address[] memory toDisallow = new address[](0);
-        gachaTeamRegistry.setWhitelistedOpponents(toAllow, toDisallow);
+    function _ids(uint256 a, uint256 b) internal pure returns (uint256[] memory out) {
+        out = new uint256[](2);
+        (out[0], out[1]) = (a, b);
     }
 
-    function test_setWhitelistedOpponents_onlyOwner_reverts() public {
-        address[] memory toAllow = new address[](1);
-        toAllow[0] = CPU;
-        address[] memory toDisallow = new address[](0);
-        vm.prank(ALICE);
-        vm.expectRevert();
-        gachaTeamRegistry.setWhitelistedOpponents(toAllow, toDisallow);
+    function _u8(uint8 a) internal pure returns (uint8[] memory out) {
+        out = new uint8[](1);
+        out[0] = a;
     }
 
-    function test_setWhitelistedOpponents_ownerSucceeds() public {
-        vm.stopPrank();
-
-        address[] memory toAllow = new address[](2);
-        toAllow[0] = CPU;
-        toAllow[1] = address(0xCA);
-        address[] memory toDisallow = new address[](0);
-        gachaTeamRegistry.setWhitelistedOpponents(toAllow, toDisallow);
-        assertTrue(gachaTeamRegistry.isWhitelistedOpponent(CPU));
-        assertTrue(gachaTeamRegistry.isWhitelistedOpponent(address(0xCA)));
-
-        // Toggle one off via the disallow list.
-        address[] memory toAllow2 = new address[](0);
-        address[] memory toDisallow2 = new address[](1);
-        toDisallow2[0] = CPU;
-        gachaTeamRegistry.setWhitelistedOpponents(toAllow2, toDisallow2);
-        assertFalse(gachaTeamRegistry.isWhitelistedOpponent(CPU));
-        assertTrue(gachaTeamRegistry.isWhitelistedOpponent(address(0xCA)));
+    function _u8(uint8 a, uint8 b) internal pure returns (uint8[] memory out) {
+        out = new uint8[](2);
+        (out[0], out[1]) = (a, b);
     }
 
-    function _zeroFacets() internal pure returns (uint8[] memory) {
-        return new uint8[](MONS_PER_TEAM);
+    function _addrs(address a) internal pure returns (address[] memory out) {
+        out = new address[](1);
+        out[0] = a;
     }
 
-    function _zeroMoves() internal pure returns (uint8[] memory) {
-        return new uint8[](MONS_PER_TEAM);
+    function _phantomSlot(address user) internal pure returns (uint256) {
+        return uint16(uint160(user));
     }
 
-    function test_setOpponentTeam_revertsIfNotWhitelisted() public {
-        vm.startPrank(ALICE);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = 0;
-        monIndices[1] = 1;
-        vm.expectRevert(GachaTeamRegistry.NotWhitelistedOpponent.selector);
-        gachaTeamRegistry.setOpponentTeam(CPU, monIndices, _zeroFacets(), _zeroMoves());
+    function _assertTeam(address player, uint256 slot, uint256 a, uint256 b) internal view {
+        assertEq(registry.getMonRegistryIndicesForTeam(player, slot), _ids(a, b));
     }
 
-    // Covers both "phantom team is keyed at uint256(uint160(msg.sender))" and "no ownership check".
-    function test_setOpponentTeam_writesAtUserAddressIndex() public {
-        vm.stopPrank();
-        _allowOnly(CPU);
-
-        vm.startPrank(ALICE);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = unownedMonId; // Alice does NOT own this mon.
-        monIndices[1] = 0;
-        gachaTeamRegistry.setOpponentTeam(CPU, monIndices, _zeroFacets(), _zeroMoves());
-
-        uint256[] memory readIndices =
-            gachaTeamRegistry.getMonRegistryIndicesForTeam(CPU, uint256(uint16(uint160(ALICE))));
-        assertEq(readIndices[0], unownedMonId);
-        assertEq(readIndices[1], 0);
-    }
-
-    function test_setOpponentTeam_overwritesPriorTeam() public {
-        vm.stopPrank();
-        _allowOnly(CPU);
-
-        vm.startPrank(ALICE);
-        uint256[] memory firstIndices = new uint256[](MONS_PER_TEAM);
-        firstIndices[0] = 0;
-        firstIndices[1] = 1;
-        gachaTeamRegistry.setOpponentTeam(CPU, firstIndices, _zeroFacets(), _zeroMoves());
-
-        uint256[] memory secondIndices = new uint256[](MONS_PER_TEAM);
-        secondIndices[0] = 2;
-        secondIndices[1] = 3;
-        gachaTeamRegistry.setOpponentTeam(CPU, secondIndices, _zeroFacets(), _zeroMoves());
-
-        uint256[] memory readIndices =
-            gachaTeamRegistry.getMonRegistryIndicesForTeam(CPU, uint256(uint16(uint160(ALICE))));
-        assertEq(readIndices[0], 2);
-        assertEq(readIndices[1], 3);
-    }
-
-    function test_setOpponentTeam_allowsDuplicateMonIds() public {
-        vm.stopPrank();
-        _allowOnly(CPU);
-
-        vm.startPrank(ALICE);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = 0;
-        monIndices[1] = 0; // duplicate
-        gachaTeamRegistry.setOpponentTeam(CPU, monIndices, _zeroFacets(), _zeroMoves());
-
-        uint256[] memory readIndices =
-            gachaTeamRegistry.getMonRegistryIndicesForTeam(CPU, uint256(uint16(uint160(ALICE))));
-        assertEq(readIndices[0], 0);
-        assertEq(readIndices[1], 0);
-    }
-
-    function test_setOpponentTeam_perUserSlots() public {
-        vm.stopPrank();
-        _allowOnly(CPU);
-
-        vm.startPrank(ALICE);
-        uint256[] memory aliceIndices = new uint256[](MONS_PER_TEAM);
-        aliceIndices[0] = 0;
-        aliceIndices[1] = 1;
-        gachaTeamRegistry.setOpponentTeam(CPU, aliceIndices, _zeroFacets(), _zeroMoves());
-        vm.stopPrank();
-
-        vm.startPrank(BOB);
-        uint256[] memory bobIndices = new uint256[](MONS_PER_TEAM);
-        bobIndices[0] = 2;
-        bobIndices[1] = 3;
-        gachaTeamRegistry.setOpponentTeam(CPU, bobIndices, _zeroFacets(), _zeroMoves());
-        vm.stopPrank();
-
-        uint256[] memory aliceTeam =
-            gachaTeamRegistry.getMonRegistryIndicesForTeam(CPU, uint256(uint16(uint160(ALICE))));
-        uint256[] memory bobTeam = gachaTeamRegistry.getMonRegistryIndicesForTeam(CPU, uint256(uint16(uint160(BOB))));
-        assertEq(aliceTeam[0], 0);
-        assertEq(aliceTeam[1], 1);
-        assertEq(bobTeam[0], 2);
-        assertEq(bobTeam[1], 3);
-    }
-
-    function test_setOpponentTeam_revertsOnFacetLengthMismatch() public {
-        _allowOnly(CPU);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        uint8[] memory facets = new uint8[](MONS_PER_TEAM + 1);
-
-        vm.prank(ALICE);
-        vm.expectRevert(Facets.FacetArgsLengthMismatch.selector);
-        gachaTeamRegistry.setOpponentTeam(CPU, monIndices, facets, _zeroMoves());
-    }
-
-    function test_setOpponentTeam_revertsOnFacetIdOutOfRange() public {
-        _allowOnly(CPU);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        uint8[] memory facets = new uint8[](MONS_PER_TEAM);
-        facets[1] = 13; // > TOTAL_FACETS
-
-        vm.prank(ALICE);
-        vm.expectRevert(Facets.InvalidFacetId.selector);
-        gachaTeamRegistry.setOpponentTeam(CPU, monIndices, facets, _zeroMoves());
-    }
-
-    function test_setOpponentTeam_perUserFacetsAreIsolated() public {
-        _allowOnly(CPU);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = 0;
-        monIndices[1] = 1;
-
-        uint8[] memory aliceFacets = new uint8[](MONS_PER_TEAM);
-        aliceFacets[0] = 5;
-        aliceFacets[1] = 0;
-        uint8[] memory bobFacets = new uint8[](MONS_PER_TEAM);
-        bobFacets[0] = 0;
-        bobFacets[1] = 12;
-
-        vm.prank(ALICE);
-        gachaTeamRegistry.setOpponentTeam(CPU, monIndices, aliceFacets, _zeroMoves());
-        vm.prank(BOB);
-        gachaTeamRegistry.setOpponentTeam(CPU, monIndices, bobFacets, _zeroMoves());
-
-        uint8[] memory aliceRead = gachaTeamRegistry.getOpponentTeamFacets(ALICE, CPU);
-        uint8[] memory bobRead = gachaTeamRegistry.getOpponentTeamFacets(BOB, CPU);
-        assertEq(aliceRead[0], 5);
-        assertEq(aliceRead[1], 0);
-        assertEq(bobRead[0], 0);
-        assertEq(bobRead[1], 12);
-    }
-
-    function test_setOpponentTeam_facetsAppliedToCpuTeamStats() public {
-        _allowOnly(CPU);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = 0;
-        monIndices[1] = 1;
-        uint8[] memory facets = new uint8[](MONS_PER_TEAM);
-        // Facet 1: boost HP, nerf Atk. With test mon hp=100, the 5% boost is 5 (non-zero).
-        // Other stats in setUp are 10, where 5% truncates to 0 — so we only assert HP here.
-        facets[0] = 1;
-        // Facet 7: boost Def, nerf HP. With hp=100, the nerf is -5 (non-zero).
-        facets[1] = 7;
-
-        vm.prank(ALICE);
-        gachaTeamRegistry.setOpponentTeam(CPU, monIndices, facets, _zeroMoves());
-
-        uint256 aliceTeamIdx = _aliceTeamIndex();
-        uint256 cpuTeamIdx = uint256(uint16(uint160(ALICE)));
-        (Mon[] memory aliceTeam, Mon[] memory cpuTeam,,,) =
-            gachaTeamRegistry.getTeams(ALICE, aliceTeamIdx, CPU, cpuTeamIdx);
-
-        // Alice (human) has no assigned facets → stats remain at base values.
-        assertEq(aliceTeam[0].stats.hp, 100, "Alice slot 0 HP unchanged");
-        assertEq(aliceTeam[0].stats.attack, 10, "Alice slot 0 Atk unchanged");
-        // CPU slot 0: facet 1 boosts HP by +5% of 100 = +5 → 105.
-        assertEq(cpuTeam[0].stats.hp, 105, "CPU slot 0 HP boosted");
-        // CPU slot 1: facet 7 nerfs HP by 5% = -5 → 95.
-        assertEq(cpuTeam[1].stats.hp, 95, "CPU slot 1 HP nerfed");
-    }
-
-    function test_setOpponentTeamFor_revertsIfCallerNotWhitelisted() public {
-        // ALICE isn't whitelisted as a CPU — relay gate should reject.
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = 0;
-        monIndices[1] = 1;
-
-        vm.prank(ALICE);
-        vm.expectRevert(GachaTeamRegistry.NotWhitelistedOpponent.selector);
-        gachaTeamRegistry.setOpponentTeamFor(BOB, monIndices, _zeroFacets(), _zeroMoves());
-    }
-
-    function test_setOpponentTeamFor_writesAtUserPhantomKey() public {
-        // When CPU calls on behalf of ALICE, the phantom key should be ALICE's address — not CPU's.
-        _allowOnly(CPU);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = unownedMonId; // ownership not checked for phantom teams
-        monIndices[1] = 0;
-
-        vm.prank(CPU);
-        gachaTeamRegistry.setOpponentTeamFor(ALICE, monIndices, _zeroFacets(), _zeroMoves());
-
-        uint256[] memory readIndices =
-            gachaTeamRegistry.getMonRegistryIndicesForTeam(CPU, uint256(uint16(uint160(ALICE))));
-        assertEq(readIndices[0], unownedMonId);
-        assertEq(readIndices[1], 0);
-    }
-
-    function test_setOpponentTeamForPeer_writesPeerSlotAtUserKey() public {
-        address peerCpu = address(0xCA);
-        address[] memory toAllow = new address[](2);
-        toAllow[0] = CPU;
-        toAllow[1] = peerCpu;
-        gachaTeamRegistry.setWhitelistedOpponents(toAllow, new address[](0));
-
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = unownedMonId;
-
-        vm.prank(CPU);
-        gachaTeamRegistry.setOpponentTeamForPeer(ALICE, peerCpu, monIndices, _zeroFacets(), _zeroMoves());
-
-        // The write lands in the PEER's phantom slot for ALICE, not the caller's.
-        uint256[] memory readIndices =
-            gachaTeamRegistry.getMonRegistryIndicesForTeam(peerCpu, uint256(uint16(uint160(ALICE))));
-        assertEq(readIndices[0], unownedMonId);
-    }
-
-    function test_setOpponentTeamForPeer_bothEndsMustBeWhitelisted() public {
-        address peerCpu = address(0xCA);
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-
-        // Caller not whitelisted.
-        _allowOnly(peerCpu);
-        vm.prank(CPU);
-        vm.expectRevert(GachaTeamRegistry.NotWhitelistedOpponent.selector);
-        gachaTeamRegistry.setOpponentTeamForPeer(ALICE, peerCpu, monIndices, _zeroFacets(), _zeroMoves());
-
-        // Peer not whitelisted (explicitly de-listed; _allowOnly only adds).
-        address[] memory allowCpu = new address[](1);
-        allowCpu[0] = CPU;
-        address[] memory disallowPeer = new address[](1);
-        disallowPeer[0] = peerCpu;
-        gachaTeamRegistry.setWhitelistedOpponents(allowCpu, disallowPeer);
-        vm.prank(CPU);
-        vm.expectRevert(GachaTeamRegistry.NotWhitelistedOpponent.selector);
-        gachaTeamRegistry.setOpponentTeamForPeer(ALICE, peerCpu, monIndices, _zeroFacets(), _zeroMoves());
-    }
-
-    function test_setPhantomRelayers_onlyOwner_reverts() public {
-        address[] memory relayers = new address[](1);
-        relayers[0] = address(0xBEEF);
-        vm.prank(ALICE);
-        vm.expectRevert();
-        gachaTeamRegistry.setPhantomRelayers(relayers, true);
-    }
-
-    function test_setOpponentTeamForPeer_phantomRelayerAllowedAndRevocable() public {
-        address relayer = address(0xBEEF); // an approved relayer, NOT a whitelisted CPU
-        address peerCpu = address(0xCA);
-        _allowOnly(peerCpu);
-        address[] memory relayers = new address[](1);
-        relayers[0] = relayer;
-        gachaTeamRegistry.setPhantomRelayers(relayers, true);
-
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        monIndices[0] = unownedMonId;
-
-        // Relayer may write the peer's phantom slot even though it isn't itself whitelisted.
-        vm.prank(relayer);
-        gachaTeamRegistry.setOpponentTeamForPeer(ALICE, peerCpu, monIndices, _zeroFacets(), _zeroMoves());
-        assertEq(
-            gachaTeamRegistry.getMonRegistryIndicesForTeam(peerCpu, uint256(uint16(uint160(ALICE))))[0], unownedMonId
-        );
-
-        // Revoking the flag closes the entry again.
-        gachaTeamRegistry.setPhantomRelayers(relayers, false);
-        vm.prank(relayer);
-        vm.expectRevert(GachaTeamRegistry.NotWhitelistedOpponent.selector);
-        gachaTeamRegistry.setOpponentTeamForPeer(ALICE, peerCpu, monIndices, _zeroFacets(), _zeroMoves());
-    }
-
-    function test_setOpponentTeamForPeer_relayerStillRequiresWhitelistedOpponent() public {
-        address relayer = address(0xBEEF);
-        address peerCpu = address(0xCA); // deliberately NOT whitelisted
-        address[] memory relayers = new address[](1);
-        relayers[0] = relayer;
-        gachaTeamRegistry.setPhantomRelayers(relayers, true);
-
-        uint256[] memory monIndices = new uint256[](MONS_PER_TEAM);
-        vm.prank(relayer);
-        vm.expectRevert(GachaTeamRegistry.NotWhitelistedOpponent.selector);
-        gachaTeamRegistry.setOpponentTeamForPeer(ALICE, peerCpu, monIndices, _zeroFacets(), _zeroMoves());
-    }
-
-    function test_setOpponentTeamFor_perUserIsolation() public {
-        // CPU writes for ALICE then BOB; the two phantom slots should stay independent.
-        _allowOnly(CPU);
-
-        uint256[] memory aliceIndices = new uint256[](MONS_PER_TEAM);
-        aliceIndices[0] = 0;
-        aliceIndices[1] = 1;
-        uint256[] memory bobIndices = new uint256[](MONS_PER_TEAM);
-        bobIndices[0] = 2;
-        bobIndices[1] = 3;
-
-        uint8[] memory aliceFacets = new uint8[](MONS_PER_TEAM);
-        aliceFacets[0] = 5;
-        uint8[] memory bobFacets = new uint8[](MONS_PER_TEAM);
-        bobFacets[1] = 12;
-
-        vm.startPrank(CPU);
-        gachaTeamRegistry.setOpponentTeamFor(ALICE, aliceIndices, aliceFacets, _zeroMoves());
-        gachaTeamRegistry.setOpponentTeamFor(BOB, bobIndices, bobFacets, _zeroMoves());
-        vm.stopPrank();
-
-        uint256[] memory aliceTeam =
-            gachaTeamRegistry.getMonRegistryIndicesForTeam(CPU, uint256(uint16(uint160(ALICE))));
-        uint256[] memory bobTeam = gachaTeamRegistry.getMonRegistryIndicesForTeam(CPU, uint256(uint16(uint160(BOB))));
-        assertEq(aliceTeam[0], 0);
-        assertEq(aliceTeam[1], 1);
-        assertEq(bobTeam[0], 2);
-        assertEq(bobTeam[1], 3);
-
-        uint8[] memory aliceFacetsRead = gachaTeamRegistry.getOpponentTeamFacets(ALICE, CPU);
-        uint8[] memory bobFacetsRead = gachaTeamRegistry.getOpponentTeamFacets(BOB, CPU);
-        assertEq(aliceFacetsRead[0], 5);
-        assertEq(aliceFacetsRead[1], 0);
-        assertEq(bobFacetsRead[0], 0);
-        assertEq(bobFacetsRead[1], 12);
-    }
-
-    function test_humanFacets_appliedInGetTeams() public {
-        // Drive Alice's mon 0 to level 12 (full unlock) so we can deterministically pick a
-        // facet with a measurable HP effect. assignFacets gates on the unlock bitmap, so we
-        // can't just hand-pick a facet without leveling up first.
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-        while (gachaTeamRegistry.getLevel(ALICE, ALICE_TEAM_MON_0) < 12) {
-            _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-            vm.warp(vm.getBlockTimestamp() + 1 days);
+    function _assertOrder(uint256[5] memory want, uint256 count) internal view {
+        uint256[] memory slots = registry.getOrderedLiveTeams(ALICE);
+        assertEq(slots.length, count);
+        assertEq(registry.getTeamCount(ALICE), count);
+        for (uint256 i; i < count; ++i) {
+            assertEq(slots[i], want[i]);
         }
-
-        // Facet 1: boost HP, nerf Atk. Apply to mon 0 only.
-        uint256[] memory ids = new uint256[](1);
-        ids[0] = ALICE_TEAM_MON_0;
-        uint8[] memory facetIds = new uint8[](1);
-        facetIds[0] = 1;
-        vm.prank(ALICE);
-        gachaTeamRegistry.assignFacets(ids, facetIds);
-
-        _bobOwnsTeam();
-        (Mon[] memory aliceTeam, Mon[] memory bobTeam,,,) = gachaTeamRegistry.getTeams(ALICE, teamIdx, BOB, 0);
-        assertEq(aliceTeam[0].stats.hp, 105, "Alice mon 0 HP boosted by facet 1");
-        assertEq(aliceTeam[1].stats.hp, 100, "Alice mon 1 unaffected (no facet)");
-        assertEq(bobTeam[0].stats.hp, 100, "Bob unaffected (human, no unlocked facets)");
     }
 
-    // =====================================================================
-    // Test infrastructure: stub Engine.getBattleEndContext via vm.mockCall
-    // and drive the registry's onBattleEnd directly.
-    // =====================================================================
+    // ----- Battle ends -----
 
-    bytes32 constant TEST_BATTLE_KEY = bytes32(uint256(0xBA771E1));
-
-    function _aliceTeamIndex() internal returns (uint256 teamIdx) {
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = ALICE_TEAM_MON_0;
-        ids[1] = ALICE_TEAM_MON_1;
-        vm.prank(ALICE);
-        gachaTeamRegistry.createTeam(ids);
-        teamIdx = 0;
-    }
-
-    function _bobOwnsTeam() internal returns (uint256 teamIdx) {
-        // Give Bob the same set of mons; same monIds so the same buckets are touched.
-        vm.prank(BOB);
-        gachaTeamRegistry.firstRoll(0);
-        uint256[] memory ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = ALICE_TEAM_MON_0;
-        ids[1] = ALICE_TEAM_MON_1;
-        vm.prank(BOB);
-        gachaTeamRegistry.createTeam(ids);
-        teamIdx = 0;
-    }
-
-    function _ctxAliceVsCpu(address winner, uint8 aliceKO, uint8 cpuKO, uint16 aliceTeam)
+    /// @dev Alice's slot-0 team {0, 3} against Bob's starter team {0, 3} or the CPU.
+    function _ctx(address opponent, address winner, uint8 aliceKO, uint8 opponentKO)
         internal
         pure
         returns (BattleEndContext memory ctx)
     {
-        ctx.p0 = ALICE;
-        ctx.p1 = CPU;
-        ctx.winner = winner;
-        ctx.p0TeamIndex = aliceTeam;
-        ctx.p1TeamIndex = uint16(uint160(ALICE)); // phantom slot for CPU
-        ctx.p0KOBitmap = aliceKO;
-        ctx.p1KOBitmap = cpuKO;
+        (ctx.p0, ctx.p1, ctx.winner) = (ALICE, opponent, winner);
+        (ctx.p0KOBitmap, ctx.p1KOBitmap) = (aliceKO, opponentKO);
         ctx.turnId = 5;
     }
 
-    function _ctxAliceVsBob(address winner, uint8 aliceKO, uint8 bobKO, uint16 aliceTeam, uint16 bobTeam)
-        internal
-        pure
-        returns (BattleEndContext memory ctx)
-    {
-        ctx.p0 = ALICE;
-        ctx.p1 = BOB;
-        ctx.winner = winner;
-        ctx.p0TeamIndex = aliceTeam;
-        ctx.p1TeamIndex = bobTeam;
-        ctx.p0KOBitmap = aliceKO;
-        ctx.p1KOBitmap = bobKO;
-        ctx.turnId = 5;
-    }
-
-    function _runBattleEnd(BattleEndContext memory ctx) internal {
-        vm.mockCall(
-            address(engine),
-            abi.encodeWithSelector(IEngine.getBattleEndContext.selector, TEST_BATTLE_KEY),
-            abi.encode(ctx)
-        );
+    function _endBattle(BattleEndContext memory ctx) internal {
+        vm.mockCall(address(engine), abi.encodeCall(IEngine.getBattleEndContext, (BATTLE_KEY)), abi.encode(ctx));
         vm.prank(address(engine));
-        gachaTeamRegistry.onBattleEnd(TEST_BATTLE_KEY);
+        registry.onBattleEnd(BATTLE_KEY);
     }
 
-    function _whitelist(address cpu) internal {
-        address[] memory toAllow = new address[](1);
-        address[] memory toDisallow = new address[](0);
-        toAllow[0] = cpu;
-        gachaTeamRegistry.setWhitelistedOpponents(toAllow, toDisallow);
+    /// @dev Alice beats the CPU without a loss; returns the points she gained.
+    function _win() internal returns (uint256) {
+        uint256 before = registry.pointsBalance(ALICE);
+        _endBattle(_ctx(CPU, ALICE, 0, ALL_KO));
+        return registry.pointsBalance(ALICE) - before;
     }
 
-    // =====================================================================
-    // 1. Exp + multipliers
-    // =====================================================================
-
-    // Test: KO'd mons get EXP_PER_KOD_MON, survivors get EXP_PER_SURVIVING_MON,
-    // both scaled by the flat GAME_EXP_MULT (2x) that applies to every battle.
-    function test_exp_gainsBaseAndDoubleByKOStatus() public {
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Slot 0 KO'd, slot 1 alive (KO bitmap = 0b01 → bit 0 set).
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x1, 0x3, uint16(teamIdx)));
-
-        // First-ever battle: streak=1, flat game mult 2x.
-        // Slot 0 KO'd: (1 + 1) * 2 = 4. Slot 1 alive: (2 + 1) * 2 = 6.
-        assertEq(gachaTeamRegistry.getExp(ALICE, ALICE_TEAM_MON_0), 4, "slot 0 (KO'd) exp");
-        assertEq(gachaTeamRegistry.getExp(ALICE, ALICE_TEAM_MON_1), 6, "slot 1 (alive) exp");
+    function _aliceMakesTeam() internal {
+        vm.prank(ALICE);
+        registry.createTeam(_ids(0, 3));
     }
 
-    function test_exp_firstGameOfDayMultiplier() public {
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // First-ever battle: streak=1, alive gain = (2+1)*2 = 6.
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.getExp(ALICE, 0), 6, "first battle: alive + streak 1");
-
-        // Second battle same day: no streak, gain = (2+0)*2 = 4.
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.getExp(ALICE, 0), 10, "+4 from second battle");
+    function _winPts(uint256 streakDay, bool quest) internal pure returns (uint256) {
+        return (GACHA_POINTS_PER_WIN + streakDay) * (quest ? QUEST_REWARD_MULT : 1);
     }
 
-    // The flat GAME_EXP_MULT (2x) applies to every battle regardless of game type, so a CPU
-    // battle and a PvP battle award identical exp. (Quest completion stacks on top; tested below.)
-    function test_exp_cpuAndPvpEarnSameFlatMult() public {
-        _whitelist(CPU);
-        _bobOwnsTeam();
-        uint256 aliceTeam = _aliceTeamIndex();
-
-        // First (CPU) battle: streak=1, gain = (2+1)*2 = 6.
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(aliceTeam)));
-        assertEq(gachaTeamRegistry.getExp(ALICE, 0), 6, "after CPU win: 6");
-
-        // PvP same day: no streak, same flat 2x. Gain = (2+0)*2 = 4.
-        _runBattleEnd(_ctxAliceVsBob(ALICE, 0x0, 0x3, uint16(aliceTeam), 0));
-        assertEq(gachaTeamRegistry.getExp(ALICE, 0), 10, "+4 from PvP, same flat mult");
+    function _skip(uint256 time) internal {
+        vm.warp(vm.getBlockTimestamp() + time);
     }
 
-    function test_exp_dailyResetsAtNewDay() public {
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
+    // ----- Teams -----
 
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx))); // (2+1)*2 = 6
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx))); // (2+0)*2 = 4 → 10
-
-        // Warp 1 day forward.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-
-        // First battle of new day: streak ratchets to 2. Gain = (2+2)*2 = 8.
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.getExp(ALICE, 0), 18, "+8 from streak day 2");
-    }
-
-    // Regression: a player who plays slightly more often than once per 24h must still
-    // build a streak. The bonus anchor (lastFirstGameTs) only advances on a qualifying
-    // (>=24h) game, so a sub-24h "early" play used to be dropped without recording any
-    // activity — the next day then measured a phantom ~46h gap from the stale anchor and
-    // reset the streak to 1 forever. lastSeenTs (advanced on every battle) decouples the
-    // 36h reset from the bonus anchor, so the ~23h cadence below ratchets 1 -> 2 -> 3.
-    function test_streak_subDayCadenceDoesNotStrandAnchor() public {
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // t0: first-ever game. streak = 1.
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, false, true), "B1: streak 1 (first ever)");
-        uint256 prev = gachaTeamRegistry.pointsBalance(ALICE);
-
-        // +23h: under the 24h cooldown → no bonus (streakFlat 0), but activity is recorded.
-        vm.warp(vm.getBlockTimestamp() + 23 hours);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE) - prev, _winPts(0, false, false), "B2: no bonus within 24h");
-        prev = gachaTeamRegistry.pointsBalance(ALICE);
-
-        // +23h (t0+46h): >=24h since last bonus, and only 23h since last activity (<=36h grace)
-        // → ratchet to 2. Pre-fix this measured 46h from the stale anchor and reset to 1.
-        vm.warp(vm.getBlockTimestamp() + 23 hours);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE) - prev, _winPts(2, false, false), "B3: ratchet to 2");
-        prev = gachaTeamRegistry.pointsBalance(ALICE);
-
-        // +23h (t0+69h): under cooldown again → no bonus, activity recorded.
-        vm.warp(vm.getBlockTimestamp() + 23 hours);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE) - prev, _winPts(0, false, false), "B4: no bonus within 24h");
-        prev = gachaTeamRegistry.pointsBalance(ALICE);
-
-        // +23h (t0+92h): qualifies again, still within grace of last activity → ratchet to 3.
-        vm.warp(vm.getBlockTimestamp() + 23 hours);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE) - prev, _winPts(3, false, false), "B5: ratchet to 3");
-    }
-
-    // A genuine absence (no activity for longer than the 36h grace) must still reset to 1.
-    function test_streak_genuineAbsenceStillResets() public {
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx))); // streak 1
-        vm.warp(vm.getBlockTimestamp() + 23 hours);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx))); // no bonus, activity recorded
-        vm.warp(vm.getBlockTimestamp() + 23 hours);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx))); // ratchet to 2
-
-        // Now disappear for >36h since the last activity → next game resets to 1.
-        uint256 prev = gachaTeamRegistry.pointsBalance(ALICE);
-        vm.warp(vm.getBlockTimestamp() + 40 hours);
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE) - prev, _winPts(1, false, false), "absence resets to 1");
-    }
-
-    function test_exp_skipsCPUSide() public {
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-
-        // CPU has phantom team at uint16(uint160(ALICE)) → ids [0, 1] (since Alice set them not, but team is empty).
-        // Either way: no exp should accrue for the CPU's view of mons 0 / 1.
-        assertEq(gachaTeamRegistry.getExp(CPU, 0), 0, "CPU side mon 0 exp untouched");
-        assertEq(gachaTeamRegistry.getExp(CPU, 1), 0, "CPU side mon 1 exp untouched");
-    }
-
-    function test_exp_capsAtMax() public {
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Direct cap exercise: warp Alice's mon-0 exp lane to within the cap window, then run
-        // a battle and assert clamping. Storage slot for `packedExpForMon[ALICE][0]` derived
-        // from the nested mapping layout — packedExpForMon is the 11th storage variable on
-        // GachaTeamRegistry (index counted from inheritance order), but we don't need to hand-
-        // compute: read via getExp before / after. Easier: pre-warp the on-chain state via
-        // many real battles rapidly, then check clamp.
-        //
-        // Set lane 0 directly using vm.store. The slot is keccak256(bucket=0, keccak256(ALICE, slot))
-        // where `slot` is the storage slot of the packedExpForMon mapping. We approach it by reading
-        // through getExp to verify state, then hammering the cap with repeated battles after pre-loading.
-        //
-        // Simpler: use level 12 + many battles to drive past the cap and assert clamp.
-        // Each battle awards (2 + streak) * 2 exp to mon 0 (alive). To reach 65535 takes thousands.
-        // Foundry can run that loop, but it's slow. Instead: assert the clamp logic by checking that
-        // multiple battles do not produce more than the cap.
-        //
-        // Pragmatic test: verify the cap clamp directly via repeated battles up to a sane bound,
-        // then assert exp is monotonically non-decreasing and bounded by cap.
-        for (uint256 day; day < 5; day++) {
-            _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-            vm.warp(vm.getBlockTimestamp() + 1 days);
+    function test_createTeam_storesTheMons() public {
+        vm.prank(ALICE);
+        assertEq(registry.createTeam(_ids(0, 3)), 0);
+        _assertTeam(ALICE, 0, 0, 3);
+        Mon[] memory team = registry.getTeam(ALICE, 0);
+        assertEq(team.length, MONS_PER_TEAM);
+        for (uint256 i; i < MONS_PER_TEAM; ++i) {
+            assertEq(team[i].moves[0], uint160(MOVE_ADDRESS));
+            assertEq(team[i].ability, uint160(ABILITY_ADDRESS));
         }
-        uint256 expAfter5 = gachaTeamRegistry.getExp(ALICE, 0);
-        assertGt(expAfter5, 0);
-        assertLe(expAfter5, 65535, "never exceeds cap");
     }
 
-    function test_levelForExp_thresholds() public view {
-        // Linear-gap curve: gap N-1→N is 2*(N-1)+4 = 2N+2.
-        // Cumulative: lv1=4, lv2=10, lv3=18, lv4=28, lv5=40, lv6=54, lv7=70, lv8=88,
-        //             lv9=108, lv10=130, lv11=154, lv12=180.
-        assertEq(gachaTeamRegistry.levelForExp(0), 0);
-        assertEq(gachaTeamRegistry.levelForExp(3), 0);
-        assertEq(gachaTeamRegistry.levelForExp(4), 1);
-        assertEq(gachaTeamRegistry.levelForExp(9), 1);
-        assertEq(gachaTeamRegistry.levelForExp(10), 2);
-        assertEq(gachaTeamRegistry.levelForExp(17), 2);
-        assertEq(gachaTeamRegistry.levelForExp(18), 3);
-        assertEq(gachaTeamRegistry.levelForExp(39), 4);
-        assertEq(gachaTeamRegistry.levelForExp(40), 5);
-        assertEq(gachaTeamRegistry.levelForExp(180), 12);
-        assertEq(gachaTeamRegistry.levelForExp(99999), 12); // capped
+    function test_createTeam_rejectsBadTeams() public {
+        vm.startPrank(ALICE);
+        vm.expectRevert(MonOwnership.NotOwner.selector);
+        registry.createTeam(_ids(0, UNOWNED_MON));
+        vm.expectRevert(PackedTeamStore.DuplicateMonId.selector);
+        registry.createTeam(_ids(3, 3));
+        vm.expectRevert(PackedTeamStore.InvalidTeamSize.selector);
+        registry.createTeam(_ids(0));
     }
 
-    // =====================================================================
-    // 2. Engine integration
-    // =====================================================================
+    function test_updateTeam_rejectsBadEdits() public {
+        vm.startPrank(ALICE);
+        registry.createTeam(_ids(0, 3));
+        registry.createTeam(_ids(4, 5));
+        vm.expectRevert(MonOwnership.NotOwner.selector);
+        registry.updateTeam(0, _ids(0), _ids(UNOWNED_MON));
+        vm.expectRevert(PackedTeamStore.DuplicateMonId.selector);
+        registry.updateTeam(0, _ids(0, 1), _ids(4, 4));
+        vm.expectRevert(PackedTeamStore.DuplicateMonId.selector);
+        registry.updateTeam(0, _ids(1), _ids(0)); // collides with the untouched position
+        vm.expectRevert(PackedTeamStore.InvalidTeamSize.selector);
+        registry.updateTeam(0, _ids(0, 1), _ids(4));
+        // The first position past the team, and one inside the next team's lane.
+        vm.expectRevert(PackedTeamStore.InvalidMonPosition.selector);
+        registry.updateTeam(0, _ids(MONS_PER_TEAM), _ids(4));
+        vm.expectRevert(PackedTeamStore.InvalidMonPosition.selector);
+        registry.updateTeam(0, _ids(8), _ids(4));
+        vm.expectRevert(PackedTeamStore.TeamNotLive.selector);
+        registry.updateTeam(2, _ids(0), _ids(4));
+    }
 
-    function test_createMon_revertsOnNonSequentialMonId() public {
-        // setUp creates NUM_STARTERS + INITIAL_ROLLS - 1 = 6 mons (ids 0..5). Next sequential is 6.
-        MonStats memory stats = MonStats({
-            hp: 1,
-            stamina: 1,
-            speed: 1,
-            attack: 1,
-            defense: 1,
-            specialAttack: 1,
-            specialDefense: 1,
-            type1: Type.None,
-            type2: Type.None,
-            critBonus: 0
-        });
-        uint256[] memory empty = new uint256[](0);
-        bytes32[] memory keys = new bytes32[](0);
-        bytes32[] memory values = new bytes32[](0);
+    /// @dev Four teams share a storage word; the fifth starts the next one.
+    function test_updateTeam_leavesOtherTeamsAlone() public {
+        vm.startPrank(ALICE);
+        registry.createTeam(_ids(0, 3));
+        registry.createTeam(_ids(0, 4));
+        registry.createTeam(_ids(0, 5));
+        registry.createTeam(_ids(3, 4));
+        registry.createTeam(_ids(3, 5));
+        registry.updateTeam(0, _ids(0, 1), _ids(4, 5));
+        registry.updateTeam(3, _ids(1), _ids(5)); // one position
+        registry.updateTeam(4, _ids(1, 0), _ids(0, 4)); // out of order
+        _assertTeam(ALICE, 0, 4, 5);
+        _assertTeam(ALICE, 1, 0, 4);
+        _assertTeam(ALICE, 2, 0, 5);
+        _assertTeam(ALICE, 3, 3, 5);
+        _assertTeam(ALICE, 4, 4, 0);
+    }
 
+    function test_deletedSlotIsUnusableThenReused() public {
+        vm.startPrank(ALICE);
+        for (uint256 i; i < 5; ++i) {
+            registry.createTeam(_ids(0, 3));
+        }
+        _assertOrder([uint256(0), 1, 2, 3, 4], 5);
+        registry.deleteTeam(2);
+        _assertOrder([uint256(0), 1, 3, 4, 0], 4);
+        vm.expectRevert(PackedTeamStore.InvalidTeamIndex.selector);
+        registry.getMonRegistryIndicesForTeam(ALICE, 2);
+        vm.expectRevert(PackedTeamStore.TeamNotLive.selector);
+        registry.updateTeam(2, _ids(0), _ids(5));
+        vm.expectRevert(PackedTeamStore.TeamNotLive.selector);
+        registry.deleteTeam(2);
+
+        // The lowest free slot is taken again, and goes last in display order.
+        assertEq(registry.createTeam(_ids(4, 5)), 2);
+        _assertOrder([uint256(0), 1, 3, 4, 2], 5);
+        (uint256[] memory slots, uint256[][] memory teams) = registry.getPlayerTeams(ALICE);
+        assertEq(slots, registry.getOrderedLiveTeams(ALICE));
+        assertEq(teams[3], _ids(0, 3));
+        assertEq(teams[4], _ids(4, 5));
+    }
+
+    function test_teamCap() public {
+        vm.startPrank(ALICE);
+        for (uint256 i; i < 16; ++i) {
+            registry.createTeam(_ids(0, 3));
+        }
+        vm.expectRevert(PackedTeamStore.TeamCapReached.selector);
+        registry.createTeam(_ids(0, 4));
+        vm.expectRevert(PackedTeamStore.InvalidTeamIndex.selector);
+        registry.deleteTeam(16);
+        registry.deleteTeam(7);
+        assertEq(registry.createTeam(_ids(4, 5)), 7);
+        vm.expectRevert(PackedTeamStore.TeamCapReached.selector);
+        registry.createTeam(_ids(0, 4));
+    }
+
+    // ----- Owner-only settings -----
+
+    function test_onlyOwnerConfigures() public {
+        vm.startPrank(ALICE);
+        vm.expectRevert(Ownable.Unauthorized.selector);
+        registry.setWhitelistedOpponents(_addrs(ALICE), new address[](0));
+        vm.expectRevert(Ownable.Unauthorized.selector);
+        registry.setPhantomRelayers(_addrs(ALICE), true);
+        vm.expectRevert(Ownable.Unauthorized.selector);
+        registry.setAssigners(_addrs(ALICE), new address[](0));
+        vm.expectRevert(Ownable.Unauthorized.selector);
+        registry.advanceDays(1);
+    }
+
+    function test_whitelistAndAssignersToggle() public {
+        registry.setWhitelistedOpponents(_addrs(PEER_CPU), _addrs(CPU));
+        assertTrue(registry.isWhitelistedOpponent(PEER_CPU));
+        assertFalse(registry.isWhitelistedOpponent(CPU));
+        registry.setAssigners(_addrs(BOB), _addrs(ASSIGNER));
+        assertTrue(registry.isAssigner(BOB));
+        assertFalse(registry.isAssigner(ASSIGNER));
+    }
+
+    function test_createMon_idsAreSequential() public {
+        MonStats memory stats;
+        uint256[] memory none = new uint256[](0);
         vm.expectRevert(MonRegistry.NonSequentialMonId.selector);
-        gachaTeamRegistry.createMon(8, stats, empty, empty, keys, values); // non-sequential
-
-        // Sequential id (6) succeeds.
-        gachaTeamRegistry.createMon(6, stats, empty, empty, keys, values);
+        registry.createMon(8, stats, none, none, new bytes32[](0), new bytes32[](0));
+        registry.createMon(6, stats, none, none, new bytes32[](0), new bytes32[](0));
     }
 
-    // =====================================================================
-    // 3. Facets — unlock + assignment
-    // =====================================================================
+    // ----- CPU teams -----
 
-    function test_facets_levelUpsUnlockSequentially() public {
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Walk through many battles, each forcing a new-day reset so the streak keeps ratcheting.
-        // (2 + streak) * 2 exp per battle; level crossings drive the facet draws. Slow-but-safe.
-        // We need to actually cross levels for facets to unlock.
-        uint16 prevBitmap = 0;
-        for (uint256 levelTarget = 1; levelTarget <= 12; levelTarget++) {
-            // Run battles until level on mon 0 reaches levelTarget.
-            while (gachaTeamRegistry.getLevel(ALICE, 0) < levelTarget) {
-                _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-                vm.warp(vm.getBlockTimestamp() + 1 days);
-            }
-            (uint16 bitmap,) = gachaTeamRegistry.getFacetData(ALICE, 0);
-            // Each level should add exactly one new bit.
-            uint16 added = bitmap & ~prevBitmap;
-            assertTrue(added != 0, "new bit set at level-up");
-            // Exactly one bit set in `added`.
-            assertEq(uint256(added) & (uint256(added) - 1), 0, "exactly one bit");
-            prevBitmap = bitmap;
-        }
-        // After 12 unlocks, all 12 bits set.
-        (uint16 finalBitmap,) = gachaTeamRegistry.getFacetData(ALICE, 0);
-        assertEq(finalBitmap, 0xFFF, "all 12 facets unlocked");
-
-        // Level is capped at 12 (matches facet count). Run more battles past the cap and assert
-        // the bitmap stays at 0xFFF without revert and the unlock loop is a no-op.
-        for (uint256 i; i < 5; i++) {
-            _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-            vm.warp(vm.getBlockTimestamp() + 1 days);
-        }
-        (uint16 stillFull,) = gachaTeamRegistry.getFacetData(ALICE, 0);
-        assertEq(stillFull, 0xFFF, "still 0xFFF after extra battles past lv12");
-    }
-
-    function test_assignFacets_revertsOnNotOwned() public {
-        uint256[] memory ids = new uint256[](1);
-        ids[0] = unownedMonId;
-        uint8[] memory facetIds = new uint8[](1);
-        facetIds[0] = 0;
-
+    /// @dev Each user configures their own copy of a CPU's team, with any mons, owned or not, repeats included.
+    function test_opponentTeamsArePerUser() public {
         vm.prank(ALICE);
-        vm.expectRevert(Facets.NotFacetOwner.selector);
-        gachaTeamRegistry.assignFacets(ids, facetIds);
+        registry.setOpponentTeam(CPU, _ids(4, 5), _u8(1, 2), _u8(3, 4));
+        vm.prank(ALICE);
+        registry.setOpponentTeam(CPU, _ids(UNOWNED_MON, UNOWNED_MON), _u8(5, 0), _u8(0x0F, 0x17)); // overwrites
+        vm.prank(CPU);
+        registry.setOpponentTeamFor(BOB, _ids(2, 3), _u8(0, 12), _u8(1, 0));
+
+        _assertTeam(CPU, _phantomSlot(ALICE), UNOWNED_MON, UNOWNED_MON);
+        _assertTeam(CPU, _phantomSlot(BOB), 2, 3);
+        assertEq(abi.encode(registry.getOpponentTeamFacets(ALICE, CPU)), abi.encode(_u8(5, 0)));
+        assertEq(abi.encode(registry.getOpponentTeamFacets(BOB, CPU)), abi.encode(_u8(0, 12)));
+        assertEq(abi.encode(registry.getOpponentTeamMoves(ALICE, CPU)), abi.encode(_u8(0x0F, 0x17)));
+        assertEq(abi.encode(registry.getOpponentTeamMoves(BOB, CPU)), abi.encode(_u8(1, 0)));
     }
 
-    function test_assignFacets_revertsOnNotUnlocked() public {
-        // Alice owns mon 0 but has no facets unlocked yet. Try to assign facetId=1.
-        uint256[] memory ids = new uint256[](1);
-        ids[0] = 0;
-        uint8[] memory facetIds = new uint8[](1);
-        facetIds[0] = 1;
-
-        vm.prank(ALICE);
-        vm.expectRevert(Facets.FacetNotUnlocked.selector);
-        gachaTeamRegistry.assignFacets(ids, facetIds);
+    function test_opponentTeam_onlyForWhitelistedCpus() public {
+        vm.expectRevert(GachaTeamRegistry.NotWhitelistedOpponent.selector);
+        registry.setOpponentTeam(PEER_CPU, _ids(0, 1), _u8(0, 0), _u8(0, 0));
+        vm.expectRevert(GachaTeamRegistry.NotWhitelistedOpponent.selector);
+        registry.setOpponentTeamFor(BOB, _ids(0, 1), _u8(0, 0), _u8(0, 0));
     }
 
-    function test_assignFacets_revertsOnFacetIdOutOfRange() public {
-        uint256[] memory ids = new uint256[](1);
-        ids[0] = 0;
-        uint8[] memory facetIds = new uint8[](1);
-        facetIds[0] = 13; // > TOTAL_FACETS
+    /// @dev The peer entry needs a whitelisted opponent and a caller that is a CPU or an approved relayer.
+    function test_opponentTeamForPeer_gates() public {
+        registry.setPhantomRelayers(_addrs(RELAYER), true);
+        _expectPeerWriteRejected(CPU); // PEER_CPU isn't whitelisted yet
+        _expectPeerWriteRejected(RELAYER);
+        registry.setWhitelistedOpponents(_addrs(PEER_CPU), new address[](0));
+        _expectPeerWriteRejected(ALICE);
 
-        vm.prank(ALICE);
+        vm.prank(CPU);
+        registry.setOpponentTeamForPeer(ALICE, PEER_CPU, _ids(2, 0), _u8(0, 0), _u8(0, 0));
+        _assertTeam(PEER_CPU, _phantomSlot(ALICE), 2, 0);
+        vm.prank(RELAYER);
+        registry.setOpponentTeamForPeer(ALICE, PEER_CPU, _ids(4, 5), _u8(0, 0), _u8(0, 0));
+        _assertTeam(PEER_CPU, _phantomSlot(ALICE), 4, 5);
+
+        registry.setPhantomRelayers(_addrs(RELAYER), false);
+        _expectPeerWriteRejected(RELAYER);
+    }
+
+    function _expectPeerWriteRejected(address caller) internal {
+        vm.prank(caller);
+        vm.expectRevert(GachaTeamRegistry.NotWhitelistedOpponent.selector);
+        registry.setOpponentTeamForPeer(ALICE, PEER_CPU, _ids(0, 1), _u8(0, 0), _u8(0, 0));
+    }
+
+    function test_opponentTeam_rejectsBadLoadouts() public {
+        vm.expectRevert(Facets.FacetArgsLengthMismatch.selector);
+        registry.setOpponentTeam(CPU, _ids(0, 1), _u8(0), _u8(0, 0));
+        vm.expectRevert(Facets.FacetArgsLengthMismatch.selector);
+        registry.setOpponentTeam(CPU, _ids(0, 1), _u8(0, 0), _u8(0));
         vm.expectRevert(Facets.InvalidFacetId.selector);
-        gachaTeamRegistry.assignFacets(ids, facetIds);
+        registry.setOpponentTeam(CPU, _ids(0, 1), _u8(0, 13), _u8(0, 0));
     }
 
-    // =====================================================================
-    // 4. Quests — admin / rotation
-    // =====================================================================
+    /// @dev Only HP is large enough here for 5% to show. Players' own facets are in RegistryRulesTest.
+    function test_opponentFacetsReachBattleStats() public {
+        _aliceMakesTeam();
+        vm.prank(ALICE);
+        registry.setOpponentTeam(CPU, _ids(0, 1), _u8(1, 7), _u8(0, 0)); // HP up; HP down
+        (Mon[] memory mine, Mon[] memory theirs,,,) = registry.getTeams(ALICE, 0, CPU, _phantomSlot(ALICE));
+        assertEq(mine[0].stats.hp, 100);
+        assertEq(theirs[0].stats.hp, 105);
+        assertEq(theirs[1].stats.hp, 95);
+    }
 
-    function _simpleTurnsQuest(int16 lessThanOrEq) internal pure returns (Quests.Predicate[] memory preds) {
+    // ----- Battle rewards -----
+
+    /// @dev (2 alive or 1 KO'd + streak on the first game of the day) x 2, whoever the opponent is.
+    function test_battleExp() public {
+        _aliceMakesTeam();
+        vm.prank(BOB);
+        registry.firstRoll(0);
+        _endBattle(_ctx(CPU, ALICE, 0x1, ALL_KO));
+        assertEq(registry.getExp(ALICE, 0), 4, "KO'd, streak 1");
+        assertEq(registry.getExp(ALICE, 3), 6, "alive, streak 1");
+        assertEq(registry.getExp(CPU, 0), 0, "CPUs earn nothing");
+        _endBattle(_ctx(BOB, ALICE, 0, ALL_KO));
+        assertEq(registry.getExp(ALICE, 0), 8, "no streak on the second game");
+        assertEq(registry.getExp(BOB, 0), 4, "loser, streak 1");
+        _skip(1 days);
+        _win();
+        assertEq(registry.getExp(ALICE, 0), 16, "streak 2");
+    }
+
+    /// @dev The bonus comes once per 24h, but any battle keeps the streak alive, so playing every 23h still builds it.
+    function test_streakGrowsAcrossSubDayGames() public {
+        _aliceMakesTeam();
+        assertEq(_win(), _winPts(1, false) + GACHA_FIRST_GAME_EVER_BONUS);
+        uint256[4] memory streak = [uint256(0), 2, 0, 3];
+        for (uint256 i; i < 4; ++i) {
+            _skip(23 hours);
+            assertEq(_win(), _winPts(streak[i], false));
+        }
+        _skip(36 hours + 1);
+        assertEq(_win(), _winPts(1, false), "absence resets it");
+        for (uint256 day = 2; day < 8; ++day) {
+            _skip(1 days);
+            assertEq(_win(), _winPts(day < 5 ? day : 5, false), "capped at 5");
+        }
+    }
+
+    function test_noRewardsUnlessASideIsWipedOut() public {
+        _aliceMakesTeam();
+        vm.recordLogs();
+        _endBattle(_ctx(CPU, ALICE, 0x1, 0x2));
+        assertEq(vm.getRecordedLogs().length, 0);
+        assertEq(registry.pointsBalance(ALICE), 0);
+        assertEq(registry.getExp(ALICE, 3), 0);
+    }
+
+    function test_levelCurve() public view {
+        uint256[12] memory exp = [uint256(4), 10, 18, 28, 40, 54, 70, 88, 108, 130, 154, 180];
+        for (uint256 i; i < 12; ++i) {
+            assertEq(registry.levelForExp(exp[i] - 1), i);
+            assertEq(registry.levelForExp(exp[i]), i + 1);
+        }
+        assertEq(registry.levelForExp(type(uint256).max), 12);
+    }
+
+    // ----- GachaEvent -----
+
+    /// @dev Alice's half of the last battle's event. Layout is in game-layer/CLAUDE.md.
+    function _aliceEvent() internal view returns (uint256 packed) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        Vm.Log memory log = logs[logs.length - 1];
+        assertEq(log.topics[0], GACHA_EVENT_SIG);
+        assertEq(log.topics[1], BATTLE_KEY);
+        (packed,) = abi.decode(log.data, (uint256, uint256));
+    }
+
+    /// @dev For her first battle, when every facet she has was drawn in it.
+    function _assertGachaEvent(uint256 points, uint256 exp, uint256 flags, uint256 mult, uint256 outcome, uint256 day)
+        internal
+        view
+    {
+        uint256 packed = _aliceEvent();
+        assertEq(uint16(packed), points, "points");
+        assertEq(uint64(packed >> 16), exp | (exp << 8), "exp lanes");
+        for (uint256 i; i < 8; ++i) {
+            uint256 drawn = (packed >> (80 + i * 12)) & 0xFFF;
+            (uint16 unlocked,) = registry.getFacetData(ALICE, i == 0 ? 0 : 3);
+            assertEq(drawn, i < 2 ? unlocked : 0, "facets drawn");
+        }
+        assertEq(uint8(packed >> 176), flags, "bonus flags");
+        assertEq(uint8(packed >> 184), mult, "exp multiplier");
+        assertEq(uint8(packed >> 192), outcome, "outcome");
+        assertEq(packed >> 200, day, "streak day");
+    }
+
+    function test_gachaEvent_firstWinWithQuest() public {
+        registry.addQuest(_turnsQuest(10));
+        _aliceMakesTeam();
+        vm.recordLogs();
+        _win();
+        assertEq(registry.getLevel(ALICE, 0), 2); // so the event carries two facets per mon
+        // FIRST_ROLL | FIRST_GAME | QUEST; exp (2 + 1) x 4.
+        _assertGachaEvent(_winPts(1, true) + GACHA_FIRST_GAME_EVER_BONUS, 12, 0xB, 4, 1, 1);
+    }
+
+    function test_gachaEvent_lossDrawAndRepeat() public {
+        _aliceMakesTeam();
+        uint256 fresh = vm.snapshotState();
+        uint256 firstLoss = GACHA_POINTS_PER_LOSS + 1 + GACHA_FIRST_GAME_EVER_BONUS;
+        vm.recordLogs();
+        _endBattle(_ctx(CPU, address(0), ALL_KO, ALL_KO));
+        _assertGachaEvent(firstLoss, 4, 0x3, 2, 2, 1);
+        vm.revertToState(fresh);
+        _endBattle(_ctx(CPU, CPU, ALL_KO, 0));
+        _assertGachaEvent(firstLoss, 4, 0x3, 2, 0, 1);
+        vm.revertToState(fresh);
+        _win();
+        uint256 points = _win();
+        assertEq(points, _winPts(0, false));
+        uint256 packed = _aliceEvent();
+        assertEq(uint16(packed), points);
+        assertEq(uint8(packed >> 176), 0, "no bonuses on the second game");
+        assertEq(uint8(packed >> 184), 2);
+    }
+
+    // ----- Facets -----
+
+    function test_eachLevelUnlocksOneFacet() public {
+        _aliceMakesTeam();
+        uint256 level;
+        uint16 unlocked;
+        while (level < 12) {
+            _win();
+            _skip(1 days);
+            uint256 newLevel = registry.getLevel(ALICE, 0);
+            (uint16 bitmap,) = registry.getFacetData(ALICE, 0);
+            assertEq(bitmap & unlocked, unlocked, "kept");
+            assertEq(_bits(bitmap), newLevel, "one per level");
+            (level, unlocked) = (newLevel, bitmap);
+        }
+        assertEq(unlocked, 0xFFF);
+        _win();
+        (unlocked,) = registry.getFacetData(ALICE, 0);
+        assertEq(unlocked, 0xFFF, "nothing left to draw");
+    }
+
+    function _bits(uint256 x) internal pure returns (uint256 count) {
+        for (; x != 0; x &= x - 1) {
+            ++count;
+        }
+    }
+
+    function test_assignFacets_rejects() public {
+        vm.startPrank(ALICE);
+        vm.expectRevert(Facets.FacetArgsLengthMismatch.selector);
+        registry.assignFacets(_ids(0, 3), _u8(0));
+        vm.expectRevert(Facets.NotFacetOwner.selector);
+        registry.assignFacets(_ids(UNOWNED_MON), _u8(0));
+        vm.expectRevert(Facets.FacetNotUnlocked.selector);
+        registry.assignFacets(_ids(0), _u8(1));
+        vm.expectRevert(Facets.InvalidFacetId.selector);
+        registry.assignFacets(_ids(0), _u8(13));
+    }
+
+    // ----- Quests -----
+
+    /// @dev Passes when the battle lasted at most `turns`; battles here last 5.
+    function _turnsQuest(int16 turns) internal pure returns (Quests.Predicate[] memory preds) {
         preds = new Quests.Predicate[](1);
-        preds[0] =
-            Quests.Predicate({op: Quests.Op.TURNS, cmp: Quests.Cmp.LE, negate: false, arg: 0, operand: lessThanOrEq});
+        preds[0] = Quests.Predicate({op: Quests.Op.TURNS, cmp: Quests.Cmp.LE, negate: false, arg: 0, operand: turns});
     }
 
     function test_quests_addEditRemove() public {
-        Quests.Predicate[] memory preds = _simpleTurnsQuest(10);
-
-        gachaTeamRegistry.addQuest(preds);
-        assertEq(gachaTeamRegistry.getQuestPoolLength(), 1);
-
-        (uint256 original,) = gachaTeamRegistry.getQuest(0);
-        gachaTeamRegistry.editQuest(0, _simpleTurnsQuest(5));
-        (uint256 edited, uint256 count) = gachaTeamRegistry.getQuest(0);
+        registry.addQuest(_turnsQuest(10));
+        assertEq(registry.getQuestPoolLength(), 1);
+        (uint256 original,) = registry.getQuest(0);
+        registry.editQuest(0, _turnsQuest(5));
+        (uint256 edited, uint256 count) = registry.getQuest(0);
         assertTrue(edited != original);
         assertEq(count, 1);
 
         // Removing one moves the last quest into its place.
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(6));
-        gachaTeamRegistry.addQuest(preds);
-        gachaTeamRegistry.removeQuest(0);
-        assertEq(gachaTeamRegistry.getQuestPoolLength(), 2);
-        (uint256 moved,) = gachaTeamRegistry.getQuest(0);
+        registry.addQuest(_turnsQuest(6));
+        registry.addQuest(_turnsQuest(10));
+        registry.removeQuest(0);
+        assertEq(registry.getQuestPoolLength(), 2);
+        (uint256 moved,) = registry.getQuest(0);
         assertEq(moved, original);
-        gachaTeamRegistry.removeQuest(1);
-        (moved,) = gachaTeamRegistry.getQuest(0);
+        registry.removeQuest(1);
+        (moved,) = registry.getQuest(0);
         assertEq(moved, original);
         vm.expectRevert(Quests.InvalidQuestId.selector);
-        gachaTeamRegistry.getQuest(1);
-    }
-
-    function test_quests_dayBasedSelection() public {
-        // Two distinct quests in the pool. Active selection is keccak256(day) % len, computed
-        // on the fly — no SSTORE, no race between concurrent battles.
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(10));
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(20));
-
-        _assertActiveMatchesFormula();
-
-        // Roll forward; selection updates without any state mutation.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _assertActiveMatchesFormula();
-    }
-
-    function _assertActiveMatchesFormula() internal view {
-        // Read block.timestamp behind a function boundary so via-IR can't fold the day
-        // computation into a stale CSE'd copy from an earlier point in the caller.
-        uint32 day = uint32(block.timestamp / 1 days);
-        uint32 len = uint32(gachaTeamRegistry.getQuestPoolLength());
-        uint32 expected = uint32(uint256(keccak256(abi.encode(day))) % len);
-        (uint32 outDay, uint32 outQuestId) = gachaTeamRegistry.getActiveQuest();
-        assertEq(outDay, day, "active day matches block.timestamp");
-        assertEq(outQuestId, expected, "active quest matches keccak(day) % len");
-    }
-
-    function test_quests_emptyPoolReturnsZero() public view {
-        // setUp wipes the pool. getActiveQuest should not revert on empty pool.
-        (uint32 day, uint32 questId) = gachaTeamRegistry.getActiveQuest();
-        assertEq(day, uint32(block.timestamp / 1 days));
-        assertEq(questId, 0, "empty pool: questId 0");
-    }
-
-    function test_quests_constructorSeedsPool() public {
-        // Fresh registry — constructor must seed the production quest pool.
-        GachaTeamRegistry fresh =
-            new GachaTeamRegistry(MONS_PER_TEAM, MOVES_PER_MON, engine, mockRNG, GachaTeamRegistry(address(0)));
-        assertEq(fresh.getQuestPoolLength(), 12, "constructor seeds 12 quests");
-    }
-
-    // =====================================================================
-    // 5. Quests — eligibility
-    // =====================================================================
-
-    function test_quests_oneShotPerDay() public {
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(10));
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        uint256 afterFirst = gachaTeamRegistry.pointsBalance(ALICE);
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        uint256 afterSecond = gachaTeamRegistry.pointsBalance(ALICE);
-
-        // Second battle: only POINTS_PER_WIN (3), no quest reward.
-        assertEq(afterSecond - afterFirst, gachaTeamRegistry.POINTS_PER_WIN());
-    }
-
-    function test_quests_dailyResetsCompletion() public {
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(10));
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        uint256 afterFirst = gachaTeamRegistry.pointsBalance(ALICE);
-
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        uint256 afterSecondDay = gachaTeamRegistry.pointsBalance(ALICE);
-
-        // Day rolls: streak ratchets to 2 + quest re-eligible.
-        assertEq(afterSecondDay - afterFirst, _winPts(2, true, false));
-    }
-
-    function test_quests_rewardOnlyWhenPassed() public {
-        // TURNS LE 10
-        Quests.Predicate[] memory preds = new Quests.Predicate[](1);
-        preds[0] = Quests.Predicate({op: Quests.Op.TURNS, cmp: Quests.Cmp.LE, negate: false, arg: 0, operand: 10});
-        gachaTeamRegistry.addQuest(preds);
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        // Battle ends turn 5 → quest passes.
-        BattleEndContext memory ctx = _ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx));
-        ctx.turnId = 5;
-        _runBattleEnd(ctx);
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), _winPts(1, true, true));
-
-        // Next-day battle ends turn 11 → quest fails, streak ratchets to 2.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        ctx = _ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx));
-        ctx.turnId = 11;
-        _runBattleEnd(ctx);
-        assertEq(
-            gachaTeamRegistry.pointsBalance(ALICE),
-            _winPts(1, true, true) + _winPts(2, false, false),
-            "no quest reward on turn 11"
-        );
-    }
-
-    function test_quests_capPredicates_revertsOverMax() public {
-        Quests.Predicate[] memory preds = new Quests.Predicate[](7); // > MAX_PREDICATES_PER_QUEST (6)
-        for (uint256 i; i < 7; i++) {
-            preds[i] = Quests.Predicate({op: Quests.Op.TURNS, cmp: Quests.Cmp.LE, negate: false, arg: 0, operand: 100});
-        }
+        registry.getQuest(1);
         vm.expectRevert(Quests.TooManyPredicates.selector);
-        gachaTeamRegistry.addQuest(preds);
+        registry.addQuest(new Quests.Predicate[](7));
     }
 
-    function test_quests_bonusStacksWithDailyMultipliers() public {
-        // First-ever PvP battle that also completes the quest. Streak=1, expMult = GAME 2x * Quest 2x = 4.
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(10));
-        _bobOwnsTeam();
-        uint256 aliceTeam = _aliceTeamIndex();
-
-        _runBattleEnd(_ctxAliceVsBob(ALICE, 0x0, 0x3, uint16(aliceTeam), 0));
-        // Surviving mon: (EXP_PER_SURVIVING_MON 2 + streak 1) * mult 4 = 12.
-        assertEq(gachaTeamRegistry.getExp(ALICE, 0), 12, "PvP * quest stack");
+    function test_quests_constructorSeedsThePool() public {
+        assertEq(_newRegistry().getQuestPoolLength(), 12);
     }
 
-    // =====================================================================
-    // GachaEvent: packed event emission
-    // =====================================================================
-
-    bytes32 constant GACHA_EVENT_SIG = keccak256("GachaEvent(bytes32,uint256,uint256)");
-
-    struct DecodedGachaEvent {
-        uint256 points;
-        uint256[8] perMonExp;
-        uint256[8] perMonFacets; // 12-bit bitmap per slot (bit i set = facet id (i+1) drawn this battle)
-        uint256 bonusFlags;
-        uint256 multiplier;
-        uint256 outcome;
-    }
-
-    function _decodeGachaEvent(uint256 packed) internal pure returns (DecodedGachaEvent memory d) {
-        d.points = packed & 0xFFFF;
-        for (uint256 j; j < 8; j++) {
-            d.perMonExp[j] = (packed >> (16 + j * 8)) & 0xFF;
-            d.perMonFacets[j] = (packed >> (80 + j * 12)) & 0xFFF;
+    /// @dev The active quest is keccak(day) % pool size; the owner's offset shifts the day.
+    function test_quests_activeQuestFollowsTheDay() public {
+        uint32 day = 2;
+        (uint32 activeDay, uint32 questId) = registry.getActiveQuest();
+        assertEq(activeDay, day);
+        assertEq(questId, 0, "empty pool");
+        for (uint256 i; i < 7; ++i) {
+            registry.addQuest(_turnsQuest(10));
         }
-        d.bonusFlags = (packed >> 176) & 0xFF;
-        d.multiplier = (packed >> 184) & 0xFF;
-        d.outcome = (packed >> 192) & 0xFF;
-    }
-
-    /// @dev Captures the single per-battle GachaEvent and decodes the side
-    /// belonging to `player`. ALICE is always p0 in this test harness; BOB / CPU
-    /// are always p1.
-    function _expectGachaEvent(address player) internal view returns (DecodedGachaEvent memory) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].topics[0] == GACHA_EVENT_SIG) {
-                (uint256 p0Packed, uint256 p1Packed) = abi.decode(logs[i].data, (uint256, uint256));
-                uint256 packed = player == ALICE ? p0Packed : p1Packed;
-                require(packed != 0, "no rewards in slot for that player");
-                return _decodeGachaEvent(packed);
+        for (uint256 i; i < 6; ++i) {
+            (activeDay, questId) = registry.getActiveQuest();
+            assertEq(activeDay, day);
+            assertEq(questId, uint256(keccak256(abi.encode(day))) % 7);
+            if (i % 2 == 0) {
+                _skip(1 days);
+            } else {
+                registry.advanceDays(1);
             }
+            ++day;
         }
-        revert("GachaEvent not found");
+        assertEq(registry.dayOffset(), 3);
     }
 
-    function test_gachaEvent_packsPointsExpFacetsBonusesOutcome() public {
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(10));
-        _bobOwnsTeam();
-        uint256 aliceTeam = _aliceTeamIndex();
-
-        vm.recordLogs();
-        _runBattleEnd(_ctxAliceVsBob(ALICE, 0x0, 0x3, uint16(aliceTeam), 0));
-        DecodedGachaEvent memory ev = _expectGachaEvent(ALICE);
-
-        // Alice wins (first-ever, streak=1, quest passes, PvP).
-        assertEq(ev.points, _winPts(1, true, true), "points total");
-        // Exp mult: GAME 2x * quest 2x = 4.
-        assertEq(ev.multiplier, 4, "exp mult x4");
-        // Per-mon gain: surviving slots get (baseExp + streak) * mult = (2 + 1) * 4 = 12.
-        assertEq(ev.perMonExp[0], 12, "slot 0 gain");
-        assertEq(ev.perMonExp[1], 12, "slot 1 gain");
-        for (uint256 j = 2; j < 8; j++) {
-            assertEq(ev.perMonExp[j], 0, "unused lane zero");
-            assertEq(ev.perMonFacets[j], 0, "unused facet lane zero");
-        }
-        // FIRST_ROLL | FIRST_GAME | QUEST (bit 2 is reserved/unused).
-        uint256 expectedFlags = (1 << 0) | (1 << 1) | (1 << 3);
-        assertEq(ev.bonusFlags, expectedFlags, "bonus flags");
-        assertEq(ev.outcome, 1, "win outcome");
+    function test_quests_payOncePerDay() public {
+        registry.addQuest(_turnsQuest(10));
+        _aliceMakesTeam();
+        assertEq(_win(), _winPts(1, true) + GACHA_FIRST_GAME_EVER_BONUS);
+        assertEq(_win(), _winPts(0, false), "already done today");
+        registry.advanceDays(1);
+        assertEq(_win(), _winPts(0, true), "a new quest day, but not a new streak day");
+        _skip(1 days);
+        BattleEndContext memory ctx = _ctx(CPU, ALICE, 0, ALL_KO);
+        ctx.turnId = 11;
+        uint256 before = registry.pointsBalance(ALICE);
+        _endBattle(ctx);
+        assertEq(registry.pointsBalance(ALICE) - before, _winPts(2, false), "failed quest");
+        assertEq(_win(), _winPts(0, true), "a failure doesn't use up the day");
     }
 
-    function test_gachaEvent_lossOutcomeAndNoFirstRollOnSecondBattle() public {
-        _whitelist(CPU);
-        uint256 aliceTeam = _aliceTeamIndex();
+    // ----- Assigners -----
 
-        // First battle: Alice loses to CPU. Should emit FIRST_ROLL + FIRST_GAME bonuses.
-        vm.recordLogs();
-        _runBattleEnd(_ctxAliceVsCpu(CPU, 0x3, 0x0, uint16(aliceTeam))); // CPU wins, all Alice mons KO'd
-        DecodedGachaEvent memory firstEv = _expectGachaEvent(ALICE);
-        assertEq(firstEv.outcome, 0, "loss outcome");
-        assertTrue(firstEv.bonusFlags & (1 << 0) != 0, "first-roll bonus on first battle");
-
-        // Second battle same day: no first-roll, no first-game (already used).
-        vm.recordLogs();
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(aliceTeam))); // Alice wins
-        DecodedGachaEvent memory secondEv = _expectGachaEvent(ALICE);
-        assertEq(secondEv.outcome, 1, "win outcome");
-        assertEq(secondEv.bonusFlags, 0, "no bonuses on second battle");
-        assertEq(secondEv.multiplier, 2, "flat game mult, no quest");
-        assertEq(secondEv.points, _winPts(0, false, false), "POINTS_PER_WIN only");
-    }
-
-    function test_gachaEvent_drawOutcome() public {
-        _whitelist(CPU);
-        uint256 aliceTeam = _aliceTeamIndex();
-
-        // Draw: ctx.winner = address(0).
-        vm.recordLogs();
-        _runBattleEnd(_ctxAliceVsCpu(address(0), 0x3, 0x3, uint16(aliceTeam)));
-        DecodedGachaEvent memory ev = _expectGachaEvent(ALICE);
-        assertEq(ev.outcome, 2, "draw outcome");
-    }
-
-    // Timeout/forfeit: neither side was fully KO'd → no rewards, no event.
-    function test_noRewardsWhenNeitherSideFullyKOd() public {
-        _whitelist(CPU);
-        uint256 aliceTeam = _aliceTeamIndex();
-
-        vm.recordLogs();
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x1, 0x2, uint16(aliceTeam)));
-
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), 0, "no points awarded");
-        assertEq(gachaTeamRegistry.getExp(ALICE, ALICE_TEAM_MON_0), 0, "slot 0 exp untouched");
-        assertEq(gachaTeamRegistry.getExp(ALICE, ALICE_TEAM_MON_1), 0, "slot 1 exp untouched");
-
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; i++) {
-            require(logs[i].topics[0] != GACHA_EVENT_SIG, "no GachaEvent emitted");
-        }
-    }
-
-    // =====================================================================
-    // Packed team storage — delete, reuse, ordering, cap enforcement
-    // =====================================================================
-
-    function _aliceTeam(uint256 monA, uint256 monB) internal pure returns (uint256[] memory ids) {
-        ids = new uint256[](MONS_PER_TEAM);
-        ids[0] = monA;
-        ids[1] = monB;
-    }
-
-    function test_createTeam_returnsSlotId() public {
-        vm.startPrank(ALICE);
-        uint256 first = gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-        assertEq(first, 0, "first team lands at slot 0");
-        uint256 second = gachaTeamRegistry.createTeam(_aliceTeam(0, 4));
-        assertEq(second, 1, "second team lands at slot 1");
-    }
-
-    function test_packedStorage_lanesAreIsolated() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3)); // slot 0, lane 0
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 4)); // slot 1, lane 1
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 5)); // slot 2, lane 2
-        gachaTeamRegistry.createTeam(_aliceTeam(3, 4)); // slot 3, lane 3 (same group)
-
-        // Update slot 0 — should not affect slots 1/2/3 (same group, different lanes).
-        uint256[] memory positions = new uint256[](2);
-        positions[0] = 0;
-        positions[1] = 1;
-        gachaTeamRegistry.updateTeam(0, positions, _aliceTeam(4, 5));
-
-        // Slot 0 has the new mons.
-        uint256[] memory t0 = gachaTeamRegistry.getMonRegistryIndicesForTeam(ALICE, 0);
-        assertEq(t0[0], 4);
-        assertEq(t0[1], 5);
-
-        // Slots 1/2/3 unchanged.
-        uint256[] memory t1 = gachaTeamRegistry.getMonRegistryIndicesForTeam(ALICE, 1);
-        assertEq(t1[0], 0);
-        assertEq(t1[1], 4);
-        uint256[] memory t2 = gachaTeamRegistry.getMonRegistryIndicesForTeam(ALICE, 2);
-        assertEq(t2[0], 0);
-        assertEq(t2[1], 5);
-        uint256[] memory t3 = gachaTeamRegistry.getMonRegistryIndicesForTeam(ALICE, 3);
-        assertEq(t3[0], 3);
-        assertEq(t3[1], 4);
-    }
-
-    function test_packedStorage_crossesGroupBoundary() public {
-        vm.startPrank(ALICE);
-        // Fill 5 teams so we cross group 0 (slots 0..3) into group 1 (slot 4).
-        for (uint256 i; i < 5; ++i) {
-            gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-        }
-        // Touch slot 3 (group 0, lane 3) and slot 4 (group 1, lane 0) independently.
-        uint256[] memory positions = new uint256[](2);
-        positions[0] = 0;
-        positions[1] = 1;
-        gachaTeamRegistry.updateTeam(3, positions, _aliceTeam(4, 5));
-        gachaTeamRegistry.updateTeam(4, positions, _aliceTeam(3, 5));
-
-        uint256[] memory t3 = gachaTeamRegistry.getMonRegistryIndicesForTeam(ALICE, 3);
-        uint256[] memory t4 = gachaTeamRegistry.getMonRegistryIndicesForTeam(ALICE, 4);
-        assertEq(t3[0], 4);
-        assertEq(t3[1], 5);
-        assertEq(t4[0], 3);
-        assertEq(t4[1], 5);
-    }
-
-    // Single-position update (arrays shorter than MONS_PER_TEAM) used to Panic in _checkForDuplicates.
-    function test_updateTeam_partialUpdate_preservesUntouchedLanes() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3)); // slot 0, lane 0
-        gachaTeamRegistry.createTeam(_aliceTeam(4, 5)); // slot 1, lane 1 (same group)
-
-        uint256[] memory positions = new uint256[](1);
-        positions[0] = 1;
-        uint256[] memory newMons = new uint256[](1);
-        newMons[0] = 4;
-        gachaTeamRegistry.updateTeam(0, positions, newMons);
-
-        uint256[] memory t0 = gachaTeamRegistry.getMonRegistryIndicesForTeam(ALICE, 0);
-        assertEq(t0[0], 0, "untouched position preserved");
-        assertEq(t0[1], 4, "updated position written");
-        uint256[] memory t1 = gachaTeamRegistry.getMonRegistryIndicesForTeam(ALICE, 1);
-        assertEq(t1[0], 4, "sibling lane untouched");
-        assertEq(t1[1], 5, "sibling lane untouched");
-    }
-
-    // Positions >= MONS_PER_TEAM used to shift writes into sibling teams' lanes instead of reverting.
-    function test_updateTeam_revertsOnOutOfRangePosition() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3)); // slot 0
-        gachaTeamRegistry.createTeam(_aliceTeam(4, 5)); // slot 1
-
-        uint256[] memory positions = new uint256[](1);
-        uint256[] memory newMons = new uint256[](1);
-        newMons[0] = 4;
-
-        positions[0] = MONS_PER_TEAM; // first out-of-range position
-        vm.expectRevert(PackedTeamStore.InvalidMonPosition.selector);
-        gachaTeamRegistry.updateTeam(0, positions, newMons);
-
-        positions[0] = 8; // would land in slot 1's lane within the same packed word
-        vm.expectRevert(PackedTeamStore.InvalidMonPosition.selector);
-        gachaTeamRegistry.updateTeam(0, positions, newMons);
-    }
-
-    // Partial update whose new id collides with an untouched position must revert.
-    function test_updateTeam_revertsOnDuplicateWithUntouchedPosition() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-
-        uint256[] memory positions = new uint256[](1);
-        positions[0] = 1;
-        uint256[] memory newMons = new uint256[](1);
-        newMons[0] = 0; // resulting team would be [0, 0]
-        vm.expectRevert(PackedTeamStore.DuplicateMonId.selector);
-        gachaTeamRegistry.updateTeam(0, positions, newMons);
-    }
-
-    function test_updateTeam_revertsOnDuplicateIncomingIds() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-
-        uint256[] memory positions = new uint256[](2);
-        positions[0] = 0;
-        positions[1] = 1;
-        vm.expectRevert(PackedTeamStore.DuplicateMonId.selector);
-        gachaTeamRegistry.updateTeam(0, positions, _aliceTeam(4, 4));
-    }
-
-    // Mismatched array lengths used to Panic with an array OOB; now a clean revert.
-    function test_updateTeam_revertsOnMismatchedArrayLengths() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-
-        uint256[] memory positions = new uint256[](2);
-        positions[0] = 0;
-        positions[1] = 1;
-        uint256[] memory newMons = new uint256[](1);
-        newMons[0] = 4;
-        vm.expectRevert(PackedTeamStore.InvalidTeamSize.selector);
-        gachaTeamRegistry.updateTeam(0, positions, newMons);
-    }
-
-    function test_createTeam_revertsOnDuplicateMonIds() public {
-        vm.startPrank(ALICE);
-        vm.expectRevert(PackedTeamStore.DuplicateMonId.selector);
-        gachaTeamRegistry.createTeam(_aliceTeam(3, 3));
-    }
-
-    function test_deleteTeam_revertsOnNotLive() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-        vm.expectRevert(PackedTeamStore.TeamNotLive.selector);
-        gachaTeamRegistry.deleteTeam(1); // slot 1 was never created
-    }
-
-    function test_deleteTeam_revertsOnOutOfRange() public {
-        vm.startPrank(ALICE);
-        vm.expectRevert(PackedTeamStore.InvalidTeamIndex.selector);
-        gachaTeamRegistry.deleteTeam(16);
-    }
-
-    function test_readsRevert_onDeletedSlot() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 4));
-        gachaTeamRegistry.deleteTeam(1);
-
-        vm.expectRevert(PackedTeamStore.InvalidTeamIndex.selector);
-        gachaTeamRegistry.getMonRegistryIndicesForTeam(ALICE, 1);
-
-        uint256[] memory positions = new uint256[](1);
-        positions[0] = 0;
-        uint256[] memory newMons = new uint256[](1);
-        newMons[0] = 5;
-        vm.expectRevert(PackedTeamStore.TeamNotLive.selector);
-        gachaTeamRegistry.updateTeam(1, positions, newMons);
-    }
-
-    function test_createTeam_reusesLowestFreeSlot() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3)); // slot 0
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 4)); // slot 1
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 5)); // slot 2
-        gachaTeamRegistry.createTeam(_aliceTeam(3, 4)); // slot 3
-        gachaTeamRegistry.createTeam(_aliceTeam(3, 5)); // slot 4
-
-        gachaTeamRegistry.deleteTeam(2);
-        uint256 reused = gachaTeamRegistry.createTeam(_aliceTeam(4, 5));
-        assertEq(reused, 2, "createTeam reuses lowest unset bit");
-
-        // New team's mons live at the reused slot.
-        uint256[] memory mons = gachaTeamRegistry.getMonRegistryIndicesForTeam(ALICE, 2);
-        assertEq(mons[0], 4);
-        assertEq(mons[1], 5);
-    }
-
-    function test_getOrderedLiveTeams_reflectsCreationOrderWithReuse() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3)); // slot 0
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 4)); // slot 1
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 5)); // slot 2
-        gachaTeamRegistry.createTeam(_aliceTeam(3, 4)); // slot 3
-        gachaTeamRegistry.createTeam(_aliceTeam(3, 5)); // slot 4
-
-        gachaTeamRegistry.deleteTeam(2);
-
-        // Order should now be [0, 1, 3, 4] (slot 2 spliced out).
-        uint256[] memory afterDelete = gachaTeamRegistry.getOrderedLiveTeams(ALICE);
-        assertEq(afterDelete.length, 4);
-        assertEq(afterDelete[0], 0);
-        assertEq(afterDelete[1], 1);
-        assertEq(afterDelete[2], 3);
-        assertEq(afterDelete[3], 4);
-
-        // Reuse slot 2 → it goes at the tail of the order.
-        gachaTeamRegistry.createTeam(_aliceTeam(4, 5));
-        uint256[] memory afterReuse = gachaTeamRegistry.getOrderedLiveTeams(ALICE);
-        assertEq(afterReuse.length, 5);
-        assertEq(afterReuse[0], 0);
-        assertEq(afterReuse[1], 1);
-        assertEq(afterReuse[2], 3);
-        assertEq(afterReuse[3], 4);
-        assertEq(afterReuse[4], 2);
-    }
-
-    function test_getPlayerTeams_returnsOrderedSlotsAndMons() public {
-        vm.startPrank(ALICE);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 4));
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 5));
-        gachaTeamRegistry.deleteTeam(1);
-
-        (uint256[] memory slots, uint256[][] memory teamMonIds) = gachaTeamRegistry.getPlayerTeams(ALICE);
-        assertEq(slots.length, 2);
-        assertEq(slots[0], 0);
-        assertEq(slots[1], 2);
-        assertEq(teamMonIds[0][0], 0);
-        assertEq(teamMonIds[0][1], 3);
-        assertEq(teamMonIds[1][0], 0);
-        assertEq(teamMonIds[1][1], 5);
-    }
-
-    function test_createTeam_revertsOnCapReached() public {
-        vm.startPrank(ALICE);
-        // 16 distinct teams; duplicate mon sets are allowed across slots.
-        for (uint256 i; i < 16; ++i) {
-            gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-        }
-        vm.expectRevert(PackedTeamStore.TeamCapReached.selector);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 4));
-    }
-
-    function test_deleteOpenSlotThenFill_keepsCapEnforcement() public {
-        vm.startPrank(ALICE);
-        for (uint256 i; i < 16; ++i) {
-            gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-        }
-        gachaTeamRegistry.deleteTeam(7);
-        // Cap freed up — should succeed and reuse slot 7.
-        uint256 reused = gachaTeamRegistry.createTeam(_aliceTeam(4, 5));
-        assertEq(reused, 7);
-
-        // Cap again.
-        vm.expectRevert(PackedTeamStore.TeamCapReached.selector);
-        gachaTeamRegistry.createTeam(_aliceTeam(0, 4));
-    }
-
-    function test_getTeamCount_isLiveCountNotHighWater() public {
-        vm.startPrank(ALICE);
-        for (uint256 i; i < 5; ++i) {
-            gachaTeamRegistry.createTeam(_aliceTeam(0, 3));
-        }
-        assertEq(gachaTeamRegistry.getTeamCount(ALICE), 5);
-        gachaTeamRegistry.deleteTeam(0);
-        gachaTeamRegistry.deleteTeam(2);
-        assertEq(gachaTeamRegistry.getTeamCount(ALICE), 3, "live count tracks deletes");
-    }
-
-    // =====================================================================
-    // Assigner API (IGachaPointsAssigner / IExpAssigner)
-    // =====================================================================
-
-    address constant ASSIGNER = address(0xA551);
-
-    function _authorizeAssigner(address addr) internal {
-        address[] memory toAdd = new address[](1);
-        address[] memory toRemove = new address[](0);
-        toAdd[0] = addr;
-        gachaTeamRegistry.setAssigners(toAdd, toRemove);
-    }
-
-    function test_setAssigners_onlyOwner() public {
-        address[] memory toAdd = new address[](1);
-        address[] memory toRemove = new address[](0);
-        toAdd[0] = ASSIGNER;
-        vm.prank(BOB);
-        vm.expectRevert();
-        gachaTeamRegistry.setAssigners(toAdd, toRemove);
-
-        // Owner succeeds.
-        gachaTeamRegistry.setAssigners(toAdd, toRemove);
-        assertTrue(gachaTeamRegistry.isAssigner(ASSIGNER));
-
-        // Remove.
-        address[] memory empty = new address[](0);
-        address[] memory toRemove2 = new address[](1);
-        toRemove2[0] = ASSIGNER;
-        gachaTeamRegistry.setAssigners(empty, toRemove2);
-        assertFalse(gachaTeamRegistry.isAssigner(ASSIGNER));
-    }
-
-    function test_assignPoints_revertsForNonAssigner() public {
-        vm.prank(BOB);
+    function test_onlyAssignersGrant() public {
+        vm.startPrank(BOB);
         vm.expectRevert(PlayerProfile.NotAssigner.selector);
-        gachaTeamRegistry.assignPoints(ALICE, 100);
+        registry.assignPoints(ALICE, 100);
+        vm.expectRevert(PlayerProfile.NotAssigner.selector);
+        registry.assignExp(ALICE, _ids(0), _ids(5));
     }
 
-    function test_assignPoints_credits() public {
-        _authorizeAssigner(ASSIGNER);
-        uint256 before_ = gachaTeamRegistry.pointsBalance(ALICE);
-
-        vm.prank(ASSIGNER);
-        gachaTeamRegistry.assignPoints(ALICE, 50);
-
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), before_ + 50);
-    }
-
-    function test_assignPoints_preservesUpperBits() public {
-        // Mark ALICE as whitelisted CPU (sets IS_CPU_BIT); the flag must survive the
-        // assignPoints write to the low 128 bits.
-        address[] memory toAllow = new address[](1);
-        address[] memory empty = new address[](0);
-        toAllow[0] = ALICE;
-        gachaTeamRegistry.setWhitelistedOpponents(toAllow, empty);
-
-        assertTrue(gachaTeamRegistry.isWhitelistedOpponent(ALICE));
-
-        _authorizeAssigner(ASSIGNER);
-        vm.prank(ASSIGNER);
-        gachaTeamRegistry.assignPoints(ALICE, 123);
-
-        assertEq(gachaTeamRegistry.pointsBalance(ALICE), 123);
-        assertTrue(gachaTeamRegistry.isWhitelistedOpponent(ALICE), "IS_CPU_BIT preserved");
-    }
-
-    function test_assignPoints_revertsOnOverflow() public {
-        _authorizeAssigner(ASSIGNER);
-        // First grant: just under uint48 max.
-        vm.prank(ASSIGNER);
-        gachaTeamRegistry.assignPoints(ALICE, type(uint48).max - 1);
-
-        // Second grant overflows the 48-bit lane.
-        vm.prank(ASSIGNER);
+    function test_assignPoints_accumulatesAndKeepsFlags() public {
+        registry.setWhitelistedOpponents(_addrs(ALICE), new address[](0));
+        vm.startPrank(ASSIGNER);
+        registry.assignPoints(ALICE, 50);
+        registry.assignPoints(ALICE, type(uint48).max - 51);
+        assertEq(registry.pointsBalance(ALICE), type(uint48).max - 1);
+        assertTrue(registry.isWhitelistedOpponent(ALICE));
         vm.expectRevert(PlayerProfile.PointsOverflow.selector);
-        gachaTeamRegistry.assignPoints(ALICE, 2);
+        registry.assignPoints(ALICE, 2);
     }
 
-    function test_assignExp_revertsForNonAssigner() public {
-        uint256[] memory monIdsArr = new uint256[](1);
-        uint256[] memory amounts = new uint256[](1);
-        monIdsArr[0] = 0;
-        amounts[0] = 5;
-        vm.prank(BOB);
-        vm.expectRevert(PlayerProfile.NotAssigner.selector);
-        gachaTeamRegistry.assignExp(ALICE, monIdsArr, amounts);
-    }
-
-    function test_assignExp_lengthMismatch() public {
-        _authorizeAssigner(ASSIGNER);
-        uint256[] memory monIdsArr = new uint256[](2);
-        uint256[] memory amounts = new uint256[](1);
-        monIdsArr[0] = 0;
-        monIdsArr[1] = 1;
-        amounts[0] = 5;
-        vm.prank(ASSIGNER);
+    function test_assignExp_rejects() public {
+        vm.startPrank(ASSIGNER);
         vm.expectRevert(MonExp.LengthMismatch.selector);
-        gachaTeamRegistry.assignExp(ALICE, monIdsArr, amounts);
-    }
-
-    function test_assignExp_invalidMonId() public {
-        _authorizeAssigner(ASSIGNER);
-        uint256 outOfRange = gachaTeamRegistry.getMonCount();
-        uint256[] memory monIdsArr = new uint256[](1);
-        uint256[] memory amounts = new uint256[](1);
-        monIdsArr[0] = outOfRange;
-        amounts[0] = 5;
-        vm.prank(ASSIGNER);
+        registry.assignExp(ALICE, _ids(0, 1), _ids(5));
         vm.expectRevert(MonExp.InvalidMonId.selector);
-        gachaTeamRegistry.assignExp(ALICE, monIdsArr, amounts);
+        registry.assignExp(ALICE, _ids(6), _ids(5));
     }
 
-    function test_assignExp_creditsAndSaturates() public {
-        _authorizeAssigner(ASSIGNER);
-        uint256[] memory monIdsArr = new uint256[](1);
-        uint256[] memory amounts = new uint256[](1);
-        monIdsArr[0] = 0;
-        amounts[0] = 3;
+    /// @dev Repeated mons add up, including across storage words (16 mons each), and levels draw facets.
+    function test_assignExp_accumulatesInAnyOrder() public {
+        _createMonsUpTo(17);
+        uint256[] memory mons = new uint256[](4);
+        uint256[] memory amounts = new uint256[](4);
+        (mons[0], mons[1], mons[2], mons[3]) = (0, 16, 0, 1);
+        (amounts[0], amounts[1], amounts[2], amounts[3]) = (3, 4, 7, 1);
         vm.prank(ASSIGNER);
-        gachaTeamRegistry.assignExp(ALICE, monIdsArr, amounts);
-        assertEq(gachaTeamRegistry.getExp(ALICE, 0), 3);
-
-        // Saturation: grant well past the cap (65535) and assert clamp + no revert.
-        amounts[0] = type(uint64).max;
-        vm.prank(ASSIGNER);
-        gachaTeamRegistry.assignExp(ALICE, monIdsArr, amounts);
-        assertEq(gachaTeamRegistry.getExp(ALICE, 0), 65535);
-    }
-
-    function test_assignExp_triggersLevelUpAndDrawsFacet() public {
-        _authorizeAssigner(ASSIGNER);
-        // Threshold for level 1 = 4 exp.
-        uint256[] memory monIdsArr = new uint256[](1);
-        uint256[] memory amounts = new uint256[](1);
-        monIdsArr[0] = 0;
-        amounts[0] = 4;
-        vm.prank(ASSIGNER);
-        gachaTeamRegistry.assignExp(ALICE, monIdsArr, amounts);
-
-        assertEq(gachaTeamRegistry.getLevel(ALICE, 0), 1, "crossed level 1");
-        (uint16 unlocked,) = gachaTeamRegistry.getFacetData(ALICE, 0);
-        // Exactly one facet bit should be unlocked.
-        uint256 count;
-        for (uint256 i; i < 12; ++i) {
-            if (unlocked & (1 << i) != 0) {
-                count++;
-            }
+        registry.assignExp(ALICE, mons, amounts);
+        assertEq(registry.getExp(ALICE, 0), 10);
+        assertEq(registry.getExp(ALICE, 1), 1);
+        assertEq(registry.getExp(ALICE, 16), 4);
+        uint256[3] memory facets = [uint256(2), 0, 1];
+        for (uint256 i; i < 3; ++i) {
+            (uint16 unlocked,) = registry.getFacetData(ALICE, i == 2 ? 16 : i);
+            assertEq(_bits(unlocked), facets[i], "one facet per level");
         }
-        assertEq(count, 1, "one facet drawn");
     }
 
-    function test_assignExp_duplicateMonIdsAccumulate() public {
-        _authorizeAssigner(ASSIGNER);
-        uint256[] memory monIdsArr = new uint256[](2);
-        uint256[] memory amounts = new uint256[](2);
-        monIdsArr[0] = 0;
-        monIdsArr[1] = 0;
-        amounts[0] = 3;
-        amounts[1] = 5;
+    function test_expStopsAtTheCap() public {
+        _aliceMakesTeam();
         vm.prank(ASSIGNER);
-        gachaTeamRegistry.assignExp(ALICE, monIdsArr, amounts);
-        assertEq(gachaTeamRegistry.getExp(ALICE, 0), 8);
-    }
-
-    function test_assignExp_unsortedInputStillCorrect() public {
-        // monId 16 lives in bucket 1, ids 0 and 1 in bucket 0 — input forces bucket revisit.
-        // Need at least 17 mons; setUp() only creates 6. Add more.
-        MonStats memory stats = MonStats({
-            hp: 100,
-            stamina: 10,
-            speed: 10,
-            attack: 10,
-            defense: 10,
-            specialAttack: 10,
-            specialDefense: 10,
-            type1: Type.Fire,
-            type2: Type.None,
-            critBonus: 0
-        });
-        uint256[] memory moves = new uint256[](1);
-        moves[0] = uint256(uint160(MOVE_ADDRESS));
-        uint256[] memory abilities = new uint256[](1);
-        abilities[0] = uint160(ABILITY_ADDRESS);
-        bytes32[] memory ks = new bytes32[](0);
-        bytes32[] memory vs = new bytes32[](0);
-        for (uint256 i = gachaTeamRegistry.getMonCount(); i <= 16; ++i) {
-            gachaTeamRegistry.createMon(i, stats, moves, abilities, ks, vs);
-        }
-
-        _authorizeAssigner(ASSIGNER);
-        uint256[] memory monIdsArr = new uint256[](3);
-        uint256[] memory amounts = new uint256[](3);
-        monIdsArr[0] = 0;
-        monIdsArr[1] = 16; // bucket change
-        monIdsArr[2] = 1; // bucket revisit
-        amounts[0] = 2;
-        amounts[1] = 3;
-        amounts[2] = 1;
-        vm.prank(ASSIGNER);
-        gachaTeamRegistry.assignExp(ALICE, monIdsArr, amounts);
-
-        assertEq(gachaTeamRegistry.getExp(ALICE, 0), 2);
-        assertEq(gachaTeamRegistry.getExp(ALICE, 1), 1);
-        assertEq(gachaTeamRegistry.getExp(ALICE, 16), 3);
-    }
-
-    // =====================================================================
-    // 6. Day-offset admin (advanceDays)
-    // =====================================================================
-
-    function test_advanceDays_shiftsActiveQuest() public {
-        // Two distinct quests so a 1-day rotation has a chance to produce a different id.
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(10));
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(20));
-
-        uint32 baseDay = uint32(block.timestamp / 1 days);
-        (uint32 dayBefore, uint32 idBefore) = gachaTeamRegistry.getActiveQuest();
-        assertEq(dayBefore, baseDay, "effective day = base day pre-offset");
-        assertEq(idBefore, uint32(uint256(keccak256(abi.encode(baseDay))) % 2));
-
-        gachaTeamRegistry.advanceDays(1);
-        assertEq(gachaTeamRegistry.dayOffset(), 1, "offset bumped");
-
-        (uint32 dayAfter, uint32 idAfter) = gachaTeamRegistry.getActiveQuest();
-        assertEq(dayAfter, baseDay + 1, "effective day shifted by offset");
-        assertEq(idAfter, uint32(uint256(keccak256(abi.encode(baseDay + 1))) % 2));
-    }
-
-    function test_advanceDays_reEligiblesQuestReward() public {
-        // TURNS LE 10 always passes for default turnId = 5.
-        gachaTeamRegistry.addQuest(_simpleTurnsQuest(10));
-        _whitelist(CPU);
-        uint256 teamIdx = _aliceTeamIndex();
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        uint256 afterFirst = gachaTeamRegistry.pointsBalance(ALICE);
-
-        // No vm.warp — only the offset bumps the day. Quest must re-eligible.
-        gachaTeamRegistry.advanceDays(1);
-
-        _runBattleEnd(_ctxAliceVsCpu(ALICE, 0x0, 0x3, uint16(teamIdx)));
-        uint256 afterSecond = gachaTeamRegistry.pointsBalance(ALICE);
-
-        // Streak ratchets to 2 (first-game-of-day gate is timestamp-based and
-        // would normally block the streak bump within 24h, but we just need
-        // the quest-mult to fire). Use _winPts directly.
-        // The streak gate (lastFirstGameTs delta) is unaffected by the offset, so
-        // streakFlat stays 0 here — gain = (POINTS_PER_WIN + 0) * QUEST_REWARD_MULT.
-        assertEq(
-            afterSecond - afterFirst,
-            GACHA_POINTS_PER_WIN * QUEST_REWARD_MULT,
-            "quest mult re-applies after advanceDays"
-        );
-    }
-
-    function test_advanceDays_onlyOwner_reverts() public {
-        vm.prank(ALICE);
-        vm.expectRevert(); // Ownable.Unauthorized
-        gachaTeamRegistry.advanceDays(1);
+        registry.assignExp(ALICE, _ids(0, 3), _ids(type(uint64).max, 65534));
+        assertEq(registry.getExp(ALICE, 0), 65535);
+        _win();
+        assertEq(registry.getExp(ALICE, 0), 65535);
+        assertEq(registry.getExp(ALICE, 3), 65535);
+        assertEq(registry.getExp(ALICE, 1), 0, "no spill into the next mon");
     }
 }
