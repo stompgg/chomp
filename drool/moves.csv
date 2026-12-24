@@ -12,7 +12,7 @@ Unbounded Strike,Iblivion,?,?,100,0,Air,Physical,"Consume {REQUIRED_STACKS:num} 
 Loop,Iblivion,0,1,100,0,Yang,Self,Sets all stats to +{BOOST_PERCENT_LEVEL_1}/{BOOST_PERCENT_LEVEL_2}/{BOOST_PERCENT_LEVEL_3} based on Baselight level. Does not stack.,Raises all stats by {boost}% based on Baselight level.,,none,0,BOOST_PERCENT_LEVEL_1=30;BOOST_PERCENT_LEVEL_2=45;BOOST_PERCENT_LEVEL_3=60,self-only
 Brightback,Iblivion,70,2,100,0,Yang,Physical,Deals damage. Consume 1 Baselight stack to heal for {HEAL_DENOM} of damage dealt.,Deals damage. Heal for {HEAL_DENOM} of damage dealt by consuming 1 Baselight stack ({healStatus}).,,none,0,HEAL_DENOM=2,opponent-slot
 Renormalize,Iblivion,0,0,100,-1,Yang,Self,"Sets Baselight level to 3. Clears all stat boosts, positive or negative.",,,none,0,,self-only
-Chain Expansion,Inutia,0,1,100,0,Faith,Other,"Sets up battlefield effect with {CHARGES:num} charges. During a switch-in: an enemy takes damage scaled by its Faith weakness; a friendly switch-in heals {HEAL_DENOM} of max HP. ",,,none,0,HEAL_DENOM=8;DAMAGE_1_DENOM=16;DAMAGE_2_DENOM=8;DAMAGE_3_DENOM=4;CHARGES=4,none
+Chain Expansion,Inutia,0,1,100,0,Faith,Other,"Sets up battlefield effect with {CHARGES:num} charges. During a switch-in: an enemy takes damage scaled by its Faith weakness; a friendly switch-in heals {HEAL_DENOM} of max HP.",,,none,0,HEAL_DENOM=8;DAMAGE_1_DENOM=16;DAMAGE_2_DENOM=8;DAMAGE_3_DENOM=4;CHARGES=4,none
 Initialize,Inutia,0,2,100,0,Faith,Self,"Boosts ATK/SpATK by {ATTACK_BUFF_PERCENT}. Can only be used once per switch-in. When Inutia switches out, the bonus is transferred to the next incoming mon.","Boosts ATK/SpATK by {ATTACK_BUFF_PERCENT}. Usable once per switch-in ({availability}). On switch-out, the bonus transfers to the next incoming mon.",,none,0,ATTACK_BUFF_PERCENT=50;SP_ATTACK_BUFF_PERCENT=50,self-only
 Big Bite,Inutia,80,2,100,0,Faith,Physical,Deals damage.,,,none,0,,opponent-slot
 Hit And Dip,Inutia,60,2,100,0,Faith,Special,"Deals damage, then swaps out.",,,self-mon,0,,opponent-slot
@@ -71,7 +71,7 @@ Brain Scramble,Rubikid,80,2,100,0,Math,Physical,"Deals damage, {EFFECT_ACCURACY}
 Color Launch,Rubikid,110,2,100,-1,Cosmic,Physical,"Deals damage.",,,none,0,,opponent-slot
 Time Flip,Rubikid,0,2,100,0,Cosmic,Other,"Reverses turn order for {DURATION:num} turns. Reuse to cancel.",,,none,0,DURATION=4,none
 Preordain,Rubikid,15,1,100,4,Cosmic,Physical,"Guess your opponent's next move. If correct, gain a corresponding bonus. Usable once per switch-in.",,,mode-select,0,BASE_POWER=15;BOOST_PERCENT=50,opponent-slot
-Feed The Machine,Sloddite,0,1,100,0,Metal,Self,"Consume (KO) a benched ally to fully regain  HP and stamina.",,,self-mon,0,,none
-Thorns And Shrapnel,Sloddite,0,2,100,0,Metal,Other,"Stays on the field. Deal {HAZARD_DENOM} max HP to each opponent's mon on switch in.Damage doubles if Sloddite has consumed this game.",,,none,0,HAZARD_DENOM=12;FED_HAZARD_DENOM=6,none
+Feed The Machine,Sloddite,0,1,100,0,Metal,Self,"Consume (KO) a benched ally to fully regain HP and stamina.",,,self-mon,0,,none
+Thorns And Shrapnel,Sloddite,0,2,100,0,Metal,Other,"Stays on the field. Deal {HAZARD_DENOM} max HP to each opponent's mon on switch in. Damage doubles if Sloddite has consumed this game.",,,none,0,HAZARD_DENOM=12;FED_HAZARD_DENOM=6,none
 Beyond The Pale,Sloddite,?,2,100,0,Cosmic,Special,"Copies the last consumed ally's first move, and then deals damage.",,,none,0,BASE_POWER=30,opponent-slot
 Creeping Vines,Sloddite,100,2,100,0,Nature,Special,"Deals damage. {FED_BASE_POWER:num} power if Sloddite consumed an ally. Take {RECOIL_DENOM} max HP recoil.",,,none,0,RECOIL_DENOM=3;FED_BASE_POWER=125,opponent-slot
