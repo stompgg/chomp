@@ -9,7 +9,6 @@ import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
 import {IEngine} from "../src/IEngine.sol";
-import {IRuleset} from "../src/IRuleset.sol";
 import {IEffect} from "../src/effects/IEffect.sol";
 import {Overclock} from "../src/effects/battlefield/Overclock.sol";
 import {SleepStatus} from "../src/effects/status/SleepStatus.sol";
@@ -23,7 +22,7 @@ import {ITypeCalculator} from "../src/types/ITypeCalculator.sol";
 import {MoveSlotLib} from "../src/moves/MoveSlotLib.sol";
 
 import {DoublesHelper} from "./abstract/DoublesHelper.sol";
-import {sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {playSlotTurn, sideWord, targetBits} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {StatBoostsMove} from "./mocks/StatBoostsMove.sol";
 
@@ -215,8 +214,8 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         _startDoubles(aTeam, bTeam);
         _turn0Leads();
 
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(B0)), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
+        playSlotTurn(
+            engine, battleKey, _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(B0)), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
         );
         assertEq(_hp(1, 0), -120, "damage uses the slot-1 attacker's own Atk");
     }
@@ -235,11 +234,11 @@ contract DoublesDispatchStatusTest is DoublesHelper {
 
         // A1 boosts its own Attack +50% (payload [amount 50 | stat Attack | mon 1]).
         uint16 boostPayload = uint16((50 << 5) | (uint16(uint8(MonStateIndexName.Attack)) << 2) | 1);
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, 1, boostPayload), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
+        playSlotTurn(
+            engine, battleKey, _side(NO_OP_MOVE_INDEX, 0, 1, boostPayload), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
         );
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(B0)), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
+        playSlotTurn(
+            engine, battleKey, _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(B0)), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
         );
         assertEq(_hp(1, 0), -180, "boosted slot-1 Atk feeds dispatch damage");
     }
@@ -256,13 +255,15 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         bTeam[0] = _mkMon(1000, 20, 10, weakAttack);
         bTeam[1] = _mkMon(1000, 10, 10, weakAttack);
         _startDoubles(aTeam, bTeam);
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, uint104(0xAAA)),
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, uint104(0xBBB))
         );
 
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(0, targetBits(B0), 0, targetBits(B1), uint104(9)),
             sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, uint104(0))
@@ -286,7 +287,8 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         _turn0Leads();
 
         // A1 rolls the gacha at B1; everyone else rests.
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(NO_OP_MOVE_INDEX, 0, 0, targetBits(B1), uint104(1)),
             sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, uint104(0))
@@ -311,7 +313,8 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         _startDoubles(aTeam, bTeam);
         _turn0Leads();
 
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(NO_OP_MOVE_INDEX, 0, 0, targetBits(B1), uint104(49)),
             sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, uint104(0))
@@ -338,8 +341,8 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         _turn0Leads();
 
         // A0 sleeps B1 before it acts; B1's committed attack on A0 must not run.
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B1), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B1), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
         );
         assertEq(_hp(0, 0), 0, "slept slot-1 mon's move was cancelled");
         assertEq(_stamina(1, 1), 0, "cancelled move costs no stamina");
@@ -364,15 +367,15 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         _startDoubles(aTeam, bTeam);
         _turn0Leads();
 
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B1), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B1), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
         );
         assertEq(_hp(0, 0), 0, "zapped slot-1 mon lost its action");
         assertEq(_stamina(1, 1), 0, "skipped action costs no stamina");
 
         // Zap removed at round end (already skipped); next turn B1 attacks normally.
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
         );
         assertTrue(_hp(0, 0) < 0, "flag consumed: B1 acts the following turn");
     }
@@ -393,13 +396,13 @@ contract DoublesDispatchStatusTest is DoublesHelper {
 
         // Order: B1 (50) attacks, A0 (40) zaps the already-acted B1, A1 (30) kills B1,
         // B0 (20) attacks.
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B1), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B1), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
         assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, uint8(0x80 | (1 << B1)), "B1 must switch");
 
         // The committed replacement lands (pre-fix a lingering ShouldSkipTurn ate it).
-        engine.executeWithSlotMoves(battleKey, _side(0, 0, 0, 0), _side(0, 0, SWITCH_MOVE_INDEX, 2));
+        playSlotTurn(engine, battleKey, _side(0, 0, 0, 0), _side(0, 0, SWITCH_MOVE_INDEX, 2));
         assertEq(engine.getActiveSlots(battleKey)[B1], 2, "forced switch landed");
         assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 2, "back to a full turn");
     }
@@ -419,12 +422,12 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         _turn0Leads();
 
         // Order: A0 (40) zaps B1 (skip flag set), A1 (30) kills B1 (flag never consumed).
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B1), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B1), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
         assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, uint8(0x80 | (1 << B1)), "B1 must switch");
 
-        engine.executeWithSlotMoves(battleKey, _side(0, 0, 0, 0), _side(0, 0, SWITCH_MOVE_INDEX, 2));
+        playSlotTurn(engine, battleKey, _side(0, 0, 0, 0), _side(0, 0, SWITCH_MOVE_INDEX, 2));
         assertEq(engine.getActiveSlots(battleKey)[B1], 2, "lingering skip flag must not eat the send-in");
         assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 2, "back to a full turn");
     }
@@ -447,8 +450,8 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         _turn0Leads();
 
         // Cast turn: +25% Speed / -25% SpDef on BOTH side-0 lanes (duration 3 -> 2).
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, 0, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
+        playSlotTurn(
+            engine, battleKey, _side(0, 0, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
         );
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Speed), 10, "A0 boosted at apply");
         assertEq(
@@ -459,14 +462,14 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         );
 
         // Mid-window: A0 swaps to mon 2, which picks the boost up on switch-in (2 -> 1).
-        engine.executeWithSlotMoves(
-            battleKey, _side(SWITCH_MOVE_INDEX, 2, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
+        playSlotTurn(
+            engine, battleKey, _side(SWITCH_MOVE_INDEX, 2, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
         );
         assertEq(engine.getMonStateForBattle(battleKey, 0, 2, MonStateIndexName.Speed), 8, "switch-in boosted");
 
         // Expiry round: the removal must strip BOTH current occupants.
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
+        playSlotTurn(
+            engine, battleKey, _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
         );
         assertEq(engine.getMonStateForBattle(battleKey, 0, 2, MonStateIndexName.Speed), 0, "lane-0 occupant unboosted");
         assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Speed), 0, "lane-1 occupant unboosted");
@@ -522,8 +525,8 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         _startDoubles(aTeam, bTeam);
         _turn0Leads();
 
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
         );
         assertEq(_hp(1, 0), -10, "turn executed off packed metadata alone");
         assertEq(_stamina(0, 0), -1, "packed stamina cost applied");
@@ -542,8 +545,8 @@ contract DoublesDispatchStatusTest is DoublesHelper {
         _startDoubles(aTeam, bTeam);
         _turn0Leads();
 
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
         );
         assertEq(_hp(1, 0), -10, "sentinel falls back to live metadata");
         assertEq(_stamina(0, 0), -2, "live stamina cost (2) applied");

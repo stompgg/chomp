@@ -18,7 +18,7 @@ import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
 import {StandardAttack} from "../src/moves/StandardAttack.sol";
 import {ATTACK_PARAMS} from "../src/moves/StandardAttackStructs.sol";
 
-import {defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {defaultBattle, playTurn, sideWord, targetBits} from "./abstract/SlotWire.sol";
 import {SubGameEngine, SubGameHelper} from "./abstract/SubGameHelper.sol";
 import {DummyStatus} from "./mocks/DummyStatus.sol";
 import {EffectAbility} from "./mocks/EffectAbility.sol";
@@ -274,11 +274,11 @@ contract SubGameTest is SubGameHelper {
     function test_noOtherEntrypointCanDriveASubGame() public {
         bytes32 key = _winFirst();
         vm.expectRevert(Engine.WrongCaller.selector);
-        engine.executeWithMoves(key, 0, 0, 0, 0, 0, 0);
+        playTurn(engine, key, 0, 0, 0, 0, 0, 0);
         _setFoes(1);
         key = _partial(0, 2, 1);
         vm.expectRevert(Engine.WrongCaller.selector);
-        engine.executeWithMoves(key, 0, 0, 0, 0, 0, 0);
+        playTurn(engine, key, 0, 0, 0, 0, 0, 0);
         vm.expectRevert(Engine.NotBuiltInManager.selector);
         engine.submitTurnMoves(key, 0, 0, 0);
     }

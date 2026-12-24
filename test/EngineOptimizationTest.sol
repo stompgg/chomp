@@ -71,10 +71,6 @@ contract EngineOptimizationTest is Test, BattleHelper {
         bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry);
         _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, 0, 0);
 
-        vm.expectRevert(Engine.NotSinglePlayerTurn.selector);
-        engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, 0, 1);
-        engine.resetCallContext();
-
         _playTurn(engine, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
         assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 1);
         _playForcedSwitch(engine, battleKey, 1);

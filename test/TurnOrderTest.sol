@@ -11,7 +11,7 @@ import {IEffect} from "../src/effects/IEffect.sol";
 import {TargetLib} from "../src/lib/TargetLib.sol";
 import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
-import {defaultBattle, sideWord} from "./abstract/SlotWire.sol";
+import {defaultBattle, playSlotTurn, sideWord} from "./abstract/SlotWire.sol";
 import {MockRandomnessOracle} from "./mocks/MockRandomnessOracle.sol";
 import {OrderLog, OrderProbeMove} from "./mocks/OrderProbeMove.sol";
 import {InstallEffectMove, SidePriorityEffect} from "./mocks/SidePriorityEffect.sol";
@@ -181,7 +181,7 @@ contract TurnOrderTest is BattleHelper {
         uint16 b1x
     ) internal returns (uint256 turn) {
         turn = engine.getTurnIdForBattleState(k);
-        engine.executeWithSlotMoves(k, sideWord(a0, a0x, a1, a1x, 0xABC), sideWord(b0, b0x, b1, b1x, 0xDEF));
+        playSlotTurn(engine, k, sideWord(a0, a0x, a1, a1x, 0xABC), sideWord(b0, b0x, b1, b1x, 0xDEF));
     }
 
     function _assertOrder(uint256[] memory got, uint256[4] memory want, string memory label) internal pure {

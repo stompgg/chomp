@@ -11,6 +11,7 @@ import {IRuleset} from "../src/IRuleset.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 import {BatchHelper} from "./abstract/BatchHelper.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
+import {playTurn} from "./abstract/SlotWire.sol";
 import {MockRandomnessOracle} from "./mocks/MockRandomnessOracle.sol";
 import {TestMoveFactory} from "./mocks/TestMoveFactory.sol";
 import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
@@ -246,12 +247,12 @@ contract EngineBuiltInBufferTest is BattleHelper, BatchHelper {
         engine.executeBuffered(battleKey);
     }
 
-    /// @dev executeWithMoves is moveManager-gated; nobody equals the sentinel.
+    /// @dev executeBatchedTurns is moveManager-gated; nobody equals the sentinel.
     function test_builtIn_revert_playersCannotExecuteMovesDirectly() public {
         bytes32 battleKey = _startBuiltIn();
         vm.prank(p0);
         vm.expectRevert(Engine.WrongCaller.selector);
-        engine.executeWithMoves(battleKey, 0, 0, 0, 0, 0, 0);
+        playTurn(engine, battleKey, 0, 0, 0, 0, 0, 0);
     }
 
     function test_builtIn_staleBufferOnStorageKeyReuse() public {

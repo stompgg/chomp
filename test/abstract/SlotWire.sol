@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {TARGET_BITS_SHIFT} from "../../src/Constants.sol";
+import {SWITCH_MOVE_INDEX, TARGET_BITS_SHIFT} from "../../src/Constants.sol";
+import {Engine} from "../../src/Engine.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {IRuleset} from "../../src/IRuleset.sol";
 import {Battle, BattleOffer} from "../../src/Structs.sol";
@@ -12,7 +13,7 @@ import {SignedMatchmaker} from "../../src/matchmaker/SignedMatchmaker.sol";
 import {IRandomnessOracle} from "../../src/rng/IRandomnessOracle.sol";
 import {Vm} from "forge-std/Vm.sol";
 
-// Shared 2-slot test plumbing — the executeWithSlotMoves wire layout, the default Battle
+// Shared test plumbing — one-turn calls and their wire layouts, the default Battle
 // shape, and BattleOffer signing. Free functions so any test base can import them.
 
 Vm constant _VM = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
@@ -23,6 +24,32 @@ Vm constant _VM = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 function sideWord(uint8 m0, uint16 e0, uint8 m1, uint16 e1, uint104 salt) pure returns (uint256) {
     return uint256(m0) | (uint256(e0) << 8) | (uint256(m1) << 24) | (uint256(e1) << 32)
         | ((uint256(salt) & ((uint256(1) << 80) - 1)) << 48);
+}
+
+/// One singles turn: a batch of one. The Engine ignores the side a forced switch isn't waiting on.
+function playTurn(Engine engine, bytes32 key, uint8 m0, uint104 s0, uint16 e0, uint8 m1, uint104 s1, uint16 e1)
+    returns (address winner)
+{
+    uint256[] memory entries = new uint256[](1);
+    entries[0] = _half(m0, e0, s0) | (_half(m1, e1, s1) << 128);
+    (, winner) = engine.executeBatchedTurns(key, entries);
+}
+
+/// The forced switch after a singles KO, for whichever side the Engine is waiting on.
+function playForcedSwitch(Engine engine, bytes32 key, uint104 salt, uint16 mon) returns (address winner) {
+    require(engine.getBattleContext(key).playerSwitchForTurnFlag < 2, "no forced switch is due");
+    return playTurn(engine, key, SWITCH_MOVE_INDEX, salt, mon, SWITCH_MOVE_INDEX, salt, mon);
+}
+
+/// One 2-slot turn: a batch of one `sideWord` pair.
+function playSlotTurn(Engine engine, bytes32 key, uint256 side0, uint256 side1) returns (address winner) {
+    uint256[] memory entries = new uint256[](2);
+    (entries[0], entries[1]) = (side0, side1);
+    (, winner) = engine.executeBatchedSlotTurns(key, entries);
+}
+
+function _half(uint8 move, uint16 extra, uint104 salt) pure returns (uint256) {
+    return uint256(move) | (uint256(extra) << 8) | (uint256(salt) << 24);
 }
 
 /// extraData target nibble: one bit per absolute slot.

@@ -12,7 +12,7 @@ import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
 import {IMoveSet} from "../src/moves/IMoveSet.sol";
 
 import {BatchHelper} from "./abstract/BatchHelper.sol";
-import {defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {battleResult, defaultBattle, playSlotTurn, playTurn, sideWord, targetBits} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
@@ -74,8 +74,22 @@ contract FlowEquivalenceTest is Test, BatchHelper {
         });
     }
 
+    function _freshBattle(address moveManager, uint8 battleMode) internal returns (Engine, bytes32) {
+        Mon[] memory aTeam = new Mon[](2);
+        aTeam[0] = _mkMon(1000, 40);
+        aTeam[1] = _mkMon(1000, 30);
+        Mon[] memory bTeam = new Mon[](3);
+        bTeam[0] = _mkMon(200, 10); // dies to weak (T1) + kill (T3)
+        bTeam[1] = _mkMon(1000, 8);
+        bTeam[2] = _mkMon(1000, 6);
+        return _freshBattle(moveManager, battleMode, aTeam, bTeam);
+    }
+
     /// @dev Fresh engine + battle per flow so every run starts from identical cold state.
-    function _freshBattle(address moveManager, uint8 battleMode) internal returns (Engine engine, bytes32 battleKey) {
+    function _freshBattle(address moveManager, uint8 battleMode, Mon[] memory aTeam, Mon[] memory bTeam)
+        internal
+        returns (Engine engine, bytes32 battleKey)
+    {
         engine = new Engine(GAME_MOVES_PER_MON);
         address[] memory toAdd = new address[](1);
         toAdd[0] = address(this);
@@ -84,13 +98,6 @@ contract FlowEquivalenceTest is Test, BatchHelper {
         vm.prank(p1);
         engine.updateMatchmakers(toAdd, new address[](0));
 
-        Mon[] memory aTeam = new Mon[](2);
-        aTeam[0] = _mkMon(1000, 40);
-        aTeam[1] = _mkMon(1000, 30);
-        Mon[] memory bTeam = new Mon[](3);
-        bTeam[0] = _mkMon(200, 10); // dies to weak (T1) + kill (T3)
-        bTeam[1] = _mkMon(1000, 8);
-        bTeam[2] = _mkMon(1000, 6);
         registry.setTeam(p0, aTeam);
         registry.setTeam(p1, bTeam);
 
@@ -133,17 +140,16 @@ contract FlowEquivalenceTest is Test, BatchHelper {
         uint16 p0e;
         uint8 p1m;
         uint16 p1e;
-        bool singlePlayer; // forced-switch turn: only p1 acts in this script
     }
 
     function _singlesScript() internal pure returns (SinglesTurn[] memory plan) {
         plan = new SinglesTurn[](6);
-        plan[0] = SinglesTurn(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 0, false);
-        plan[1] = SinglesTurn(0, 0, 0, 0, false);
-        plan[2] = SinglesTurn(NO_OP_MOVE_INDEX, 0, 0, 0, false);
-        plan[3] = SinglesTurn(1, 0, 0, 0, false); // p0 kill -> B mon 0 KO'd
-        plan[4] = SinglesTurn(NO_OP_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, true);
-        plan[5] = SinglesTurn(0, 0, 0, 0, false);
+        plan[0] = SinglesTurn(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 0);
+        plan[1] = SinglesTurn(0, 0, 0, 0);
+        plan[2] = SinglesTurn(NO_OP_MOVE_INDEX, 0, 0, 0);
+        plan[3] = SinglesTurn(1, 0, 0, 0); // p0 kill -> B mon 0 KO'd
+        plan[4] = SinglesTurn(NO_OP_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1);
+        plan[5] = SinglesTurn(0, 0, 0, 0);
     }
 
     function test_singles_perTurnBatchedAndDrainAgree() public {
@@ -153,11 +159,7 @@ contract FlowEquivalenceTest is Test, BatchHelper {
         (Engine eA, bytes32 kA) = _freshBattle(address(this), BATTLE_MODE_SINGLES);
         for (uint64 t = 0; t < plan.length; t++) {
             SinglesTurn memory turn = plan[t];
-            if (turn.singlePlayer) {
-                eA.executeWithSingleMove(kA, turn.p1m, _salt(t, 1), turn.p1e);
-            } else {
-                eA.executeWithMoves(kA, turn.p0m, _salt(t, 0), turn.p0e, turn.p1m, _salt(t, 1), turn.p1e);
-            }
+            playTurn(eA, kA, turn.p0m, _salt(t, 0), turn.p0e, turn.p1m, _salt(t, 1), turn.p1e);
             eA.resetCallContext(); // each turn ran as its own tx in this flow
         }
         bytes32 hashA = _stateHash(eA, kA);
@@ -216,7 +218,7 @@ contract FlowEquivalenceTest is Test, BatchHelper {
         (Engine eA, bytes32 kA) = _freshBattle(address(this), BATTLE_MODE_DOUBLES);
         for (uint64 t = 0; t < 4; t++) {
             (uint256 s0, uint256 s1) = _doublesSides(t);
-            eA.executeWithSlotMoves(kA, s0, s1);
+            playSlotTurn(eA, kA, s0, s1);
             eA.resetCallContext();
         }
         bytes32 hashA = _stateHash(eA, kA);
@@ -243,5 +245,65 @@ contract FlowEquivalenceTest is Test, BatchHelper {
         eC.executeBuffered(kC);
         eC.resetCallContext();
         assertEq(_stateHash(eC, kC), hashA, "slot-drained end state must equal per-turn end state");
+    }
+
+    // ---------------------------------------------------------------------
+    // BattleComplete at the end of a drain
+    // ---------------------------------------------------------------------
+
+    /// @dev The result names the winning side, the knockouts and every turn played, the send-in and the last
+    ///      one included. p0 rests while p1 knocks out both of its mons.
+    function test_drainedKnockoutDescribesTheEnd() public {
+        for (uint8 mode = BATTLE_MODE_SINGLES; mode <= BATTLE_MODE_DOUBLES; ++mode) {
+            Mon[] memory frail = new Mon[](2);
+            (frail[0], frail[1]) = (_mkMon(100, 40), _mkMon(100, 30));
+            Mon[] memory strong = new Mon[](2);
+            (strong[0], strong[1]) = (_mkMon(1000, 60), _mkMon(1000, 50));
+            (Engine engine, bytes32 key) = _freshBattle(BUILTIN_DUAL_SIGNED_MANAGER, mode, frail, strong);
+            uint64 turns = mode == BATTLE_MODE_SINGLES ? 4 : 3;
+            for (uint64 t; t < turns; ++t) {
+                if (mode == BATTLE_MODE_SINGLES) {
+                    _stageSinglesKnockout(engine, key, t);
+                } else {
+                    _stageDoublesKnockout(engine, key, t);
+                }
+            }
+            vm.expectEmit(address(engine));
+            emit Engine.BattleComplete(key, battleResult(p1, 1, END_KO, turns, 0x0003));
+            engine.executeBuffered(key);
+            engine.resetCallContext();
+        }
+    }
+
+    /// @dev Send-in, knockout, p0's forced switch, knockout.
+    function _stageSinglesKnockout(Engine engine, bytes32 key, uint64 t) internal {
+        bool switching = t % 2 == 0;
+        (uint256 packed, bytes32 r, bytes32 vs) = _buildTurnSubmissionForEngine(
+            address(engine),
+            key,
+            t,
+            switching ? SWITCH_MOVE_INDEX : NO_OP_MOVE_INDEX,
+            uint16(t / 2),
+            _salt(t, 0),
+            t == 0 ? SWITCH_MOVE_INDEX : 1,
+            0,
+            _salt(t, 1),
+            P0_PK,
+            P1_PK
+        );
+        vm.prank(t % 2 == 0 ? p0 : p1);
+        engine.submitTurnMoves(key, packed, r, vs);
+    }
+
+    /// @dev Send-in, rest, both knockouts at once.
+    function _stageDoublesKnockout(Engine engine, bytes32 key, uint64 t) internal {
+        (uint256 side0, uint256 side1) = _doublesSides(t == 0 ? 0 : 3);
+        if (t == 2) {
+            side1 = sideWord(1, targetBits(0), 1, targetBits(1), _salt(2, 1));
+        }
+        (uint256 committer, uint256 revealer, bytes32 r, bytes32 vs) =
+            _buildSlotTurnSubmissionForEngine(address(engine), key, t, side0, side1, P0_PK, P1_PK);
+        vm.prank(t % 2 == 0 ? p0 : p1);
+        engine.submitSlotTurnMoves(key, committer, revealer, r, vs);
     }
 }

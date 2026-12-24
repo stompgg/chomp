@@ -12,7 +12,15 @@ import {IMoveSet} from "../src/moves/IMoveSet.sol";
 
 import {BatchHelper} from "./abstract/BatchHelper.sol";
 import {DoublesHelper} from "./abstract/DoublesHelper.sol";
-import {battleResult, defaultBattle, sideWord, signOffer, signSeatFill, targetBits} from "./abstract/SlotWire.sol";
+import {
+    battleResult,
+    defaultBattle,
+    playSlotTurn,
+    sideWord,
+    signOffer,
+    signSeatFill,
+    targetBits
+} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {RandomForceOutMove} from "./mocks/RandomForceOutMove.sol";
 import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
@@ -113,7 +121,8 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
 
     /// @dev Turn 0: every slot sends in its quarter's lead (slot-0 lanes mon 0, slot-1 lanes mon 4).
     function _sendInLeads() internal {
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 4, uint104(0xAAA)),
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 4, uint104(0xBBB))
@@ -421,7 +430,8 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
     function test_partition_turn0SendInsLandInQuarters() public {
         _startDirect();
         // Slot-1 lanes ask for mon 0 (out of quarter) — coerced to the quarter's first legal (4).
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 0, uint104(0xAAA)),
             sideWord(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 6, uint104(0xBBB))
@@ -437,16 +447,22 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
         _startDirect();
         _sendInLeads();
         // A0 tries to switch into p2's quarter (mon 5); A1 tries p0's quarter (mon 1).
-        engine.executeWithSlotMoves(
-            battleKey, sideWord(SWITCH_MOVE_INDEX, 5, SWITCH_MOVE_INDEX, 1, uint104(0xA1)), _noOpWord(uint104(0xB1))
+        playSlotTurn(
+            engine,
+            battleKey,
+            sideWord(SWITCH_MOVE_INDEX, 5, SWITCH_MOVE_INDEX, 1, uint104(0xA1)),
+            _noOpWord(uint104(0xB1))
         );
         uint256[4] memory slots = engine.getActiveSlots(battleKey);
         assertEq(slots[0], 0, "cross-quarter switch fizzles (A0)");
         assertEq(slots[1], 4, "cross-quarter switch fizzles (A1)");
 
         // Legal in-quarter switches work.
-        engine.executeWithSlotMoves(
-            battleKey, sideWord(SWITCH_MOVE_INDEX, 1, SWITCH_MOVE_INDEX, 5, uint104(0xA2)), _noOpWord(uint104(0xB2))
+        playSlotTurn(
+            engine,
+            battleKey,
+            sideWord(SWITCH_MOVE_INDEX, 1, SWITCH_MOVE_INDEX, 5, uint104(0xA2)),
+            _noOpWord(uint104(0xB2))
         );
         slots = engine.getActiveSlots(battleKey);
         assertEq(slots[0], 1);
@@ -582,7 +598,8 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
         // 8 kill rounds: A's two actives KO B's current actives; B's replacements keep
         // stepping in from each seat's quarter until side 1 is out of mons.
         for (uint256 round; round < 4; ++round) {
-            engine.executeWithSlotMoves(
+            playSlotTurn(
+                engine,
                 battleKey,
                 sideWord(0, targetBits(2), 0, targetBits(3), uint104(0xA0 + uint8(round))),
                 sideWord(0, targetBits(0), 0, targetBits(0), uint104(0xB0 + uint8(round)))
@@ -591,7 +608,8 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
                 break;
             }
             // Forced-switch turn: each KO'd B slot brings its quarter's next mon.
-            engine.executeWithSlotMoves(
+            playSlotTurn(
+                engine,
                 battleKey,
                 _noOpWord(uint104(0xC0 + uint8(round))),
                 sideWord(
@@ -622,7 +640,8 @@ contract MultiFlowsTest is BatchHelper, DoublesHelper {
         _sendInLeads();
 
         // A0 forces out B1 (side 1, seat-1 quarter [4, 8), currently roster index 4).
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(0, targetBits(3), NO_OP_MOVE_INDEX, 0, uint104(0x113)),
             sideWord(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0, uint104(0x222))

@@ -485,7 +485,7 @@ impl Sim {
         }
         world.Engine.storageKeyForWrite = fork;
         world.Engine.battleKeyForWrite = fork; // write-gates (addEffect etc.) check this transient
-        Engine::_executeInternal(world, fork, fork, false, false, false); // slotPacked=false (singles)
+        Engine::_executeInternal(world, fork, fork, false, false); // slotPacked=false (singles)
         world.reset_transient(); // fork tx over; capture reads boundary-clean
         fork
     }
@@ -509,7 +509,7 @@ impl Sim {
         world.Engine._turnP1Packed = Engine::_packSideTurn(side1_packed);
         world.Engine.storageKeyForWrite = fork;
         world.Engine.battleKeyForWrite = fork; // write-gates (addEffect etc.) check this transient
-        Engine::_executeInternal(world, fork, fork, false, false, true); // slotPacked=true, silent
+        Engine::_executeInternal(world, fork, fork, false, true); // slotPacked=true, silent
         world.reset_transient();
         fork
     }

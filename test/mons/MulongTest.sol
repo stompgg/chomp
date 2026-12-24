@@ -17,7 +17,7 @@ import {KingsLeisure} from "../../src/mons/mulong/KingsLeisure.sol";
 import {SummonStorm} from "../../src/mons/mulong/SummonStorm.sol";
 
 import {DoublesHelper} from "../abstract/DoublesHelper.sol";
-import {targetBits} from "../abstract/SlotWire.sol";
+import {playSlotTurn, playTurn, targetBits} from "../abstract/SlotWire.sol";
 import {CustomAttack} from "../mocks/CustomAttack.sol";
 
 contract MulongTest is DoublesHelper {
@@ -72,7 +72,7 @@ contract MulongTest is DoublesHelper {
 
     /// @dev Only each side's slot 0 acts.
     function _turn(uint8 a, uint16 aExtra, uint8 b, uint16 bExtra) internal {
-        engine.executeWithSlotMoves(battleKey, _side(a, aExtra, REST, 0), _side(b, bExtra, REST, 0));
+        playSlotTurn(engine, battleKey, _side(a, aExtra, REST, 0), _side(b, bExtra, REST, 0));
     }
 
     function _turn(uint8 a) internal {
@@ -167,8 +167,8 @@ contract MulongTest is DoublesHelper {
         Mon[] memory aTeam = _inert();
         aTeam[1].moves = _moves(summonStorm);
         _startWithMode(aTeam, _inert(), IRuleset(address(0)), BATTLE_MODE_SINGLES);
-        engine.executeWithMoves(battleKey, SWITCH_MOVE_INDEX, 0, 1, SWITCH_MOVE_INDEX, 0, 0);
-        engine.executeWithMoves(battleKey, 0, 0, 0, REST, 0, 0);
+        playTurn(engine, battleKey, SWITCH_MOVE_INDEX, 0, 1, SWITCH_MOVE_INDEX, 0, 0);
+        playTurn(engine, battleKey, 0, 0, 0, REST, 0, 0);
         assertEq(_hp(0, 0), 0, "benched");
         assertLt(_hp(0, 1), 0);
         assertLt(_hp(1, 0), 0);

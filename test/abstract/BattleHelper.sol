@@ -4,13 +4,12 @@ pragma solidity ^0.8.0;
 
 import "../../src/Structs.sol";
 
-import {SWITCH_MOVE_INDEX} from "../../src/Constants.sol";
 import {Engine} from "../../src/Engine.sol";
 import {IEngineHook} from "../../src/IEngineHook.sol";
 import {ITeamRegistry} from "../../src/game-layer/ITeamRegistry.sol";
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
 import {IRandomnessOracle} from "../../src/rng/IRandomnessOracle.sol";
-import {defaultBattle} from "./SlotWire.sol";
+import {defaultBattle, playForcedSwitch, playTurn} from "./SlotWire.sol";
 
 import {Test} from "forge-std/Test.sol";
 
@@ -29,14 +28,14 @@ abstract contract BattleHelper is Test {
         uint16 bobExtra
     ) internal {
         vm.stopPrank();
-        engine.executeWithMoves(battleKey, aliceMove, 0, aliceExtra, bobMove, 0, bobExtra);
+        playTurn(engine, battleKey, aliceMove, 0, aliceExtra, bobMove, 0, bobExtra);
         engine.resetCallContext();
     }
 
     /// @dev The forced switch after a KO, for whichever side the Engine is waiting on.
     function _playForcedSwitch(Engine engine, bytes32 battleKey, uint16 mon) internal {
         vm.stopPrank();
-        engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, 0, mon);
+        playForcedSwitch(engine, battleKey, 0, mon);
         engine.resetCallContext();
     }
 

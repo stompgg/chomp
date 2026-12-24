@@ -17,7 +17,7 @@ import {IRandomnessOracle} from "../src/rng/IRandomnessOracle.sol";
 import {IEngine} from "../src/IEngine.sol";
 
 import {DoublesHelper} from "./abstract/DoublesHelper.sol";
-import {battleResult, defaultBattle, sideWord, targetBits} from "./abstract/SlotWire.sol";
+import {defaultBattle, playSlotTurn, sideWord, targetBits} from "./abstract/SlotWire.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {EntryStrikeAbility} from "./mocks/EntryStrikeAbility.sol";
 import {OrderRecorderAbility} from "./mocks/OrderRecorderAbility.sol";
@@ -106,7 +106,8 @@ contract DoublesEngineTest is DoublesHelper {
     }
 
     function _turn0(uint16 a0Lead, uint16 a1Lead, uint16 b0Lead, uint16 b1Lead) internal {
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             _side(SWITCH_MOVE_INDEX, a0Lead, SWITCH_MOVE_INDEX, a1Lead),
             _side(SWITCH_MOVE_INDEX, b0Lead, SWITCH_MOVE_INDEX, b1Lead)
@@ -189,8 +190,11 @@ contract DoublesEngineTest is DoublesHelper {
         (Mon[] memory aTeam, Mon[] memory bTeam) = _standardTeams();
         _startDoubles(aTeam, bTeam);
         // A submits attacks on turn 0 — engine coerces both lanes to legal send-ins.
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), 0, targetBits(B0)), _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1)
+        playSlotTurn(
+            engine,
+            battleKey,
+            _side(0, targetBits(B0), 0, targetBits(B0)),
+            _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1)
         );
         uint256[4] memory slots = engine.getActiveSlots(battleKey);
         assertTrue(slots[0] != EMPTY_ACTIVE_LANE && slots[1] != EMPTY_ACTIVE_LANE, "A lanes filled");
@@ -205,8 +209,8 @@ contract DoublesEngineTest is DoublesHelper {
         recorder.clear();
 
         // Everyone attacks A0/B0 weakly; B1 uses the priority attack -> acts first.
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), 0, targetBits(B0)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), 0, targetBits(B0)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
         uint256[2][] memory expected = new uint256[2][](4);
         expected[0] = _pair(1, 1); // B1 (priority)
@@ -231,8 +235,8 @@ contract DoublesEngineTest is DoublesHelper {
         // A0 (priority +2 boost) acts first and raises ally A1's speed +127% (5 -> 11); the
         // re-evaluated order then puts A1 behind B0 (20) but ahead of B1 (10).
         // Locked-at-turn-start ordering would have run A1 last (D1).
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, uint16(1), 0, targetBits(B0)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, uint16(1), 0, targetBits(B0)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
         uint256[2][] memory expected = new uint256[2][](4);
         expected[0] = _pair(0, 0); // A0 boosts A1 (priority)
@@ -254,8 +258,8 @@ contract DoublesEngineTest is DoublesHelper {
         _turn0(0, 1, 0, 1);
         recorder.clear();
 
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
 
         // A0 kills B0; A1 and B1 still act (D1/D7); B0's action is simply lost.
@@ -278,8 +282,8 @@ contract DoublesEngineTest is DoublesHelper {
         _turn0(0, 1, 0, 1);
 
         // Both A slots target B0; A0 kills it, A1's attack fizzles (D2) but the stamina is spent.
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), 0, targetBits(B0)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), 0, targetBits(B0)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
         assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Stamina), -2, "A1 stamina spent");
         // B0 took exactly A0's 100 (the fizzled hit added nothing).
@@ -292,8 +296,11 @@ contract DoublesEngineTest is DoublesHelper {
         _turn0(0, 1, 0, 1);
 
         // A0 punches its ally A1 (D4).
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(A1), NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
+        playSlotTurn(
+            engine,
+            battleKey,
+            _side(0, targetBits(A1), NO_OP_MOVE_INDEX, 0),
+            _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
         );
         assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Hp), -10, "ally took the hit");
     }
@@ -308,14 +315,14 @@ contract DoublesEngineTest is DoublesHelper {
         aTeam[0] = _mkMon(1000, 40, killAttack);
         _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
         assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, uint8(0x80 | (1 << B0)));
         recorder.clear();
 
         // Only B slot 0 acts: replacement mon 2 comes in; no effect passes run on mask turns.
-        engine.executeWithSlotMoves(battleKey, _side(0, 0, 0, 0), _side(SWITCH_MOVE_INDEX, 2, 0, 0));
+        playSlotTurn(engine, battleKey, _side(0, 0, 0, 0), _side(SWITCH_MOVE_INDEX, 2, 0, 0));
         _assertSlots(0, 1, 2, 1);
         assertEq(recorder.count(), 0, "mask turns run no round/aftermove passes");
         assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 2, "back to a full turn");
@@ -330,8 +337,8 @@ contract DoublesEngineTest is DoublesHelper {
         _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
 
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
         assertEq(
             engine.getBattleContext(battleKey).playerSwitchForTurnFlag,
@@ -339,7 +346,7 @@ contract DoublesEngineTest is DoublesHelper {
             "both B slots masked"
         );
 
-        engine.executeWithSlotMoves(battleKey, _side(0, 0, 0, 0), _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 3));
+        playSlotTurn(engine, battleKey, _side(0, 0, 0, 0), _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 3));
         _assertSlots(0, 1, 2, 3);
     }
 
@@ -355,10 +362,14 @@ contract DoublesEngineTest is DoublesHelper {
         aTeam[2].ability = bTeam[2].ability = uint256(uint160(address(strike)));
         _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(B0)), _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
+        playSlotTurn(
+            engine,
+            battleKey,
+            _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(B0)),
+            _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
         );
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             sideWord(SWITCH_MOVE_INDEX, 2, NO_OP_MOVE_INDEX, 0, salt),
             sideWord(SWITCH_MOVE_INDEX, 2, NO_OP_MOVE_INDEX, 0, salt)
@@ -403,10 +414,10 @@ contract DoublesEngineTest is DoublesHelper {
         _turn0(0, 1, 0, 1);
         uint256 idle = _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
         for (uint16 slot; slot < 2; ++slot) {
-            engine.executeWithSlotMoves(battleKey, _side(0, slot, NO_OP_MOVE_INDEX, 0), idle);
+            playSlotTurn(engine, battleKey, _side(0, slot, NO_OP_MOVE_INDEX, 0), idle);
             assertGt(engine.getMonStateForBattle(battleKey, 0, slot, MonStateIndexName.Speed), 0);
         }
-        engine.executeWithSlotMoves(battleKey, _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 3), idle);
+        playSlotTurn(engine, battleKey, _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 3), idle);
         for (uint256 mon; mon < 2; ++mon) {
             assertEq(engine.getMonStateForBattle(battleKey, 0, mon, MonStateIndexName.Speed), 0);
         }
@@ -420,13 +431,13 @@ contract DoublesEngineTest is DoublesHelper {
         aTeam[1] = _mkMon(1000, 30, killAttack);
         _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
 
         // Both masked B slots ask for bench mon 2. A must-fill lane coerces the colliding pick
         // to the next legal mon — a no-op here would re-mask the lane every turn (stall vector).
-        engine.executeWithSlotMoves(battleKey, _side(0, 0, 0, 0), _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 2));
+        playSlotTurn(engine, battleKey, _side(0, 0, 0, 0), _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 2));
         _assertSlots(0, 1, 2, 3);
         assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 2, "no re-mask after coerced fill");
     }
@@ -441,13 +452,13 @@ contract DoublesEngineTest is DoublesHelper {
         bTeam[2] = _mkMon(1000, 15, weakAttack);
         _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
 
         // One survivor can't fill both: the lower masked lane takes it, the other finds no legal
         // target and exhausts as a tombstone — no infinite re-mask.
-        engine.executeWithSlotMoves(battleKey, _side(0, 0, 0, 0), _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 2));
+        playSlotTurn(engine, battleKey, _side(0, 0, 0, 0), _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 2));
         _assertSlots(0, 1, 2, 1);
         assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 2, "exhausted, not re-masked");
     }
@@ -462,15 +473,21 @@ contract DoublesEngineTest is DoublesHelper {
         _turn0(0, 1, 0, 1);
 
         // A0 kills B0. No replacement exists -> no mask; the slot is exhausted (D6).
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), NO_OP_MOVE_INDEX, 0), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine,
+            battleKey,
+            _side(0, targetBits(B0), NO_OP_MOVE_INDEX, 0),
+            _side(0, targetBits(A0), 0, targetBits(A0))
         );
         assertEq(engine.getBattleContext(battleKey).playerSwitchForTurnFlag, 2, "no switch turn: exhausted");
         recorder.clear();
 
         // Next full turn: B0's lane carries NO_OP filler; only three actors run.
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
+        playSlotTurn(
+            engine,
+            battleKey,
+            _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0),
+            _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(A0))
         );
         uint256 afterMoves;
         for (uint256 i; i < recorder.count(); ++i) {
@@ -488,7 +505,8 @@ contract DoublesEngineTest is DoublesHelper {
         _turn0(0, 1, 0, 1);
 
         // Both A slots try to grab bench mon 2; A0 (faster) wins, A1's switch no-ops.
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             _side(SWITCH_MOVE_INDEX, 2, SWITCH_MOVE_INDEX, 2),
             _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
@@ -501,8 +519,11 @@ contract DoublesEngineTest is DoublesHelper {
         _startDoubles(aTeam, bTeam);
         _turn0(0, 1, 0, 1);
 
-        engine.executeWithSlotMoves(
-            battleKey, _side(SWITCH_MOVE_INDEX, 1, NO_OP_MOVE_INDEX, 0), _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
+        playSlotTurn(
+            engine,
+            battleKey,
+            _side(SWITCH_MOVE_INDEX, 1, NO_OP_MOVE_INDEX, 0),
+            _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0)
         );
         _assertSlots(0, 1, 0, 1);
     }
@@ -517,46 +538,22 @@ contract DoublesEngineTest is DoublesHelper {
         _turn0(0, 1, 0, 1);
 
         // Turn 1: everyone attacks (cost 2), round-end regen +1 -> all at -1.
-        engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), 0, targetBits(B0)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), 0, targetBits(B0)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), -1);
         assertEq(engine.getMonStateForBattle(battleKey, 1, 1, MonStateIndexName.Stamina), -1);
 
         // Turn 2: A0 rests (+1 on AfterMove, +1 at round end -> back to 0 ... capped at 0 by
         // delta<0 guard); the attackers land at -1-2+1 = -2.
-        engine.executeWithSlotMoves(
-            battleKey, _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(B0)), _side(0, targetBits(A0), 0, targetBits(A0))
+        playSlotTurn(
+            engine,
+            battleKey,
+            _side(NO_OP_MOVE_INDEX, 0, 0, targetBits(B0)),
+            _side(0, targetBits(A0), 0, targetBits(A0))
         );
         assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Stamina), 0, "rest + regen");
         assertEq(engine.getMonStateForBattle(battleKey, 0, 1, MonStateIndexName.Stamina), -2, "attacker");
-    }
-
-    /// @dev The result names the winning side, the knockouts and every turn played, the send-in and the last
-    ///      one included.
-    function test_battleCompleteDescribesTheEnd() public {
-        for (uint8 mode = BATTLE_MODE_SINGLES; mode <= BATTLE_MODE_DOUBLES; ++mode) {
-            Mon[] memory bTeam = new Mon[](2);
-            (bTeam[0], bTeam[1]) = (_mkMon(1000, 60, killAttack), _mkMon(1000, 50, killAttack));
-            Mon[] memory frail = new Mon[](2);
-            (frail[0], frail[1]) = (_mkMon(100, 40, weakAttack), _mkMon(100, 30, weakAttack));
-            _startWithMode(frail, bTeam, IRuleset(address(0)), mode);
-            uint256 rest = _side(NO_OP_MOVE_INDEX, 0, NO_OP_MOVE_INDEX, 0);
-            if (mode == BATTLE_MODE_DOUBLES) {
-                _turn0(0, 1, 0, 1);
-                engine.executeWithSlotMoves(battleKey, rest, rest);
-                vm.expectEmit(address(engine));
-                emit Engine.BattleComplete(battleKey, battleResult(BOB, 1, END_KO, 3, 0x0003));
-                engine.executeWithSlotMoves(battleKey, rest, _side(0, targetBits(A0), 0, targetBits(A1)));
-            } else {
-                engine.executeWithMoves(battleKey, SWITCH_MOVE_INDEX, 1, 0, SWITCH_MOVE_INDEX, 1, 0);
-                engine.executeWithMoves(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0, 1, targetBits(A0));
-                engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, 1, 1);
-                vm.expectEmit(address(engine));
-                emit Engine.BattleComplete(battleKey, battleResult(BOB, 1, END_KO, 4, 0x0003));
-                engine.executeWithMoves(battleKey, NO_OP_MOVE_INDEX, 1, 0, 0, 1, targetBits(A0));
-            }
-        }
     }
 
     function test_sideWipe_winnerStopsRemainingActions() public {
@@ -570,8 +567,8 @@ contract DoublesEngineTest is DoublesHelper {
         _turn0(0, 1, 0, 1);
         recorder.clear();
 
-        address winner = engine.executeWithSlotMoves(
-            battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
+        address winner = playSlotTurn(
+            engine, battleKey, _side(0, targetBits(B0), 0, targetBits(B1)), _side(0, targetBits(A0), 0, targetBits(A0))
         );
         assertEq(winner, ALICE, "side wipe -> side 0 wins");
         assertEq(engine.getWinner(battleKey), ALICE);
@@ -620,10 +617,10 @@ contract DoublesEngineTest is DoublesHelper {
     // Entrypoint packing/mode guards
     // ---------------------------------------------------------------------
 
-    /// @dev The singles-shaped manager entrypoints pack one move per side; on a 2-slot battle
+    /// @dev The singles-shaped entrypoint packs one move per side; on a 2-slot battle
     ///      that word would silently half-execute (slot-1 lanes decode as unpopulated), so the
     ///      engine rejects the packing/mode mismatch instead.
-    function test_singlesEntrypointsRejectTwoSlotBattles() public {
+    function test_singlesEntrypointRejectsTwoSlotBattles() public {
         Mon[] memory aTeam = new Mon[](2);
         aTeam[0] = _mkMon(1000, 20, killAttack);
         aTeam[1] = _mkMon(1000, 10, killAttack);
@@ -632,21 +629,13 @@ contract DoublesEngineTest is DoublesHelper {
         bTeam[1] = _mkMon(1000, 1, weakAttack);
         _startDoubles(aTeam, bTeam);
 
-        vm.expectRevert(Engine.WrongBattleMode.selector);
-        engine.executeWithMoves(battleKey, SWITCH_MOVE_INDEX, uint104(1), 0, SWITCH_MOVE_INDEX, uint104(2), 0);
-
-        // executeWithSingleMove rejects at its own flag check: 2-slot flags are 2 or
-        // 0x80|mask, never the 0/1 a single-player singles turn requires.
-        vm.expectRevert(Engine.NotSinglePlayerTurn.selector);
-        engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, uint104(1), 0);
-
         uint256[] memory entries = new uint256[](1);
         vm.expectRevert(Engine.WrongBattleMode.selector);
         engine.executeBatchedTurns(battleKey, entries);
     }
 
-    /// @dev ...and the slot-shaped entrypoints reject singles battles (the reverse mismatch).
-    function test_slotEntrypointsRejectSinglesBattles() public {
+    /// @dev ...and the slot-shaped entrypoint rejects singles battles (the reverse mismatch).
+    function test_slotEntrypointRejectsSinglesBattles() public {
         Mon[] memory team = new Mon[](2);
         team[0] = _mkMon(1000, 20, killAttack);
         team[1] = _mkMon(1000, 10, killAttack);
@@ -658,17 +647,12 @@ contract DoublesEngineTest is DoublesHelper {
         vm.warp(vm.getBlockTimestamp() + 1);
 
         vm.expectRevert(Engine.WrongBattleMode.selector);
-        engine.executeWithSlotMoves(
+        playSlotTurn(
+            engine,
             battleKey,
             _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1),
             _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1)
         );
-
-        uint256[] memory entries = new uint256[](2);
-        entries[0] = _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1);
-        entries[1] = _side(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1);
-        vm.expectRevert(Engine.WrongBattleMode.selector);
-        engine.executeBatchedSlotTurns(battleKey, entries);
     }
 
     function test_executeBatchedSlotTurns_callerAndShapeGuards() public {
