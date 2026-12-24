@@ -48,8 +48,8 @@ contract EngineAndPeriphery is Script {
         deployedContracts.push(DeployData({name: "ENGINE", contractAddress: address(engine)}));
 
         // The previously-deployed registry players migrate their progression from. This is
-        // network-specific, so deploy.py injects PREV_GACHA_TEAM_REGISTRY (read from munch's
-        // address.ts for the target network). Defaults to address(0) (migration disabled) for
+        // network-specific, so deploy.py injects PREV_GACHA_TEAM_REGISTRY (read from
+        // deployments.json for the target network). Defaults to address(0) (migration disabled) for
         // ad-hoc forge runs rather than baking in a stale, network-wrong literal.
         address previousGachaRegistry = vm.envOr("PREV_GACHA_TEAM_REGISTRY", address(0));
         GachaTeamRegistry gachaTeamRegistry = new GachaTeamRegistry(

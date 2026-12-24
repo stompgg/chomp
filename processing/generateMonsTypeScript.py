@@ -6,19 +6,18 @@ Script to combine mons.csv, moves.csv, and abilities.csv into a TypeScript const
 import csv
 import json
 import re
-import sys
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Dict, List, Any
 
 from types_enum import REAL_TYPE_NAMES
 from packMoves import find_json_moves, inline_params_from_csv, pack_move, parse_constants
-from createAddressAndABIs import to_screaming_snake_case
+from addressBook import address_key as to_screaming_snake_case
 
 
 def to_address_key(name: str) -> str:
     """Address-registry key for a move/ability display name. Shares the slugifier with
-    createAddressAndABIs so `Address.X` here always names a key that exists there."""
+    addressBook so `Address.X` here always names a key that exists there."""
     return to_screaming_snake_case(name)
 
 
@@ -560,8 +559,8 @@ def collapse_frame_arrays(json_str: str) -> str:
     )
 
 
-def generate_typescript_const(data: Dict[int, Dict[str, Any]], output_file: str):
-    """Generate TypeScript const declaration and write to file."""
+def render_mons(data: Dict[int, Dict[str, Any]]) -> str:
+    """The text of mon.ts."""
     json_str = json.dumps(data, indent=2, ensure_ascii=False)
 
     # Collapse frame arrays to single lines
@@ -726,14 +725,11 @@ for (const monData of Object.values(MonMetadata)) {{
 }}
 """
 
-    with open(output_file, "w", encoding="utf-8") as f:
-        f.write(typescript_content)
+    return typescript_content
 
 
-def generate_non_standard_sprites_file(
-    sprites: Dict[str, Dict[str, Any]], output_file: str
-):
-    """Generate TypeScript file for non-standard attack sprites not matched to any mon's moves."""
+def render_non_standard_sprites(sprites: Dict[str, Dict[str, Any]]) -> str:
+    """The text of non-standard-sprites.ts: non-standard attack sprites not matched to any mon's moves."""
     json_str = json.dumps(sprites, indent=2, ensure_ascii=False)
 
     # Collapse frame arrays to single lines
@@ -745,114 +741,36 @@ import {{ SpriteAnimationConfig }} from '../types/animation';
 export const NonStandardAttackSprites: Record<string, SpriteAnimationConfig> = {json_str};
 """
 
-    with open(output_file, "w", encoding="utf-8") as f:
-        f.write(typescript_content)
+    return typescript_content
 
 
-def run() -> bool:
-    """Run TypeScript generation. Returns True on success, False on failure."""
-    # Data is in drool/ directory (sibling to processing/)
-    base_path = Path(__file__).parent.parent / "drool"
+def generate(chomp: Path) -> Dict[str, str]:
+    """{file name: text} for the client files built from drool/."""
+    drool = chomp / "drool"
+    imgs = drool / "imgs"
 
-    files = {
-        "mons": base_path / "mons.csv",
-        "moves": base_path / "moves.csv",
-        "abilities": base_path / "abilities.csv",
-        "spritesheet": base_path / "imgs" / "spritesheet.json",
-        "shadow": base_path / "imgs" / "mon_shadow.json",
-        "attack_spritesheet": base_path
-        / "imgs"
-        / "attacks"
-        / "attack_spritesheet.json",
-        "non_standard_spritesheet": base_path
-        / "imgs"
-        / "attacks"
-        / "non_standard_spritesheet.json",
-        "own_spritesheets": base_path / "imgs" / "attacks" / "own_spritesheets.json",
+    def optional(path: Path) -> Dict[str, Any]:
+        return read_json(str(path)) if path.exists() else {}
+
+    attack_sheets = read_json(str(imgs / "attacks" / "attack_spritesheet.json"))
+    non_standard_sheets = optional(imgs / "attacks" / "non_standard_spritesheet.json")
+    own_sheets = optional(imgs / "attacks" / "own_spritesheets.json")
+
+    mons = read_mons_data(
+        str(drool / "mons.csv"), read_json(str(imgs / "spritesheet.json")), optional(imgs / "mon_shadow.json")
+    )
+    unpacked = [mon["name"] for mon in mons.values() if not {"frontIdle", "backIdle", "mini"} <= mon["sprites"].keys()]
+    if unpacked:
+        raise RuntimeError(
+            f"no packed sprites for {', '.join(unpacked)}: run createMonSpritesheets.py, then createMonShadows.py"
+        )
+    moves, move_keys = read_moves_data(
+        str(drool / "moves.csv"), attack_sheets, non_standard_sheets, own_sheets, find_json_moves(str(chomp / "src"))
+    )
+    abilities = read_abilities_data(str(drool / "abilities.csv"))
+    return {
+        "mon.ts": render_mons(combine_data(mons, moves, abilities)),
+        "non-standard-sprites.ts": render_non_standard_sprites(
+            find_non_standard_sprites(attack_sheets, non_standard_sheets, move_keys)
+        ),
     }
-
-    # Determine output location. Generated artifacts are quarantined under generated/;
-    # data/ (still present, with hand-written files) is the "munch is checked out" guard.
-    game_dir = base_path.parent.parent
-    munch_data_dir = game_dir / "munch" / "src" / "app" / "data"
-    munch_generated_dir = game_dir / "munch" / "src" / "app" / "generated"
-    munch_output = munch_generated_dir / "mon.ts"
-    output_file = munch_output if munch_data_dir.exists() else base_path / "mon_data.ts"
-    print(f"Output target: {output_file}")
-
-    # Verify required input files exist (see `optional`)
-    optional = {"non_standard_spritesheet", "own_spritesheets", "shadow"}
-    required_files = {k: v for k, v in files.items() if k not in optional}
-    missing = [name for name, path in required_files.items() if not path.exists()]
-    if missing:
-        print(f"Error: Missing files: {', '.join(missing)}")
-        return False
-
-    print("Reading CSV files and spritesheet data...")
-
-    spritesheet_data = read_json(str(files["spritesheet"]))
-    attack_spritesheet_data = read_json(str(files["attack_spritesheet"]))
-
-    # Ground-shadow metadata (per-mon footprint + frames); optional.
-    shadow_data = read_json(str(files["shadow"])) if files["shadow"].exists() else {}
-    if shadow_data:
-        print(f"  ✓ Loaded ground shadows for {len(shadow_data)} mons")
-
-    # Load non-standard spritesheet if it exists
-    non_standard_spritesheet_data = {}
-    if files["non_standard_spritesheet"].exists():
-        non_standard_spritesheet_data = read_json(
-            str(files["non_standard_spritesheet"])
-        )
-        print(f"  ✓ Loaded non-standard attack spritesheet")
-
-    # Moves packed into a file of their own; optional.
-    own_path = files["own_spritesheets"]
-    own_spritesheet_data = read_json(str(own_path)) if own_path.exists() else {}
-
-    # Inline-move JSON definitions (for inlineKey identity); src/ sits next to drool/.
-    json_moves = find_json_moves(str(base_path.parent / "src"))
-
-    mons_data = read_mons_data(str(files["mons"]), spritesheet_data, shadow_data)
-    moves_by_mon, all_move_keys = read_moves_data(
-        str(files["moves"]), attack_spritesheet_data, non_standard_spritesheet_data,
-        own_spritesheet_data, json_moves
-    )
-    abilities_by_mon = read_abilities_data(str(files["abilities"]))
-
-    print(
-        f"Loaded {len(mons_data)} mons, moves for {len(moves_by_mon)} mons, abilities for {len(abilities_by_mon)} mons"
-    )
-
-    combined_data = combine_data(mons_data, moves_by_mon, abilities_by_mon)
-    generate_typescript_const(combined_data, str(output_file))
-    print(f"✅ Generated TypeScript const in {output_file}")
-
-    # Find and generate non-standard sprites not matched to any mon's moves
-    non_standard = find_non_standard_sprites(
-        attack_spritesheet_data, non_standard_spritesheet_data, all_move_keys
-    )
-    if non_standard:
-        non_standard_output = (
-            munch_generated_dir / "non-standard-sprites.ts"
-            if munch_data_dir.exists()
-            else base_path / "non_standard_sprites.ts"
-        )
-        generate_non_standard_sprites_file(non_standard, str(non_standard_output))
-        print(
-            f"✅ Generated non-standard sprites ({len(non_standard)} animations) in {non_standard_output}"
-        )
-    else:
-        print("✅ All non-standard spritesheet animations matched to moves")
-
-    return True
-
-
-def main():
-    """CLI entry point."""
-    if not run():
-        sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()

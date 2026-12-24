@@ -4,9 +4,9 @@ Meta-script to orchestrate the full deployment pipeline:
 1. Validate move contracts against CSV data
 2. Generate Solidity deploy scripts (script/mons/Setup<Mon>.s.sol)
 3. Run the forge scripts -> parse output -> update .env (raw addresses)
-4. Run the TypeScript generators (addresses/ABIs -> deployments.json + munch/belch
-   address.ts; mon data, event layouts, EIP-712 meta)
-5. Run the transpiler (sol2ts.py) to generate TypeScript from Solidity
+4. Record the addresses in deployments.json and rebuild munch's and belch's files (sync.py)
+
+To rebuild the client files without deploying, run sync.py by itself.
 
 Usage:
     python processing/deploy.py [--rpc-url <RPC_URL>] --testnet|--mainnet
@@ -17,7 +17,6 @@ import getpass
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -25,7 +24,8 @@ from pathlib import Path
 # Add processing directory to path for local imports
 sys.path.insert(0, str(Path(__file__).parent))
 
-from addressPacking import collect_inline_move_addresses, pack_inline_ability_addresses
+from addressBook import add_deploy
+from sync import sync
 
 
 # Constants
@@ -62,17 +62,6 @@ def print_banner(text: str) -> None:
     print(f"{'='*60}")
 
 
-def run_step(label: str, fn, dry_run: bool = False) -> None:
-    """Run one in-process pipeline step. `fn` is a callable that returns falsy or
-    raises on failure. Raises RuntimeError so main()'s handler exits non-zero."""
-    print_banner(f"Running {label}")
-    if dry_run:
-        print(f"[DRY RUN] Would run {label}")
-        return
-    if fn() is False:
-        raise RuntimeError(f"{label} failed")
-
-
 def parse_deploy_data(output: str) -> list[tuple[str, str]]:
     """Parse DeployData output from forge script."""
     pattern = r'DeployData\(\{\s*name:\s*"([^"]+)",\s*contractAddress:\s*(0x[a-fA-F0-9]+)\s*\}\)'
@@ -101,54 +90,6 @@ def update_env_file(matches: list[tuple[str, str]], env_path: Path):
     with open(env_path, 'w') as f:
         for key in sorted(existing.keys()):
             f.write(f"{key}={existing[key]}\n")
-
-
-# Bookkeeping key in .env recording which network the current address record belongs to.
-ENV_NETWORK_KEY = "DEPLOY_NETWORK"
-
-
-def set_env_network(env_path: Path, network: str) -> None:
-    """Stamp .env with the network its addresses belong to, so a later --skip-forge
-    regeneration can refuse to emit the wrong network's addresses from it."""
-    lines: list[str] = []
-    found = False
-    if env_path.exists():
-        for line in env_path.read_text().splitlines():
-            if line.strip().startswith(f"{ENV_NETWORK_KEY}="):
-                lines.append(f"{ENV_NETWORK_KEY}={network}")
-                found = True
-            else:
-                lines.append(line)
-    if not found:
-        lines.insert(0, f"{ENV_NETWORK_KEY}={network}")
-    env_path.write_text("\n".join(lines) + "\n")
-
-
-def read_env_network(env_path: Path) -> str | None:
-    """Which network .env's address record belongs to (last broadcast), or None if untagged."""
-    if not env_path.exists():
-        return None
-    for line in env_path.read_text().splitlines():
-        if line.strip().startswith(f"{ENV_NETWORK_KEY}="):
-            return line.split('=', 1)[1].strip().lower() or None
-    return None
-
-
-def read_env_addresses(env_path: Path) -> list[tuple[str, str]]:
-    """Read the (NAME, raw-address) pairs from .env — the durable record of the latest
-    broadcast. Only 20-byte 0x-addresses are returned; bookkeeping keys are skipped."""
-    if not env_path.exists():
-        return []
-    pairs: list[tuple[str, str]] = []
-    for line in env_path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith('#') or '=' not in line:
-            continue
-        key, value = line.split('=', 1)
-        value = value.strip()
-        if re.fullmatch(r'0x[0-9a-fA-F]{40}', value):
-            pairs.append((key.strip(), value))
-    return pairs
 
 
 def get_prev_gacha_registry(network: str, chomp_dir: Path) -> str | None:
@@ -235,104 +176,6 @@ def run_forge_script(
     return result.stdout + result.stderr
 
 
-def run_typescript_scripts(
-    network: str,
-    chomp_dir: Path,
-    all_addresses: list[tuple[str, str]],
-    dry_run: bool = False
-):
-    """Pack inline ability/move values into the address list, then run the TypeScript
-    generators in-process (addresses/ABIs, mon data, event layouts, EIP-712 meta)."""
-    from createAddressAndABIs import parse_addresses_from_content, run_main_logic
-    from generateMonsTypeScript import run as run_mons_ts
-    from generate_type_chart import run as run_type_chart
-    from generateTypeMetadata import run as run_type_metadata
-    from generateEventLayouts import main as run_event_layouts
-    from generateEip712Meta import main as run_eip712_meta
-
-    # Pack inline ability addresses (must happen before adding inline moves).
-    all_addresses = pack_inline_ability_addresses(list(all_addresses), chomp_dir)
-
-    # Add packed inline move values to the address list.
-    inline_moves = collect_inline_move_addresses(chomp_dir, all_addresses)
-    if inline_moves:
-        print(f"Adding {len(inline_moves)} inline move packed values to addresses")
-        all_addresses = list(all_addresses) + inline_moves
-
-    # createAddressAndABIs consumes `name=address` lines; reuse its parser for identical
-    # key normalization, then drive its main logic in-process.
-    addresses = parse_addresses_from_content(
-        "\n".join(f"{name}={address}" for name, address in all_addresses)
-    )
-
-    run_step("createAddressAndABIs", lambda: run_main_logic(addresses, network), dry_run)
-    run_step("generateMonsTypeScript", run_mons_ts, dry_run)
-    run_step("generateTypeChart", run_type_chart, dry_run)
-    run_step("generateTypeMetadata", run_type_metadata, dry_run)
-    run_step("generateEventLayouts", run_event_layouts, dry_run)
-    run_step("generateEip712Meta", run_eip712_meta, dry_run)
-
-
-def run_transpiler(chomp_dir: Path, dry_run: bool = False):
-    """Run the Solidity to TypeScript transpiler and sync output to munch."""
-    print_banner("Running transpiler (sol2ts.py)")
-
-    # Wipe transpiler/ts-output entirely before regenerating so renamed/removed/skipped
-    # Solidity files don't leave stale .ts files behind. The transpiler re-copies
-    # transpiler/runtime/ into ts-output/runtime/ as part of its run, so nothing
-    # here needs to be preserved. The subsequent rsync --delete propagates the clean
-    # state to munch.
-    ts_output = chomp_dir / "transpiler" / "ts-output"
-    if ts_output.exists():
-        if dry_run:
-            print(f"[DRY RUN] Would remove {ts_output}")
-        else:
-            shutil.rmtree(ts_output)
-            print(f"Cleaned {ts_output}")
-
-    # Run as module to support relative imports
-    cmd = [
-        sys.executable,
-        "-m", "transpiler",
-        "src",
-        "-o", "transpiler/ts-output",
-        "-d", "src",
-        "--emit-metadata",
-    ]
-
-    if dry_run:
-        print(f"[DRY RUN] Would execute: {' '.join(cmd)}")
-    else:
-        result = subprocess.run(cmd, cwd=chomp_dir)
-        if result.returncode != 0:
-            raise RuntimeError("Transpiler failed")
-
-    # Sync transpiled output to munch's quarantined generated/sim dir, including runtime/ so the
-    # transpiler runtime (base.ts, the assembly shims, etc.) stays authoritative from chomp. Only
-    # runtime/battle-harness.ts is excluded: it's munch-only (the simulator's battle harness, which
-    # chomp doesn't carry), and --delete would otherwise prune it. Chomp's transpiler/runtime/ is
-    # the source of truth for the shared files, so any comments worth keeping must live there.
-    munch_ts_output = chomp_dir.parent / "munch" / "src" / "app" / "generated" / "sim"
-    chomp_ts_output = chomp_dir / "transpiler" / "ts-output"
-
-    if munch_ts_output.exists():
-        print(f"\nSyncing transpiled output to {munch_ts_output}")
-        if dry_run:
-            print(f"[DRY RUN] Would rsync {chomp_ts_output}/ → {munch_ts_output}/ "
-                  "(excluding runtime/battle-harness.ts)")
-        else:
-            result = subprocess.run(
-                ["rsync", "-a", "--delete", "--exclude=runtime/battle-harness.ts",
-                 f"{chomp_ts_output}/", f"{munch_ts_output}/"],
-            )
-            if result.returncode != 0:
-                print("WARNING: Failed to sync transpiled output to munch")
-            else:
-                print("Synced transpiled output to munch")
-    else:
-        print(f"Skipping munch sync: {munch_ts_output} does not exist")
-
-
 def run_deploy(args, network, rpc_url, password, chomp_dir, env_path):
     """Run the full deploy pipeline. Raises RuntimeError on any step failure."""
     # Run validation and Solidity generation.
@@ -358,65 +201,43 @@ def run_deploy(args, network, rpc_url, password, chomp_dir, env_path):
     # Collect all addresses across forge scripts.
     all_addresses: list[tuple[str, str]] = []
 
-    if not args.skip_forge:
-        # Tag .env with this network up front so a later --skip-forge regen sourcing from it
-        # can detect (and refuse) a cross-network mismatch.
-        if not args.dry_run:
-            set_env_network(env_path, network)
+    # Run forge scripts and update .env after each.
+    for script_path in build_script_list(chomp_dir):
+        # EngineAndPeriphery deploys a new GachaTeamRegistry; point it at the prior
+        # one (from the canonical deployments record for this network) so players can migrate.
+        extra_env = None
+        if "EngineAndPeriphery" in script_path:
+            prev_gacha = get_prev_gacha_registry(network, chomp_dir)
+            if prev_gacha:
+                extra_env = {"PREV_GACHA_TEAM_REGISTRY": prev_gacha}
+                print(f"PREVIOUS_REGISTRY for new GachaTeamRegistry = {prev_gacha} ({network})")
 
-        # Run forge scripts and update .env after each.
-        for script_path in build_script_list(chomp_dir):
-            # EngineAndPeriphery deploys a new GachaTeamRegistry; point it at the prior
-            # one (from the canonical deployments record for this network) so players can migrate.
-            extra_env = None
-            if "EngineAndPeriphery" in script_path:
-                prev_gacha = get_prev_gacha_registry(network, chomp_dir)
-                if prev_gacha:
-                    extra_env = {"PREV_GACHA_TEAM_REGISTRY": prev_gacha}
-                    print(f"PREVIOUS_REGISTRY for new GachaTeamRegistry = {prev_gacha} ({network})")
+        output = run_forge_script(
+            script_path,
+            rpc_url,
+            password,
+            chomp_dir,
+            dry_run=args.dry_run,
+            extra_env=extra_env,
+        )
 
-            output = run_forge_script(
-                script_path,
-                rpc_url,
-                password,
-                chomp_dir,
-                dry_run=args.dry_run,
-                extra_env=extra_env,
-            )
+        # Parse and update .env.
+        matches = parse_deploy_data(output)
+        if matches:
+            print(f"\nParsed {len(matches)} contract addresses")
+            all_addresses.extend(matches)
+            if not args.dry_run:
+                update_env_file(matches, env_path)
+                print(f"Updated .env with {len(matches)} addresses")
+        else:
+            print("No DeployData found in output")
 
-            # Parse and update .env.
-            matches = parse_deploy_data(output)
-            if matches:
-                print(f"\nParsed {len(matches)} contract addresses")
-                all_addresses.extend(matches)
-                if not args.dry_run:
-                    update_env_file(matches, env_path)
-                    print(f"Updated .env with {len(matches)} addresses")
-            else:
-                print("No DeployData found in output")
-    elif not args.dry_run:
-        # No fresh broadcast this run: regenerate consumers from .env, the durable record of
-        # the latest broadcast's RAW addresses. Without this, a --skip-forge regen feeds
-        # createAddressAndABIs an empty set, which re-emits whatever stale addresses already
-        # sit in deployments.json — pairing a freshly regenerated ABI with an old contract.
-        env_network = read_env_network(env_path)
-        if env_network and env_network != network:
-            raise RuntimeError(
-                f"{env_path} holds {env_network.upper()} addresses (last broadcast), but this is a "
-                f"{network.upper()} --skip-forge run. Re-broadcast for {network.upper()} first."
-            )
-        all_addresses = read_env_addresses(env_path)
-        if not all_addresses:
-            raise RuntimeError(
-                f"--skip-forge but no deployed addresses found in {env_path}; nothing to generate."
-            )
-        print(f"Loaded {len(all_addresses)} addresses from {env_path} (no forge broadcast this run)")
-
-    # Run TypeScript generation scripts.
-    run_typescript_scripts(network, chomp_dir, all_addresses, dry_run=args.dry_run)
-
-    # Run transpiler to generate TypeScript from Solidity.
-    run_transpiler(chomp_dir, dry_run=args.dry_run)
+    if args.dry_run:
+        print("[DRY RUN] Would record the addresses in deployments.json and sync munch and belch")
+        return
+    add_deploy(chomp_dir, network.upper(), all_addresses)
+    print_banner("Syncing munch and belch")
+    sync()
 
 
 def main():
@@ -446,11 +267,6 @@ def main():
         help='Print commands without executing'
     )
     parser.add_argument(
-        '--skip-forge',
-        action='store_true',
-        help='Skip forge scripts, only run TypeScript generation'
-    )
-    parser.add_argument(
         '--skip-build',
         action='store_true',
         help='Skip validation and Solidity generation (assume already up to date)'
@@ -470,14 +286,14 @@ def main():
     print(f"Sender: {SENDER}")
     print(f"Chomp directory: {chomp_dir}")
 
-    # Prompt for password once (only if running forge scripts)
+    # Prompt for password once 
     password = None
-    if not args.skip_forge and not args.dry_run:
+    if not args.dry_run:
         password = getpass.getpass("Enter keystore password: ")
 
     try:
         run_deploy(args, network, rpc_url, password, chomp_dir, env_path)
-    except RuntimeError as e:
+    except (RuntimeError, subprocess.CalledProcessError) as e:
         print(f"\nERROR: {e}", file=sys.stderr)
         sys.exit(1)
 
