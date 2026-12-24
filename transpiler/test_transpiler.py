@@ -894,6 +894,40 @@ class TestRustValuePositionIncDec(unittest.TestCase):
         self.assertNotIn('inc/dec in value position', out)
 
 
+class TestRustConstantWidth(unittest.TestCase):
+    """A constant wider than the other operand widens the operation, as Solidity types it."""
+
+    def test_wide_constant_is_not_truncated(self):
+        out = _rust('''
+    pragma solidity ^0.8.0;
+    contract Toy {
+        function wide(uint256 x) external pure returns (uint256) { return 0x00010000 | 0x0D | uint16(x); }
+        function narrow(uint256 x) external pure returns (uint16) { return 0x0D | uint16(x); }
+    }
+    ''')
+        self.assertIn('((x.wrapping_to::<u16>()) as u32)', out)
+        self.assertIn('return 13u16 | (x.wrapping_to::<u16>());', out)
+
+
+class TestImports(unittest.TestCase):
+    """A generated file imports only what it uses, so constants load without the simulator."""
+
+    def _ts(self, source: str) -> str:
+        registry = TypeRegistry()
+        registry.discover_from_source(source)
+        return _ts(source, registry)
+
+    def test_constants_and_enums_import_nothing(self):
+        out = self._ts('bytes32 constant MISS = sha256(abi.encode("MoveMiss"));\nuint256 constant ONE = 1;')
+        self.assertNotIn('import', out)
+        self.assertIn('"0x6f6345c78aae6673b83f2eb9bd47536b05ac4786f8c998e4a6259d5a0ef9f21e"', out)
+        self.assertNotIn('import', self._ts('enum E { A, B }'))
+
+    def test_contract_imports_its_base_class(self):
+        out = self._ts('contract C { function f() public pure returns (uint256) { return 1; } }')
+        self.assertIn("import { Contract } from './runtime';", out)
+
+
 class TestYulTokenizerAndParser(unittest.TestCase):
     """The Yul tokenizer and parser on their own."""
 
@@ -1821,7 +1855,28 @@ class TestNumberTyping(unittest.TestCase):
             }''', level=2)
         # lane - 1 can be -1, which wraps under `unchecked`: the subtraction stays bigint.
         self.assertIn('let r: bigint', out)
-        self.assertIn('r = (__BI[lane] - 1n);', out)
+        self.assertIn('r = (BigInt.asUintN(256, __BI[lane] - 1n));', out)
+
+    def test_unchecked_wraps_to_the_solidity_width(self):
+        out = self._gen('''
+            function f(S memory s, int32 damage, uint256 n, uint256 b) public pure returns (uint256 r) {
+                unchecked {
+                    int32 next = s.delta - damage;
+                    s.delta = next;
+                    s.wide *= b;
+                    --n;
+                    r = n ** b;
+                    r = (n & 0xff) + 1;
+                }
+                r = n - 1;
+            }''')
+        self.assertIn('BigInt.asIntN(32, s.delta - damage)', out)
+        self.assertIn('s.wide = BigInt.asUintN(256, s.wide * b);', out)
+        self.assertIn('n = BigInt.asUintN(256, n - 1n);', out)
+        self.assertIn('r = (BigInt.asUintN(256, n ** b));', out)
+        # Proven to fit, and outside the block: no wrap.
+        self.assertIn('r = ((n & 0xffn) + 1n);', out)
+        self.assertIn('r = (n - 1n);', out)
 
     def test_division_by_possible_zero_stays_bigint(self):
         out = self._gen('''

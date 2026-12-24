@@ -486,6 +486,7 @@ mod tests {
     /// turns — and never does with the bit stripped (the pre-fix roster word).
     #[test]
     fn heat_beacon_spreads_burn_only_with_status_lanes() {
+        use chomp_engine::effects::status::BurnStatus::STATUS_CLASS;
         use chomp_engine::Constants::MOVE_CONTEXT_STATUS_LANES;
         use chomp_engine::Engine;
         let r = load_roster(&chomp_root());
@@ -506,7 +507,7 @@ mod tests {
                 }
                 sim.execute_turn(lane, 10 + t, 0, 126, 50 + t, 0);
                 let bk = sim.battle_key;
-                if Engine::getMonStatusClass(&mut sim.world, bk, U256::from(1u64), U256::ZERO) != U256::ZERO {
+                if Engine::getMonStatusClass(&mut sim.world, bk, U256::from(1u64), U256::ZERO) == STATUS_CLASS {
                     return true;
                 }
             }

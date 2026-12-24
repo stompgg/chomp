@@ -261,9 +261,7 @@ class RustExpressionGenerator:
             return f'{self._paren(op.left, l)} {operator} {self._paren(op.right, r)}', BOOL
 
         if operator in ('==', '!=', '<', '<=', '>', '>='):
-            lt = self._infer.infer(op.left)
-            rt_ = self._infer.infer(op.right)
-            common = common_type(lt, rt_)
+            common = self._infer.operand_type(op)
             if common.kind == 'intlit':
                 common = UINT256
             l = self.emit(op.left, common)
@@ -300,9 +298,7 @@ class RustExpressionGenerator:
             return f'{fn}({l}, {exp})', base_t
 
         if operator in ('+', '-', '*', '/', '%'):
-            lt = self._infer.infer(op.left)
-            rt_ = self._infer.infer(op.right)
-            common = common_type(lt, rt_)
+            common = self._infer.operand_type(op)
             if common.kind == 'intlit':
                 common = UINT256
             l = self.emit(op.left, common)
@@ -310,9 +306,7 @@ class RustExpressionGenerator:
             return self._arith(operator, l, r, common, op), common
 
         if operator in ('&', '|', '^'):
-            lt = self._infer.infer(op.left)
-            rt_ = self._infer.infer(op.right)
-            common = common_type(lt, rt_)
+            common = self._infer.operand_type(op)
             if common.kind == 'intlit':
                 common = UINT256
             l = self.emit(op.left, common)

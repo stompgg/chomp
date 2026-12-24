@@ -10,7 +10,7 @@ marks the expressions that can run on numbers without changing a single result:
   ``±(2^53 - 1)``. An operation runs on numbers only when its result range also lies inside the
   result type, so checked arithmetic can never revert there and ``unchecked`` arithmetic can never
   wrap: the integer result is the same under bigint, number and EVM semantics. Anything not proven
-  stays bigint, exactly as before.
+  stays bigint, and wraps explicitly inside ``unchecked``.
 * Bitwise operators and shifts additionally need operands inside the int32 range the JS operators
   work on (shift counts inside ``[0, 31]``); division and modulo need a divisor range excluding 0.
 * A range taken from a declared type rather than proven from the code (storage, struct fields,
@@ -25,6 +25,8 @@ The pass only annotates AST nodes; codegen reads the annotations:
 * ``node._nr``: the node's :class:`Rng` (``None`` when unbounded).
 * ``node._nv``: the constant value of a ``'lit'`` node.
 * ``Identifier._nvar`` / ``VariableDeclaration._nvar``: the resolved :class:`NVar`.
+* ``node._nwrap``: the (signed, bits) an operation inside ``unchecked`` wraps to, when its exact
+  result may not fit.
 * ``FunctionDefinition._nfunc`` / ``FunctionCall._nfunc``: the callee's :class:`NFunc`.
 * ``FunctionDefinition._ncopy``: the number-typed copy (``<name>__n``) emitted after it, for a
   ``copy_methods`` function; ``FunctionCall._ncopy``: True when the call targets that copy (see
@@ -76,6 +78,7 @@ I32_MIN, I32_MAX = -(2 ** 31), 2 ** 31 - 1
 # `__BI[i]` (runtime/base.ts) holds BigInt(i) for 0 <= i < BI_TABLE.
 BI_TABLE = 1024
 _WIDEN_AFTER = 8
+_WRAPPING_OPS = ('+', '-', '*', '**', '++', '--')
 _ASSIGN_OPS = ('=', '+=', '-=', '*=', '/=', '%=', '|=', '&=', '^=', '<<=', '>>=')
 _CMP_OPS = ('<', '>', '<=', '>=', '==', '!=')
 _IDENT_RE = re.compile(r'[A-Za-z_$][A-Za-z0-9_$]*')
@@ -435,6 +438,7 @@ class NumericAnalyzer:
         self.copies: Dict[str, 'NFunc'] = {}
         self._copy_sites: Dict[int, Tuple[FunctionCall, str, List]] = {}
         self._ever_small: Dict[str, List[bool]] = {}
+        self._unchecked = False
         self.contract = contract
         self.registry = registry
         self.bigint_methods = bigint_methods or set()
@@ -776,10 +780,12 @@ class NumericAnalyzer:
         if s is None:
             return
         if isinstance(s, Block):
+            outer, self._unchecked = self._unchecked, self._unchecked or s.is_unchecked
             self._scopes.append({})
             for x in s.statements:
                 self._stmt(x)
             self._scopes.pop()
+            self._unchecked = outer
         elif isinstance(s, VariableDeclarationStatement):
             self._var_decl(s)
         elif isinstance(s, ExpressionStatement):
@@ -973,6 +979,19 @@ class NumericAnalyzer:
             if nf.rets[i] is not None:
                 self._assign(nf.rets[i], r)
 
+    def _wrapped(self, e, op: str, r, t, record: bool):
+        """The range of `e` after the wrap Solidity applies inside ``unchecked``, marking `e` for it."""
+        wraps = (self._unchecked and op in _WRAPPING_OPS and isinstance(t, tuple)
+                 and (r is None or not _fits_type(r, t))
+                 # Counting up one at a time never reaches the end of a wide type.
+                 and not (op == '++' and t[1] >= 64))
+        if record:
+            e._nwrap = t if wraps else None
+        if not wraps:
+            return r
+        full = type_range(t)
+        return Rng(full.lo, full.hi)
+
     # -- expression ranges -------------------------------------------------------------------
 
     def ev(self, e, record: bool = True):
@@ -1082,8 +1101,8 @@ class NumericAnalyzer:
             else:
                 lr, lt = self.ev(e.left, record)
                 rr, rt = self.ev(e.right, record)
-                res = r_binop(op[:-1], lr, rr)
                 t = lt
+                res = self._wrapped(e, op[:-1], r_binop(op[:-1], lr, rr), t, record)
                 e._nop_r = (lr, rr)
             if isinstance(e.left, Identifier):
                 v = self._lookup(e.left.name)
@@ -1111,13 +1130,14 @@ class NumericAnalyzer:
             t = common_type(ta, tb)
         if op == '&' and isinstance(e.left, UnaryOperation) and e.left.operator == '~':
             pass
-        return r_binop(op, a, b), t
+        return self._wrapped(e, op, r_binop(op, a, b), t, record), t
 
     def _ev_unary(self, e: UnaryOperation, record: bool):
         op = e.operator
         if op in ('++', '--'):
             r, t = self.ev(e.operand, record)
             res = r_binop('+' if op == '++' else '-', r, Rng(1, 1)) if r is not None else None
+            res = self._wrapped(e, op, res, t, record)
             if isinstance(e.operand, Identifier):
                 v = self._lookup(e.operand.name)
                 if v is not None and record:
@@ -1134,10 +1154,11 @@ class NumericAnalyzer:
         r, t = self.ev(e.operand, record)
         if op == '!':
             return None, None
+        if op == '-':
+            exact = Rng(-r.hi, -r.lo, r.trusted) if r is not None else None
+            return self._wrapped(e, op, exact, t, record), t
         if r is None:
             return None, t
-        if op == '-':
-            return Rng(-r.hi, -r.lo, r.trusted), t
         if op == '~':
             return Rng(-r.hi - 1, -r.lo - 1, r.trusted), t
         return None, t
@@ -1501,7 +1522,7 @@ class NumericAnalyzer:
         kr = self.cls(e.right)
         if op in _ASSIGN_OPS:
             v = getattr(e.left, '_nvar', None) if isinstance(e.left, Identifier) else None
-            if v is not None and v.num and op != '=':
+            if v is not None and v.num and op != '=' and not getattr(e, '_nwrap', None):
                 lr, rr = getattr(e, '_nop_r', (None, None))
                 mode = binop_num_ok(op[:-1], lr, rr, getattr(e, '_nr', None), v.itype)
                 if mode is not None and self.convertible(e.right):
@@ -1517,6 +1538,8 @@ class NumericAnalyzer:
             return None
         r = getattr(e, '_nr', None)
         t = getattr(e, '_nt', None)
+        if getattr(e, '_nwrap', None):
+            return None
         if kl == 'lit' and kr == 'lit':
             v = self._lit_value(e)
             if v is not None:
@@ -1562,7 +1585,7 @@ class NumericAnalyzer:
         if op in ('++', '--'):
             v = getattr(e.operand, '_nvar', None) if isinstance(e.operand, Identifier) else None
             return 'num' if (v is not None and v.num) else None
-        if op == '-':
+        if op == '-' and not getattr(e, '_nwrap', None):
             r = getattr(e, '_nr', None)
             t = getattr(e, '_nt', None)
             if k == 'lit':

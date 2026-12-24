@@ -14,7 +14,7 @@ from .expression import ExpressionGenerator
 from .statement import StatementGenerator
 from .function import FunctionGenerator
 from .definition import DefinitionGenerator
-from .imports import ImportGenerator
+from .imports import IMPORTABLE_RE, ImportGenerator
 from .contract import ContractGenerator
 
 from ..parser.ast_nodes import SourceUnit
@@ -149,14 +149,7 @@ class TypeScriptCodeGenerator:
 
         # Scan generated content for used viem / runtime-provided names (imports.py
         # routes RUNTIME_PROVIDED members onto the runtime import line).
-        content = '\n'.join(output)
-        for viem_fn in ('keccak256', 'encodePacked', 'encodeAbiParameters',
-                        'decodeAbiParameters', 'parseAbiParameters', 'stringToHex',
-                        '__ik', '__lazyRecord', '__lazyZeroRecord', '__lazyRecordOf',
-                        '__keccakWord', '__keccakAbiWord', '__addrWord',
-                        '__BI', '__nchk', '__bit', '__b2i', '__i2b'):
-            if viem_fn in content:
-                self._ctx.viem_imports_used.add(viem_fn)
+        self._ctx.names_used.update(IMPORTABLE_RE.findall('\n'.join(output)))
 
         # Insert imports at placeholder
         import_lines = self._import_generator.generate(self._ctx.current_file_type)

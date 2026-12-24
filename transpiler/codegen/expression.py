@@ -6,6 +6,7 @@ AST nodes, including literals, identifiers, operators, function calls, and
 member/index access.
 """
 
+import hashlib
 import re
 from typing import Optional, List, TYPE_CHECKING
 
@@ -38,6 +39,13 @@ from ..parser.ast_nodes import (
 
 
 _HEX_LITERAL_RE = re.compile(r'0x[0-9a-fA-F]+')
+
+
+def _abi_string_sha256(text: str) -> str:
+    """``sha256(abi.encode(text))``."""
+    data = text.encode()
+    padded = data.ljust((len(data) + 31) // 32 * 32, b'\0')
+    return '0x' + hashlib.sha256((32).to_bytes(32, 'big') + len(data).to_bytes(32, 'big') + padded).hexdigest()
 
 
 class ExpressionGenerator(BaseGenerator):
@@ -254,6 +262,7 @@ class ExpressionGenerator(BaseGenerator):
         if num_assign is not None:
             return num_assign
 
+        wrap = getattr(op, '_nwrap', None)
         left = self.generate(op.left)
         right = self.generate(op.right)
         operator = op.operator
@@ -268,7 +277,27 @@ class ExpressionGenerator(BaseGenerator):
         if self._needs_parens(op.right):
             right = f'({right})'
 
-        return f'{left} {operator} {right}'
+        if wrap and is_assignment:
+            return f'{left} = {self._wrap(f"{left} {operator[:-1]} {right}", wrap)}'
+        code = f'{left} {operator} {right}'
+        return self._wrap(code, wrap) if wrap else code
+
+    @staticmethod
+    def _wrap(code: str, itype) -> str:
+        """`code` reduced to its Solidity width, as ``unchecked`` arithmetic is."""
+        signed, bits = itype
+        return f'BigInt.as{"Int" if signed else "Uint"}N({bits}, {code})'
+
+    def _wrapped_step(self, op: UnaryOperation) -> str:
+        """``++x`` / ``x--`` as an assignment of the wrapped value."""
+        if not op.is_prefix and not getattr(op, '_neffect', False):
+            raise NotImplementedError(f'the old value of a wrapping {op.operator}')
+        target = op.operand
+        code = self._wrap(f'{self.generate(target)} {op.operator[0]} 1n', op._nwrap)
+        v = getattr(target, '_nvar', None) if isinstance(target, Identifier) else None
+        if v is not None and v.num:
+            return f'{target.name} = {self.big_code_to_num(code, op._nop_r)}'
+        return f'{self.generate(target)} = {code}'
 
     def _generate_null_safe_address_comparison(self, op: BinaryOperation) -> Optional[str]:
         """Generate null-safe address comparison for address(x) == address(0) patterns.
@@ -356,8 +385,14 @@ class ExpressionGenerator(BaseGenerator):
 
     def generate_unary_operation(self, op: UnaryOperation) -> str:
         """Generate TypeScript code for a unary operation."""
+        wrap = getattr(op, '_nwrap', None)
+        if wrap and op.operator in ('++', '--'):
+            step = self._wrapped_step(op)
+            return step if getattr(op, '_neffect', False) else f'({step})'
         operand = self.generate(op.operand)
         operator = op.operator
+        if wrap:
+            return self._wrap(f'{operator}({operand})', wrap)
 
         if op.is_prefix:
             if self._needs_parens(op.operand):
@@ -560,7 +595,7 @@ class ExpressionGenerator(BaseGenerator):
                     return f'keccak256(stringToHex({self.generate(arg)}))'
             return f'keccak256({args})'
         elif name == 'sha256':
-            # Special case: sha256(abi.encode("string")) -> sha256String("string")
+            # Special case: sha256(abi.encode("string")) is a constant
             if len(call.arguments) == 1:
                 arg = call.arguments[0]
                 if isinstance(arg, FunctionCall) and isinstance(arg.function, MemberAccess):
@@ -569,8 +604,8 @@ class ExpressionGenerator(BaseGenerator):
                         arg.function.member == 'encode'):
                         if len(arg.arguments) == 1:
                             inner_arg = arg.arguments[0]
-                            if isinstance(inner_arg, Literal) and inner_arg.kind == 'string':
-                                return f'sha256String({self.generate(inner_arg)})'
+                            if isinstance(inner_arg, Literal) and inner_arg.kind == 'string' and '\\' not in inner_arg.value:
+                                return f'"{_abi_string_sha256(inner_arg.value[1:-1])}"'
             return f'sha256({args})'
         elif name == 'abi':
             return f'abi.{args}'
@@ -991,6 +1026,9 @@ class ExpressionGenerator(BaseGenerator):
 
     def gen_effect(self, expr: Expression) -> str:
         """An expression in statement position: number-native nodes skip the bigint box."""
+        if isinstance(expr, UnaryOperation) and getattr(expr, '_nwrap', None):
+            expr._neffect = True
+            return self.generate_unary_operation(expr)
         if getattr(expr, '_nk', None) == 'num':
             return self._emit_num(expr)
         return self.generate(expr)
@@ -1011,6 +1049,9 @@ class ExpressionGenerator(BaseGenerator):
         if mode is None:
             # Exact in bigint, and the result lies in the variable's (number-safe) range.
             big = f'(BigInt({name}) {bop} {self.generate(op.right)})'
+            wrap = getattr(op, '_nwrap', None)
+            if wrap:
+                big = self._wrap(big, wrap)
             return f'{name} = {self.big_code_to_num(big, getattr(op, "_nr", None))}'
         right = self.gen_num(op.right)
         if bop == '/':
@@ -1045,6 +1086,8 @@ class ExpressionGenerator(BaseGenerator):
             return f'({left} {o} {right})'
         if isinstance(expr, UnaryOperation):
             o = expr.operator
+            if o in ('++', '--') and getattr(expr, '_nwrap', None):
+                return f'({self._wrapped_step(expr)})'
             if o in ('++', '--'):
                 name = expr.operand.name
                 return f'({o}{name})' if expr.is_prefix else f'({name}{o})'

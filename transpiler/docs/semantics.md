@@ -39,7 +39,8 @@ trust a transpiled contract to behave like its on-chain counterpart:
   *are* masked — `uint8(x)` becomes `x & 0xff`, signed casts get two's-
   complement treatment at codegen time via `TypeConverter` — but there is no
   implicit bounds check after every arithmetic op. If you relied on
-  revert-on-overflow as a safety net, add explicit casts or masks.
+  revert-on-overflow as a safety net, add explicit casts or masks. Inside
+  `unchecked { }`, arithmetic does wrap to its Solidity width.
 - **`require` and `revert` are plain `throw`.** `require(cond, "msg")` becomes
   `if (!cond) throw new Error("msg")`; bare `require(cond)` throws
   `"Require failed"`. `revert("msg")` and `revert CustomError(...)` throw
