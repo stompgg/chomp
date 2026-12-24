@@ -213,6 +213,20 @@ contract GachaTeamRegistry is
         _addQuest(preds);
     }
 
+    /// @notice Runs several of this contract's functions in one transaction, as the caller. All or nothing: the first
+    ///         failure reverts with its own error.
+    /// @dev Must stay non-payable: every delegatecall would see the same msg.value.
+    function multicall(bytes[] calldata calls) external {
+        for (uint256 i; i < calls.length; ++i) {
+            (bool ok, bytes memory result) = address(this).delegatecall(calls[i]);
+            if (!ok) {
+                assembly ("memory-safe") {
+                    revert(add(result, 32), mload(result))
+                }
+            }
+        }
+    }
+
     // =====================================================================
     // Team management
     // =====================================================================
