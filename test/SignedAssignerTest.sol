@@ -159,7 +159,7 @@ contract SignedAssignerTest is Test {
         }
     }
 
-    function testFuzz_claimIdSpendableOnce(uint256 claimId, uint128 amount) public {
+    function testFuzz_claimIdSpendableOnce(uint256 claimId, uint48 amount) public {
         vm.assume(amount > 0);
         bytes memory sig = _sign(ALICE, amount, claimId);
 

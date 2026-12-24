@@ -1525,11 +1525,11 @@ contract GachaTeamRegistryTest is Test {
 
     function test_assignPoints_revertsOnOverflow() public {
         _authorizeAssigner(ASSIGNER);
-        // First grant: just under uint128 max.
+        // First grant: just under uint48 max.
         vm.prank(ASSIGNER);
-        gachaTeamRegistry.assignPoints(ALICE, type(uint128).max - 1);
+        gachaTeamRegistry.assignPoints(ALICE, type(uint48).max - 1);
 
-        // Second grant overflows the 128-bit lane.
+        // Second grant overflows the 48-bit lane.
         vm.prank(ASSIGNER);
         vm.expectRevert(PlayerProfile.PointsOverflow.selector);
         gachaTeamRegistry.assignPoints(ALICE, 2);

@@ -480,8 +480,7 @@ contract GachaTeamRegistry is
         } else {
             lanes = _pickLanes(extra, moveSelection, MOVES_PER_MON);
         }
-        uint256 variant = kit & VARIANT_EQUIPPED_BIT == 0 ? 0 : 1;
-        return monId | (uint256(facetId) << 8) | (lanes << 12) | (variant << 28);
+        return monId | (uint256(facetId) << 8) | (lanes << 12) | (((kit >> VARIANT_EQUIPPED_SHIFT) & 1) << 28);
     }
 
     struct MoveBucketCache {
@@ -490,7 +489,8 @@ contract GachaTeamRegistry is
     }
 
     /// @dev Reads a human player's `selectedMoveBitmap` lane for `monId`, caching the bucket word: the raw
-    /// move selection (0 = unconfigured → _resolveCatalogMoves applies default) under the variant bits.
+    /// move selection (0 = unconfigured → _resolveCatalogMoves applies default), then the variant bits,
+    /// with whatever lies above the lane left in.
     function _kitForMonCached(address player, uint256 monId, MoveBucketCache memory cache)
         private
         view
@@ -501,7 +501,7 @@ contract GachaTeamRegistry is
             cache.idx = bucket;
             cache.word = selectedMoveBitmap[player][bucket];
         }
-        return (cache.word >> ((monId % MONS_PER_EXP_BUCKET) * MOVE_SEL_BITS_PER_MON)) & MOVE_LANE_MASK;
+        return cache.word >> ((monId % MONS_PER_EXP_BUCKET) * MOVE_SEL_BITS_PER_MON);
     }
 
     struct FacetBucketCache {
@@ -589,9 +589,7 @@ contract GachaTeamRegistry is
             revert NoMoreStock();
         }
         uint256 cost = numRolls * ROLL_COST;
-        uint256 data = playerData[msg.sender];
-        uint256 currentPoints = uint128(data);
-        playerData[msg.sender] = (data & ~POINTS_MASK_128) | (currentPoints - cost);
+        _spendPoints(msg.sender, cost);
         rolledIds = new uint256[](numRolls);
         _rollInto(rolledIds, 0, 0);
         emit Roll(msg.sender, rolledIds, cost);
@@ -627,8 +625,8 @@ contract GachaTeamRegistry is
 
     /// @notice Self-service, one-shot import of the caller's progression state from
     /// `PREVIOUS_REGISTRY`. Copies, for `msg.sender`:
-    ///   - the packed profile slot verbatim (points, streak, quest day, first-game bonus,
-    ///     timestamps — and the CPU/whitelist flags, since the whole word is copied),
+    ///   - the packed profile slot verbatim (points, variant attempt, streak, quest day, first-game
+    ///     bonus, timestamps — and the CPU/whitelist flags, since the whole word is copied),
     ///   - mon ownership,
     ///   - per-mon exp and facet buckets (unlocked bitmaps + assigned facet),
     ///   - team slots (packed mon ids + the order/live-bitmap word).
@@ -655,13 +653,6 @@ contract GachaTeamRegistry is
         // Global exp postdates earlier registries: one without the getter has none to copy.
         try prev.globalExp(player) returns (uint256 balance) {
             globalExp[player] = balance;
-        } catch {}
-
-        // Variants themselves ride in selectedMoveBitmap. An unrevealed attempt carries over too.
-        try prev.variantAttempts(player) returns (
-            uint64 pendingBlock, uint64 lastAttemptAt, uint8 pendingMonId, uint8 misses
-        ) {
-            variantAttempts[player] = VariantAttempts(pendingBlock, lastAttemptAt, pendingMonId, misses);
         } catch {}
 
         // Ownership — monsOwned is an EnumerableSet, so re-add each id (no slot copy).
@@ -844,8 +835,8 @@ contract GachaTeamRegistry is
         uint256 basePts = won ? POINTS_PER_WIN : POINTS_PER_LOSS;
         uint32 currentTime = uint32(block.timestamp);
 
-        uint256 preservedFlags = packed & (BONUS_AWARDED_BIT | IS_CPU_BIT);
-        uint256 points = packed & POINTS_MASK_128;
+        uint256 preservedFlags = packed & (BONUS_AWARDED_BIT | IS_CPU_BIT | VARIANT_ATTEMPT_MASK);
+        uint256 points = packed & POINTS_MASK;
         uint32 lastFirstGameTs = uint32(packed >> LAST_FIRST_GAME_TS_SHIFT);
         uint32 lastSeenTs = uint32(packed >> LAST_SEEN_TS_SHIFT);
         uint256 streakDay = (packed >> STREAK_DAY_SHIFT) & STREAK_DAY_MASK;
@@ -901,8 +892,8 @@ contract GachaTeamRegistry is
         }
         points += pointsThisBattle;
 
-        // points is bounded by uint128 invariant on the prior balance + a per-battle delta
-        // that's far below 2^128, so no mask needed on writeback.
+        // points is bounded by the uint48 invariant on the prior balance + a per-battle delta
+        // that's far below 2^48, so no mask needed on writeback.
         playerData[player] = preservedFlags | (streakDay << STREAK_DAY_SHIFT)
             | (uint256(lastQuestCompletedDay) << LAST_QUEST_DAY_SHIFT) | (uint256(lastSeenTs) << LAST_SEEN_TS_SHIFT)
             | (uint256(lastFirstGameTs) << LAST_FIRST_GAME_TS_SHIFT) | points;
@@ -1025,12 +1016,12 @@ contract GachaTeamRegistry is
         return _getMonDataBatch(ids);
     }
 
-    function _assertVariantAdmin() internal view override {
-        _checkOwner();
+    function _loadAttempt(address player) internal view override returns (uint80) {
+        return uint80(playerData[player] >> VARIANT_ATTEMPT_SHIFT);
     }
 
-    function _chargePoints(address player, uint256 amount) internal override {
-        _spendPoints(player, amount);
+    function _storeAttempt(address player, uint80 attempt, uint256 cost) internal override {
+        _writeVariantAttempt(player, attempt, cost);
     }
 
     function _assertExpAssigner() internal view override {

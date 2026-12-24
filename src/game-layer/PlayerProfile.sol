@@ -17,7 +17,8 @@ import {IGachaPointsAssigner} from "./IGachaPointsAssigner.sol";
 ///                     drives the streak grace/reset so sub-24h plays still count as activity)
 ///   bits 128-159    : lastFirstGameTimestamp (uint32 seconds — last streak-bonus game;
 ///                     gates the rolling 24h cooldown)
-///   bits 0-127      : pointsBalance (uint128)
+///   bits 48-127     : variant attempt (see Variants)
+///   bits 0-47       : pointsBalance (uint48)
 abstract contract PlayerProfile is IGachaPointsAssigner, Ownable {
     error NotAssigner();
     error PointsOverflow();
@@ -32,7 +33,9 @@ abstract contract PlayerProfile is IGachaPointsAssigner, Ownable {
     uint256 internal constant LAST_SEEN_TS_SHIFT = 160;
     uint256 internal constant LAST_QUEST_DAY_SHIFT = 192;
     uint256 internal constant FIRST_GAME_OF_DAY_COOLDOWN = 1 days;
-    uint256 internal constant POINTS_MASK_128 = (1 << 128) - 1;
+    uint256 internal constant POINTS_MASK = (1 << 48) - 1;
+    uint256 internal constant VARIANT_ATTEMPT_SHIFT = 48;
+    uint256 internal constant VARIANT_ATTEMPT_MASK = ((1 << 80) - 1) << VARIANT_ATTEMPT_SHIFT;
 
     mapping(address => uint256) public playerData;
 
@@ -91,7 +94,7 @@ abstract contract PlayerProfile is IGachaPointsAssigner, Ownable {
     // ----- View accessors -----
 
     function pointsBalance(address player) public view returns (uint256) {
-        return uint128(playerData[player]);
+        return playerData[player] & POINTS_MASK;
     }
 
     function isWhitelistedOpponent(address addr) public view virtual returns (bool) {
@@ -109,18 +112,28 @@ abstract contract PlayerProfile is IGachaPointsAssigner, Ownable {
 
     function _addPoints(address player, uint256 amount) internal {
         uint256 data = playerData[player];
-        uint256 newPoints = (data & POINTS_MASK_128) + amount;
-        if (newPoints > POINTS_MASK_128) {
+        uint256 newPoints = (data & POINTS_MASK) + amount;
+        if (newPoints > POINTS_MASK) {
             revert PointsOverflow();
         }
-        playerData[player] = (data & ~POINTS_MASK_128) | newPoints;
+        playerData[player] = (data & ~POINTS_MASK) | newPoints;
     }
 
     function _spendPoints(address player, uint256 amount) internal {
-        uint256 data = playerData[player];
-        if ((data & POINTS_MASK_128) < amount) {
+        playerData[player] = _debit(playerData[player], amount);
+    }
+
+    /// @dev Takes points out of a loaded `playerData` word.
+    function _debit(uint256 data, uint256 amount) private pure returns (uint256) {
+        if (data & POINTS_MASK < amount) {
             revert InsufficientPoints();
         }
-        playerData[player] = data - amount;
+        return data - amount;
+    }
+
+    /// @dev Writes the variant attempt field and takes `cost` points in one store.
+    function _writeVariantAttempt(address player, uint80 attempt, uint256 cost) internal {
+        uint256 data = _debit(playerData[player], cost);
+        playerData[player] = (data & ~VARIANT_ATTEMPT_MASK) | (uint256(attempt) << VARIANT_ATTEMPT_SHIFT);
     }
 }

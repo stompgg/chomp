@@ -12,7 +12,7 @@
 | `MonExp` | Packed per-mon exp (`packedExpForMon`), level curve, level-up facet draws (`_processLevelUps`), public `getExp` / `getLevel` / `getExpAndLevelsFor*`, assigner-gated `assignExp`. Inherits `Facets` + `PackedTeamStore` because level-ups draw facets and team views need the lane helpers. Subclass hooks: `_assertExpAssigner`, `_monRegistrySize`. |
 | `Quests` | Daily quest pool + packed predicate evaluator. Subclass hook: `_extract` (opcode dispatch implemented by the leaf since it sees Engine + all sub-systems). |
 | `RunRewards` | Pays finished runs and holds the global exp balance (see below). Subclass hooks: `_assertEngine`, `_creditExp`. |
-| `Variants` | Mon variants: alternate palettes (see below). Extends `MonExp`, whose `selectedMoveBitmap` lanes hold them. Subclass hooks: `_assertVariantAdmin`, `_chargePoints`. |
+| `Variants` | Mon variants: alternate palettes (see below). Extends `MonExp`, whose `selectedMoveBitmap` lanes hold them. Subclass hooks: `_loadAttempt`, `_storeAttempt` (its 80 bits of `playerData`). |
 
 The leaf adds: the `onBattleEnd` orchestration (streak / quest / points / exp loop, plus a `_applyExpAndFacetDraws` walk that mirrors `assignExp` but with KO bitmap + streak + event packing), gacha rolling (`firstRoll`/`roll`/`_rollInto`), the per-(user, opponent) CPU phantom facet config, the `getTeams` variant that folds facet deltas in, the `_extract` quest opcode dispatch, and the wiring overrides for every subclass hook. With this split the leaf is ~750 LOC of integration and event-shape concerns; each base is independently auditable.
 
@@ -34,7 +34,8 @@ playerData[address] (1 slot per player):
   bits 192-223  lastQuestCompletedDay (uint32 calendar day)
   bits 160-191  lastSeenTimestamp (uint32 seconds; last battle of ANY kind — drives streak grace/reset)
   bits 128-159  lastFirstGameTimestamp (uint32 seconds; last streak-bonus game — gates the 24h cooldown)
-  bits 0-127    pointsBalance (uint128)
+  bits 48-127   variant attempt: pendingBlock 32 | lastAttemptAt 32 | pendingMonId 8 | misses 8
+  bits 0-47     pointsBalance (uint48)
 
 packedExpForMon[player][monId / 16]: 16 mons × 16 bits each, capped at 65535.
 facetData[player][monId / 16]:        16 mons × 16 bits each
@@ -72,16 +73,18 @@ Both per-mon mappings share the same 16-mon bucketing so `_applyExpAndFacetDraws
 
 **Run rewards (`settleRun`).** The Engine calls this once per finished run (`Engine.playSubGame`) with the battles won. `runRewardConfig` (owner-set through `setRunRewards`) holds eight `[points 8 | globalExp 16]` tiers by battles won, the last covering the rest. The deployed table pays nothing for zero wins; there is no daily limit. Runs give no streak, quest or per-mon exp. `globalExp[player]` is its own slot, not `playerData`'s reserved bits, because `_settleHumanSeat` rebuilds that word. `spendGlobalExp(monIds, amounts)` moves the balance onto owned mons through the same path as `assignExp` (level-ups draw facets) and reverts instead of losing exp to a mon's cap.
 
-**Variants.** One variant (alternate palette) per mon, cosmetic and non-transferable. `attemptVariant(monId)` charges `variantConfig.cost` points for a chance at the variant of an owned, max-level mon; `revealVariant(player)` (callable by anyone) settles it from the next block on. The deploy script sets 16 points, 10%, one attempt per account per day, and a guaranteed win by the 7th attempt in a row. Misses count across mons.
+**Variants.** One variant (alternate palette) per mon, cosmetic and non-transferable. `attemptVariant(monId)` charges `variantConfig.cost` points for a chance at the variant of an owned, max-level mon; `revealVariant(player)` (callable by anyone) settles it from the next block on. The deploy script sets 16 points, 10%, one attempt per account per day, and a guaranteed win on the 7th attempt in a row. Misses count across mons.
 
 - The two steps are deliberate: the roll uses the attempt's own block hash, unknown when paying. A same-transaction roll could be simulated, or reverted on a loss. Don't route it through `IGachaRNG`, whose default mixes in the latest block and would let the revealer choose.
-- A hash stays reachable for 8191 blocks (EIP-2935; about 2h16m at one block a second). An attempt revealed later, or never, is a miss that still counts toward the guarantee. The guaranteed attempt needs no hash, so it can't expire.
-- `setVariantMons(bitmap)` lists the mons whose variant can be won; none are until it is called.
-- `assignVariants(monIds, equipped)` is a free toggle. The equipped bit reaches the battle's roster word (bit 28 of the mon's lane) at no extra storage read; CPU teams never have it.
+- The guaranteed attempt has nothing to roll, so it is granted in the same transaction, with no reveal.
+- A hash stays reachable for 8191 blocks (EIP-2935; about 2h16m at one block a second). An attempt revealed later, or never, is a miss that still counts toward the guarantee.
+- The attempt state shares `playerData` with the points it spends, so an attempt writes one slot. `_settleHumanSeat` rebuilds that word and must keep `VARIANT_ATTEMPT_MASK`.
+- `setVariantMons(bitmap)` lists the mons (ids below 184) whose variant can be won; none are until it is called, and zero turns attempts off.
+- `assignVariants(mons, equipped)` is a free toggle over mon-id bitmaps. The equipped bit reaches the battle's roster word (bit 28 of the mon's lane) at no extra storage read; CPU teams never have it.
 
 **Events.**
 
 - `Roll(address indexed player, uint256[] monIds, uint256 pointsSpent)` — fires on both `firstRoll` (spend = 0) and paid `roll`.
 - `GachaEvent(bytes32 indexed battleKey, uint256 p0Packed, uint256 p1Packed)` — one per battle, carrying both sides' packed payloads (CPU side is 0). Layout sized for `MONS_PER_TEAM` up to 8: points (bits 0-15), per-mon exp gain (bits 16-79, 8 lanes × 8b), per-mon facets unlocked this battle (bits 80-175, 8 lanes × 12-bit bitmap = 1 bit per facet id), `BONUS_*` flags (bits 176-183: `FIRST_ROLL` (bit 0) | `FIRST_GAME` (bit 1) | bit 2 reserved/formerly `HARD_CPU` | `QUEST` (bit 3)), combined exp multiplier (bits 184-191), outcome (bits 192-199: 0=loss, 1=win, 2=draw), `streakDay` (bits 200-202). Lanes saturate so a future tuning blow-up can't bleed into neighbouring fields.
 - `RunSettled(address indexed player, uint256 battlesWon, uint256 points, uint256 globalExp)` and `GlobalExpSpent(address indexed player, uint256[] monIds, uint256[] amounts)`.
-- `VariantAttempt(address indexed player, uint256 monId, uint256 pointsSpent)`, `VariantResult(address indexed player, uint256 monId, bool won, uint256 misses)` and `VariantsAssigned(address indexed player, uint256[] monIds, bool[] equipped)`.
+- `VariantAttempt(address indexed player, uint256 monId, uint256 pointsSpent)`, `VariantResult(address indexed player, uint256 monId, uint256 misses)` (won exactly when `misses` is 0) and `VariantsAssigned(address indexed player, uint256 mons, uint256 equipped)` (mon-id bitmaps).

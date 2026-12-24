@@ -39,11 +39,13 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
     // Per-mon selection field: an 8-bit *set* bitmap (bit i = "catalog lane i is in my battle set").
     // Battle-slot order is derived (ascending lane), not stored. Whole-mon value 0 = unconfigured →
     // resolves to the default lanes [0, MOVES_PER_MON). Stride is 16 bits / 16 mons per bucket to
-    // align with the exp & facet buckets (the high 8 bits hold the mon's variant, see Variants.sol), so
+    // align with the exp & facet buckets (bits 8-9 hold the mon's variant, see Variants.sol; the rest are spare), so
     // migrate() copies all three in one bucket loop and the getTeams/assignMoves bucket math is shared.
     uint256 internal constant MOVE_SEL_BITS_PER_MON = 16;
     uint256 internal constant MOVE_SEL_MASK = 0xFF;
-    uint256 internal constant MOVE_LANE_MASK = 0xFFFF;
+    uint256 internal constant VARIANT_OWNED_BIT = 1 << 8;
+    uint256 internal constant VARIANT_EQUIPPED_SHIFT = 9;
+    uint256 internal constant VARIANT_EQUIPPED_BIT = 1 << VARIANT_EQUIPPED_SHIFT;
     mapping(address player => mapping(uint256 monBucket => uint256 packed)) public selectedMoveBitmap;
 
     // =====================================================================
@@ -253,10 +255,14 @@ abstract contract MonExp is IExpAssigner, Facets, PackedTeamStore {
         return _getMoveSelection(player, monId);
     }
 
+    /// @dev A mon's `selectedMoveBitmap` lane, with whatever lies above it left in.
+    function _kitLane(address player, uint256 monId) internal view returns (uint256) {
+        return selectedMoveBitmap[player][monId / MONS_PER_EXP_BUCKET]
+            >> ((monId % MONS_PER_EXP_BUCKET) * MOVE_SEL_BITS_PER_MON);
+    }
+
     function _getMoveSelection(address player, uint256 monId) internal view returns (uint8) {
-        uint256 bucket = monId / MONS_PER_EXP_BUCKET;
-        uint256 lane = monId % MONS_PER_EXP_BUCKET;
-        uint8 stored = uint8((selectedMoveBitmap[player][bucket] >> (lane * MOVE_SEL_BITS_PER_MON)) & MOVE_SEL_MASK);
+        uint8 stored = uint8(_kitLane(player, monId));
         if (stored == 0) {
             return uint8((uint256(1) << MOVES_PER_MON) - 1);
         }

@@ -9,7 +9,7 @@ import {ITeamRegistry} from "./ITeamRegistry.sol";
 
 /// @notice Owner-managed mon catalog. Mon ids are assigned sequentially by `createMon` so
 /// downstream packed mappings (exp buckets, facet buckets) stay dense.
-abstract contract MonRegistry is ITeamRegistry, Ownable {
+abstract contract MonRegistry is Ownable, ITeamRegistry {
     using EnumerableSetLib for *;
 
     error MonAlreadyCreated();

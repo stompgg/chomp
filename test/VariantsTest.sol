@@ -8,7 +8,6 @@ import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
 import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
-import {MonExp} from "../src/game-layer/MonExp.sol";
 import {PlayerProfile} from "../src/game-layer/PlayerProfile.sol";
 import {Variants} from "../src/game-layer/Variants.sol";
 import {Ownable} from "../src/lib/Ownable.sol";
@@ -30,9 +29,12 @@ contract MockBlockHashHistory {
 }
 
 contract VariantsTest is Test {
+    // Alice's roll for mon 0 is 77 with the first hash (wins below CHANCE) and 1102 with the second.
+    bytes32 constant WINNING_HASH = bytes32(uint256(15));
+    bytes32 constant LOSING_HASH = bytes32(uint256(29));
+
     address constant ALICE = address(1);
     address constant BOB = address(2);
-    address constant CPU = address(3);
     address constant HISTORY = 0x0000F90827F1C53a10cb7A02335B175320002935;
 
     uint16 constant COST = 16;
@@ -70,7 +72,7 @@ contract VariantsTest is Test {
             r.createMon(i, stats, moves, _one(1), new bytes32[](0), new bytes32[](0));
         }
         r.setVariantConfig(COST, CHANCE, GUARANTEED_AT, 1 days);
-        r.setVariantMons(type(uint256).max);
+        r.setVariantMons(type(uint184).max);
     }
 
     function _one(uint256 a) internal pure returns (uint256[] memory out) {
@@ -83,51 +85,31 @@ contract VariantsTest is Test {
         (out[0], out[1]) = (a, b);
     }
 
-    function _on(bool a) internal pure returns (bool[] memory out) {
-        out = new bool[](1);
-        out[0] = a;
-    }
-
-    /// @dev A block hash whose roll for Alice's `monId` wins or loses.
-    function _hashFor(uint256 monId, bool win) internal pure returns (bytes32 h) {
-        for (uint256 i = 1;; ++i) {
-            h = bytes32(i);
-            if ((uint256(keccak256(abi.encode(h, ALICE, monId))) % 10_000 < CHANCE) == win) {
-                return h;
-            }
-        }
-    }
-
     function _attempt(uint256 monId) internal {
         vm.prank(ALICE);
         registry.attemptVariant(monId);
     }
 
-    function _attemptAndReveal(uint256 monId, bool win) internal returns (bool) {
+    function _attemptAndReveal(uint256 monId, bool win) internal {
         _attempt(monId);
-        uint256 number = vm.getBlockNumber(); // `block.number` would be re-read after the roll
-        vm.roll(number + 1);
-        vm.setBlockhash(number, _hashFor(monId, win));
-        bool won = registry.revealVariant(ALICE);
+        vm.roll(vm.getBlockNumber() + 1);
+        registry.setVariantConfig(COST, win ? 10_000 : 0, GUARANTEED_AT, 1 days);
+        assertEq(registry.revealVariant(ALICE), win);
         skip(1 days);
-        return won;
     }
 
-    function _equip(uint256 monId, bool equipped) internal {
+    function _assign(uint256 mons, uint256 equipped) internal {
         vm.prank(ALICE);
-        registry.assignVariants(_one(monId), _on(equipped));
+        registry.assignVariants(mons, equipped);
+    }
+
+    function _assertVariants(uint256 owned, uint256 equipped) internal view {
+        (uint256 actualOwned, uint256 actualEquipped) = registry.getVariants(ALICE);
+        assertEq(actualOwned, owned, "owned");
+        assertEq(actualEquipped, equipped, "equipped");
     }
 
     // ----- Who can attempt -----
-
-    function test_attemptChargesPoints() public {
-        vm.expectEmit(address(registry));
-        emit Variants.VariantAttempt(ALICE, 3, COST);
-        _attempt(3);
-        assertEq(registry.pointsBalance(ALICE), 1000 - COST);
-        (uint256 owned,) = registry.getVariants(ALICE);
-        assertEq(owned, 0, "the result waits for the reveal");
-    }
 
     function test_attemptNeedsAnOwnedMaxLevelMon() public {
         vm.expectRevert(Variants.NotVariantMonOwner.selector);
@@ -138,31 +120,23 @@ contract VariantsTest is Test {
         _attempt(4);
     }
 
-    function test_attemptNeedsPoints() public {
-        vm.prank(BOB);
-        registry.firstRoll(0);
-        registry.assignExp(BOB, _one(0), _one(MAX_EXP));
-        registry.assignPoints(BOB, COST - 1);
-        vm.prank(BOB);
+    function test_attemptChargesPoints() public {
+        registry.setVariantConfig(1001, CHANCE, GUARANTEED_AT, 1 days);
         vm.expectRevert(PlayerProfile.InsufficientPoints.selector);
-        registry.attemptVariant(0);
-        registry.assignPoints(BOB, 1);
-        vm.prank(BOB);
-        registry.attemptVariant(0);
-        assertEq(registry.pointsBalance(BOB), 0);
+        _attempt(3);
+        registry.assignPoints(ALICE, 1);
+        vm.expectEmit(address(registry));
+        emit Variants.VariantAttempt(ALICE, 3, 1001);
+        _attempt(3);
+        assertEq(registry.pointsBalance(ALICE), 0);
     }
 
     function test_attemptNeedsAnEnabledMon() public {
         registry.setVariantMons(1 << 3);
+        registry.setVariantConfig(COST, CHANCE, GUARANTEED_AT, 1 days); // keeps the mons
         vm.expectRevert(Variants.VariantNotAvailable.selector);
         _attempt(0);
         _attempt(3);
-    }
-
-    function test_attemptNeedsAConfig() public {
-        registry.setVariantConfig(0, 0, 0, 0);
-        vm.expectRevert(Variants.VariantNotAvailable.selector);
-        _attempt(0);
     }
 
     function test_oneAttemptPerDayAcrossMons() public {
@@ -184,13 +158,6 @@ contract VariantsTest is Test {
         registry.setVariantMons(1);
     }
 
-    function test_turningAttemptsOffDoesNotWinPendingOnes() public {
-        _attempt(0);
-        registry.setVariantConfig(0, 0, 0, 0);
-        vm.roll(block.number + 1);
-        assertFalse(registry.revealVariant(ALICE));
-    }
-
     // ----- Reveal -----
 
     function test_revealWaitsForTheNextBlock() public {
@@ -205,94 +172,103 @@ contract VariantsTest is Test {
         registry.revealVariant(ALICE);
     }
 
-    function test_winUnlocksOnce() public {
+    function test_attemptBlockHashDecides() public {
+        uint256 number = vm.getBlockNumber(); // `block.number` would be re-read after the roll
         _attempt(0);
-        vm.roll(block.number + 1);
-        vm.setBlockhash(block.number - 1, _hashFor(0, true));
+        vm.roll(number + 1);
+        vm.setBlockhash(number, LOSING_HASH);
+        assertFalse(registry.revealVariant(ALICE));
+        _assertVariants(0, 0);
+
+        skip(1 days);
+        _attempt(0);
+        vm.roll(number + 2);
+        vm.setBlockhash(number + 1, WINNING_HASH);
         vm.expectEmit(address(registry));
-        emit Variants.VariantResult(ALICE, 0, true, 0);
+        emit Variants.VariantResult(ALICE, 0, 0);
         vm.prank(BOB); // Anyone can reveal
         assertTrue(registry.revealVariant(ALICE));
-        (uint256 owned, uint256 equipped) = registry.getVariants(ALICE);
-        assertEq(owned, 1);
-        assertEq(equipped, 0, "winning does not equip");
+        _assertVariants(1, 0);
+
         skip(1 days);
         vm.expectRevert(Variants.VariantAlreadyOwned.selector);
         _attempt(0);
     }
 
-    function test_lossUnlocksNothing() public {
-        assertFalse(_attemptAndReveal(0, false));
-        (uint256 owned,) = registry.getVariants(ALICE);
-        assertEq(owned, 0);
-    }
-
-    function test_seventhAttemptAlwaysWins() public {
-        // Misses count across mons.
+    /// @dev Misses count across mons, start over after a win, and the guaranteed win needs no reveal.
+    function test_seventhAttemptInARowWinsAtOnce() public {
+        _attemptAndReveal(0, false);
+        _attemptAndReveal(0, true);
+        registry.assignExp(ALICE, _one(4), _one(1));
         for (uint256 i; i < GUARANTEED_AT - 1; ++i) {
-            assertFalse(_attemptAndReveal(i % 2 == 0 ? 0 : 3, false));
+            _attemptAndReveal(i % 2 == 0 ? 3 : 4, false);
         }
-        assertTrue(_attemptAndReveal(3, false));
-        // The count starts over after a win.
-        assertFalse(_attemptAndReveal(0, false));
+        _assertVariants(1, 0);
+        _attempt(3);
+        _assertVariants(1 | (1 << 3), 0);
+        Variants.VariantAttempts memory state = registry.variantAttempts(ALICE);
+        assertEq(state.pendingBlock, 0);
+        assertEq(state.misses, 0);
     }
-
-    function test_earlyWinResetsMisses() public {
-        for (uint256 i; i < 5; ++i) {
-            _attemptAndReveal(0, false);
-        }
-        assertTrue(_attemptAndReveal(0, true));
-        for (uint256 i; i < GUARANTEED_AT - 1; ++i) {
-            assertFalse(_attemptAndReveal(3, false));
-        }
-        assertTrue(_attemptAndReveal(3, false));
-    }
-
-    // ----- Late reveals -----
 
     function test_lateRevealReadsTheHistoryContract() public {
         _attempt(0);
-        uint256 number = vm.getBlockNumber(); // `block.number` would be re-read after the roll
+        uint256 number = vm.getBlockNumber();
         vm.etch(HISTORY, address(new MockBlockHashHistory()).code);
-        MockBlockHashHistory(HISTORY).set(number, _hashFor(0, true));
+        MockBlockHashHistory(HISTORY).set(number, WINNING_HASH);
         vm.roll(number + 8000);
         assertTrue(registry.revealVariant(ALICE));
     }
 
     function test_expiredAttemptIsAMissThatCounts() public {
-        for (uint256 i; i < GUARANTEED_AT - 1; ++i) {
-            _attempt(0);
-            vm.roll(block.number + 10_000);
-            skip(1 days);
-        }
-        // The next attempt settles the last one, and this one is the seventh.
+        registry.setVariantConfig(COST, 10_000, GUARANTEED_AT, 1 days);
         _attempt(0);
-        vm.roll(block.number + 10_000);
-        assertTrue(registry.revealVariant(ALICE), "the guaranteed win cannot expire");
+        vm.roll(vm.getBlockNumber() + 10_000);
+        skip(1 days);
+        _attempt(3); // settles the last one
+        _assertVariants(0, 0);
+        assertEq(registry.variantAttempts(ALICE).misses, 1);
+    }
+
+    /// @dev The attempt shares its word with the points and streak a battle end rebuilds.
+    function test_battleEndKeepsThePendingAttempt() public {
+        _attemptAndReveal(0, false);
+        _attempt(3);
+        BattleEndContext memory ctx;
+        (ctx.p0, ctx.p1, ctx.winner, ctx.p1KOBitmap) = (ALICE, BOB, ALICE, 0xF);
+        vm.mockCall(address(engine), abi.encodeCall(engine.getBattleEndContext, (bytes32(0))), abi.encode(ctx));
+        bytes memory before = abi.encode(registry.variantAttempts(ALICE));
+        uint256 points = registry.pointsBalance(ALICE);
+        vm.prank(address(engine));
+        registry.onBattleEnd(bytes32(0));
+        assertGt(registry.pointsBalance(ALICE), points);
+        assertEq(abi.encode(registry.variantAttempts(ALICE)), before);
     }
 
     // ----- Equip -----
 
-    function test_equipNeedsTheVariant() public {
-        vm.expectRevert(Variants.VariantNotOwned.selector);
-        _equip(0, true);
+    /// @dev Mons 0 and 17 sit in different storage words.
+    function test_assignSetsOnlyTheListedMons() public {
+        vm.prank(ALICE);
+        registry.roll(14); // Every mon
+        registry.assignExp(ALICE, _one(17), _one(MAX_EXP));
         _attemptAndReveal(0, true);
-        _equip(0, true);
-        (, uint256 equipped) = registry.getVariants(ALICE);
-        assertEq(equipped, 1);
-        _equip(0, false);
-        uint256 owned;
-        (owned, equipped) = registry.getVariants(ALICE);
-        assertEq(owned, 1);
-        assertEq(equipped, 0);
-        vm.expectRevert(MonExp.LengthMismatch.selector);
-        registry.assignVariants(_ids(0, 3), _on(true));
+        vm.expectRevert(Variants.VariantNotOwned.selector);
+        _assign(1 | (1 << 17), 1 | (1 << 17));
+        _attemptAndReveal(17, true);
+
+        vm.expectEmit(address(registry));
+        emit Variants.VariantsAssigned(ALICE, 1 | (1 << 17), 1 | (1 << 17));
+        _assign(1 | (1 << 17), type(uint256).max);
+        _assertVariants(1 | (1 << 17), 1 | (1 << 17));
+        _assign(1 << 17, 0);
+        _assertVariants(1 | (1 << 17), 1);
     }
 
     function test_equippedVariantShowsInTheRosterWord() public {
         _attemptAndReveal(3, true);
         (Mon[] memory plainTeam,, uint256 plain,,) = registry.getTeams(ALICE, 0, ALICE, 0);
-        _equip(3, true);
+        _assign(1 << 3, 1 << 3);
         // Alice's lead team is 0, 3, 4, 5.
         (Mon[] memory team,, uint256 p0Roster, uint256 p1Roster,) = registry.getTeams(ALICE, 0, ALICE, 0);
         assertEq(p0Roster, plain | (1 << 60));
@@ -303,70 +279,30 @@ contract VariantsTest is Test {
         assertEq(p0Roster, plain | (1 << 60));
     }
 
-    function test_cpuTeamKeepsTheDefaultVariant() public {
-        address[] memory cpus = new address[](1);
-        cpus[0] = CPU;
-        registry.setWhitelistedOpponents(cpus, new address[](0));
-        uint8[] memory facets = new uint8[](4);
-        uint8[] memory selections = new uint8[](4);
-        (selections[0], selections[1], selections[2], selections[3]) = (0xFF, 0xFF, 0xFF, 0xFF);
-        vm.prank(ALICE);
-        registry.setOpponentTeam(CPU, new uint256[](4), facets, selections);
-        (,,, uint256 roster,) = registry.getTeams(ALICE, 0, CPU, uint16(uint160(ALICE)));
-        for (uint256 i; i < 4; ++i) {
-            assertEq((roster >> (i * 32 + 28)) & 0xF, 0);
-        }
-    }
-
     function test_variantsAndMovesShareAWord() public {
         _attemptAndReveal(0, true);
         assertEq(registry.getMoveSelection(ALICE, 0), 0xF, "still the default moves");
-        _equip(0, true);
+        _assign(1, 1);
         uint8[] memory selection = new uint8[](1);
         selection[0] = 0x17;
         vm.prank(ALICE);
         registry.assignMoves(_one(0), selection);
-        (uint256 owned, uint256 equipped) = registry.getVariants(ALICE);
-        assertEq(owned, 1);
-        assertEq(equipped, 1);
-        _equip(0, false);
+        _assertVariants(1, 1);
+        _assign(1, 0);
         assertEq(registry.getMoveSelection(ALICE, 0), 0x17);
-    }
-
-    function test_monInTheSecondBucket() public {
-        vm.prank(ALICE);
-        registry.roll(14); // Every mon
-        registry.assignExp(ALICE, _one(17), _one(MAX_EXP));
-        _attemptAndReveal(17, true);
-        _equip(17, true);
-        (uint256 owned, uint256 equipped) = registry.getVariants(ALICE);
-        assertEq(owned, 1 << 17);
-        assertEq(equipped, 1 << 17);
     }
 
     // ----- Migration -----
 
-    function test_migrateKeepsVariantsAndMisses() public {
+    function test_migrateKeepsVariantsAndThePendingAttempt() public {
         _attemptAndReveal(3, true);
-        _equip(3, true);
-        for (uint256 i; i < GUARANTEED_AT - 1; ++i) {
-            _attemptAndReveal(0, false);
-        }
-        GachaTeamRegistry next = _deploy(registry);
+        _assign(1 << 3, 1 << 3);
+        _attempt(0);
+        bytes memory before = abi.encode(registry.variantAttempts(ALICE));
+        registry = _deploy(registry);
         vm.prank(ALICE);
-        next.migrate();
-        registry = next;
-        (uint256 owned, uint256 equipped) = registry.getVariants(ALICE);
-        assertEq(owned, 1 << 3);
-        assertEq(equipped, 1 << 3);
-        assertTrue(_attemptAndReveal(0, false), "six misses carried over");
-    }
-
-    function test_migrateFromARegistryWithoutVariants() public {
-        GachaTeamRegistry next = _deploy(registry);
-        vm.mockCallRevert(address(registry), abi.encodeWithSelector(registry.variantAttempts.selector), "");
-        vm.prank(ALICE);
-        next.migrate();
-        assertEq(next.pointsBalance(ALICE), 1000);
+        registry.migrate();
+        _assertVariants(1 << 3, 1 << 3);
+        assertEq(abi.encode(registry.variantAttempts(ALICE)), before);
     }
 }

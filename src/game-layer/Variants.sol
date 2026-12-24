@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
+import {Ownable} from "../lib/Ownable.sol";
 import {MonExp} from "./MonExp.sol";
 
-/// @notice One variant per mon: an alternate palette, purely cosmetic, won by spending points on a max-level mon. Never transferable.
-/// @dev Ownership sits in the spare half of each mon's `selectedMoveBitmap` lane, which a battle start already
-///      loads: [selected moves 8 | owned 1 | equipped 1 | spare 6].
+/// @notice One variant per mon: an alternate palette, purely cosmetic, won by spending points on a max-level mon.
+///         Never transferable.
+/// @dev Needs no storage slot of its own per player: owned and equipped bits sit in each mon's `selectedMoveBitmap`
+///      lane, which a battle start already loads, and the attempt in `playerData`, which paying already writes.
 ///
 ///      An attempt is paid for in one transaction and rolled from the hash of its own block in a later one, so
 ///      nobody can see the result before paying. An attempt whose hash is out of reach is a miss: a refund would
 ///      let players drop their losses.
-abstract contract Variants is MonExp {
+abstract contract Variants is Ownable, MonExp {
     error NotVariantMonOwner();
     error MonNotMaxLevel();
     error VariantNotAvailable();
@@ -21,12 +23,10 @@ abstract contract Variants is MonExp {
     error VariantNotReady();
 
     event VariantAttempt(address indexed player, uint256 monId, uint256 pointsSpent);
-    /// @dev `misses` is the player's count after this result.
-    event VariantResult(address indexed player, uint256 monId, bool won, uint256 misses);
-    event VariantsAssigned(address indexed player, uint256[] monIds, bool[] equipped);
-
-    uint256 internal constant VARIANT_OWNED_BIT = 1 << 8;
-    uint256 internal constant VARIANT_EQUIPPED_BIT = 1 << 9;
+    /// @dev `misses` is the player's count after this result: 0 exactly when the attempt won.
+    event VariantResult(address indexed player, uint256 monId, uint256 misses);
+    /// @dev Bitmaps over mon ids: the mons that were set, and which of them now wear their variant.
+    event VariantsAssigned(address indexed player, uint256 mons, uint256 equipped);
 
     uint256 private constant CHANCE_DENOM = 10_000;
 
@@ -38,38 +38,34 @@ abstract contract Variants is MonExp {
         uint16 chanceBps; // chance to win, out of 10,000
         uint8 guaranteedAt; // this many attempts in a row can't all miss
         uint32 cooldown; // seconds between a player's attempts
+        uint184 mons; // bit per mon id: whether its variant can be won
     }
 
+    /// @dev Packed into 80 bits of `playerData` in this order, low bits first.
     struct VariantAttempts {
-        uint64 pendingBlock; // block of the unrevealed attempt, 0 = none
-        uint64 lastAttemptAt;
+        uint32 pendingBlock; // block of the unrevealed attempt, 0 = none
+        uint32 lastAttemptAt;
         uint8 pendingMonId;
         uint8 misses; // since the player's last win, on any mon
     }
 
     VariantConfig public variantConfig;
 
-    /// @notice Bit per mon id: whether its variant can be won.
-    uint256 public variantMons;
-
-    mapping(address player => VariantAttempts) public variantAttempts;
-
     // ----- Admin -----
 
-    /// @dev A zero `guaranteedAt` turns attempts off; one already paid for still gets its roll.
-    function setVariantConfig(uint16 cost, uint16 chanceBps, uint8 guaranteedAt, uint32 cooldown) external {
-        _assertVariantAdmin();
-        variantConfig = VariantConfig(cost, chanceBps, guaranteedAt, cooldown);
+    function setVariantConfig(uint16 cost, uint16 chanceBps, uint8 guaranteedAt, uint32 cooldown) external onlyOwner {
+        variantConfig = VariantConfig(cost, chanceBps, guaranteedAt, cooldown, variantConfig.mons);
     }
 
-    function setVariantMons(uint256 monBitmap) external {
-        _assertVariantAdmin();
-        variantMons = monBitmap;
+    /// @dev Zero turns attempts off; one already paid for still gets its roll.
+    function setVariantMons(uint184 monBitmap) external onlyOwner {
+        variantConfig.mons = monBitmap;
     }
 
     // ----- Winning one -----
 
-    /// @notice Pays for a chance at `monId`'s variant. The result comes from `revealVariant`, a block later.
+    /// @notice Pays for a chance at `monId`'s variant. The result comes from `revealVariant`, a block later, except
+    ///         that a guaranteed win is granted at once.
     function attemptVariant(uint256 monId) external {
         if (!_isFacetMonOwned(msg.sender, monId)) {
             revert NotVariantMonOwner();
@@ -78,59 +74,65 @@ abstract contract Variants is MonExp {
             revert MonNotMaxLevel();
         }
         VariantConfig memory config = variantConfig;
-        if (config.guaranteedAt == 0 || (variantMons >> monId) & 1 == 0) {
+        if ((config.mons >> monId) & 1 == 0) {
             revert VariantNotAvailable();
         }
-        VariantAttempts memory state = variantAttempts[msg.sender];
+        VariantAttempts memory state = variantAttempts(msg.sender);
         if (block.timestamp < uint256(state.lastAttemptAt) + config.cooldown) {
             revert VariantOnCooldown();
         }
         if (state.pendingBlock != 0) {
-            _settleVariant(msg.sender, state);
+            _rollVariant(msg.sender, state, config.chanceBps);
         }
         if (_kitLane(msg.sender, monId) & VARIANT_OWNED_BIT != 0) {
             revert VariantAlreadyOwned();
         }
 
-        state.pendingBlock = uint64(block.number);
-        state.lastAttemptAt = uint64(block.timestamp);
-        state.pendingMonId = uint8(monId);
-        variantAttempts[msg.sender] = state;
-        _chargePoints(msg.sender, config.cost);
         emit VariantAttempt(msg.sender, monId, config.cost);
+        state.pendingMonId = uint8(monId);
+        state.lastAttemptAt = uint32(block.timestamp);
+        if (uint256(state.misses) + 1 >= config.guaranteedAt) {
+            _settleVariant(msg.sender, state, true);
+        } else {
+            state.pendingBlock = uint32(block.number);
+        }
+        _storeAttempt(msg.sender, _pack(state), config.cost);
     }
 
     /// @notice Settles `player`'s attempt. Anyone can call it, from the block after the attempt.
     function revealVariant(address player) external returns (bool won) {
-        VariantAttempts memory state = variantAttempts[player];
+        VariantAttempts memory state = variantAttempts(player);
         if (state.pendingBlock == 0) {
             revert NoVariantToReveal();
         }
-        won = _settleVariant(player, state);
-        variantAttempts[player] = state;
+        won = _rollVariant(player, state, variantConfig.chanceBps);
+        _storeAttempt(player, _pack(state), 0);
     }
 
     /// @dev Updates `state` in memory; the caller stores it.
-    function _settleVariant(address player, VariantAttempts memory state) private returns (bool won) {
+    function _rollVariant(address player, VariantAttempts memory state, uint256 chanceBps) private returns (bool won) {
         if (block.number <= state.pendingBlock) {
             revert VariantNotReady();
         }
-        VariantConfig memory config = variantConfig;
+        // Not IGachaRNG: its default mixes in the latest block, so the caller could pick when to reveal.
+        bytes32 hash = _blockHash(state.pendingBlock);
+        won = hash != 0
+            && uint256(keccak256(abi.encode(hash, player, uint256(state.pendingMonId)))) % CHANCE_DENOM < chanceBps;
+        _settleVariant(player, state, won);
+    }
+
+    /// @dev Updates `state` in memory; the caller stores it.
+    function _settleVariant(address player, VariantAttempts memory state, bool won) private {
         uint256 monId = state.pendingMonId;
-        won = config.guaranteedAt != 0 && uint256(state.misses) + 1 >= config.guaranteedAt;
-        if (!won) {
-            // Not IGachaRNG: its default mixes in the latest block, so the caller could pick when to reveal.
-            bytes32 hash = _blockHash(state.pendingBlock);
-            won = hash != 0 && uint256(keccak256(abi.encode(hash, player, monId))) % CHANCE_DENOM < config.chanceBps;
-        }
         if (won) {
             state.misses = 0;
-            selectedMoveBitmap[player][monId / MONS_PER_EXP_BUCKET] |= VARIANT_OWNED_BIT << _kitShift(monId);
+            selectedMoveBitmap[player][monId / MONS_PER_EXP_BUCKET] |= VARIANT_OWNED_BIT
+                << ((monId % MONS_PER_EXP_BUCKET) * MOVE_SEL_BITS_PER_MON);
         } else {
             ++state.misses;
         }
         state.pendingBlock = 0;
-        emit VariantResult(player, monId, won, state.misses);
+        emit VariantResult(player, monId, state.misses);
     }
 
     /// @dev Zero when the block is out of reach.
@@ -144,24 +146,44 @@ abstract contract Variants is MonExp {
         }
     }
 
+    /// @notice A player's unrevealed attempt (`pendingBlock` 0 = none), cooldown anchor and miss count.
+    function variantAttempts(address player) public view returns (VariantAttempts memory) {
+        uint256 data = _loadAttempt(player);
+        return VariantAttempts(uint32(data), uint32(data >> 32), uint8(data >> 64), uint8(data >> 72));
+    }
+
+    function _pack(VariantAttempts memory state) private pure returns (uint80) {
+        return uint80(state.pendingBlock) | (uint80(state.lastAttemptAt) << 32) | (uint80(state.pendingMonId) << 64)
+            | (uint80(state.misses) << 72);
+    }
+
     // ----- Showing it off -----
 
-    /// @notice Picks which of the caller's mons wear their variant. Free, and changes nothing but looks.
-    function assignVariants(uint256[] calldata monIds_, bool[] calldata equipped) external {
-        if (monIds_.length != equipped.length) {
-            revert LengthMismatch();
-        }
-        for (uint256 i; i < monIds_.length; ++i) {
-            uint256 monId = monIds_[i];
-            uint256 shift = _kitShift(monId);
-            uint256 word = selectedMoveBitmap[msg.sender][monId / MONS_PER_EXP_BUCKET];
-            if ((word >> shift) & VARIANT_OWNED_BIT == 0) {
-                revert VariantNotOwned();
+    /// @notice Sets which of the caller's mons wear their variant. Free, and changes nothing but looks.
+    /// @param mons Bitmap of the mon ids to set; the others keep what they have.
+    /// @param equipped Bitmap of the ones that wear it.
+    function assignVariants(uint256 mons, uint256 equipped) external {
+        for (uint256 bucket; mons >> (bucket * MONS_PER_EXP_BUCKET) != 0; ++bucket) {
+            uint256 picked = uint16(mons >> (bucket * MONS_PER_EXP_BUCKET));
+            if (picked == 0) {
+                continue;
             }
-            uint256 bit = VARIANT_EQUIPPED_BIT << shift;
-            selectedMoveBitmap[msg.sender][monId / MONS_PER_EXP_BUCKET] = equipped[i] ? word | bit : word & ~bit;
+            uint256 worn = equipped >> (bucket * MONS_PER_EXP_BUCKET);
+            uint256 word = selectedMoveBitmap[msg.sender][bucket];
+            for (uint256 shift; picked != 0; shift += MOVE_SEL_BITS_PER_MON) {
+                if (picked & 1 != 0) {
+                    if ((word >> shift) & VARIANT_OWNED_BIT == 0) {
+                        revert VariantNotOwned();
+                    }
+                    uint256 bit = VARIANT_EQUIPPED_BIT << shift;
+                    word = worn & 1 != 0 ? word | bit : word & ~bit;
+                }
+                picked >>= 1;
+                worn >>= 1;
+            }
+            selectedMoveBitmap[msg.sender][bucket] = word;
         }
-        emit VariantsAssigned(msg.sender, monIds_, equipped);
+        emit VariantsAssigned(msg.sender, mons, equipped & mons);
     }
 
     /// @notice A player's variants as bitmaps over mon ids.
@@ -178,22 +200,10 @@ abstract contract Variants is MonExp {
         }
     }
 
-    // ----- Internals -----
-
-    function _kitShift(uint256 monId) private pure returns (uint256) {
-        return (monId % MONS_PER_EXP_BUCKET) * MOVE_SEL_BITS_PER_MON;
-    }
-
-    /// @dev A mon's `selectedMoveBitmap` lane, with whatever lies above it left in.
-    function _kitLane(address player, uint256 monId) private view returns (uint256) {
-        return selectedMoveBitmap[player][monId / MONS_PER_EXP_BUCKET] >> _kitShift(monId);
-    }
-
     // ----- Subclass hooks -----
 
-    /// @dev Reverts unless the caller is the registry's owner.
-    function _assertVariantAdmin() internal view virtual;
+    function _loadAttempt(address player) internal view virtual returns (uint80);
 
-    /// @dev Takes points from the player, reverting if they have too few.
-    function _chargePoints(address player, uint256 amount) internal virtual;
+    /// @dev Also takes `cost` points from the player, reverting if they have too few.
+    function _storeAttempt(address player, uint80 attempt, uint256 cost) internal virtual;
 }

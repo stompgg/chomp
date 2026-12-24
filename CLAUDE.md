@@ -71,7 +71,7 @@ chomp/
 │   │   ├── Facets.sol              # 12-facet ± stat tradeoff system (abstract)
 │   │   ├── MonExp.sol              # Packed exp, level curve, level-up facet draws, assignExp
 │   │   ├── Quests.sol              # Daily quest pool + packed predicate evaluator (abstract)
-│   │   ├── Variants.sol           # Mon variants (alternate palettes): paid attempts, reveal, equip (cosmetic)
+│   │   ├── Variants.sol            # Mon variants (alternate palettes): paid attempts, reveal, equip (cosmetic)
 │   │   ├── RunRewards.sol          # Points + global exp for finished runs; spending global exp on mons
 │   │   ├── ReturnerGift.sol        # Daily-return points + exp gift contract (assigner)
 │   │   ├── ITeamRegistry.sol       # Public read/write surface that the leaf exposes
