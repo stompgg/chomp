@@ -35,6 +35,7 @@ class TranspilerConfig:
     bigint_methods: Set[str] = field(default_factory=set)
     copy_methods: Set[str] = field(default_factory=set)
     stub_functions: Set[str] = field(default_factory=set)
+    empty_functions: Set[str] = field(default_factory=set)
     raw: dict = field(default_factory=dict)
 
     @classmethod
@@ -111,6 +112,7 @@ class TranspilerConfig:
         cfg.bigint_methods = set(nt.get('bigintMethods', []))
         cfg.copy_methods = set(nt.get('copyMethods', []))
         cfg.stub_functions = set(data.get('stubFunctions', []))
+        cfg.empty_functions = set(data.get('emptyFunctions', []))
         return cfg
 
     def should_skip_file(self, rel_path: str) -> bool:

@@ -152,6 +152,7 @@ export function buildMon(ctx: SimContext, m: HarnessMonConfig): Structs.Mon {
       specialDefense: m.stats.specialDefense,
       type1: m.type1,
       type2: m.type2,
+      critBonus: 0n,
     },
     moves,
     ability,
@@ -239,15 +240,11 @@ export function executeTurn(ctx: SimContext, battleKey: `0x${string}`, input: Tu
   const callObserver = captureCallLog ? new CallTreeObserver(new Set<string>()) : null;
   engine._block.timestamp = engine._block.timestamp + 1n;
   runAsTransaction(HARNESS_MOVE_MANAGER, callObserver ? [callObserver] : [], () => {
-    engine.executeWithMoves(
-      battleKey,
-      BigInt(input.p0MoveIndex),
-      input.p0Salt,
-      input.p0ExtraData ?? 0n,
-      BigInt(input.p1MoveIndex),
-      input.p1Salt,
-      input.p1ExtraData ?? 0n,
-    );
+    const half = (move: number, extra: bigint, salt: bigint) => BigInt(move) | (extra << 8n) | (salt << 24n);
+    engine.executeBatchedTurns(battleKey, [
+      half(input.p0MoveIndex, input.p0ExtraData ?? 0n, input.p0Salt)
+        | (half(input.p1MoveIndex, input.p1ExtraData ?? 0n, input.p1Salt) << 128n),
+    ]);
   });
   const callLog = callObserver?.roots ?? [];
   const storageKey = engine._getStorageKey(battleKey);
@@ -285,6 +282,6 @@ export function executeSlotTurn(ctx: SimContext, battleKey: `0x${string}`, side0
   globalEventStream.clear();
   engine._block.timestamp = engine._block.timestamp + 1n;
   runAsTransaction(HARNESS_MOVE_MANAGER, [], () => {
-    engine.executeWithSlotMoves(battleKey, side0Packed, side1Packed);
+    engine.executeBatchedSlotTurns(battleKey, [side0Packed, side1Packed]);
   });
 }

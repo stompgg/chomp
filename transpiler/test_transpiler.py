@@ -686,6 +686,50 @@ class TestTsStubFunctions(unittest.TestCase):
         self.assertIn('return 1n;', out)
 
 
+class TestTsReturnDefaults(unittest.TestCase):
+    """An unassigned return value is the Solidity zero of its type, so comparing it with zero holds."""
+
+    def test_returns_start_at_the_solidity_zero(self):
+        out = _ts("""
+        pragma solidity ^0.8.0;
+        contract Toy {
+            function f() external pure returns (address w, bytes32 k, bytes memory b, string memory s) {}
+            function g(bool c) external pure returns (address) { if (c) { return address(1); } }
+        }
+        """)
+        self.assertIn('let w: string = "0x' + '0' * 40 + '";', out)
+        self.assertIn('let k: string = "0x' + '0' * 64 + '";', out)
+        self.assertIn('let b: string = "0x";', out)
+        self.assertIn('let s: string = "";', out)
+        self.assertIn('return "0x' + '0' * 40 + '";', out)
+
+
+class TestTsEmptyFunctions(unittest.TestCase):
+    """`emptyFunctions` names bodies whose result is never read: they return defaults, even over assembly."""
+
+    SRC = """
+    pragma solidity ^0.8.0;
+    contract Toy {
+        function pack(uint256[] calldata e) private pure returns (bytes memory p) {
+            assembly { p := calldataload(e.offset) }
+        }
+        function pair() private pure returns (uint256, bytes32) { return (7, bytes32(uint256(9))); }
+        function log() private { pair(); }
+    }
+    """
+
+    def test_empty_bodies_return_defaults(self):
+        out = _ts(self.SRC, empty_functions={'pack', 'pair', 'log'})
+        self.assertIn('pack(e: bigint[]): string {\n    return "0x";\n  }', out)
+        self.assertIn('pair(): [bigint, string] {\n    return [0n, "0x' + '0' * 64 + '"];\n  }', out)
+        self.assertIn('log(): void {\n  }', out)
+
+    def test_unlisted_assembly_still_throws(self):
+        out = _ts(self.SRC)
+        self.assertIn('throw new Error("pack: inline assembly', out)
+        self.assertIn('return [7n,', out)
+
+
 class TestTsCallIndexes(unittest.TestCase):
     """Mapping keys and containers that come from a call still get the interned string key."""
 

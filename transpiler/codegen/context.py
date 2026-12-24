@@ -81,6 +81,8 @@ class CodeGenerationContext:
     copy_methods: Set[str] = field(default_factory=set)
     # Functions whose bodies the simulation never runs; they throw
     stub_functions: Set[str] = field(default_factory=set)
+    # Functions whose result the simulation never reads; they return their type's default
+    empty_functions: Set[str] = field(default_factory=set)
     current_nfunc: Optional[object] = None
 
     # Flags

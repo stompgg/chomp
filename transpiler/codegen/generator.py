@@ -52,6 +52,7 @@ class TypeScriptCodeGenerator:
         bigint_methods: Optional[Set[str]] = None,
         copy_methods: Optional[Set[str]] = None,
         stub_functions: Optional[Set[str]] = None,
+        empty_functions: Optional[Set[str]] = None,
     ):
         """
         Initialize the code generator.
@@ -78,6 +79,7 @@ class TypeScriptCodeGenerator:
         self._ctx.bigint_methods = set(bigint_methods or ())
         self._ctx.copy_methods = set(copy_methods or ())
         self._ctx.stub_functions = set(stub_functions or ())
+        self._ctx.empty_functions = set(empty_functions or ())
         self._registry = registry
 
         # Initialize specialized generators
