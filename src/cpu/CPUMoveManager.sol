@@ -25,52 +25,6 @@ abstract contract CPUMoveManager {
         engine.updateMatchmakers(toApprove, new address[](0));
     }
 
-    /// @notice Off-chain-decision CPU flow: p0 submits BOTH their move and the CPU's move
-    ///         (computed client-side) in one tx, and the engine executes them directly.
-    /// @dev Trust model: the CPU move is not verified. Lying only makes the CPU play worse against
-    ///      p0 (a self-inflicted handicap), so there's no on-chain incentive to cheat in PvE; an
-    ///      off-chain server/replay can still validate the CPU move if rewards depend on it. Committer
-    ///      binding: `msg.sender == p0`.
-    function selectMoveWithCpuMove(
-        bytes32 battleKey,
-        uint8 playerMoveIndex,
-        uint104 playerSalt,
-        uint16 playerExtraData,
-        uint8 cpuMoveIndex,
-        uint16 cpuExtraData
-    ) external {
-        BattleContext memory rctx = ENGINE.getBattleContext(battleKey);
-        (address p0, uint8 winnerIndex, uint8 playerSwitchForTurnFlag) =
-            (rctx.p0, rctx.winnerIndex, rctx.playerSwitchForTurnFlag);
-
-        if (msg.sender != p0) {
-            revert NotP0();
-        }
-        if (winnerIndex != 2) {
-            return;
-        }
-
-        address winner;
-        if (playerSwitchForTurnFlag == 0) {
-            // p0 forced switch — CPU doesn't act.
-            winner = ENGINE.executeWithSingleMove(battleKey, playerMoveIndex, playerSalt, playerExtraData);
-        } else {
-            // Derive the CPU's salt deterministically (no client input needed; off-chain replay
-            // reconstructs it from the same inputs).
-            uint104 cpuSalt = uint104(uint256(keccak256(abi.encode(battleKey, msg.sender, block.timestamp))));
-            if (playerSwitchForTurnFlag == 1) {
-                // CPU forced switch — p0 doesn't act.
-                winner = ENGINE.executeWithSingleMove(battleKey, cpuMoveIndex, cpuSalt, cpuExtraData);
-            } else {
-                winner = ENGINE.executeWithMoves(
-                    battleKey, playerMoveIndex, playerSalt, playerExtraData, cpuMoveIndex, cpuSalt, cpuExtraData
-                );
-            }
-        }
-
-        _afterTurn(battleKey, p0, winner);
-    }
-
     /// @notice One-tx PvE flow: p0 submits the WHOLE game's moves (theirs + the CPU's, computed
     ///         off-chain) plus their own per-turn salt, and the engine executes every turn in one tx —
     ///         collapsing the N per-turn submit txs into one. The player supplies a salt each turn (the
@@ -79,8 +33,8 @@ abstract contract CPUMoveManager {
     ///         (commit-reveal) and never reaches here.
     /// @dev `moves` packs 19 bytes per turn: [p0Move 1 | p0Extra 2 | p0Salt 13 (104-bit) | p1Move 1 |
     ///      p1Extra 2]; the CPU's salt is omitted (0). Raw move indices (the engine applies
-    ///      MOVE_INDEX_OFFSET). The CPU move is unverified — same trust model as `selectMoveWithCpuMove`
-    ///      (lying only handicaps the CPU). Committer binding: `msg.sender == p0`.
+    ///      MOVE_INDEX_OFFSET). The CPU move is unverified: a lie only makes the CPU play worse against p0,
+    ///      and a server can replay the game if rewards depend on it. Committer binding: `msg.sender == p0`.
     function executeGame(bytes32 battleKey, bytes calldata moves) external returns (address winner) {
         BattleContext memory rctx = ENGINE.getBattleContext(battleKey);
         if (msg.sender != rctx.p0) {
@@ -96,37 +50,6 @@ abstract contract CPUMoveManager {
             entries[i] = MoveStreamLib.singlesEntry(moves, i);
         }
         (, winner) = ENGINE.executeBatchedTurns(battleKey, entries);
-        _afterTurn(battleKey, rctx.p0, winner);
-    }
-
-    /// @notice 2-slot (Doubles) analog of selectMoveWithCpuMove: p0 submits their full side
-    ///         word plus the CPU side's two client-computed lanes in one tx. No forced-switch
-    ///         flag dispatch is needed — both side words always land in the engine and a mask
-    ///         turn ignores the non-acting lanes (clients pass NO_OP filler there).
-    /// @param playerSidePacked p0's wire side word: [m0 8 | e0 16 | m1 8 | e1 16 | salt 104].
-    function selectSlotMovesWithCpuMoves(
-        bytes32 battleKey,
-        uint256 playerSidePacked,
-        uint8 cpuMove0,
-        uint16 cpuExtra0,
-        uint8 cpuMove1,
-        uint16 cpuExtra1
-    ) external {
-        BattleContext memory rctx = ENGINE.getBattleContext(battleKey);
-        if (msg.sender != rctx.p0) {
-            revert NotP0();
-        }
-        if (rctx.winnerIndex != 2) {
-            return;
-        }
-
-        // Same deterministic CPU-side salt as the singles flow.
-        uint104 cpuSalt = uint104(uint256(keccak256(abi.encode(battleKey, msg.sender, block.timestamp))));
-        uint256 cpuSidePacked = uint256(cpuMove0) | (uint256(cpuExtra0) << 8) | (uint256(cpuMove1) << 24)
-            | (uint256(cpuExtra1) << 32) | (uint256(cpuSalt) << 48);
-        address winner = ENGINE.executeWithSlotMoves(battleKey, playerSidePacked, cpuSidePacked);
-
-        _afterTurn(battleKey, rctx.p0, winner);
     }
 
     /// @notice One-tx 2-slot PvE flow: p0 submits the whole game's turns and the engine settles
@@ -151,10 +74,5 @@ abstract contract CPUMoveManager {
             (entries[i * 2], entries[i * 2 + 1]) = MoveStreamLib.slotEntry(moves, i);
         }
         (, winner) = ENGINE.executeBatchedSlotTurns(battleKey, entries);
-        _afterTurn(battleKey, rctx.p0, winner);
     }
-
-    /// @notice Post-execute hook. `winner == address(0)` means the battle is still ongoing;
-    ///         otherwise it's the winning player's address. Subclasses override to react.
-    function _afterTurn(bytes32 battleKey, address p0, address winner) internal virtual {}
 }

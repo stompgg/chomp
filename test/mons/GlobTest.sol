@@ -14,7 +14,7 @@ import {GetSlippery} from "../../src/mons/glob/GetSlippery.sol";
 import {HolyMolt} from "../../src/mons/glob/HolyMolt.sol";
 
 import {DoublesHelper} from "../abstract/DoublesHelper.sol";
-import {targetBits} from "../abstract/SlotWire.sol";
+import {playSlotTurn, targetBits} from "../abstract/SlotWire.sol";
 import {CustomAttack} from "../mocks/CustomAttack.sol";
 
 contract GlobTest is DoublesHelper {
@@ -63,7 +63,7 @@ contract GlobTest is DoublesHelper {
 
     /// @dev Only each side's slot 0 acts.
     function _turn(uint8 a, uint16 aExtra, uint8 b) internal {
-        engine.executeWithSlotMoves(battleKey, _side(a, aExtra, REST, 0), _side(b, targetBits(A0), REST, 0));
+        playSlotTurn(engine, battleKey, _side(a, aExtra, REST, 0), _side(b, targetBits(A0), REST, 0));
     }
 
     function _isBlessed() internal view returns (bool up) {

@@ -9,7 +9,7 @@ import {IRuleset} from "../../../src/IRuleset.sol";
 import {IEffect} from "../../../src/effects/IEffect.sol";
 import {UnstableField} from "../../../src/effects/battlefield/UnstableField.sol";
 
-import {sideWord, targetBits} from "../../abstract/SlotWire.sol";
+import {playForcedSwitch} from "../../abstract/SlotWire.sol";
 import {FieldHarness} from "./FieldHarness.sol";
 
 /// @notice UnstableField: every live active is dragged out for a random benched mon at round end.
@@ -65,7 +65,7 @@ contract UnstableFieldTest is FieldHarness {
         assertEq(engine.getMonStateForBattle(battleKey, 0, _active(A0), MonStateIndexName.IsKnockedOut), 0);
 
         // Bob sends in his last mon on the forced-switch turn (no effects run there).
-        engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, 0, 1);
+        playForcedSwitch(engine, battleKey, 0, 1);
         assertEq(_active(B0), 1, "Bob's replacement arrives untouched by the field");
     }
 

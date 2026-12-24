@@ -228,10 +228,9 @@ Every battle runs in one of three modes (a `uint8` in `BattleConfig.battleMode`,
    - **Built-in dual-signed buffer** (default PvP): `moveManager == BUILTIN_DUAL_SIGNED_MANAGER`
      (`0x5165`) routes through the Engine's own buffer — `submitTurnMoves` / `submitSlotTurnMoves`
      stage a signature-checked turn; `executeBuffered` drains it.
-   - **External move manager** (the CPU host, or a test): singles turns via `executeWithMoves` /
-     `executeWithSingleMove` (forced switches).
-   - **2-slot turns**: `executeWithSlotMoves(key, side0Packed, side1Packed)` (one packed word per
-     side); whole-game replays via `executeBatchedTurns` / `executeBatchedSlotTurns`.
+   - **External move manager** (the CPU host, or a test): `executeBatchedTurns` / `executeBatchedSlotTurns`, any number
+     of turns per call. A singles entry packs both sides; a 2-slot turn is one packed word per side. The simulators and
+     tests play single turns as batches of one (`playTurn` / `playSlotTurn` in `test/abstract/SlotWire.sol`).
 4. **Turn Resolution**:
    - **Singles**: RNG from both salts → priority player (higher move priority; effective speed
      tie-break; `rng % 2` on a full tie) → RoundStart effects → priority move → AfterMove / stamina

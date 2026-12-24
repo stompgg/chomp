@@ -14,6 +14,7 @@ import {PanicStatus} from "../../../src/effects/status/PanicStatus.sol";
 import {SleepStatus} from "../../../src/effects/status/SleepStatus.sol";
 import {ZapStatus} from "../../../src/effects/status/ZapStatus.sol";
 
+import {playForcedSwitch} from "../../abstract/SlotWire.sol";
 import {FieldHarness} from "./FieldHarness.sol";
 
 /// @notice ElementalField: every status-free live active picks up a random status at round end.
@@ -130,7 +131,7 @@ contract ElementalFieldTest is FieldHarness {
         _singlesTurn(0, 0, SALT_B0_BURN, NO_OP_MOVE_INDEX, 0, 0);
 
         // Bob's replacement arrives on a forced-switch turn, which runs no effects at all.
-        engine.executeWithSingleMove(battleKey, SWITCH_MOVE_INDEX, 0, 1);
+        playForcedSwitch(engine, battleKey, 0, 1);
         assertEq(_active(B0), 1, "Bob switched in mon 1");
         assertEq(_statusClass(1, 1), 0, "no status is applied on a forced-switch turn");
     }

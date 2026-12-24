@@ -14,7 +14,7 @@ import {BurnStatus} from "../src/effects/status/BurnStatus.sol";
 import {FrostbiteStatus} from "../src/effects/status/FrostbiteStatus.sol";
 import {IMatchmaker} from "../src/matchmaker/IMatchmaker.sol";
 
-import {defaultBattle} from "./abstract/SlotWire.sol";
+import {defaultBattle, playSlotTurn, playTurn} from "./abstract/SlotWire.sol";
 import {ChaosDamage, ChaosEverything, ChaosMove, ChaosRounds, ChaosSwitches} from "./mocks/ChaosKit.sol";
 import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 
@@ -98,13 +98,13 @@ contract BattleMirrorTest is Test {
                 (_choose(key, mode, flag, 0, seed, turn), _choose(key, mode, flag, 1, seed, turn));
             uint104 salt = uint104(turn + 1);
             if (mode == BATTLE_MODE_SINGLES) {
-                _singles(straight, key, flag, side0, side1, salt);
-                _singles(mirror, mirrorKey, flag == 2 ? 2 : flag ^ 1, _flip(side1), _flip(side0), salt);
+                _singles(straight, key, side0, side1, salt);
+                _singles(mirror, mirrorKey, _flip(side1), _flip(side0), salt);
                 entries.push(side0 | (uint256(salt) << 24) | (side1 << 128) | (uint256(salt) << 152));
             } else {
                 uint256 s = uint256(salt) << 48;
-                straight.executeWithSlotMoves(key, side0 | s, side1 | s);
-                mirror.executeWithSlotMoves(mirrorKey, _flip(side1) | s, _flip(side0) | s);
+                playSlotTurn(straight, key, side0 | s, side1 | s);
+                playSlotTurn(mirror, mirrorKey, _flip(side1) | s, _flip(side0) | s);
                 entries.push(side0 | s);
                 entries.push(side1 | s);
             }
@@ -181,13 +181,8 @@ contract BattleMirrorTest is Test {
         }
     }
 
-    function _singles(Engine engine, bytes32 key, uint256 flag, uint256 m0, uint256 m1, uint104 salt) internal {
-        if (flag == 2) {
-            engine.executeWithMoves(key, uint8(m0), salt, uint16(m0 >> 8), uint8(m1), salt, uint16(m1 >> 8));
-        } else {
-            uint256 m = flag == 0 ? m0 : m1;
-            engine.executeWithSingleMove(key, uint8(m), salt, uint16(m >> 8));
-        }
+    function _singles(Engine engine, bytes32 key, uint256 m0, uint256 m1, uint104 salt) internal {
+        playTurn(engine, key, uint8(m0), salt, uint16(m0 >> 8), uint8(m1), salt, uint16(m1 >> 8));
     }
 
     // --- choices ------------------------------------------------------------

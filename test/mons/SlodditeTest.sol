@@ -23,7 +23,7 @@ import {RoundTrip} from "../../src/mons/volthare/RoundTrip.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
 import {DoublesHelper} from "../abstract/DoublesHelper.sol";
-import {defaultBattle, targetBits} from "../abstract/SlotWire.sol";
+import {defaultBattle, playSlotTurn, playTurn, targetBits} from "../abstract/SlotWire.sol";
 import {MockMove} from "../mocks/MockMove.sol";
 import {RawDamageMove} from "../mocks/RawDamageMove.sol";
 
@@ -121,7 +121,7 @@ contract SlodditeTest is DoublesHelper {
     }
 
     function _turn(uint8 aMove, uint16 aExtra, uint8 bMove, uint16 bExtra) internal {
-        engine.executeWithMoves(battleKey, aMove, SALT, aExtra, bMove, SALT + 1, bExtra);
+        playTurn(engine, battleKey, aMove, SALT, aExtra, bMove, SALT + 1, bExtra);
     }
 
     function _staminaLeft() internal view returns (int32) {
@@ -179,7 +179,7 @@ contract SlodditeTest is DoublesHelper {
         _startDoublesRegen(a, _mates());
         assertLt(_hp(1, 0), 0, "the slot across");
         assertEq(_hp(1, 1), 0);
-        engine.executeWithSlotMoves(battleKey, _side(REST, 0, HIT, targetBits(B0)), _side(REST, 0, REST, 0));
+        playSlotTurn(engine, battleKey, _side(REST, 0, HIT, targetBits(B0)), _side(REST, 0, REST, 0));
         assertTrue(_ko(1, 0));
         assertLt(_hp(1, 1), 0, "the slot across is KO'd");
     }
@@ -226,9 +226,9 @@ contract SlodditeTest is DoublesHelper {
 
     function test_feedInDoublesCannotEatTheActiveAlly() public {
         _startDoublesRegen(_team(0), _mates());
-        engine.executeWithSlotMoves(battleKey, _side(FEED, 1, REST, 0), _side(REST, 0, REST, 0));
+        playSlotTurn(engine, battleKey, _side(FEED, 1, REST, 0), _side(REST, 0, REST, 0));
         assertFalse(_ko(0, 1));
-        engine.executeWithSlotMoves(battleKey, _side(FEED, 2, REST, 0), _side(REST, 0, REST, 0));
+        playSlotTurn(engine, battleKey, _side(FEED, 2, REST, 0), _side(REST, 0, REST, 0));
         assertTrue(_ko(0, 2));
     }
 
@@ -246,11 +246,11 @@ contract SlodditeTest is DoublesHelper {
         (battleKey,) = engine.computePartyKey(ALICE, BOB, battle.p2, battle.p3);
         engine.startBattleWithMode(battle, BATTLE_MODE_MULTI);
         uint256 sendIn = _side(SWAP, 0, SWAP, 4);
-        engine.executeWithSlotMoves(battleKey, sendIn, sendIn);
+        playSlotTurn(engine, battleKey, sendIn, sendIn);
 
-        engine.executeWithSlotMoves(battleKey, _side(FEED, 5, FEED, 1), _side(REST, 0, REST, 0));
+        playSlotTurn(engine, battleKey, _side(FEED, 5, FEED, 1), _side(REST, 0, REST, 0));
         assertEq(engine.getKOBitmap(battleKey, 0), 0, "not the partner's mates");
-        engine.executeWithSlotMoves(battleKey, _side(FEED, 1, FEED, 5), _side(REST, 0, REST, 0));
+        playSlotTurn(engine, battleKey, _side(FEED, 1, FEED, 5), _side(REST, 0, REST, 0));
         assertEq(engine.getKOBitmap(battleKey, 0), (1 << 1) | (1 << 5), "each player's own");
     }
 

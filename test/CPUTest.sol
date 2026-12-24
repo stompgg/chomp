@@ -19,8 +19,7 @@ import {TestTeamRegistry} from "./mocks/TestTeamRegistry.sol";
 import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
 
 /// @notice Exercises the off-chain-decision batched-execution path (CPUMoveManager.executeGame): the
-///         19-byte/turn stream decode, MonMoves-event suppression, and the BattleCompleteWithBatchTurns
-///         event. CPU move DECISIONS are computed client-side and are not tested on-chain.
+///         19-byte/turn stream decode and the BattleCompleteWithBatchTurns event. CPU move DECISIONS are computed client-side and are not tested on-chain.
 contract CPUTest is Test {
     Engine engine;
     DefaultRandomnessOracle defaultOracle;
@@ -55,10 +54,8 @@ contract CPUTest is Test {
     }
 
     // One-tx PvE: p0 submits the whole game (their moves + CPU's moves) + a per-turn player salt in one
-    // call; CPU salt is always 0. Batched execution skips the per-turn MonMoves event (the submitter
-    // already holds every move + salt from the executeGame calldata), so we verify the 19-byte/turn
-    // decode end-to-end via deterministic final state, and assert no MonMoves logs are emitted.
-    function test_executeGame_decodesStreamWithoutMonMovesEvents() public {
+    // call; CPU salt is always 0. The 19-byte/turn decode is verified via deterministic final state.
+    function test_executeGame_decodesStream() public {
         TestMoveFactory moveFactory = new TestMoveFactory();
         uint256[] memory moves = new uint256[](2);
         moves[0] = uint256(uint160(address(moveFactory.createMove(MoveClass.Self, Type.Liquid, 0, 0))));
@@ -91,19 +88,8 @@ contract CPUTest is Test {
         }
         assertEq(stream.length, 3 * 19, "19 bytes per turn");
 
-        vm.recordLogs();
         vm.prank(ALICE);
         cpu.executeGame(battleKey, stream);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-
-        // Batched execution must NOT emit per-turn MonMoves events (the submitter already holds every
-        // move + salt from the executeGame calldata, so the log would be pure overhead).
-        bytes32 monMovesSig = keccak256("MonMoves(bytes32,uint256,uint256)");
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter == address(engine)) {
-                assertTrue(logs[i].topics[0] != monMovesSig, "batched mode must not emit MonMoves");
-            }
-        }
 
         // The 19-byte/turn stream decoded correctly: after the turn-0 send-in, both mons used move 1
         // (deal-1 damage) on turns 1 and 2, so each active mon took exactly 2 deterministic points of
@@ -276,12 +262,8 @@ contract CPUTest is Test {
 
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes32 batchSig = keccak256("BattleCompleteWithBatchSlotTurns(bytes32,bytes)");
-        bytes32 monMovesSig = keccak256("MonMoves(bytes32,uint256,uint256)");
-        bytes32 engineExecuteSig = keccak256("EngineExecute(bytes32)");
         uint256 batchLogs;
         for (uint256 i; i < logs.length; i++) {
-            assertTrue(logs[i].topics[0] != monMovesSig, "no per-turn MonMoves on the batched path");
-            assertTrue(logs[i].topics[0] != engineExecuteSig, "no per-turn EngineExecute on the batched path");
             if (logs[i].topics[0] == batchSig) {
                 assertEq(logs[i].topics[1], battleKey);
                 bytes memory payload = abi.decode(logs[i].data, (bytes));
@@ -324,35 +306,15 @@ contract CPUTest is Test {
         }
     }
 
-    /// @dev Per-turn Doubles PvE: the player authors their side word + the CPU's lanes; no
-    ///      forced-switch flag dispatch (mask turns ignore non-acting lanes by design).
-    function test_selectSlotMovesWithCpuMoves_perTurnFlow() public {
+    function test_onlyP0SettlesAGame() public {
         CPU cpu = new CPU(engine, teamRegistry, new address[](0));
         bytes32 battleKey = _startDoublesVsCpu(cpu);
-
-        vm.prank(address(0xBEEF));
+        vm.startPrank(address(0xBEEF));
         vm.expectRevert(CPUMoveManager.NotP0.selector);
-        cpu.selectSlotMovesWithCpuMoves(battleKey, 0, 0, 0, 0, 0);
-
-        vm.prank(ALICE);
-        cpu.selectSlotMovesWithCpuMoves(
-            battleKey,
-            sideWord(SWITCH_MOVE_INDEX, 0, SWITCH_MOVE_INDEX, 1, uint104(0xAAAA1)),
-            SWITCH_MOVE_INDEX,
-            0,
-            SWITCH_MOVE_INDEX,
-            1
-        );
-        vm.prank(ALICE);
-        cpu.selectSlotMovesWithCpuMoves(
-            battleKey,
-            sideWord(0, targetBits(2), 0, targetBits(3), uint104(0xBBBB2)),
-            NO_OP_MOVE_INDEX,
-            0,
-            NO_OP_MOVE_INDEX,
-            0
-        );
-        assertEq(engine.getWinner(battleKey), ALICE);
+        cpu.executeGame(battleKey, "");
+        vm.expectRevert(CPUMoveManager.NotP0.selector);
+        cpu.executeSlotGame(battleKey, "");
+        vm.stopPrank();
     }
 
     // ---------------------------------------------------------------------

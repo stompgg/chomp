@@ -85,8 +85,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     error BattleReplaced();
     error NotPlayerInBattle();
     error BattleNotStarted();
-    error NotTwoPlayerTurn();
-    error NotSinglePlayerTurn();
     // Built-in dual-signed buffer flow (BUILTIN_DUAL_SIGNED_MANAGER battles)
     error NotBuiltInManager();
     error SideWordOverflow();
@@ -121,18 +119,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         uint256 p0Roster,
         uint256 p1Roster
     );
-    // packedMoves layout (per-lane sentinel: lane bytes all zero == player did not submit):
-    //   bits   0-  7  p0 monIndex        (uint8)
-    //   bits   8- 15  p0 packedMoveIndex (uint8, 0 = not submitted)
-    //   bits  16- 31  p0 extraData       (uint16)
-    //   bits  32- 39  p1 monIndex        (uint8)
-    //   bits  40- 47  p1 packedMoveIndex (uint8, 0 = not submitted)
-    //   bits  48- 63  p1 extraData       (uint16)
-    // packedSalts layout:
-    //   bits   0-103  p0 salt (uint104)
-    //   bits 104-207  p1 salt (uint104)
-    event MonMoves(bytes32 indexed battleKey, uint256 packedMoves, uint256 packedSalts);
-    event EngineExecute(bytes32 indexed battleKey);
     // `result` = [winner 160 | winning side 8 | END_* reason 8 | turns played 16 | KO bitmap per side 8 + 8], low
     // bits first. In Multi the winner is the winning side's lead.
     event BattleComplete(bytes32 indexed battleKey, uint256 result);
@@ -145,7 +131,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     //   bytes 20-  N : 19 bytes per executed turn, big-endian, the low 152 bits of each
     //                  engine turn-entry: [p0Move 8 | p0Extra 16 | p0Salt 104 | p1Move 8 | p1Extra 16]
     // The p1 (CPU) salt is dropped — always 0 on the batched (CPU) path. Moves are RAW indices
-    // (consumer applies MOVE_INDEX_OFFSET, matching the MonMoves convention).
+    // (consumer applies MOVE_INDEX_OFFSET).
     event BattleCompleteWithBatchTurns(bytes32 indexed battleKey, bytes payload);
     // Slot-mode analog (executeBatchedSlotTurns): [winner 20B | 25B/turn], each turn =
     // side-0 wire word low 152 bits (19B) + side-1 word low 48 bits (6B; the CPU-side salt is
@@ -164,14 +150,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     // the full per-turn move data is published here in real time and the drain emits NO per-turn events.
     // `packed` IS the buffer word — one compressed data word carrying both players' move index + extra
     // data + salt (turnId is the submission order, derivable from the event sequence):
-    //   bits   0-  7 : p0 move index (raw — consumer applies MOVE_INDEX_OFFSET, matching MonMoves)
+    //   bits   0-  7 : p0 move index (raw — consumer applies MOVE_INDEX_OFFSET)
     //   bits   8- 23 : p0 extraData (uint16)
     //   bits  24-127 : p0 salt (uint104)
     //   bits 128-135 : p1 move index (raw)
     //   bits 136-151 : p1 extraData (uint16)
     //   bits 152-255 : p1 salt (uint104)
     event MovesSubmitted(bytes32 indexed battleKey, bytes32 packed);
-    // One wire word per side, same layout executeWithSlotMoves takes and the buffer stores.
+    // One wire word per side, same layout executeBatchedSlotTurns takes and the buffer stores.
     event SlotMovesSubmitted(bytes32 indexed battleKey, uint256 side0Packed, uint256 side1Packed);
 
     /// @param _DEFAULT_MOVES_PER_MON Moves per mon for the client-facing move validation view
@@ -610,71 +596,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
     }
 
-    /// @notice Plays one full singles turn.
-    /// @dev Only callable by moveManager. The moves and salts live in transient storage for the call.
-    function executeWithMoves(
-        bytes32 battleKey,
-        uint8 p0MoveIndex,
-        uint104 p0Salt,
-        uint16 p0ExtraData,
-        uint8 p1MoveIndex,
-        uint104 p1Salt,
-        uint16 p1ExtraData
-    ) external returns (address winner) {
-        bytes32 storageKey = _getStorageKey(battleKey);
-        storageKeyForWrite = storageKey;
-
-        BattleConfig storage config = battleConfig[storageKey];
-
-        if (msg.sender != config.moveManager) {
-            revert WrongCaller();
-        }
-        battleKeyForWrite = battleKey;
-
-        _turnP0Packed = _packRawTurn(uint256(p0MoveIndex) | (uint256(p0ExtraData) << 8) | (uint256(p0Salt) << 24));
-        _turnP1Packed = _packRawTurn(uint256(p1MoveIndex) | (uint256(p1ExtraData) << 8) | (uint256(p1Salt) << 24));
-
-        // EngineExecute is a per-tx "a turn executed" ping, so it lives at the entrypoints: the batched
-        // flows run many turns in one tx and don't emit it.
-        winner = _executeInternal(battleKey, storageKey, true, true, false);
-        emit EngineExecute(battleKey);
-        _clearWriteContext();
-    }
-
-    /// @notice Plays one forced-switch turn.
-    /// @dev Only callable by moveManager. The acting player is inferred from battle.playerSwitchForTurnFlag.
-    function executeWithSingleMove(bytes32 battleKey, uint8 moveIndex, uint104 salt, uint16 extraData)
-        external
-        returns (address winner)
-    {
-        bytes32 storageKey = _getStorageKey(battleKey);
-        storageKeyForWrite = storageKey;
-
-        BattleConfig storage config = battleConfig[storageKey];
-
-        if (msg.sender != config.moveManager) {
-            revert WrongCaller();
-        }
-        battleKeyForWrite = battleKey;
-
-        BattleData storage battle = battleData[battleKey];
-        uint256 playerIndex = battle.playerSwitchForTurnFlag;
-        if (playerIndex > 1) {
-            revert NotSinglePlayerTurn();
-        }
-
-        uint256 packed = _packRawTurn(uint256(moveIndex) | (uint256(extraData) << 8) | (uint256(salt) << 24));
-        if (playerIndex == 0) {
-            _turnP0Packed = packed;
-        } else {
-            _turnP1Packed = packed;
-        }
-
-        winner = _executeInternal(battleKey, storageKey, true, true, false);
-        emit EngineExecute(battleKey);
-        _clearWriteContext();
-    }
-
+    /// @notice Plays singles turns in order until the game ends. Only callable by moveManager.
+    /// @dev Entry: [p0 move 8 | extra 16 | salt 104 | p1 same], raw move indices. A side a forced switch isn't
+    ///      waiting on is ignored.
     function executeBatchedTurns(bytes32 battleKey, uint256[] calldata entries)
         external
         returns (uint64 executed, address winner)
@@ -694,11 +618,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             }
             _resetBatchedTurnTransients();
         }
-        // The batched flow emits NO per-turn events (each sub-turn passes emitEvents=false to
-        // _executeInternal: no EngineExecute, no MonMoves, and BattleComplete is suppressed in
-        // _handleGameOver). Instead, when the game concluded this batch, emit ONE
-        // BattleCompleteWithBatchTurns carrying the winner + every executed turn so off-chain
-        // indexers get the full replay from a single Engine log (no per-CPU-address subscription).
+        // One log carries the winner and every executed turn, so indexers get the whole replay from it.
         // Each turn is the low 152 bits of its entry — the p1 (CPU) salt is always 0 here, so it's
         // dropped — packed big-endian as 19 bytes via bytes19(bytes32(entry << 104)).
         if (winner != address(0)) {
@@ -748,7 +668,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         if (flag != 2) {
             tempRNG = 0;
         }
-        return _executeInternal(battleKey, storageKey, false, emitBattleComplete, false);
+        return _executeInternal(battleKey, storageKey, emitBattleComplete, false);
     }
 
     /// @dev Half a turn entry, [raw move 8 | extra 16 | salt 104], as a current-turn word.
@@ -958,7 +878,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
 
     // ---------------------------------------------------------------------
     // Built-in dual-signed buffer flow for 2-slot battles. Per-turn payload = one wire word per
-    // side (the executeWithSlotMoves layout, 128 bits each); roles alternate by turnId parity as
+    // side (the executeBatchedSlotTurns layout, 128 bits each); roles alternate by turnId parity as
     // in the singles flow. A staged turn's two words pack into ONE buffer slot at key turnId
     // (side0 low half, side1 high half) — safe on recycled storage since entries are only read
     // in [turnId, turnId + numBuffered).
@@ -1107,7 +1027,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     ) internal returns (address winner) {
         _turnP0Packed = _packSideTurn(side0);
         _turnP1Packed = _packSideTurn(side1);
-        return _executeInternal(battleKey, storageKey, false, emitBattleComplete, true);
+        return _executeInternal(battleKey, storageKey, emitBattleComplete, true);
     }
 
     function _drainSlotBuffer(bytes32 battleKey, bytes32 storageKey) internal {
@@ -1193,16 +1113,11 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     /// @notice Internal execution logic behind every turn entrypoint
-    /// @dev Two independent event controls. `emitMonMoves`: per-turn MonMoves at the top
-    ///      (one-turn entrypoints only — the batched/buffer paths announce moves elsewhere). `emitBattleComplete`:
-    ///      the normal BattleComplete on game over (one-turn + the PvP buffer drain; the CPU one-tx path
-    ///      passes false and emits BattleCompleteWithBatchTurns instead). Combinations in use:
-    ///      one-turn (true,true), CPU one-tx (false,false), PvP drain (false,true).
+    /// @dev `emitBattleComplete` is false on the one-tx path, which emits BattleCompleteWithBatchTurns instead.
     /// @return winner address(0) if the battle is still in progress, otherwise the winning player's address.
     function _executeInternal(
         bytes32 battleKey,
         bytes32 storageKey,
-        bool emitMonMoves,
         bool emitBattleComplete,
         bool slotPacked
     ) internal returns (address winner) {
@@ -1259,37 +1174,14 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             return _finishSlotTurn(battleKey, config, battle, hookStepsUnion, emitBattleComplete);
         }
 
-        // Emit MonMoves upfront with both players' moves + salts packed into one event.
-        // This guarantees clients always receive each player's move + salt, regardless
-        // of any early returns (mid-turn KO, shouldSkipTurn, stamina/validator failure)
-        // inside _handleMove. Per-lane packedMoveIndex == 0 means that player did not
-        // submit (e.g. non-acting side on a switch-only follow-up turn); if both lanes
-        // are zero the emit is skipped entirely.
-        // Only the one-turn entrypoints emit MonMoves here. The CPU one-tx path and the PvP
-        // buffer drain both pass emitMonMoves=false: CPU carries the replay in BattleCompleteWithBatchTurns,
-        // and the PvP path already announced each move via MovesSubmitted at submit time — so re-emitting
-        // per-turn MonMoves in the drain would be pure overhead (~1.6k gas/turn).
-        // Each player's packed turn word (move + salt + populated flag) is read ONCE here and
-        // reused for the MonMoves emit and the RNG salts below — nothing between here and the salt
-        // consumption can rewrite the transient (the flag 0/1 branch is mutually exclusive with
-        // the RNG block). Execution-time consumers
-        // (_handleMove, the AfterMove regen gate) deliberately RE-READ fresh — effects can
+        // Each packed turn word (move + salt + populated flag) is read once for the priority and the RNG.
+        // Execution-time consumers (_handleMove, the AfterMove regen gate) deliberately re-read it: effects can
         // rewrite the move mid-turn (SleepStatus -> NO_OP).
         uint256 p0Packed = _turnP0Packed;
         uint256 p1Packed = _turnP1Packed;
         // Allocation-free 24-bit move words: [packedMoveIndex 8 | extraData 16].
         uint256 p0TurnMove = (p0Packed >> 104) & 0xFFFFFF;
         uint256 p1TurnMove = (p1Packed >> 104) & 0xFFFFFF;
-        if (emitMonMoves) {
-            _emitMonMoves(
-                battleKey,
-                battle,
-                p0TurnMove,
-                p1TurnMove,
-                uint104(p0Packed),
-                uint104(p1Packed)
-            );
-        }
 
         // If only a single player has a move to submit, then we don't trigger any effects
         // (Basically this only handles switching mons for now)
@@ -1450,7 +1342,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             winner = (battle.winnerIndex == 0) ? battle.p0 : battle.p1;
             // CPU one-tx path (emitBattleComplete=false) suppresses BattleComplete here —
             // executeBatchedTurns emits BattleCompleteWithBatchTurns after the loop with the full turn
-            // list. The one-turn entrypoints and the PvP drain (emitBattleComplete=true) emit the normal BattleComplete.
+            // list. The PvP drain (emitBattleComplete=true) emits the normal BattleComplete.
             _handleGameOver(battleKey, winner, emitBattleComplete, END_KO);
             return winner;
         }
@@ -3798,8 +3690,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         }
 
         // Handle a switch, no-op, or regular move.
-        // Note: MonMoves emission moved to the top of the turn so clients always learn
-        // each player's submitted move + salt, regardless of any early return below.
         if (moveIndex == SWITCH_MOVE_INDEX) {
             // Validate switch target before mutating state. Each gate silently no-ops — an invalid
             // switch leaves the player stuck (same state machine as if they missed the timeout window).
@@ -3847,7 +3737,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
                     return playerSwitchForTurnFlag;
                 }
 
-                // Deduct stamina and execute (MonMoves already emitted upfront)
+                // Deduct stamina and execute
                 _deductStamina(currentMonState, staminaCost);
 
                 uint256 defenderMonIndex = _unpackActiveMonIndex(activesWord, 1 - playerIndex);
@@ -4647,28 +4537,9 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     // in current speed order; KOs never cancel the remaining actions (only game over does).
     // =====================================================================================
 
-    /// @notice 2-slot moveManager entrypoint (mirrors executeWithMoves). Per-side wire word:
-    ///         [slot0 move 8 | slot0 extraData 16 | slot1 move 8 | slot1 extraData 16 | salt 104].
-    ///         Raw move indices; extraData carries the target nibble in its top 4 bits (D16).
-    function executeWithSlotMoves(bytes32 battleKey, uint256 side0Packed, uint256 side1Packed)
-        external
-        returns (address winner)
-    {
-        bytes32 storageKey = _getStorageKey(battleKey);
-        storageKeyForWrite = storageKey;
-        battleKeyForWrite = battleKey;
-        BattleConfig storage config = battleConfig[storageKey];
-        if (msg.sender != config.moveManager) {
-            revert WrongCaller();
-        }
-        _turnP0Packed = _packSideTurn(side0Packed);
-        _turnP1Packed = _packSideTurn(side1Packed);
-        winner = _executeInternal(battleKey, storageKey, false, true, true);
-        emit EngineExecute(battleKey);
-        _clearWriteContext();
-    }
-
-    /// @dev Wire word -> transient word: apply MOVE_INDEX_OFFSET + IS_REAL_TURN_BIT per lane and
+    /// @dev Wire word -> transient word. Wire: [slot0 move 8 | slot0 extraData 16 | slot1 move 8 |
+    ///      slot1 extraData 16 | salt 80], raw move indices; extraData carries the target nibble in its
+    ///      top 4 bits (D16). Apply MOVE_INDEX_OFFSET + IS_REAL_TURN_BIT per lane and
     ///      move the salt to the low bits. Both lanes are always encoded; non-acting lanes are
     ///      ignored by the flag mask, and exhausted slots are skipped by the engine regardless of
     ///      lane content (D6 — clients submit NO_OP filler there). Side salts are 80 bits so a
@@ -4827,8 +4698,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     }
 
     /// @dev The 2-slot turn body + the duplicated _executeInternal tail (round-end hooks,
-    ///      game-over, turn advance). Transient-only flow: no MonMoves emit, no storage move
-    ///      slots to clear.
+    ///      game-over, turn advance). Transient-only flow: no storage move slots to clear.
     function _finishSlotTurn(
         bytes32 battleKey,
         BattleConfig storage config,
@@ -5849,7 +5719,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
             _inlineRegenStaminaForMon(config, 0, p0ActiveMonIndex);
             _inlineRegenStaminaForMon(config, 1, p1ActiveMonIndex);
         } else if (round == EffectStep.AfterMove) {
-            // Fetch packedMoveIndex via helper - resolves to transient during executeWithMoves, storage otherwise.
             uint8 packedMoveIndex = uint8(_currentTurnMoveWord(playerIndex, 0));
             if (!StaminaRegenLogic._isRestingMove(packedMoveIndex)) {
                 return playerSwitchForTurnFlag;
@@ -5921,32 +5790,6 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         assembly ("memory-safe") {
             sstore(state.slot, word)
         }
-    }
-
-    function _emitMonMoves(
-        bytes32 battleKey,
-        BattleData storage battle,
-        uint256 p0Move,
-        uint256 p1Move,
-        uint104 p0Salt,
-        uint104 p1Salt
-    ) private {
-        // Skip the emit entirely if neither player submitted this turn.
-        if (uint8(p0Move) == 0 && uint8(p1Move) == 0) {
-            return;
-        }
-
-        uint256 p0MonIndex = _unpackActiveMonIndex(battle.activeMonIndex, 0);
-        uint256 p1MonIndex = _unpackActiveMonIndex(battle.activeMonIndex, 1);
-
-        // Move words are [packedMoveIndex 8 | extraData 16], so shifting the whole word lands
-        // both fields in their MonMoves lanes.
-        uint256 packedMoves =
-            uint256(uint8(p0MonIndex)) | (p0Move << 8) | (uint256(uint8(p1MonIndex)) << 32) | (p1Move << 40);
-
-        uint256 packedSalts = uint256(p0Salt) | (uint256(p1Salt) << 104);
-
-        emit MonMoves(battleKey, packedMoves, packedSalts);
     }
 
     // Helper functions for KO bitmap management (packed: lower 8 bits = p0, upper 8 bits = p1)
