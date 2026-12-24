@@ -616,7 +616,7 @@ fn decide_inner(
 /// threatening thing they can do, rather than an arbitrary placeholder. Enumerates on a fixed-seed
 /// local rng so the seat's own stream is untouched; ties keep the first reply. Off a two-sided
 /// turn (a forced switch) the reveal is never read, and rest is returned.
-fn worst_reply(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -> Mv {
+pub(crate) fn worst_reply(sim: &mut Sim, seat: Seat, view: &BattleView, w: &Weights) -> Mv {
     let rest = Mv { move_index: NO_OP_INDEX, extra_data: 0 };
     if view.switch_flag != 2 {
         return rest;

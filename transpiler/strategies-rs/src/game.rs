@@ -5,7 +5,7 @@
 //! Observers are generic and every hook defaults to nothing, so `play(m, book, &mut ())` compiles
 //! to the bare loop: no per-turn allocation or dispatch when nobody listens.
 //!
-//! RNG stream discipline (the seating/peek/salt semantics munch's arena also implements): each
+//! RNG stream discipline (seating, peek and salts): each
 //! seat draws from its own stream; the seat without the reveal decides first (p0 in blind mode),
 //! then the other, given the reveal only if it is the match's peek seat; then salts are drawn ONLY
 //! for acting sides, p0 before p1. Singles sides act unless the switch flag excludes them; both

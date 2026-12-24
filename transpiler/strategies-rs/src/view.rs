@@ -603,8 +603,9 @@ pub fn valid_moves_within(sim: &mut Sim, seat: Seat, bk: B256, rng: &mut JsRng, 
             .collect()
     };
 
-    // A CPU forced-switch turn returns ONLY valid switches.
-    if switch_flag(sim, seat, bk) == 1 {
+    // A forced switch offers only switches. When both actives fall at once, the flag still says that both
+    // sides act.
+    if switch_flag(sim, seat, bk) == 1 || ko_bitmap(sim, seat, bk, VCPU) & (1 << active_mon_index) != 0 {
         return ValidMoves { no_op: vec![], moves: vec![], switches: valid_switches(sim) };
     }
 

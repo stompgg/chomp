@@ -5,10 +5,8 @@
 //! gates; the JS-exact rng/float mirroring in here is frozen heritage from
 //! that era, not an ongoing constraint.
 //!
-//! Rust is the experimentation substrate and may diverge freely. Strategies
-//! that ship to the game's CPU mode are hand-ported into munch
-//! (`../munch/src/app/services/cpu/`) and gated on win-rate direction rather
-//! than bit-identicality — see `sim-tests/arena/cpu-reference.json` there.
+//! munch plays these strategies as they are: it compiles this crate to WebAssembly
+//! (`../munch/cpu-wasm/`) and asks for a CPU by its name in [`config`].
 //!
 //! Seat convention: strategies are written as if the CPU is p1 and the
 //! opponent p0 (inherited from the on-chain CPUs). The p0 seat plays
@@ -56,6 +54,7 @@ pub mod sim;
 pub mod sloddite;
 pub mod solo_lead;
 pub mod texture;
+pub mod tiers;
 pub mod turn_order;
 pub mod values;
 pub mod view;

@@ -128,6 +128,6 @@ substrate. What still runs:
   is now a standalone Rust crate (`chomp-strategies`' `bench`/`replay`
   bins) that loads the roster from `drool/*.csv` + `src/mons/*.json` at
   runtime. The Rust side may diverge from TS freely (rng stream and CPU
-  decisions included); port-backs to the game's CPU mode carry no
-  bit-identicality requirement. Ports land in munch and are gated there
-  against `sim-tests/arena/cpu-reference.json`.
+  decisions included); munch compiles the
+  strategies to WebAssembly as they are (`cpu-wasm/` there) and checks them
+  against its own engine turn by turn (`sim-tests/integration/cpus.ts`).

@@ -47,8 +47,7 @@ roster from `drool/*.csv` + `src/mons/*.json` at runtime and runs whole games
 natively (~2,000 games/s at 8 threads, deterministic across thread counts).
 The stacks are DECOUPLED — the Rust side was ported move-for-move against TS
 and then cut loose; it may diverge freely (including its rng stream and CPU
-decisions) as the prototyping substrate, and port-backs to the TS game carry
-no bit-identicality requirement. Emission is allowlisted in
+decisions) as the prototyping substrate. Emission is allowlisted in
 `transpiler-config-rust.json`. `rs-output/` is regenerated (gitignored);
 hand-written crates live in `transpiler/{runtime-rs,strategies-rs}`. The
 former bun↔Rust FFI seam (`chomp_run_games`, the `ffi` crate, and
@@ -56,8 +55,8 @@ former bun↔Rust FFI seam (`chomp_run_games`, the `ffi` crate, and
 it; the verification-era machinery (golden-vector suites, replay fixtures,
 the drive-mode adapter, lockstep gates) lives in git history if parity ever
 needs re-proving. The TS arena was deleted once the pure-Rust one replaced
-it; strategies that ship are hand-ported into munch and gated there against
-`sim-tests/arena/cpu-reference.json`.
+it; munch compiles the strategies to WebAssembly (`cpu-wasm/` there) and
+checks them turn by turn with `sim-tests/integration/cpus.ts`.
 
 **Known limitation — TODO when a second codebase needs it.** The transpiler hardcodes three TS namespace names (`Enums`, `Structs`, `Constants`) for type-only Solidity files. File-type detection is content-based (a file with only enums maps to the `Enums` namespace regardless of filename), but the *namespace name itself* is fixed, and only structs are tracked per source path. A codebase that splits types across multiple files (e.g. `PoolStructs.sol` + `OrderStructs.sol`, or `Errors.sol`) would produce colliding imports. To generalize: add `enum_paths` / `constant_paths` to `transpiler/type_system/registry.py` mirroring `struct_paths`, derive the namespace name from each source file's basename, and have `imports.py:_generate_module_imports` emit one `import * as <Basename>` per actually-referenced source module instead of three blanket imports.
 
