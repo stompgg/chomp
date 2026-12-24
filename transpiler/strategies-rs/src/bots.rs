@@ -6,12 +6,25 @@ use crate::doubles::{self, Difficulty};
 use crate::evaluator::{DEFAULT_WEIGHTS, HELL_WEIGHTS};
 use crate::heuristic::{self, HeuristicState};
 use crate::greedy;
+use crate::config::Tier;
 use crate::search;
+use crate::tiers;
 use crate::view::{calculate_valid_moves, pick_uniform, Mv};
 
 /// Epsilon-greedy per slot; the difficulty is how often it takes the best option.
 pub struct DoublesGreedyBot {
     pub difficulty: Difficulty,
+}
+
+/// The game's Easy and Medium in doubles and Multi: the best pair of attacks with this probability.
+pub struct JointAttackBot(pub f64);
+
+impl Bot for JointAttackBot {
+    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
+        let bk = ctx.sim.battle_key;
+        let (a, b) = doubles::pick_joint_attack(ctx.sim, bk, ctx.seat.cpu, self.0, ctx.rng);
+        Action::Slots([a, b])
+    }
 }
 
 impl Bot for DoublesGreedyBot {
@@ -49,6 +62,20 @@ impl Bot for RandomBot {
         let valid = calculate_valid_moves(ctx.sim, ctx.seat, ctx.singles_view().bk, ctx.rng);
         let all: Vec<Mv> = valid.moves.iter().chain(valid.switches.iter()).chain(valid.no_op.iter()).copied().collect();
         Action::Single(pick_uniform(all.len(), ctx.rng).map(|i| all[i]).unwrap_or(Mv::NO_OP))
+    }
+}
+
+/// The singles tiers (`tiers.rs`): none keeps anything between turns.
+pub struct TierBot(pub Tier);
+
+impl Bot for TierBot {
+    fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
+        let v = ctx.singles_view();
+        let (sim, seat, rng) = (&mut *ctx.sim, ctx.seat, &mut *ctx.rng);
+        Action::Single(match self.0 {
+            Tier::Easy => tiers::decide_easy(sim, seat, v, rng),
+            Tier::Medium => tiers::decide_medium(sim, seat, v, rng),
+        })
     }
 }
 

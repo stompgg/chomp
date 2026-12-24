@@ -12,7 +12,7 @@ bins     bench (ladder; --events turn log; --pool loadout pools)  replay (munch 
 study    study.rs (Study, bench reducer)  draft.rs (drafts, loadout pools)  events.rs  cli.rs
 runner   game.rs (Match, play, Observer, rollout, run_batch)  sim.rs (Sim: engine + forks)  replay.rs
 policy   config.rs (CONFIGS, PROMOTED, Policy, Pilot)  bot.rs (Bot, DecisionCtx, Action)  bots.rs
-         search.rs greedy.rs heuristic.rs doubles.rs
+         search.rs greedy.rs heuristic.rs tiers.rs doubles.rs
 persona  persona.rs (Style, the tolerance band, settle, the doubles stall guard and added rows)
          archetypes.rs (orderings: Brawler, Countdown; per slot in doubles: Countdown, Hexer)
          plans.rs (the Ramp's plans)  late_bloomer.rs (the doubles-native joint rule)
@@ -99,8 +99,8 @@ pub trait Bot: Send {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action;
     fn observe(&mut self, _own: Option<Mv>, _opp: Option<Mv>, _flag: u8) {}
 }
-pub enum Policy { Random, Greedy, Heuristic, Search(Option<Style>), Value(Values),
-                  DoublesGreedy(Difficulty), DoublesSearch, DoublesSparse(Option<Arch>), LateBloomer }
+pub enum Policy { Random, Tier(Tier), Greedy, Heuristic, Search(Option<Style>), Value(Values),
+                  DoublesGreedy(Difficulty), JointAttack(u8), DoublesSearch, DoublesSparse(Option<Arch>), LateBloomer }
 pub struct Pilot { pub name: &'static str, pub policy: Policy }
 pub const CONFIGS: &[(&str, Policy)];  // ("search-shipped", Search(None)),
                                         // ("brawler", Search(Some(Style::Arch(Brawler)))), ...

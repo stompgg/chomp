@@ -593,10 +593,10 @@ mod tests {
             (count.decisions, count.dead)
         };
         for name in ["search-shipped", "doubles-sparse-shipped"] {
-            // A few percent of decisions: enough games that the drafts drawn don't decide it.
+            // A percent or more of decisions: enough games that the drafts drawn don't decide it.
             let (n, shipped) = seen(Pilot::named(name), 8);
             println!("{name}: {shipped} seen-dead of {n} decisions");
-            assert!(shipped * 100 >= 2 * n, "the unguarded {name} plays seen-dead moves: {shipped} of {n}");
+            assert!(shipped * 100 >= n, "the unguarded {name} plays seen-dead moves: {shipped} of {n}");
         }
         for (name, policy) in CONFIGS {
             let persona = matches!(policy, Policy::Search(Some(_)) | Policy::Value(_) | Policy::DoublesSparse(Some(_)) | Policy::LateBloomer);

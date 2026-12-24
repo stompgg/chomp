@@ -26,6 +26,11 @@ use crate::view::Mv;
 
 pub const P0: Address = addr(0x01);
 pub const P1: Address = addr(0x02);
+/// Multi's second seat on each side.
+const P2: Address = addr(0x03);
+const P3: Address = addr(0x04);
+/// The mons a Multi seat brings; the Engine takes no other number.
+const SEAT_MONS: usize = 4;
 pub const MATCHMAKER: Address = addr(0xcafe);
 pub const MOVE_MANAGER: Address = addr(0xbeef);
 pub const TEAM_REGISTRY: Address = addr(0xa55e);
@@ -83,13 +88,19 @@ const FIELD_RULESET: Address = addr(0x05f0);
 struct HarnessExt {
     p0_team: Vec<Mon>,
     p1_team: Vec<Mon>,
+    /// The teams hold two seats' mons each, fetched one pair of seats at a time.
+    multi: bool,
     /// [regen marker, field] — the DefaultRuleset the engine reads at startBattle.
     ruleset_effects: Vec<Address>,
 }
 
 impl ExternalCalls for HarnessExt {
-    fn ITeamRegistry_getTeams(&mut self, _t: Address, _p0: Address, _i0: U256, _p1: Address, _i1: U256) -> (Vec<Mon>, Vec<Mon>, U256, U256, Address) {
-        (self.p0_team.clone(), self.p1_team.clone(), U256::ZERO, U256::ZERO, Address::ZERO)
+    fn ITeamRegistry_getTeams(&mut self, _t: Address, p0: Address, _i0: U256, _p1: Address, _i1: U256) -> (Vec<Mon>, Vec<Mon>, U256, U256, Address) {
+        let seat = |team: &[Mon]| match team.split_at_checked(SEAT_MONS) {
+            Some((first, second)) if self.multi => if p0 == P2 { second } else { first }.to_vec(),
+            _ => team.to_vec(),
+        };
+        (seat(&self.p0_team), seat(&self.p1_team), U256::ZERO, U256::ZERO, Address::ZERO)
     }
 
     fn ITeamRegistry_isWhitelistedOpponent(&mut self, _t: Address, _addr: Address) -> bool {
@@ -151,6 +162,8 @@ pub struct Sim {
     team_ids: (Vec<u32>, Vec<u32>),
     /// BATTLE_MODE_SINGLES / DOUBLES — which execute path a turn takes.
     battle_mode: BattleMode,
+    /// A 2-slot battle of four seats: each lane's mons are its own seat's four ([`Sim::lane_roster`]).
+    multi: bool,
     /// Keys of disposed forks, whose entries the next forks overwrite in place, and how many keys were made.
     free_forks: Vec<B256>,
     fork_keys: u64,
@@ -184,29 +197,45 @@ impl Sim {
     /// exported address book); when empty, no contracts are deployed (inline-only battles). The rng
     /// oracle is always zero — the engine's inline keccak(p0Salt, p1Salt) path.
     pub fn new(mode: BattleMode, teams: [Vec<Mon>; 2], ids: [Vec<u32>; 2], book: &HashMap<String, Address>, field: Field) -> Sim {
+        Sim::start(mode, false, teams, ids, book, field)
+    }
+
+    /// A Multi battle: `teams` are each side's two seats' four mons, one seat after the other.
+    pub fn new_multi(teams: [Vec<Mon>; 2], ids: [Vec<u32>; 2], book: &HashMap<String, Address>, field: Field) -> Sim {
+        Sim::start(BattleMode::Doubles, true, teams, ids, book, field)
+    }
+
+    fn start(mode: BattleMode, multi: bool, teams: [Vec<Mon>; 2], ids: [Vec<u32>; 2], book: &HashMap<String, Address>, field: Field) -> Sim {
         let has_sloddite = crate::sloddite::in_teams(&teams);
         let [p0_team, p1_team] = teams;
         let mode_byte = match mode {
             BattleMode::Singles => Constants::BATTLE_MODE_SINGLES,
+            BattleMode::Doubles if multi => Constants::BATTLE_MODE_MULTI,
             BattleMode::Doubles => Constants::BATTLE_MODE_DOUBLES,
         };
         // The field's effect address comes from the same book the engine deploys against, so a
         // field battle installs the very contract the arena dispatches.
         let ruleset_effects = field.contract_name().map_or(Vec::new(), |name| vec![field.regen_marker(), book_addr(book, name)]);
-        let (mut world, engine_addr) = deployed_world(HarnessExt { p0_team, p1_team, ruleset_effects }, book);
-        world.Engine.isMatchmakerFor.get_mut(&P0).set(MATCHMAKER, true);
-        world.Engine.isMatchmakerFor.get_mut(&P1).set(MATCHMAKER, true);
+        let (mut world, engine_addr) = deployed_world(HarnessExt { p0_team, p1_team, multi, ruleset_effects }, book);
+        let (p2, p3) = if multi { (P2, P3) } else { (Address::ZERO, Address::ZERO) };
+        for seat in [P0, P1, p2, p3] {
+            world.Engine.isMatchmakerFor.get_mut(&seat).set(MATCHMAKER, true);
+        }
 
-        let (battle_key, _) = Engine::computeBattleKey(&mut world, P0, P1);
+        let (battle_key, _) = if multi {
+            Engine::computePartyKey(&mut world, P0, P1, P2, P3)
+        } else {
+            Engine::computeBattleKey(&mut world, P0, P1)
+        };
         let mut battle = Battle {
             p0: P0,
             p0TeamIndex: 0,
             p1: P1,
             p1TeamIndex: 0,
-            // Multi seats: unused in the singles arena (startBattle keeps singles mode when p2==p3==0).
-            p2: Address::ZERO,
+            // Only Multi seats these two.
+            p2,
             p2TeamIndex: 0,
-            p3: Address::ZERO,
+            p3,
             p3TeamIndex: 0,
             teamRegistry: TEAM_REGISTRY,
             rngOracle: Address::ZERO,
@@ -222,15 +251,15 @@ impl Sim {
         let ts = world.Engine.battleConfig.get_mut(&sk).teamSizes;
         let team_sizes = ((ts & 0x0f) as usize, (ts >> 4) as usize);
         let [p0_ids, p1_ids] = ids;
-        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode: mode, free_forks: Vec::new(), fork_keys: 0, forks: 0, decision_from: None, has_sloddite }
+        Sim { world, battle_key, engine_addr, team_sizes, team_ids: (p0_ids, p1_ids), battle_mode: mode, multi, free_forks: Vec::new(), fork_keys: 0, forks: 0, decision_from: None, has_sloddite }
     }
 
     /// A world for P0's self-play run (`Engine.playSubGame`'s held key), with no battle open yet:
     /// each battle of the run starts with [`Sim::start_sub_game`] on the state the last one left.
     pub fn new_run(book: &HashMap<String, Address>) -> Sim {
-        let ext = HarnessExt { p0_team: Vec::new(), p1_team: Vec::new(), ruleset_effects: Vec::new() };
+        let ext = HarnessExt { p0_team: Vec::new(), p1_team: Vec::new(), multi: false, ruleset_effects: Vec::new() };
         let (world, engine_addr) = deployed_world(ext, book);
-        Sim { world, battle_key: B256::ZERO, engine_addr, team_sizes: (0, 0), team_ids: (Vec::new(), Vec::new()), battle_mode: BattleMode::Singles, free_forks: Vec::new(), fork_keys: 0, forks: 0, decision_from: None, has_sloddite: false }
+        Sim { world, battle_key: B256::ZERO, engine_addr, team_sizes: (0, 0), team_ids: (Vec::new(), Vec::new()), battle_mode: BattleMode::Singles, multi: false, free_forks: Vec::new(), fork_keys: 0, forks: 0, decision_from: None, has_sloddite: false }
     }
 
     /// Open the run's next sub-game as `Engine._startSubGame` does (boundary rules, then `patch`
@@ -297,6 +326,16 @@ impl Sim {
             self.team_sizes.0
         } else {
             self.team_sizes.1
+        }
+    }
+
+    /// The team slots absolute slot `abs` may field: its side's whole team, or in Multi its seat's four.
+    pub fn lane_roster(&self, abs: usize) -> std::ops::Range<usize> {
+        if self.multi {
+            let from = (abs & 1) * SEAT_MONS;
+            from..from + SEAT_MONS
+        } else {
+            0..self.team_size_phys(U256::from((abs >> 1) as u64))
         }
     }
 

@@ -5,6 +5,7 @@ This module handles the generation of TypeScript import statements based on
 the types and contracts referenced during code generation.
 """
 
+import re
 from pathlib import PurePosixPath
 from typing import Dict, List, Set, TYPE_CHECKING
 
@@ -12,12 +13,20 @@ if TYPE_CHECKING:
     from .context import CodeGenerationContext
 
 # Scanned names generated files import from the runtime instead of viem: wrapped viem
-# functions (memoized / fast-path, byte-identical) plus runtime-only helpers like '__ik'.
+# functions (memoized / fast-path, byte-identical), runtime-only helpers like '__ik', the contract
+# base classes and the blockchain builtins.
 RUNTIME_PROVIDED = frozenset({
+    'Contract', 'Storage', 'ADDRESS_ZERO',
+    'sha256', 'addressToUint', 'blockhash', 'ecrecover', 'selfdestruct',
     'keccak256', 'encodePacked', 'encodeAbiParameters', 'decodeAbiParameters', '__ik',
     '__lazyRecord', '__lazyZeroRecord', '__lazyRecordOf', '__keccakWord', '__keccakAbiWord', '__addrWord',
     '__BI', '__nchk', '__bit', '__b2i', '__i2b',
 })
+VIEM_PROVIDED = frozenset({'parseAbiParameters', 'stringToHex'})
+SHARED_MODULES = ('Structs', 'Enums', 'Constants')
+# Every importable name; a shared module counts only where a member is read.
+IMPORTABLE_RE = re.compile(r'\b(?:' + '|'.join(sorted(RUNTIME_PROVIDED | VIEM_PROVIDED))
+                           + r'|(?:' + '|'.join(SHARED_MODULES) + r')(?=\.))\b')
 
 
 class ImportGenerator:
@@ -56,16 +65,15 @@ class ImportGenerator:
         lines = []
 
         # viem imports (only what's actually used); RUNTIME_PROVIDED names come from the runtime.
-        if self._ctx.viem_imports_used:
-            viem_imports = sorted(self._ctx.viem_imports_used - RUNTIME_PROVIDED)
-            if viem_imports:
-                lines.append(
-                    f"import {{ {', '.join(viem_imports)} }} from 'viem';"
-                )
+        viem_imports = sorted(self._ctx.names_used & VIEM_PROVIDED)
+        if viem_imports:
+            lines.append(f"import {{ {', '.join(viem_imports)} }} from 'viem';")
 
-        # Runtime imports
+        # Runtime imports. A file that uses none must not load the runtime: munch's first page
+        # pulls in Enums and Constants without the simulator.
         runtime_imports = self._build_runtime_imports()
-        lines.append(f"import {{ {', '.join(runtime_imports)} }} from '{prefix}runtime';")
+        if runtime_imports:
+            lines.append(f"import {{ {', '.join(runtime_imports)} }} from '{prefix}runtime';")
 
         # Base contract imports
         lines.extend(self._generate_base_contract_imports())
@@ -96,13 +104,7 @@ class ImportGenerator:
 
     def _build_runtime_imports(self) -> List[str]:
         """Build the list of runtime imports."""
-        imports = [
-            'Contract', 'Storage', 'ADDRESS_ZERO',
-            'sha256', 'sha256String', 'addressToUint', 'blockhash',
-            'ecrecover', 'selfdestruct',
-        ]
-
-        imports.extend(sorted(self._ctx.viem_imports_used & RUNTIME_PROVIDED))
+        imports = sorted(self._ctx.names_used & RUNTIME_PROVIDED)
 
         # Add set types if used
         if self._ctx.set_types_used:
@@ -221,21 +223,8 @@ class ImportGenerator:
 
     def _generate_module_imports(self, prefix: str, contract_name: str) -> List[str]:
         """Generate import statements for Structs/Enums/Constants modules."""
-        lines = []
-
-        if contract_name == 'Enums':
-            pass  # Enums doesn't need to import anything
-        elif contract_name == 'Structs':
-            lines.append(f"import * as Enums from '{prefix}Enums';")
-        elif contract_name == 'Constants':
-            lines.append(f"import * as Structs from '{prefix}Structs';")
-            lines.append(f"import * as Enums from '{prefix}Enums';")
-        elif contract_name:
-            lines.append(f"import * as Structs from '{prefix}Structs';")
-            lines.append(f"import * as Enums from '{prefix}Enums';")
-            lines.append(f"import * as Constants from '{prefix}Constants';")
-
-        return lines
+        return [f"import * as {module} from '{prefix}{module}';"
+                for module in SHARED_MODULES if module != contract_name and module in self._ctx.names_used]
 
     def _get_relative_import_path(self, target_contract: str) -> str:
         """Compute the relative import path from current file to target contract.

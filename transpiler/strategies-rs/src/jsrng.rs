@@ -1,5 +1,4 @@
-//! Seeded RNG + salt — mulberry32, matching munch's `makeRng`
-//! (`src/app/services/cpu/engine-view.ts`). Same seed => bit-identical
+//! Seeded RNG + salt — mulberry32, matching munch's `src/app/utils/rng.ts`. Same seed => bit-identical
 //! float stream => the same team draws, tie-breaks and per-turn salts.
 
 /// mulberry32. Mirrors the JS coercions exactly: all state math is u32

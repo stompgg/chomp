@@ -1,15 +1,13 @@
 //! Greedy doubles CPU — parameterizable into easy / medium / hard.
 //!
-//! Doubles differs from singles in three ways this module handles (mirroring munch's
-//! `cpu/doubles.ts`): two active mons per side at absolute slots 0-3 (side = absSlot>>1), a move
+//! Doubles differs from singles in three ways this module handles: two active mons per side at absolute slots 0-3 (side = absSlot>>1), a move
 //! targets a SLOT via extraData's target nibble (bits 12-15), and `playerSwitchForTurnFlag` is a
 //! bitmask of which absolute slots must forced-switch (not the singles 0/1/2).
 //!
 //! Core is greedy: for each acting slot, the affordable damaging move × live-opponent-slot with the
 //! highest estimated immediate damage. The difficulty knob is an epsilon over that greedy pick —
 //! with probability `opt_prob` it takes the best option, otherwise a random legal one — so easy
-//! throws away most of its optimization and hard always plays the max. The stacks are decoupled from
-//! TS, so this need not match `pickCpuSlotMoves` decision-for-decision.
+//! throws away most of its optimization and hard always plays the max.
 
 
 use chomp_engine::moves::MoveSlotLib;
@@ -22,11 +20,13 @@ use crate::view::OBS;
 use crate::jsrng::JsRng;
 use crate::heuristic::better_cpu_config;
 use crate::persona::{budget_fallback, deepen_prologue, Band, ForkBudget};
+use std::ops::Range;
+
 use crate::roster::{input_type_of, target_spec_of, InputType, TargetSpec};
 use crate::shared::{estimate_damage_meta, CONFIG_SETUP_MOVE};
 use crate::sim::{pack_side, Sim};
 use crate::view::{
-    decode_meta, mon_current_stamina, mon_max_hp, mon_state, move_slot, read_team, turn_id, MonSnap, Mv,
+    decode_meta, mon_current_hp, mon_current_stamina, mon_max_hp, mon_state, move_slot, read_team, turn_id, MonSnap, Mv,
 };
 
 const SWITCH: u8 = 125;
@@ -64,7 +64,7 @@ pub fn side_slots(side: u8) -> [usize; 2] {
 }
 
 /// Encode a target absolute slot as extraData's target nibble — a BITMASK with bit `abs_slot` set
-/// (bits 12-15), which the engine decodes via `TargetLib::lowestSlot`. Mirrors munch's `targetBits`.
+/// (bits 12-15), which the engine decodes via `TargetLib::lowestSlot`.
 fn target_bits(abs_slot: usize) -> u16 {
     1u16 << (12 + abs_slot)
 }
@@ -79,16 +79,17 @@ pub fn side_ko_bitmap(sim: &mut Sim, bk: B256, side: u8) -> u32 {
     u64::try_from(Engine::getKOBitmap(&mut sim.world, bk, U256::from(side))).unwrap_or(0) as u32
 }
 
-/// First legal switch-in for a slot: lowest non-KO'd roster mon held by neither of the side's slots
-/// (a "switch" to the slot's own mon burns the action for nothing). Matches munch's `legalBenches`.
-fn first_legal_bench(team_size: usize, cpu_ko: u32, slots: &[u32; 4], abs_slot: usize) -> i32 {
-    first_legal_bench_except(team_size, cpu_ko, slots, abs_slot, -1)
+/// First legal switch-in for a slot: lowest standing mon of its roster held by neither of the side's slots
+/// (a "switch" to the slot's own mon burns the action for nothing).
+fn first_legal_bench(roster: Range<usize>, cpu_ko: u32, slots: &[u32; 4], abs_slot: usize) -> i32 {
+    first_legal_bench_except(roster, cpu_ko, slots, abs_slot, -1)
 }
 
 /// First legal switch-in for a slot other than `taken`, the mon its partner slot is switching in
 /// this turn (both slots sending in one mon wastes the second switch). -1 when none is left.
-fn first_legal_bench_except(team_size: usize, cpu_ko: u32, slots: &[u32; 4], abs_slot: usize, taken: i32) -> i32 {
-    (0..team_size as u32)
+fn first_legal_bench_except(roster: Range<usize>, cpu_ko: u32, slots: &[u32; 4], abs_slot: usize, taken: i32) -> i32 {
+    roster
+        .map(|i| i as u32)
         .find(|&i| cpu_ko & (1 << i) == 0 && i != slots[abs_slot] && i != slots[abs_slot ^ 1] && i as i32 != taken)
         .map_or(-1, |i| i as i32)
 }
@@ -220,26 +221,78 @@ pub fn pick_side_moves(
 ) -> Joint {
     let [a0, a1] = side_slots(cpu_side);
 
-    // Turn 0: send in the two leads (slot 0 → mon 0, slot 1 → mon 1).
-    if turn_id(sim, bk) == 0 {
-        return (
-            SlotMove { move_index: SWITCH, extra_data: 0 },
-            SlotMove { move_index: SWITCH, extra_data: 1 },
-        );
+    if let Some(sent_in) = sent_in_joint(sim, bk, cpu_side) {
+        return sent_in;
     }
-
-    // A forced-switch turn (flag != 2) sends the first legal bench into each masked slot (two
-    // different benches when both are masked).
-    let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
     let slots = active_slots(sim, bk);
-    if flag != 2 {
-        return forced_joint_model(sim, bk, cpu_side, flag & 0x0f, &slots);
-    }
     let mut attack = |abs: usize| match slots[abs] {
         EMPTY_LANE => NO_OP_MOVE,
         my_mon => greedy_attack(sim, bk, cpu_side, my_mon, difficulty, rng).unwrap_or(NO_OP_MOVE),
     };
     (attack(a0), attack(a1))
+}
+
+/// The turns that only send mons in, in roster order: the leads (slot 1 takes the second mon of a shared
+/// roster), then a bench for each forced slot. None on a turn both sides act.
+fn sent_in_joint(sim: &mut Sim, bk: B256, side: u8) -> Option<Joint> {
+    if turn_id(sim, bk) == 0 {
+        let [a0, a1] = side_slots(side);
+        let lead = |abs: usize| SlotMove { move_index: SWITCH, extra_data: sim.lane_roster(abs).start.max(abs & 1) as u16 };
+        return Some((lead(a0), lead(a1)));
+    }
+    let flag = Engine::getBattleContext(&mut sim.world, bk).playerSwitchForTurnFlag as u32;
+    if flag == 2 {
+        return None;
+    }
+    let slots = active_slots(sim, bk);
+    Some(forced_joint_model(sim, bk, side, flag & 0x0f, &slots))
+}
+
+/// The game's low doubles tiers: with probability `commit` the pair of attacks that KOs most, then lands
+/// most damage without overkill, else a random pair. Aiming the slots together is what
+/// [`pick_side_moves`] lacks.
+pub fn pick_joint_attack(sim: &mut Sim, bk: B256, side: u8, commit: f64, rng: &mut JsRng) -> Joint {
+    if let Some(sent_in) = sent_in_joint(sim, bk, side) {
+        return sent_in;
+    }
+    let slots = active_slots(sim, bk);
+    let [mine, theirs] = [side_slots(side), side_slots(1 - side)];
+    let ko = side_ko_bitmap(sim, bk, 1 - side);
+    let hp = theirs.map(|abs| match slots[abs] {
+        EMPTY_LANE => 0,
+        mon if ko & (1 << mon) != 0 => 0,
+        mon => mon_current_hp(sim, OBS, bk, 1 - side, mon as usize),
+    });
+    if hp == [0, 0] {
+        return (NO_OP_MOVE, NO_OP_MOVE);
+    }
+    let options = mine.map(|abs| {
+        let mut out = if slots[abs] == EMPTY_LANE { vec![] } else { damaging_options(sim, bk, side, slots[abs]) };
+        out.retain(|(_, damage)| *damage > 0);
+        out.sort_by_key(|(m, _)| (m.move_index, m.extra_data));
+        if out.is_empty() {
+            out.push((NO_OP_MOVE, 0));
+        }
+        out
+    });
+    let pairs: Vec<_> = options[0].iter().flat_map(|a| options[1].iter().map(move |b| (*a, *b))).collect();
+    if rng.next() >= commit {
+        let ((a, _), (b, _)) = pairs[(rng.next() * pairs.len() as f64) as usize];
+        return (a, b);
+    }
+    // (KOs, damage that counts, least overkill), the first pair winning a tie.
+    let worth = |pair: &[(SlotMove, i64)]| {
+        let (mut kos, mut landed, mut overkill) = (0, 0, 0);
+        for (abs, hp) in theirs.into_iter().zip(hp).filter(|(_, hp)| *hp > 0) {
+            let dealt: i64 = pair.iter().filter(|(m, _)| m.extra_data == target_bits(abs)).map(|(_, d)| d).sum();
+            kos += (dealt >= hp) as i64;
+            landed += dealt.min(hp);
+            overkill += (dealt - hp).max(0);
+        }
+        (kos, landed, -overkill)
+    };
+    let ((a, _), (b, _)) = *pairs.iter().rev().max_by_key(|(a, b)| worth(&[*a, *b])).unwrap();
+    (a, b)
 }
 
 // ── Doubles maximin search (Phase 3 substrate) ──────────────────────────────
@@ -254,7 +307,7 @@ const MAX_SLOT_ACTIONS: usize = MAX_DAMAGING + MAX_STATUS + 2; // + pivot switch
 const MAX_JOINTS: usize = MAX_SLOT_ACTIONS * MAX_SLOT_ACTIONS; // no truncation bias
 const WIN: f64 = 1e9;
 const LOSS: f64 = -1e9;
-/// The doubles evaluator (munch `slot-search`'s): roster HP%, KOs, live actives' stamina, and their
+/// The doubles evaluator: roster HP%, KOs, live actives' stamina, and their
 /// stat boosts at 0.4 per % (40 per delta/base unit). A KO'd active holds its lane until the forced
 /// switch, but its stamina and boosts count for nothing.
 const W_HP: f64 = 1.0;
@@ -332,12 +385,13 @@ fn terminal(sim: &mut Sim, bk: B256, cpu_side: u8, depth: u32) -> Option<f64> {
     }
 }
 
-/// All legal bench targets for a slot: non-KO roster mons not held by either of the side's slots.
-fn legal_benches(team_size: usize, ko: u32, slots: &[u32; 4], abs_slot: usize) -> Vec<u16> {
+/// All legal bench targets for a slot: its roster's standing mons not held by either of the side's slots.
+fn legal_benches(roster: Range<usize>, ko: u32, slots: &[u32; 4], abs_slot: usize) -> Vec<u16> {
     let side = abs_slot >> 1;
     let ally_abs = side * 2 + (1 - (abs_slot & 1));
     let (ally_mon, own_mon) = (slots[ally_abs], slots[abs_slot]);
-    (0..team_size as u32)
+    roster
+        .map(|i| i as u32)
         .filter(|&i| ko & (1 << i) == 0 && i != ally_mon && i != own_mon)
         .map(|i| i as u16)
         .collect()
@@ -375,7 +429,6 @@ fn slot_candidates_capped(
     side: u8,
     abs_slot: usize,
     slots: &[u32; 4],
-    team_size: usize,
     max_dmg: usize,
     max_status: usize,
     move_used_bitmap: u32,
@@ -436,7 +489,7 @@ fn slot_candidates_capped(
         }
     }
 
-    let bench = first_legal_bench(team_size, side_ko_bitmap(sim, bk, side), slots, abs_slot);
+    let bench = first_legal_bench(sim.lane_roster(abs_slot), side_ko_bitmap(sim, bk, side), slots, abs_slot);
     if bench >= 0 {
         out.push(SlotMove { move_index: SWITCH, extra_data: bench as u16 });
     }
@@ -477,14 +530,14 @@ pub fn slot_options(sim: &mut Sim, bk: B256, side: u8, abs_slot: usize, move_use
             (target_spec_of(addr), input_type_of(addr))
         };
         let at = |abs: usize| SlotMove { move_index: mi as u8, extra_data: target_bits(abs) };
-        let named = |s: usize| (0..team_size_of(sim, s as u8) as u16).filter(move |&i| ko[s] & (1 << i) == 0);
+        let named = |s: usize, mons: Range<usize>| mons.map(|i| i as u16).filter(move |&i| ko[s] & (1 << i) == 0);
         match input {
             InputType::SelfMon => {
-                out.extend(named(side as usize).map(|i| SlotMove { move_index: mi as u8, extra_data: i }));
+                out.extend(named(side as usize, sim.lane_roster(abs_slot)).map(|i| SlotMove { move_index: mi as u8, extra_data: i }));
                 continue;
             }
             InputType::OpponentMon => {
-                out.extend(named(1 - side as usize).map(|i| SlotMove { move_index: mi as u8, extra_data: i }));
+                out.extend(named(1 - side as usize, 0..team_size_of(sim, 1 - side)).map(|i| SlotMove { move_index: mi as u8, extra_data: i }));
                 continue;
             }
             InputType::None => {}
@@ -495,8 +548,7 @@ pub fn slot_options(sim: &mut Sim, bk: B256, side: u8, abs_slot: usize, move_use
             TargetSpec::AnyOtherSlot => out.extend(opp_targets.iter().chain(ally.iter()).map(|&a| at(a))),
         }
     }
-    let ts = team_size_of(sim, side);
-    out.extend(legal_benches(ts, ko[side as usize], &slots, abs_slot).into_iter().map(|b| SlotMove { move_index: SWITCH, extra_data: b }));
+    out.extend(legal_benches(sim.lane_roster(abs_slot), ko[side as usize], &slots, abs_slot).into_iter().map(|b| SlotMove { move_index: SWITCH, extra_data: b }));
     out.push(NO_OP_MOVE);
     out
 }
@@ -512,15 +564,14 @@ fn side_joint_capped(
 ) -> Vec<Joint> {
     let [a0, a1] = side_slots(side);
     let slots = active_slots(sim, bk);
-    let ts = team_size_of(sim, side);
-    let c0 = slot_candidates_capped(sim, bk, side, a0, &slots, ts, max_dmg, max_status, move_used_bitmap);
-    let c1 = slot_candidates_capped(sim, bk, side, a1, &slots, ts, max_dmg, max_status, move_used_bitmap);
+    let c0 = slot_candidates_capped(sim, bk, side, a0, &slots, max_dmg, max_status, move_used_bitmap);
+    let c1 = slot_candidates_capped(sim, bk, side, a1, &slots, max_dmg, max_status, move_used_bitmap);
     let cap = (max_dmg + max_status + 2).pow(2);
     // Both slots' pivot is the side's first legal bench, so their two switches name one mon: the
     // double switch sends slot 1 to the next legal bench instead, or is dropped when none is left.
     let other_bench = match (c0.iter().find(|m| m.move_index == SWITCH), c1.iter().find(|m| m.move_index == SWITCH)) {
         (Some(&m0), Some(&m1)) if twin_switch(m0, m1) => {
-            first_legal_bench_except(ts, side_ko_bitmap(sim, bk, side), &slots, a1, m0.extra_data as i32)
+            first_legal_bench_except(sim.lane_roster(a1), side_ko_bitmap(sim, bk, side), &slots, a1, m0.extra_data as i32)
         }
         _ => -1,
     };
@@ -549,14 +600,13 @@ fn fork_joint(sim: &mut Sim, bk: B256, cpu_side: u8, mine: Joint, theirs: Joint)
 /// A side's deterministic forced-switch resolution (first-legal bench per masked slot, distinct) — the
 /// interior-node opponent/self model for forced half-turns (matches the epsilon-greedy baseline).
 fn forced_joint_model(sim: &mut Sim, bk: B256, side: u8, mask: u32, slots: &[u32; 4]) -> Joint {
-    let ts = team_size_of(sim, side);
     let ko = side_ko_bitmap(sim, bk, side);
     let [a0, a1] = side_slots(side);
     let pick = |abs: usize, taken: i32| -> SlotMove {
         if mask & (1 << abs) == 0 {
             return NO_OP_MOVE;
         }
-        let b = first_legal_bench_except(ts, ko, slots, abs, taken);
+        let b = first_legal_bench_except(sim.lane_roster(abs), ko, slots, abs, taken);
         if b >= 0 { SlotMove { move_index: SWITCH, extra_data: b as u16 } } else { NO_OP_MOVE }
     };
     // Two masked slots take two different benches: one mon cannot fill both.
@@ -774,8 +824,8 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
 
     // Turn 0: SEARCH the lead pair (was hardcoded mons 0/1) — maximin over both sides' send-ins.
     if turn_id(sim, bk) == 0 {
-        let my = lead_pairs(team_size_of(sim, cpu_side));
-        let mut opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
+        let my = lead_pairs(sim, cpu_side);
+        let mut opp = lead_pairs(sim, 1 - cpu_side);
         return maximin(sim, bk, cpu_side, &my, &mut opp, 0, (sw(0), sw(1)), ev);
     }
 
@@ -785,14 +835,13 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
         // by search; opponent's forced slots modeled first-legal. Doesn't consume depth.
         let mask = flag & 0x0f;
         let slots = active_slots(sim, bk);
-        let ts = team_size_of(sim, cpu_side);
         let cpu_ko = side_ko_bitmap(sim, bk, cpu_side);
         let (m0, m1) = (mask & (1 << a0) != 0, mask & (1 << a1) != 0);
         if !m0 && !m1 {
             return (NO_OP_MOVE, NO_OP_MOVE); // only the opponent is forced
         }
-        let b0 = if m0 { legal_benches(ts, cpu_ko, &slots, a0) } else { vec![] };
-        let b1 = if m1 { legal_benches(ts, cpu_ko, &slots, a1) } else { vec![] };
+        let b0 = if m0 { legal_benches(sim.lane_roster(a0), cpu_ko, &slots, a0) } else { vec![] };
+        let b1 = if m1 { legal_benches(sim.lane_roster(a1), cpu_ko, &slots, a1) } else { vec![] };
         let mut combos: Vec<Joint> = match (m0, m1) {
             (true, true) => switch_pairs(&b0, &b1),
             (true, false) => b0.iter().map(|&x| (sw(x), NO_OP_MOVE)).collect(),
@@ -828,8 +877,8 @@ fn search_side_moves_inner(sim: &mut Sim, bk: B256, cpu_side: u8, move_used_bitm
 /// falls below that comes back as an upper bound), in the shipped search's order.
 pub fn lead_values(sim: &mut Sim, bk: B256, cpu_side: u8, band: f64) -> Vec<(Joint, f64)> {
     let ev: DEv = None;
-    let my = lead_pairs(team_size_of(sim, cpu_side));
-    let opp = lead_pairs(team_size_of(sim, 1 - cpu_side));
+    let my = lead_pairs(sim, cpu_side);
+    let opp = lead_pairs(sim, 1 - cpu_side);
     let mut k = NO_KILLERS;
     let mut best = f64::NEG_INFINITY;
     let mut out = Vec::with_capacity(my.len());
@@ -871,10 +920,10 @@ impl SideBoard {
     }
 }
 
-/// Every lead pair of a team of `n`: both slots sending in two different mons, in order.
-fn lead_pairs(n: usize) -> Vec<Joint> {
-    let all: Vec<u16> = (0..n as u16).collect();
-    switch_pairs(&all, &all)
+/// Every lead pair of `side`: its slots sending in two different mons, in order.
+fn lead_pairs(sim: &Sim, side: u8) -> Vec<Joint> {
+    let [xs, ys] = side_slots(side).map(|abs| sim.lane_roster(abs).map(|i| i as u16).collect::<Vec<_>>());
+    switch_pairs(&xs, &ys)
 }
 
 /// Both slots switching: every (x, y) of `xs` × `ys` sending in two different mons, in order.
@@ -993,8 +1042,8 @@ pub struct JointValues {
 /// Forks a doubles persona's own work ([`JointValues::deepen`], [`JointValues::add_row`], the dead
 /// checks) may spend per decision beyond the shipped root. Work asked for past it is refused and
 /// the decision plays [`JointValues::fallback`]; work already under way finishes, so a decision
-/// can overshoot by one deepen or check. Count, not time, so the pick is the same on any machine
-/// (munch must mirror it exactly). At 400 it binds on 0.4-1.1% of the promoted personas' normal
+/// can overshoot by one deepen or check. Count, not time, so the pick is the same on any machine.
+/// At 400 it binds on 0.4-1.1% of the promoted personas' normal
 /// decisions and changes 0.3-1.0% of picks, capping their own work near 500 forks (from up to
 /// 2,700); at 200 it changed 1-5% of picks and cost the Late Bloomer a tenth of its lines and
 /// joints novelty (notes/PERSONAS.md, "Fork budgets").
@@ -1305,14 +1354,39 @@ mod pilot_tests {
     /// with an all-custom kit (Iblivion) with nothing to pick and resting every turn of every game.
     #[test]
     fn first_legal_bench_skips_both_of_the_sides_slots() {
-        // Same cases as munch's sim-tests/doubles-candidates.test.ts.
         let slots = [0, 1, 2, 1]; // slot 3 holds mon 1, its ally (slot 2) mon 2
-        assert_eq!(first_legal_bench(4, 0b0001, &slots, 3), 3, "skips the slot's own mon and the ally's");
-        assert_eq!(first_legal_bench(4, 0b1101, &slots, 3), -1, "an exhausted bench rests");
-        assert_eq!(first_legal_bench(4, 0, &[0, 1, 9, 9], 0), 2, "a lead slot never offers itself");
-        assert_eq!(first_legal_bench_except(4, 0b0001, &slots, 3, 0), 3, "a KO'd mon is never the fallback");
-        assert_eq!(first_legal_bench_except(4, 0, &slots, 3, 0), 3, "skips the partner's switch-in");
-        assert_eq!(first_legal_bench_except(4, 0b0001, &slots, 3, 3), -1, "no other bench: rest");
+        assert_eq!(first_legal_bench(0..4, 0b0001, &slots, 3), 3, "skips the slot's own mon and the ally's");
+        assert_eq!(first_legal_bench(0..4, 0b1101, &slots, 3), -1, "an exhausted bench rests");
+        assert_eq!(first_legal_bench(0..4, 0, &[0, 1, 9, 9], 0), 2, "a lead slot never offers itself");
+        assert_eq!(first_legal_bench_except(0..4, 0b0001, &slots, 3, 0), 3, "a KO'd mon is never the fallback");
+        assert_eq!(first_legal_bench_except(0..4, 0, &slots, 3, 0), 3, "skips the partner's switch-in");
+        assert_eq!(first_legal_bench_except(0..4, 0b0001, &slots, 3, 3), -1, "no other bench: rest");
+    }
+
+    /// In Multi every CPU that plays it fields each lane from that lane's own seat, to the end of a battle.
+    #[test]
+    fn multi_lanes_keep_to_their_seat() {
+        use crate::game::ask;
+        let (roster, book) = (crate::testutil::roster(), crate::testutil::book());
+        let ids: Vec<u32> = roster.mons.iter().take(8).map(|m| m.id).collect();
+        let team = [&ids[..4], &ids[4..]].map(|seat| crate::draft::team(roster, seat)).concat();
+        let duels = [["joint-easy", "joint-medium"], ["doubles-search-d1", "joint-medium"], ["joint-medium", "doubles-sparse-shipped"]];
+        for names in duels {
+            let mut sim = Sim::new_multi([team.clone(), team.clone()], [ids.clone(), ids.clone()], book, crate::sim::Field::None);
+            let mut bots = names.map(|name| crate::config::Pilot::named(name).build());
+            let mut rng = JsRng::new(5);
+            let mut turns = 0;
+            while sim.winner_index() == 2 {
+                assert!(turns < 200, "{names:?}: no winner");
+                let moves = [0, 1].map(|side| Some(ask(&mut sim, side, &mut *bots[side], None, &mut rng)));
+                sim.execute(moves, [turns + 1, turns + 101]);
+                turns += 1;
+                let bk = sim.battle_key;
+                for (abs, mon) in active_slots(&mut sim, bk).into_iter().enumerate() {
+                    assert!(mon == EMPTY_LANE || sim.lane_roster(abs).contains(&(mon as usize)), "{names:?}: mon {mon} in lane {abs}");
+                }
+            }
+        }
     }
 
     #[test]

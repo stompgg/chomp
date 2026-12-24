@@ -308,31 +308,8 @@ novelty on random drafts, or for being subsumed by a promoted persona's boards (
 Explorer, Converter by the Brawler, Field Lord by the Countdown, Field Lord- and Fortress-doubles by
 the Countdown and the Hexer). Git history has them and their measurements.
 
-## Porting to munch
+## Shipping to munch
 
-munch registers persona CPUs next to `maximin` (Hell) in `src/app/services/cpu/registry.ts`. A
-persona ports as another key:
-
-1. `MaximinSearchCpu` exposes the `RootValues` seam (root rows, guidance, beam values, shipped pick,
-   `deepen`); with no policy it picks exactly what it picks today. The doubles sparse search exposes
-   `JointValues` the same way.
-2. `band_pick`, `settle`, the row read, the orderings and the lead rules port as pure functions over
-   that seam.
-3. The Ramp keeps per-battle state (running plan, cooldowns, habit log, status sources) in the
-   caller-owned `StrategyState`; selection needs a fork, the `HardCpu` heuristic as the blind player
-   model and a depth-2 search; `probe_lands` is one forked turn per damaging lane.
-4. The fork budgets ("Fork budgets": singles `search::EXTRA_FORKS` = 800, doubles
-   `doubles::EXTRA_FORKS` = 400) must be mirrored exactly: the same count (every fork of the
-   decision but its root's, the dead checks' and a rollout's decisions' included), the same points
-   where work is refused (singles: before a selection rollout, a deepen that would fork, an
-   unchecked dead check, a next-board fork; doubles: before a deepen that would fork, an added row,
-   an unchecked dead check, a rest substitution) and the same fallback. A time budget would make the
-   pick depend on the machine.
-5. Persona logic over the root uses plain numbers or typed arrays (`Float64Array` for guidance cells
-   and deepened values, `Uint8Array` for verdicts), not BigInt; only the engine's own words need
-   BigInt.
-6. Read each position once (`MonSnap` / `Side` snapshots, as `view.rs` does), not an engine getter
-   per row: a getter costs about 5-20 µs in TypeScript against a few ns here, and a band reads dozens
-   of rows.
-7. Personas run inside the existing CPU Web Worker, under the same 2 s decision limit and fallback as
-   `maximin`.
+munch compiles this crate to WebAssembly and asks for a persona by its config name, so nothing is
+ported: `src/app/data/cpus.ts` there lists the names, and `cpu-wasm/build.sh` rebuilds the module.
+The fork budgets ("Fork budgets") count forks, not time, so a pick is the same on any machine.

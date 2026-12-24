@@ -13,18 +13,22 @@ use crate::search::MUNCH_SINGLES_DEPTH;
 pub enum Policy {
     /// Uniform over the legal actions.
     Random,
-    /// One-ply best response over the default evaluator (munch `greedy`).
+    /// A singles difficulty tier, or the mirror battle's CPU (`tiers.rs`).
+    Tier(Tier),
+    /// One-ply best response over the default evaluator.
     Greedy,
-    /// The on-chain heuristic ladder (munch `hard`).
+    /// The on-chain heuristic ladder.
     Heuristic,
-    /// The peeking Hell search in munch's shipped shape (munch `maximin`), optionally played in a
+    /// The peeking Hell search in munch's shipped shape, optionally played in a
     /// persona's style (`persona.rs`).
     Search(Option<Style>),
-    /// Epsilon-greedy per slot at a tier (munch `slot-easy` / `-medium` / `-hard`).
+    /// Epsilon-greedy per slot at a tier (`doubles::Difficulty`).
     DoublesGreedy(Difficulty),
-    /// Joint maximin over both slots, depth 1 (munch `slot-search`).
+    /// The best pair of attacks this percent of the time, else a random pair: the game's low doubles tiers.
+    JointAttack(u8),
+    /// Joint maximin over both slots, depth 1.
     DoublesSearch,
-    /// The sparse depth-2 beam munch ships for doubles Hell (munch `slot-sparse`), optionally played
+    /// The sparse depth-2 beam munch ships for doubles Hell, optionally played
     /// in a persona's style (per slot; `archetypes::DoublesArchBot`).
     DoublesSparse(Option<crate::archetypes::Arch>),
     /// The Late Bloomer, a doubles-native persona over the sparse search (`late_bloomer.rs`).
@@ -33,12 +37,21 @@ pub enum Policy {
     Value(crate::values::Values),
 }
 
+/// The singles CPUs of `tiers.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+    Easy,
+    Medium,
+}
+
 /// Every named CPU, ladder order (weakest first) within each mode.
 pub const CONFIGS: &[(&str, Policy)] = {
     use crate::archetypes::Arch::*;
     use Policy::*;
     &[
         ("random", Random),
+        ("easy", Tier(self::Tier::Easy)),
+        ("medium", Tier(self::Tier::Medium)),
         ("greedy", Greedy),
         ("heuristic", Heuristic),
         ("search-shipped", Search(None)),
@@ -51,6 +64,8 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("remixer", Value(crate::values::Values::Remixer)),
         ("doubles-easy", DoublesGreedy(Difficulty::Easy)),
         ("doubles-medium", DoublesGreedy(Difficulty::Medium)),
+        ("joint-easy", JointAttack(15)),
+        ("joint-medium", JointAttack(55)),
         ("doubles-hard", DoublesGreedy(Difficulty::Hard)),
         ("doubles-search-d1", DoublesSearch),
         ("doubles-sparse-shipped", DoublesSparse(None)),
@@ -113,9 +128,9 @@ Nirvamma: Hard Reset + Equilibrium
 impl Policy {
     pub fn mode(self) -> BattleMode {
         match self {
-            Policy::Random | Policy::Greedy | Policy::Heuristic | Policy::Search(_) => BattleMode::Singles,
+            Policy::Random | Policy::Tier(_) | Policy::Greedy | Policy::Heuristic | Policy::Search(_) => BattleMode::Singles,
             Policy::Value(v) => v.mode(),
-            Policy::DoublesGreedy(_) | Policy::DoublesSearch | Policy::DoublesSparse(_) | Policy::LateBloomer => BattleMode::Doubles,
+            Policy::DoublesGreedy(_) | Policy::JointAttack(_) | Policy::DoublesSearch | Policy::DoublesSparse(_) | Policy::LateBloomer => BattleMode::Doubles,
         }
     }
 
@@ -146,6 +161,7 @@ impl Policy {
     pub fn build(self) -> Box<dyn Bot> {
         match self {
             Policy::Random => Box::new(RandomBot),
+            Policy::Tier(tier) => Box::new(TierBot(tier)),
             Policy::Greedy => Box::new(GreedyBot),
             Policy::Heuristic => Box::<HeuristicBot>::default(),
             Policy::Search(style) => {
@@ -155,6 +171,7 @@ impl Policy {
                     None => Box::new(inner),
                 }
             }
+            Policy::JointAttack(commit) => Box::new(JointAttackBot(f64::from(commit) / 100.0)),
             Policy::DoublesGreedy(difficulty) => Box::new(DoublesGreedyBot { difficulty }),
             Policy::DoublesSearch => Box::new(DoublesSearchBot { sparse: false, move_used_bitmap: 0 }),
             Policy::DoublesSparse(None) => Box::new(DoublesSearchBot { sparse: true, move_used_bitmap: 0 }),

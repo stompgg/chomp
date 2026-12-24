@@ -934,8 +934,8 @@ pub struct RootValues<'w> {
 /// the root rows): selection rollouts and landing probes before the root, then deepens, dead checks
 /// and next-board forks. Work asked for past it is refused and the decision plays
 /// [`Band::fallback`]; work already under way finishes, so a decision can overshoot by one
-/// deepen, check or rollout. Count, not time, so the pick is the same on any machine (munch must
-/// mirror it exactly), as `doubles::EXTRA_FORKS` in doubles. At 800 it binds on under 0.4% of
+/// deepen, check or rollout. Count, not time, so the pick is the same on any machine,
+/// as `doubles::EXTRA_FORKS` in doubles. At 800 it binds on under 0.4% of
 /// decisions blind (0.06% peeking, the Ramp's) and moves no persona's strength or novelty beyond
 /// noise; at 400 it cost the Explorer and the Ramp a fifth to a half of their board novelty
 /// (notes/PERSONAS.md, "Fork budgets").

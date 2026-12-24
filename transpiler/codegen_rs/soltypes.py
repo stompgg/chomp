@@ -23,6 +23,7 @@ Fidelity notes (verified against Solidity 0.8 semantics):
 - ``**`` takes the type of the base.
 """
 
+import operator
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
@@ -187,6 +188,12 @@ def parse_elementary(name: str) -> Optional[SolType]:
         if rest.isdigit():
             return int_(int(rest))
     return None
+
+
+_FOLDS = {
+    '|': operator.or_, '&': operator.and_, '^': operator.xor, '+': operator.add, '-': operator.sub,
+    '*': operator.mul, '<<': operator.lshift, '**': operator.pow,
+}
 
 
 def common_type(a: SolType, b: SolType, diagnostics=None) -> SolType:
@@ -373,7 +380,37 @@ class TypeInferencer:
             # Assignment expression: type of the LHS
             if op.operator in ('=', '+=', '-=', '*=', '/=', '%=', '|=', '&=', '^=', '<<=', '>>='):
                 return self.infer(op.left)
-        return common_type(self.infer(op.left), self.infer(op.right))
+        return self.operand_type(op)
+
+    def operand_type(self, op: BinaryOperation) -> SolType:
+        """The type both operands convert to: :func:`common_type`, widened for a constant the other
+        side can't hold. Solidity types a constant by its value, so ``0x00010000 | uint16(x)`` is a
+        ``uint24`` rather than a truncated ``uint16``.
+        """
+        left, right = self.infer(op.left), self.infer(op.right)
+        common = common_type(left, right)
+        constant = op.left if left.kind == 'intlit' else op.right if right.kind == 'intlit' else None
+        if constant is None or common.kind not in ('uint', 'int'):
+            return common
+        value = self._constant_value(constant)
+        if value is None or value < 0:
+            return common
+        needed = value.bit_length() + (common.kind == 'int')
+        return SolType(common.kind, bits=(needed + 7) // 8 * 8) if needed > common.bits else common
+
+    def _constant_value(self, expr) -> Optional[int]:
+        """An untyped constant expression's value, or None if it isn't one we fold."""
+        if isinstance(expr, Literal) and expr.kind in ('number', 'hex'):
+            try:
+                return int(str(expr.value).replace('_', ''), 0)
+            except ValueError:
+                return None
+        if isinstance(expr, TupleExpression) and len(expr.components) == 1:
+            return self._constant_value(expr.components[0])
+        if isinstance(expr, BinaryOperation) and expr.operator in _FOLDS:
+            l, r = self._constant_value(expr.left), self._constant_value(expr.right)
+            return None if l is None or r is None else _FOLDS[expr.operator](l, r)
+        return None
 
     def _infer_call(self, call: FunctionCall) -> SolType:
         func = call.function
