@@ -5,7 +5,7 @@
 //!
 //!  - transient storage resets at every tx boundary (the TS runtime's
 //!    depth-0→1 reset) — before validation/reads AND after execution;
-//!  - hypothetical turns replicate `Engine.executeWithMoves` minus the
+//!  - hypothetical turns replicate a one-turn `Engine.executeBatchedTurns` minus the
 //!    moveManager gate: the `_turnP*Packed` transients for acting
 //!    sides only, then `_executeInternal` on a
 //!    cloned fork of the battle's storage (forward-model.ts semantics);
@@ -175,12 +175,17 @@ pub struct Sim {
     pub has_sloddite: bool,
 }
 
-/// executeWithMoves's transient packing (Engine.sol).
-pub fn pack_turn(mi: u8, salt: u128, extra: u16) -> U256 {
-    Engine::_packRawTurn(U256::from(mi) | (U256::from(extra) << 8) | (U256::from(salt) << 24))
+/// One side's half of an `executeBatchedTurns` entry: `[move 8 | extra 16 | salt 104]`.
+fn pack_half(mi: u8, salt: u128, extra: u16) -> U256 {
+    U256::from(mi) | (U256::from(extra) << 8) | (U256::from(salt) << 24)
 }
 
-/// Build a side's raw slot-turn word for `executeWithSlotMoves`: slot-0 = (move `m0`, extraData `e0`)
+/// A side's move as the Engine's current-turn word.
+pub fn pack_turn(mi: u8, salt: u128, extra: u16) -> U256 {
+    Engine::_packRawTurn(pack_half(mi, salt, extra))
+}
+
+/// Build a side's raw slot-turn word for `executeBatchedSlotTurns`: slot-0 = (move `m0`, extraData `e0`)
 /// in bits 0-23, slot-1 = (`m1`, `e1`) in bits 24-47, `salt` in bits 48-151. extraData carries the
 /// target in bits 12-15 (`TARGET_BITS_SHIFT`). The engine's `_packSideTurn` re-encodes this raw form
 /// into its internal `_turnP*Packed` layout (adding the move-index offset + real-turn bit).
@@ -299,7 +304,7 @@ impl Sim {
     }
 
     /// Execute one real turn from each side's submission (None = that side does not act), in
-    /// this battle's mode: singles via `executeWithMoves`, 2-slot via `executeWithSlotMoves`.
+    /// this battle's mode: singles via `executeBatchedTurns`, 2-slot via `executeBatchedSlotTurns`.
     pub fn execute(&mut self, moves: [Option<Action>; 2], salts: [u128; 2]) {
         if self.mode() == BattleMode::Singles {
             let mv = |i: usize| moves[i].map(Action::single).unwrap_or(Mv::NO_OP);
@@ -414,12 +419,13 @@ impl Sim {
         world.reset_transient();
         world.env.block_timestamp = world.env.block_timestamp + U256::from(1u64);
         world.env.msg_sender = world.Engine.battleConfig.read(&sk, |c| c.moveManager);
-        Engine::executeWithMoves(world, key, p0_mi, p0_salt, p0_extra, p1_mi, p1_salt, p1_extra);
+        let entry = pack_half(p0_mi, p0_salt, p0_extra) | (pack_half(p1_mi, p1_salt, p1_extra) << 128);
+        Engine::executeBatchedTurns(world, key, &mut vec![entry]);
         world.reset_transient(); // tx over; subsequent reads are boundary-clean
     }
 
     /// Execute one DOUBLES turn from each side's packed slot word (see [`pack_side`]) — the doubles
-    /// analogue of `execute_turn`, driving `executeWithSlotMoves`.
+    /// analogue of `execute_turn`, driving `executeBatchedSlotTurns`.
     pub fn execute_slot_turn(&mut self, side0_packed: U256, side1_packed: U256) {
         let key = self.battle_key;
         let sk = self.storage_key(key);
@@ -427,7 +433,7 @@ impl Sim {
         world.reset_transient();
         world.env.block_timestamp = world.env.block_timestamp + U256::from(1u64);
         world.env.msg_sender = world.Engine.battleConfig.read(&sk, |c| c.moveManager);
-        Engine::executeWithSlotMoves(world, key, side0_packed, side1_packed);
+        Engine::executeBatchedSlotTurns(world, key, &mut vec![side0_packed, side1_packed]);
         world.reset_transient();
     }
 
@@ -491,8 +497,8 @@ impl Sim {
     }
 
     /// DOUBLES analogue of [`apply_hypothetical_from`]: fork `src`, run ONE silent slot-turn
-    /// from each side's packed word (see [`pack_side`]), return the fork key. Mirrors
-    /// `executeWithSlotMoves` (turns come from `_packSideTurn` + `slotPacked=true`); `src` may be
+    /// from each side's packed word (see [`pack_side`]), return the fork key. Mirrors a one-turn
+    /// `executeBatchedSlotTurns` (turns come from `_packSideTurn` + `slotPacked=true`); `src` may be
     /// the live key or a fork (depth search).
     pub fn apply_hypothetical_slot(&mut self, src: B256, side0_packed: U256, side1_packed: U256) -> B256 {
         let fork = self.fork_battle_from(src);

@@ -194,6 +194,8 @@ class TypeConverter(BaseGenerator):
             return '0'
         elif ts_type == 'string':
             # bytes types map to string in TS but default to zero hex, not ""
+            if sol_name == 'bytes':
+                return '"0x"'
             if sol_name.startswith('bytes'):
                 return self.BYTES32_ZERO
             elif sol_name == 'address':

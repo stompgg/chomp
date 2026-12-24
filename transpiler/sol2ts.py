@@ -170,6 +170,7 @@ class SolidityToTypeScriptTranspiler:
             bigint_methods=self.config.bigint_methods,
             copy_methods=self.config.copy_methods,
             stub_functions=self.config.stub_functions,
+            empty_functions=self.config.empty_functions,
         )
         return generator.generate(ast)
 

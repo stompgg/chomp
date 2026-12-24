@@ -110,6 +110,12 @@ Names of functions the simulation never runs, usually because they parse raw
 `bytes` calldata, which the TypeScript target holds as a hex string. They keep
 their signature and throw when called.
 
+## Field: `emptyFunctions`
+
+TypeScript only. Names of functions the simulation does call but whose result it
+never reads, such as an event payload packed in assembly. They keep their
+signature and return the default of each return type.
+
 ## Field: `skipFiles`
 
 Files listed here are skipped at the filesystem level — never parsed,
