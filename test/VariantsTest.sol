@@ -8,6 +8,7 @@ import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
 import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
+import {MonExp} from "../src/game-layer/MonExp.sol";
 import {PlayerProfile} from "../src/game-layer/PlayerProfile.sol";
 import {Variants} from "../src/game-layer/Variants.sol";
 import {Ownable} from "../src/lib/Ownable.sol";
@@ -288,6 +289,38 @@ contract VariantsTest is Test {
         _assertVariants(1, 1);
         _assign(1, 0);
         assertEq(registry.getMoveSelection(ALICE, 0), 0x17);
+    }
+
+    // ----- Batching -----
+
+    function _loadoutCalls(uint8 moveSelection) internal view returns (bytes[] memory calls) {
+        (uint256[] memory positions, uint256[] memory swapped) = (_ids(0, 1), _ids(3, 0));
+        uint8[] memory selection = new uint8[](1);
+        selection[0] = moveSelection;
+        calls = new bytes[](3);
+        calls[0] = abi.encodeCall(registry.updateTeam, (0, positions, swapped));
+        calls[1] = abi.encodeCall(registry.assignVariants, (1 << 3, 1 << 3));
+        calls[2] = abi.encodeCall(registry.assignMoves, (_one(0), selection));
+    }
+
+    function test_multicallAppliesEveryCallAsTheCaller() public {
+        _attemptAndReveal(3, true);
+        bytes[] memory calls = _loadoutCalls(0x17);
+        vm.prank(ALICE);
+        registry.multicall(calls);
+        assertEq(registry.getMonRegistryIndicesForTeam(ALICE, 0)[0], 3);
+        _assertVariants(1 << 3, 1 << 3);
+        assertEq(registry.getMoveSelection(ALICE, 0), 0x17);
+    }
+
+    function test_multicallRevertsWholeWithTheCallsOwnError() public {
+        _attemptAndReveal(3, true);
+        bytes[] memory calls = _loadoutCalls(0);
+        vm.prank(ALICE);
+        vm.expectRevert(MonExp.EmptyMoveSelection.selector);
+        registry.multicall(calls);
+        assertEq(registry.getMonRegistryIndicesForTeam(ALICE, 0)[0], 0);
+        _assertVariants(1 << 3, 0);
     }
 
     // ----- Migration -----

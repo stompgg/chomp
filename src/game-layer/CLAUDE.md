@@ -22,6 +22,8 @@ The leaf adds: the `onBattleEnd` orchestration (streak / quest / points / exp lo
 - `roll(uint256 numRolls)` — paid (`ROLL_COST` per roll, default 16 points). Uniform across the entire pool. Reverts `NoMoreStock` once the caller owns every mon.
 - Linear-probing dedup keeps draws inside their window so `firstRoll`'s 3 random picks never land on a starter.
 
+**Batching.** `multicall(bytes[])` runs several registry calls in one transaction as the caller, all or nothing, so a client can save a team, facets, moves and variants together. Keep it non-payable: each batched call would see the same `msg.value`.
+
 **Points / exp / facets storage.** All packed for gas:
 
 ```
