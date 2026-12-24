@@ -71,11 +71,10 @@ pub struct TierBot(pub Tier);
 impl Bot for TierBot {
     fn decide(&mut self, ctx: &mut DecisionCtx<'_>) -> Action {
         let v = ctx.singles_view();
-        let (sim, seat, peek, rng) = (&mut *ctx.sim, ctx.seat, ctx.peek, &mut *ctx.rng);
+        let (sim, seat, rng) = (&mut *ctx.sim, ctx.seat, &mut *ctx.rng);
         Action::Single(match self.0 {
             Tier::Easy => tiers::decide_easy(sim, seat, v, rng),
             Tier::Medium => tiers::decide_medium(sim, seat, v, rng),
-            Tier::Planner => tiers::decide_planner(sim, seat, v, peek, rng),
         })
     }
 }

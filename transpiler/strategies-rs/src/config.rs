@@ -42,7 +42,6 @@ pub enum Policy {
 pub enum Tier {
     Easy,
     Medium,
-    Planner,
 }
 
 /// Every named CPU, ladder order (weakest first) within each mode.
@@ -54,7 +53,6 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("easy", Tier(self::Tier::Easy)),
         ("medium", Tier(self::Tier::Medium)),
         ("greedy", Greedy),
-        ("planner", Tier(self::Tier::Planner)),
         ("heuristic", Heuristic),
         ("search-shipped", Search(None)),
         // Personas: role orderings (`archetypes.rs`) and the Ramp's multi-turn plans (`plans.rs`).

@@ -1,24 +1,22 @@
-//! The singles difficulty tiers beside the heuristic and the searches: Easy, Medium and the Planner.
-//! All play the default evaluator.
+//! The singles difficulty tiers below the shipped search: Easy and Medium, on the default evaluator.
 //!
-//! Easy and Medium are fair: they never read the revealed move. Medium plays to the worst case over
+//! Both are fair: they never read the revealed move. Medium plays to the worst case over
 //! the opponent's *affordable* moves, stamina being public.
 
 use chomp_engine::Enums::{MonStateIndexName, MoveClass};
 use chomp_engine::Structs::{DamageCalcContext, MoveMeta};
 use chomp_rt::B256;
 
-use crate::evaluator::{score_state, DEFAULT_WEIGHTS};
-use crate::heuristic::worst_reply;
+use crate::evaluator::DEFAULT_WEIGHTS;
 use crate::jsrng::JsRng;
 use crate::native::{anti_wall_switch, ev_scale_damages, fork_measure_move_damages, ForkCache};
 use crate::shared::{
     build_damage_calc_context, compute_move_damages, defensive_matchup_score, estimate_damage_meta, find_best_damage_move,
-    find_ko_move, floor_div, offensive_matchup_score, popcount8, MAX_SAFE_INTEGER, SEVERE_DAMAGE_PCT_HELL, SWITCH_THRESHOLD,
+    find_ko_move, floor_div, offensive_matchup_score, MAX_SAFE_INTEGER, SEVERE_DAMAGE_PCT_HELL, SWITCH_THRESHOLD,
 };
 use crate::sim::{HypoMove, Sim};
 use crate::view::{
-    apply_hypothetical, apply_hypothetical_from, calculate_valid_moves, capture_view, decode_meta, mon_current_hp,
+    calculate_valid_moves, decode_meta, mon_current_hp,
     mon_current_stamina, mon_max_hp, mon_state, mon_value, move_slot, pick_uniform, turn_id,
     BattleView, Mv, Seat, SWITCH_MOVE_INDEX, VCPU, VOPP,
 };
@@ -266,151 +264,4 @@ fn medium(sim: &mut Sim, seat: Seat, view: &BattleView, rng: &mut JsRng, fc: &mu
         _ if !switches.is_empty() => safest_switch(sim, seat, bk, &pool, switches),
         _ => Mv::NO_OP,
     }
-}
-
-// ---------------------------------------------------------------------------
-// Risk: several salts per candidate, tilted by who is ahead
-// ---------------------------------------------------------------------------
-
-/// Per-turn salt streams, each one realisation of the turn's rolls.
-const RISK_SALTS: [u128; 3] = [1, 1009, 2017];
-/// A position this far from even is ahead or behind (about a KO).
-const RISK_THRESHOLD: f64 = 120.0;
-const RISK_LAMBDA: f64 = 0.5;
-
-/// 1 ahead (take the sure thing), -1 behind (take the gamble), 0 even.
-fn risk_posture(score: f64) -> f64 {
-    if score.abs() < RISK_THRESHOLD { 0.0 } else { score.signum() }
-}
-
-/// The samples' mean, less (ahead) or plus (behind) a share of their spread.
-fn risk_adjusted(samples: &[f64], posture: f64) -> f64 {
-    let n = samples.len() as f64;
-    let mean = samples.iter().sum::<f64>() / n;
-    let variance = samples.iter().map(|s| (s - mean) * (s - mean)).sum::<f64>() / n;
-    mean - posture * RISK_LAMBDA * variance.sqrt()
-}
-
-fn risk_salts(sim: &mut Sim, bk: B256) -> [u128; 3] {
-    let turn = turn_salt(sim, bk);
-    RISK_SALTS.map(|s| turn * 4099 + s)
-}
-
-/// The best of `candidates` by risk-adjusted value, `value` being one candidate's under one salt.
-/// Ties break uniformly.
-fn pick_by_risk(
-    sim: &mut Sim, seat: Seat, view: &BattleView, candidates: &[Mv], rng: &mut JsRng, mut value: impl FnMut(&mut Sim, Mv, u128) -> f64,
-) -> Mv {
-    let salts = risk_salts(sim, view.bk);
-    let posture = risk_posture(score_state(sim, seat, view, &DEFAULT_WEIGHTS));
-    let mut best: Vec<Mv> = Vec::new();
-    let mut best_value = f64::NEG_INFINITY;
-    for &m in candidates {
-        let v = risk_adjusted(&salts.map(|salt| value(sim, m, salt)), posture);
-        if v > best_value {
-            best_value = v;
-            best.clear();
-        }
-        if v == best_value {
-            best.push(m);
-        }
-    }
-    pick_uniform(best.len(), rng).map_or(Mv::NO_OP, |i| best[i])
-}
-
-/// Every legal action, and the move it answers: the revealed one, or blind the opponent's most
-/// threatening reply (None when the opponent doesn't act).
-fn root(sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>, rng: &mut JsRng) -> (Vec<Mv>, Option<Mv>) {
-    let v = calculate_valid_moves(sim, seat, view.bk, rng);
-    let reveal = (view.switch_flag != 1).then(|| peek.unwrap_or_else(|| worst_reply(sim, seat, view, &DEFAULT_WEIGHTS)));
-    (v.moves.into_iter().chain(v.switches).chain(v.no_op).collect(), reveal)
-}
-
-// ---------------------------------------------------------------------------
-// Planner
-// ---------------------------------------------------------------------------
-
-/// Our replies' switches kept past the root.
-const MAX_REPLY_SWITCHES: usize = 2;
-/// Candidates kept once the search looks more than one turn past the root.
-const DEEP_BEAM: usize = 3;
-
-/// Answers the reveal, then plays our best reply to the opponent's predicted move for one more turn
-/// (two or three once few mons are left), risk-aware at the root.
-pub fn decide_planner(sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>, rng: &mut JsRng) -> Mv {
-    let (mut candidates, reveal) = root(sim, seat, view, peek, rng);
-    let living = view.p0.iter().chain(view.p1.iter()).filter(|m| !m.ko).count();
-    let plies = match living {
-        0..=2 => 3,
-        3..=4 => 2,
-        _ => 1,
-    };
-    let value = |sim: &mut Sim, m: Mv, salt: u128, plies: u32| {
-        let child = apply_hypothetical(sim, seat, reveal.map(|r| hypo(r, salt)), Some(hypo(m, salt)));
-        let v = lookahead(sim, seat, child, salt, plies);
-        sim.dispose_fork(child);
-        v
-    };
-    if plies > 1 && candidates.len() > DEEP_BEAM {
-        let salt = risk_salts(sim, view.bk)[0];
-        let mut ranked: Vec<(Mv, f64)> = candidates.iter().map(|&m| (m, value(sim, m, salt, 1))).collect();
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-        candidates = ranked.into_iter().take(DEEP_BEAM).map(|(m, _)| m).collect();
-    }
-    pick_by_risk(sim, seat, view, &candidates, rng, |sim, m, salt| value(sim, m, salt, plies))
-}
-
-/// The position's worth after `plies` more turns of the predicted opponent and our best replies.
-fn lookahead(sim: &mut Sim, seat: Seat, bk: B256, salt: u128, plies: u32) -> f64 {
-    let view = capture_view(sim, seat, bk);
-    let lost = |ko: u32, n: usize| popcount8(ko) as usize >= n;
-    if plies == 0 || lost(view.cpu_ko, view.p1.len()) || lost(view.opp_ko, view.p0.len()) {
-        return score_state(sim, seat, &view, &DEFAULT_WEIGHTS);
-    }
-    let after = |sim: &mut Sim, theirs: Option<Mv>, ours: Option<Mv>| {
-        let child = apply_hypothetical_from(sim, seat, bk, theirs.map(|m| hypo(m, salt)), ours.map(|m| hypo(m, salt)));
-        let v = lookahead(sim, seat, child, salt, plies - 1);
-        sim.dispose_fork(child);
-        v
-    };
-    if view.switch_flag == 0 {
-        return match predicted_switch(sim, seat, &view) {
-            Some(m) => after(sim, Some(m), None),
-            None => score_state(sim, seat, &view, &DEFAULT_WEIGHTS),
-        };
-    }
-    let v = calculate_valid_moves(sim, seat, bk, &mut JsRng::new(salt as u32));
-    let mut switches = v.switches;
-    if switches.len() > MAX_REPLY_SWITCHES {
-        let pool = Pool::of(sim, seat, bk, VOPP, view.opp_active);
-        switches.sort_by_cached_key(|sw| pool.worst_to(sim, seat, bk, VCPU, sw.extra_data as usize));
-        switches.truncate(MAX_REPLY_SWITCHES);
-    }
-    let replies: Vec<Mv> = v.moves.into_iter().chain(switches).chain(v.no_op).collect();
-    if replies.is_empty() {
-        return score_state(sim, seat, &view, &DEFAULT_WEIGHTS);
-    }
-    let theirs = (view.switch_flag != 1).then(|| predicted_move(sim, seat, &view));
-    replies.into_iter().map(|m| after(sim, theirs, Some(m))).fold(f64::NEG_INFINITY, f64::max)
-}
-
-/// The opponent's predicted move: its best affordable damage, else rest.
-fn predicted_move(sim: &mut Sim, seat: Seat, view: &BattleView) -> Mv {
-    if view.p0[view.opp_active].skip {
-        return Mv::NO_OP;
-    }
-    let pool = Pool::of(sim, seat, view.bk, VOPP, view.opp_active);
-    let mut ctx = build_damage_calc_context(sim, seat, view.bk, VOPP, view.opp_active, VCPU, view.cpu_active);
-    pool.best(&mut ctx).map_or(Mv::NO_OP, |(i, _)| Mv { move_index: i as u8, extra_data: 0 })
-}
-
-/// The opponent's predicted forced switch: the mon taking the least from our affordable moves.
-fn predicted_switch(sim: &mut Sim, seat: Seat, view: &BattleView) -> Option<Mv> {
-    let pool = Pool::of(sim, seat, view.bk, VCPU, view.cpu_active);
-    let legal: Vec<Mv> = (0..view.p0.len())
-        .filter(|&i| i != view.opp_active && !view.p0[i].ko)
-        .map(|i| Mv { move_index: SWITCH_MOVE_INDEX, extra_data: i as u16 })
-        .filter(|m| sim.validate_move(view.bk, seat.phys(VOPP), m.move_index, m.extra_data))
-        .collect();
-    (!legal.is_empty()).then(|| best_switch(&legal, |mon| -pool.worst_to(sim, seat, view.bk, VOPP, mon)))
 }
