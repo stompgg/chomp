@@ -15,4 +15,4 @@ Adaptor,Nirvamma,"When Nirvamma takes damage for the first time each game, they 
 Chosen One,Glob,"Glob starts each game Blessed when it switches in."
 King's Leisure,Mulong,"Mulong takes half damage and deals half damage for the first {DURATION:num} turns it arrives.",DURATION=3
 Alchemize,Rubikid,"When hit, Rubikid has a chance to give stamina to a benched mon. Success rate goes up until it succeeds.",STAMINA_GAIN=1;FIRST_CHANCE_DENOM=3;SECOND_CHANCE_DENOM=2
-Unceasing Aura,Sloddite,"At the end of of each turn, Sloddite loses {STAMINA_LOSS:num} stamina and damages the opponent.",BASE_POWER=20;STAMINA_LOSS=1
+Unceasing Aura,Sloddite,"At the end of each turn, Sloddite loses {STAMINA_LOSS:num} stamina and damages the opponent.",BASE_POWER=20;STAMINA_LOSS=1
