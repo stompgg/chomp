@@ -11,11 +11,20 @@ python processing/validateMoves.py          # Validate contracts vs CSV (prompts
 python processing/validateEffectBitmaps.py  # Validate ALWAYS_APPLIES_BIT usage on IEffect contracts
 python processing/generateSolidity.py       # Generate script/mons/Setup<Mon>.s.sol (one per mon)
 python processing/editData.py               # Visual editor: mon stats / move rows (saves + reruns the above)
-python processing/deploy.py --testnet       # Full deployment (forge scripts + codegen)
+python processing/sync.py                   # Rebuild munch's and belch's generated files; no chain needed (--check reports drift)
+python processing/deploy.py --testnet       # Full deployment (forge scripts, then sync.py)
 python processing/deploy.py --mainnet       # Production deployment
 ```
 
 Python dependencies: `numpy`, `pexpect`, `pillow` (managed via `uv`, see `pyproject.toml`)
+
+### Syncing munch and belch
+
+`sync.py` builds everything in a temp dir and copies it over only if every step succeeds: ABIs, addresses, mon and type
+data, the TypeScript engine, and munch's compiled CPUs (`munch/cpu-wasm/build.sh`, skipped when its inputs haven't changed;
+needs rustup). Run it after any contract or CSV change. Moves and abilities a network doesn't have yet get a distinct
+`0xdeaddead...` address, so clients can use them before a deploy. New or changed mon GIFs have to be packed first
+(`createMonSpritesheets.py`, then `createMonShadows.py`).
 
 ### Transpiler (Solidity to TypeScript / Rust)
 
@@ -65,8 +74,7 @@ checks them turn by turn with `sim-tests/integration/cpus.ts`.
 1. `EngineAndPeriphery.s.sol` - Engine, type calculator, `GachaTeamRegistry`, `SignedMatchmaker`, CPU host, `SimplePM`, shared effects
 2. `script/mons/Setup<Mon>.s.sol` - one script per mon (moves, abilities, `createMon`), broadcast in
    ascending mon-id order because `createMon` rejects non-sequential ids. `deploy.py` derives the
-   list from `mons.csv`, so a failed deploy resumes by rerunning from the mon that failed rather
-   than redeploying the whole roster.
+   list from `mons.csv`. It can't resume yet: rerunning it after a failure starts over with a new Engine.
 3. `PublishMonPage.s.sol` - publishes the catalog page battles read moves and abilities from. Run it again after any
    `modifyMon` / `createMon`: an edit drops the page, and battle starts cost about 250k more until the next publish.
 
