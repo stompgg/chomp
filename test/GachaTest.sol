@@ -9,7 +9,6 @@ import {DefaultRandomnessOracle} from "../src/rng/DefaultRandomnessOracle.sol";
 import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
 
-import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {CustomAttack} from "./mocks/CustomAttack.sol";
 import {MockGachaRNG} from "./mocks/MockGachaRNG.sol";
 import {TestTypeCalculator} from "./mocks/TestTypeCalculator.sol";
@@ -23,14 +22,12 @@ contract GachaTest is Test, BattleHelper {
     Engine engine;
     TestTeamRegistry defaultRegistry;
     MockGachaRNG mockRNG;
-    DefaultMatchmaker matchmaker;
 
     function setUp() public {
         defaultOracle = new DefaultRandomnessOracle();
         engine = new Engine(GAME_MOVES_PER_MON);
         defaultRegistry = new TestTeamRegistry();
         mockRNG = new MockGachaRNG();
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     function _newRegistry(uint256 monsPerTeam, uint256 movesPerMon) internal returns (GachaTeamRegistry) {
@@ -181,7 +178,7 @@ contract GachaTest is Test, BattleHelper {
         defaultRegistry.setTeam(BOB, team);
         IEngineHook[] memory hooks = new IEngineHook[](1);
         hooks[0] = gachaRegistry;
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks);
+        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, hooks, IRuleset(address(0)));
 
         // Alice wins the battle (inactivity for Bob), we skip ahead
         mockRNG.setRNG(1); // No extra bonus for points
@@ -213,7 +210,7 @@ contract GachaTest is Test, BattleHelper {
         defaultRegistry.setTeam(BOB, team);
         IEngineHook[] memory hooks = new IEngineHook[](1);
         hooks[0] = gachaRegistry;
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks);
+        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, hooks, IRuleset(address(0)));
 
         vm.warp(vm.getBlockTimestamp() + 1);
         vm.recordLogs();
@@ -244,7 +241,7 @@ contract GachaTest is Test, BattleHelper {
         defaultRegistry.setTeam(BOB, team);
         IEngineHook[] memory hooks = new IEngineHook[](1);
         hooks[0] = gachaRegistry;
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks);
+        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, hooks, IRuleset(address(0)));
 
         vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
 
@@ -282,7 +279,7 @@ contract GachaTest is Test, BattleHelper {
         hooks[0] = gachaRegistry;
 
         // ---- First battle ----
-        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks);
+        bytes32 battleKey = _startBattle(engine, defaultOracle, defaultRegistry, hooks, IRuleset(address(0)));
         vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
         mockRNG.setRNG(1);
         engine.end(battleKey);
@@ -304,7 +301,7 @@ contract GachaTest is Test, BattleHelper {
         assertEq(alicePointsAfterRoll, alicePointsAfterFirstBattle - gachaRegistry.ROLL_COST());
 
         // ---- Second battle ----
-        battleKey = _startBattle(engine, defaultOracle, defaultRegistry, matchmaker, hooks);
+        battleKey = _startBattle(engine, defaultOracle, defaultRegistry, hooks, IRuleset(address(0)));
         vm.warp(vm.getBlockTimestamp() + MAX_BATTLE_DURATION + 1);
         mockRNG.setRNG(1);
         engine.end(battleKey);

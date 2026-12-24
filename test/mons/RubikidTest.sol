@@ -164,7 +164,7 @@ contract RubikidTest is MonTestHelper {
         defaultRegistry.setTeam(ALICE, _pair(punch));
         defaultRegistry.setTeam(BOB, _others());
         battleKey = _startBattle(
-            engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), IRuleset(INLINE_STAMINA_REGEN_RULESET)
+            engine, mockOracle, defaultRegistry, new IEngineHook[](0), IRuleset(INLINE_STAMINA_REGEN_RULESET)
         );
         _sendIn(battleKey);
         _turn(REST, COSTLY);

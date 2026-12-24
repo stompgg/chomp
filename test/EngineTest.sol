@@ -7,7 +7,6 @@ import "../src/Constants.sol";
 import "../src/Enums.sol";
 import "../src/Structs.sol";
 
-
 import {Engine} from "../src/Engine.sol";
 import {IAbility} from "../src/abilities/IAbility.sol";
 
@@ -361,7 +360,7 @@ contract EngineTest is SinglesHelper {
         defaultRegistry.setTeam(ALICE, normalTeam);
         defaultRegistry.setTeam(BOB, inaccurateTeam);
 
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry);
 
         _sendIn(battleKey);
 
@@ -719,53 +718,6 @@ contract EngineTest is SinglesHelper {
         return battleKey;
     }
 
-    function test_anyoneCanFillP1() public {
-        Mon[] memory dummyTeam = new Mon[](1);
-        uint256[] memory moves = new uint256[](0);
-        dummyTeam[0] = _mon(1, 1, 1, moves);
-
-        defaultRegistry.setTeam(ALICE, dummyTeam);
-        defaultRegistry.setTeam(BOB, dummyTeam);
-
-        // Authorize matchmaker
-        vm.startPrank(ALICE);
-        address[] memory makersToAdd = new address[](1);
-        makersToAdd[0] = address(matchmaker);
-        address[] memory makersToRemove = new address[](0);
-        engine.updateMatchmakers(makersToAdd, makersToRemove);
-        vm.startPrank(BOB);
-        engine.updateMatchmakers(makersToAdd, makersToRemove);
-
-        // Create a battle with Alice as p0 and zero address as p1
-        vm.startPrank(ALICE);
-        bytes32 salt = "";
-        uint96 p0TeamIndex = 0;
-        uint256[] memory p0TeamIndices = defaultRegistry.getMonRegistryIndicesForTeam(ALICE, p0TeamIndex);
-        bytes32 p0TeamHash = keccak256(abi.encodePacked(salt, p0TeamIndex, p0TeamIndices));
-        ProposedBattle memory proposal = ProposedBattle({
-            p0: ALICE,
-            p0TeamIndex: 0,
-            p0TeamHash: p0TeamHash,
-            p1: address(0),
-            p1TeamIndex: 0,
-            teamRegistry: defaultRegistry,
-            rngOracle: defaultOracle,
-            ruleset: IRuleset(address(0)),
-            engineHooks: new IEngineHook[](0),
-            moveManager: address(0),
-            matchmaker: matchmaker
-        });
-        bytes32 battleKey = matchmaker.proposeBattle(proposal);
-        vm.startPrank(BOB);
-        // Set battleKey to be updated battle key
-        battleKey = matchmaker.acceptBattle(battleKey, 0, matchmaker.getBattleProposalIntegrityHash(proposal));
-        vm.startPrank(ALICE);
-        matchmaker.confirmBattle(battleKey, salt, p0TeamIndex);
-
-        // Verify Bob is now p1
-        assertEq(engine.getBattleContext(battleKey).p1, BOB);
-    }
-
     /// @dev Nothing screens a submitted move before the Engine, so a bad one must not revert the turn.
     function test_invalidMovesAreCoercedOrIgnored() public {
         Mon memory mon = _mon(10, 2, 2, _moves(_hit(5, 0, 0)));
@@ -946,12 +898,7 @@ contract EngineTest is SinglesHelper {
         defaultRegistry.setTeam(BOB, bobTeam);
 
         bytes32 battleKey = _startBattle(
-            engine,
-            defaultOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(INLINE_STAMINA_REGEN_RULESET)
+            engine, defaultOracle, defaultRegistry, new IEngineHook[](0), IRuleset(INLINE_STAMINA_REGEN_RULESET)
         );
 
         // Both select mon 0; Bob's ability registers the KO-on-stamina-gain effect on switch-in.

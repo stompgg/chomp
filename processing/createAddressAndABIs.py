@@ -237,7 +237,6 @@ def process_abis(out_dir: Path, game_dir: Path) -> List[Tuple[str, str]]:
     # Define contracts to process: (contract_name, output_filename, abi_const_name)
     contracts = [
         ("Engine", "engine.ts", "EngineABI"),
-        ("DefaultMatchmaker", "matchmaker.ts", "DefaultMatchmakerABI"),
         ("SignedMatchmaker", "signed-matchmaker.ts", "SignedMatchmakerABI"),
         ("SimplePM", "simple-pm.ts", "SimplePMABI"),
         ("GachaTeamRegistry", "gachaTeamRegistry.ts", "GachaTeamRegistryABI"),

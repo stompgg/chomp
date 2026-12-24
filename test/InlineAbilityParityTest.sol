@@ -9,7 +9,6 @@ import "../src/Structs.sol";
 
 import {Engine} from "../src/Engine.sol";
 import {IEffect} from "../src/effects/IEffect.sol"; // Used by EffectAbility
-import {DefaultMatchmaker} from "../src/matchmaker/DefaultMatchmaker.sol";
 import {BattleHelper} from "./abstract/BattleHelper.sol";
 import {DummyStatus} from "./mocks/DummyStatus.sol";
 import {EffectAbility} from "./mocks/EffectAbility.sol";
@@ -23,7 +22,6 @@ contract InlineAbilityParityTest is Test, BattleHelper {
     Engine engine;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
-    DefaultMatchmaker matchmaker;
     MockSingletonAbility singletonAbility;
     DummyStatus dummyEffect;
     EffectAbility externalAbility; // non-singleton, uses external dispatch
@@ -34,7 +32,6 @@ contract InlineAbilityParityTest is Test, BattleHelper {
         mockOracle = new MockRandomnessOracle();
         engine = new Engine(4);
         defaultRegistry = new TestTeamRegistry();
-        matchmaker = new DefaultMatchmaker(engine);
 
         singletonAbility = new MockSingletonAbility();
         dummyEffect = new DummyStatus();
@@ -59,7 +56,7 @@ contract InlineAbilityParityTest is Test, BattleHelper {
         uint256 teamSize = aliceTeam.length > bobTeam.length ? aliceTeam.length : bobTeam.length;
         defaultRegistry.setTeam(ALICE, aliceTeam);
         defaultRegistry.setTeam(BOB, bobTeam);
-        battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+        battleKey = _startBattle(engine, mockOracle, defaultRegistry);
     }
 
     function _monWithAbility(uint256 ability) internal pure returns (Mon memory mon) {

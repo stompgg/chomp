@@ -9,7 +9,6 @@ import "../../src/Structs.sol";
 
 import {Engine} from "../../src/Engine.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 import {IMoveSet} from "../../src/moves/IMoveSet.sol";
 import {StandardAttackFactory} from "../../src/moves/StandardAttackFactory.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
@@ -26,7 +25,6 @@ contract StandardAttackRngTest is Test, BattleHelper {
     MockRandomnessOracle mockOracle;
     TestTeamRegistry defaultRegistry;
     StandardAttackFactory factory;
-    DefaultMatchmaker matchmaker;
 
     function setUp() public {
         mockOracle = new MockRandomnessOracle();
@@ -34,7 +32,6 @@ contract StandardAttackRngTest is Test, BattleHelper {
         typeCalc = new TestTypeCalculator();
         defaultRegistry = new TestTeamRegistry();
         factory = new StandardAttackFactory(typeCalc);
-        matchmaker = new DefaultMatchmaker(engine);
     }
 
     // When two mirror mons use the same volatile move against each other with the oracle feeding a single rng,
@@ -81,7 +78,7 @@ contract StandardAttackRngTest is Test, BattleHelper {
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
 
-        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry, matchmaker);
+        bytes32 battleKey = _startBattle(engine, mockOracle, defaultRegistry);
 
         // Switch in mon 0 on both sides.
         _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
