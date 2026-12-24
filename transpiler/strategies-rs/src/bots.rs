@@ -75,9 +75,7 @@ impl Bot for TierBot {
         Action::Single(match self.0 {
             Tier::Easy => tiers::decide_easy(sim, seat, v, rng),
             Tier::Medium => tiers::decide_medium(sim, seat, v, rng),
-            Tier::GreedyRisk => tiers::decide_greedy_risk(sim, seat, v, peek, rng),
             Tier::Planner => tiers::decide_planner(sim, seat, v, peek, rng),
-            Tier::Mirror => tiers::decide_mirror(sim, seat, v, peek, rng),
         })
     }
 }

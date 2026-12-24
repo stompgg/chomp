@@ -1,5 +1,5 @@
-//! The singles difficulty tiers beside the heuristic and the searches: Easy, Medium, the Planner,
-//! risk-aware Greedy, and the mirror battle's copycat. All play the default evaluator.
+//! The singles difficulty tiers beside the heuristic and the searches: Easy, Medium and the Planner.
+//! All play the default evaluator.
 //!
 //! Easy and Medium are fair: they never read the revealed move. Medium plays to the worst case over
 //! the opponent's *affordable* moves, stamina being public.
@@ -9,7 +9,6 @@ use chomp_engine::Structs::{DamageCalcContext, MoveMeta};
 use chomp_rt::B256;
 
 use crate::evaluator::{score_state, DEFAULT_WEIGHTS};
-use crate::greedy::decide_greedy;
 use crate::heuristic::worst_reply;
 use crate::jsrng::JsRng;
 use crate::native::{anti_wall_switch, ev_scale_damages, fork_measure_move_damages, ForkCache};
@@ -20,8 +19,8 @@ use crate::shared::{
 use crate::sim::{HypoMove, Sim};
 use crate::view::{
     apply_hypothetical, apply_hypothetical_from, calculate_valid_moves, capture_view, decode_meta, mon_current_hp,
-    mon_current_stamina, mon_max_hp, mon_state, mon_value, move_slot, pick_uniform, slot_is_damaging, turn_id,
-    BattleView, Mv, Seat, NO_OP_INDEX, SWITCH_MOVE_INDEX, VCPU, VOPP,
+    mon_current_stamina, mon_max_hp, mon_state, mon_value, move_slot, pick_uniform, turn_id,
+    BattleView, Mv, Seat, SWITCH_MOVE_INDEX, VCPU, VOPP,
 };
 
 fn hypo(m: Mv, salt: u128) -> HypoMove {
@@ -327,22 +326,6 @@ fn root(sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>, rng: &mu
     (v.moves.into_iter().chain(v.switches).chain(v.no_op).collect(), reveal)
 }
 
-fn score_at(sim: &mut Sim, seat: Seat, bk: B256) -> f64 {
-    let view = capture_view(sim, seat, bk);
-    score_state(sim, seat, &view, &DEFAULT_WEIGHTS)
-}
-
-/// One-ply best response, risk-aware.
-pub fn decide_greedy_risk(sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>, rng: &mut JsRng) -> Mv {
-    let (candidates, reveal) = root(sim, seat, view, peek, rng);
-    pick_by_risk(sim, seat, view, &candidates, rng, |sim, m, salt| {
-        let child = apply_hypothetical(sim, seat, reveal.map(|r| hypo(r, salt)), Some(hypo(m, salt)));
-        let v = score_at(sim, seat, child);
-        sim.dispose_fork(child);
-        v
-    })
-}
-
 // ---------------------------------------------------------------------------
 // Planner
 // ---------------------------------------------------------------------------
@@ -430,59 +413,4 @@ fn predicted_switch(sim: &mut Sim, seat: Seat, view: &BattleView) -> Option<Mv> 
         .filter(|m| sim.validate_move(view.bk, seat.phys(VOPP), m.move_index, m.extra_data))
         .collect();
     (!legal.is_empty()).then(|| best_switch(&legal, |mon| -pool.worst_to(sim, seat, view.bk, VOPP, mon)))
-}
-
-// ---------------------------------------------------------------------------
-// Mirror
-// ---------------------------------------------------------------------------
-
-/// The mirror battle's CPU, on a copy of the player's team: repeats the revealed move, but takes a KO
-/// it is sure of. Once the actives are different mons there is nothing to copy, and it plays Greedy.
-pub fn decide_mirror(sim: &mut Sim, seat: Seat, view: &BattleView, peek: Option<Mv>, rng: &mut JsRng) -> Mv {
-    let bk = view.bk;
-    let lead = turn_id(sim, bk) == 0;
-    let id = |sim: &Sim, vp: u8, mon: usize| sim.mon_id_phys(seat.phys(vp), mon);
-    let matched = lead || id(sim, VCPU, view.cpu_active) == id(sim, VOPP, view.opp_active);
-    let Some(theirs) = peek.filter(|_| matched) else {
-        return decide_greedy(sim, seat, view, peek, rng, &DEFAULT_WEIGHTS);
-    };
-    let v = calculate_valid_moves(sim, seat, bk, rng);
-    if !lead && !view.p1[view.cpu_active].ko && !v.moves.is_empty() {
-        if let Some(ko) = sure_ko(sim, seat, view, &v.moves, theirs) {
-            return ko;
-        }
-    }
-    let untargeted = Mv { extra_data: 0, ..theirs };
-    for m in [theirs, untargeted] {
-        if sim.validate_move(bk, seat.phys(VCPU), m.move_index, m.extra_data) {
-            return m;
-        }
-    }
-    v.moves.first().or(v.switches.first()).copied().unwrap_or(Mv::NO_OP)
-}
-
-/// A move that KOs whatever will be in front, unless `theirs` KOs us first.
-fn sure_ko(sim: &mut Sim, seat: Seat, view: &BattleView, moves: &[Mv], theirs: Mv) -> Option<Mv> {
-    let bk = view.bk;
-    // A skipped turn voids the reveal, a switch included.
-    let theirs = if view.p0[view.opp_active].skip { Mv { move_index: NO_OP_INDEX, ..theirs } } else { theirs };
-    let target = if theirs.move_index == SWITCH_MOVE_INDEX { theirs.extra_data as usize } else { view.opp_active };
-    let metas = load_metas(sim, seat, bk, VCPU, view.cpu_active);
-    let salt = turn_salt(sim, bk);
-    let mut fc = ForkCache::new(DEFAULT_WEIGHTS);
-    let damages = measured_damages(sim, seat, &mut fc, view, target, &metas, moves, theirs, salt);
-    fc.dispose_all(sim);
-    let ko = find_ko_move(sim, seat, bk, target, &metas, moves, &damages);
-    let ko = *moves.get(usize::try_from(ko).ok()?)?;
-    if theirs.move_index >= SWITCH_MOVE_INDEX {
-        return Some(ko);
-    }
-    let Some(slot) = move_slot(sim, seat, bk, VOPP, view.opp_active, theirs.move_index as usize) else { return Some(ko) };
-    if !slot_is_damaging(sim, bk, slot) {
-        return Some(ko);
-    }
-    let meta = decode_meta(sim, seat, bk, VOPP, view.opp_active, slot);
-    let mut ctx = build_damage_calc_context(sim, seat, bk, VOPP, view.opp_active, VCPU, view.cpu_active);
-    let safe = estimate_damage_meta(&mut ctx, &meta) < mon_current_hp(sim, seat, bk, VCPU, view.cpu_active);
-    (safe || acts_first(sim, seat, view, metas[ko.move_index as usize].priority as u32, meta.priority as u32)).then_some(ko)
 }
