@@ -198,7 +198,7 @@ class FunctionGenerator(BaseGenerator):
                     lines.append(f'{self.indent()}let {r.name}: number = 0;')
                 else:
                     ts_type = self._type_converter.solidity_type_to_ts(r.type_name)
-                    default_val = self._type_converter.default_value(ts_type)
+                    default_val = self._type_converter.default_value(ts_type, r.type_name)
                     lines.append(f'{self.indent()}let {r.name}: {ts_type} = {default_val};')
                 named_return_vars.append(r.name)
 
@@ -223,7 +223,7 @@ class FunctionGenerator(BaseGenerator):
                 # Generate default return values for unnamed return parameters
                 default_values = [
                     self._type_converter.default_value(
-                        self._type_converter.solidity_type_to_ts(r.type_name)
+                        self._type_converter.solidity_type_to_ts(r.type_name), r.type_name
                     )
                     for r in func.return_parameters
                 ]
@@ -251,6 +251,18 @@ class FunctionGenerator(BaseGenerator):
             lines.append(
                 f'{self.indent()}throw new Error("{method_name}: on-chain only (stubFunctions).");'
             )
+        elif func.name in self._ctx.empty_functions:
+            del lines[body_start:]
+            defaults = [
+                self._type_converter.default_value(
+                    self._type_converter.solidity_type_to_ts(r.type_name), r.type_name
+                )
+                for r in func.return_parameters
+            ]
+            if len(defaults) == 1:
+                lines.append(f'{self.indent()}return {defaults[0]};')
+            elif defaults:
+                lines.append(f'{self.indent()}return [{", ".join(defaults)}];')
         elif self._ctx.current_function_unmodelable:
             del lines[body_start:]
             lines.append(
@@ -334,7 +346,7 @@ class FunctionGenerator(BaseGenerator):
         for r in main_func.return_parameters:
             if r.name:
                 ts_type = self._type_converter.solidity_type_to_ts(r.type_name)
-                default_val = self._type_converter.default_value(ts_type)
+                default_val = self._type_converter.default_value(ts_type, r.type_name)
                 lines.append(f'{self.indent()}let {r.name}: {ts_type} = {default_val};')
                 named_return_vars.append(r.name)
 
