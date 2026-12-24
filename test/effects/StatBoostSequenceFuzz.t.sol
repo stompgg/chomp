@@ -11,7 +11,6 @@ import {Engine} from "../../src/Engine.sol";
 import {BasicEffect} from "../../src/effects/BasicEffect.sol";
 import {IEffect} from "../../src/effects/IEffect.sol";
 import {StatBoostLib} from "../../src/lib/StatBoostLib.sol";
-import {DefaultMatchmaker} from "../../src/matchmaker/DefaultMatchmaker.sol";
 
 import {BattleHelper} from "../abstract/BattleHelper.sol";
 import {StatBoostReference} from "../abstract/StatBoostReference.sol";
@@ -33,7 +32,6 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
     Engine engine;
     MockRandomnessOracle mockOracle;
     TestTeamRegistry registry;
-    DefaultMatchmaker matchmaker;
     BoostScriptMove script;
     UpdateMonStateListener listener;
 
@@ -44,7 +42,6 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
         mockOracle = new MockRandomnessOracle();
         registry = new TestTeamRegistry();
         engine = new Engine(GAME_MOVES_PER_MON);
-        matchmaker = new DefaultMatchmaker(engine);
         script = new BoostScriptMove();
         listener = new UpdateMonStateListener();
     }
@@ -158,7 +155,7 @@ contract StatBoostSequenceFuzz is Test, BattleHelper {
         registry.setTeam(ALICE, team);
         registry.setTeam(BOB, team);
 
-        bytes32 battleKey = _startBattle(engine, mockOracle, registry, matchmaker);
+        bytes32 battleKey = _startBattle(engine, mockOracle, registry);
         _playTurn(engine, battleKey, SWITCH_MOVE_INDEX, SWITCH_MOVE_INDEX, uint16(0), uint16(0));
         _playTurn(engine, battleKey, 0, NO_OP_MOVE_INDEX, 0, 0);
 

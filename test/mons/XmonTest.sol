@@ -34,12 +34,7 @@ contract XmonTest is MonTestHelper {
         defaultRegistry.setTeam(ALICE, alice);
         defaultRegistry.setTeam(BOB, bob);
         battleKey = _startBattle(
-            engine,
-            mockOracle,
-            defaultRegistry,
-            matchmaker,
-            new IEngineHook[](0),
-            IRuleset(INLINE_STAMINA_REGEN_RULESET)
+            engine, mockOracle, defaultRegistry, new IEngineHook[](0), IRuleset(INLINE_STAMINA_REGEN_RULESET)
         );
         _sendIn(battleKey);
     }

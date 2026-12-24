@@ -68,7 +68,7 @@ contract RecycledKeyHygieneTest is SinglesHelper {
     }
 
     function _startBattleWithRuleset(IRuleset ruleset) internal returns (bytes32) {
-        return _startBattle(engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), ruleset);
+        return _startBattle(engine, mockOracle, defaultRegistry, new IEngineHook[](0), ruleset);
     }
 
     /// @dev Runs a full battle: send-in turn, then a mutual KO-move turn (priority player wins).
@@ -136,7 +136,7 @@ contract RecycledKeyHygieneTest is SinglesHelper {
         defaultRegistry.setTeam(ALICE, team);
         defaultRegistry.setTeam(BOB, team);
         bytes32 battleKey2 =
-            _startBattle(engine, mockOracle, defaultRegistry, matchmaker, new IEngineHook[](0), IRuleset(address(0)));
+            _startBattle(engine, mockOracle, defaultRegistry, new IEngineHook[](0), IRuleset(address(0)));
         assertEq(engine.getStorageKey(battleKey2), storageKey1, "expected recycled storage key");
         assertEq(engine.getMoveForMonForBattle(battleKey2, 0, 0, 1), 0, "stale move lane leaked");
         (BattleConfigView memory cfg,) = engine.getBattle(battleKey2);

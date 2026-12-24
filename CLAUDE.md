@@ -85,7 +85,6 @@ chomp/
 │   │                       # TargetLib (slot/target helpers), ValidatorLogic (pure validation helpers;
 │   │                       # the external IValidator is gone)
 │   ├── matchmaker/         # Battle matchmaking
-│   │   ├── DefaultMatchmaker.sol     # Propose/accept/confirm (DEPRECATED, singles, test-only)
 │   │   ├── SignedMatchmaker.sol      # EIP-712 startGame — production; all modes, party/open seats
 │   │   ├── BattleOfferLib.sol        # Shared offer-hash + seat helpers (battleMode is signed)
 │   │   └── IMatchmaker.sol           # Bare marker interface (auth gate; validateMatch removed)
@@ -222,8 +221,7 @@ Every battle runs in one of three modes (a `uint8` in `BattleConfig.battleMode`,
 
 1. **Matchmaking**: production battles use `SignedMatchmaker.startGame(offer, openSeatsMask,
    seatSigs)` — one EIP-712 `BattleOffer` whose `battleMode` is part of the signed struct, with
-   open-seat / SeatFill support for party (Multi) games. (`DefaultMatchmaker` is deprecated,
-   singles-only, test-suite-only.) PvE battles are opened by the player calling
+   open-seat / SeatFill support for party (Multi) games. PvE battles are opened by the player calling
    `CPU.startBattle` / `startCustomMultiBattle` — one tx that writes the phantom opponent team
    config and starts the battle.
 2. **Battle Start**: `Engine.startBattle(WithMode)` snapshots teams (validated against the
@@ -577,7 +575,6 @@ CSV-to-code mapping notes:
 - Malicious p0 can modify mon moves between commit and battle start - mitigate via team registry or adding move indices to integrity hash
 - Forced-switch turns (KO replacements) run with `tempRNG == 0` in every flow — switch-in effects/abilities that consume rng (currently only PreemptiveShock's damage variance) roll a fixed constant on those turns. Deliberate for now; if chance-on-switch-in mechanics land, derive a fair value (e.g. persist the previous turn's rng and use `keccak(prevRng, turnId)`) rather than the switcher's own salt (grindable) or the stale batched rng (diverges between batched and per-turn flows)
 - `MAX_BATTLE_DURATION` is 1 hour, enforced in `Engine.end()` (once elapsed, anyone can end a stale battle, awarding p0). There is no external validator anymore and no per-turn timeout currently wired in — `ValidatorLogic.validateTimeoutLogic` exists but is dormant
-- DefaultMatchmaker (deprecated, test-suite-only) leaks/strands MappingAllocator pool keys on re-proposals and open-proposal cycles — documented won't-fix in its contract header; do not promote it back to production without fixing
 
 ## Gas Optimization Notes
 
