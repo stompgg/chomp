@@ -62,6 +62,9 @@ contract EngineAndPeriphery is Script {
         deployedContracts.push(DeployData({name: "GACHA TEAM REGISTRY", contractAddress: address(gachaTeamRegistry)}));
         // Finished runs: points and global exp by battles won, growing about 1.5x per win; no wins pays nothing.
         gachaTeamRegistry.setRunRewards([0, 2, 6, 9, 13, 20, 20, 20], [uint16(0), 8, 12, 18, 26, 40, 40, 40]);
+        // Variants: 16 points for a 10% chance, once a day, won by the 7th attempt. None can be won until
+        // setVariantMons lists the mons whose art has shipped.
+        gachaTeamRegistry.setVariantConfig(16, 1000, 7, 1 days);
 
         SignedMatchmaker signedMatchmaker = new SignedMatchmaker(engine);
         deployedContracts.push(DeployData({name: "SIGNED MATCHMAKER", contractAddress: address(signedMatchmaker)}));

@@ -17,7 +17,7 @@ interface ITeamRegistry {
     function isWhitelistedOpponent(address addr) external view returns (bool);
 
     // Each side's battle mons and its roster word, the Engine's start-event summary: one 32-bit lane per mon,
-    // [monId 8 | facet 4 | four catalog move lanes 4x4, 0xF = empty | 0]. With a nonzero `monPage` (MonPageLib) the
+    // [monId 8 | facet 4 | four catalog move lanes 4x4, 0xF = empty | variant 4]. With a nonzero `monPage` (MonPageLib) the
     // mons carry only stats: their moves and abilities are read from the page through the roster words.
     function getTeams(address p0, uint256 p0TeamIndex, address p1, uint256 p1TeamIndex)
         external

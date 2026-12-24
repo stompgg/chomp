@@ -14,6 +14,7 @@ import "./PackedTeamStore.sol";
 import "./PlayerProfile.sol";
 import "./Quests.sol";
 import {RunRewards} from "./RunRewards.sol";
+import {Variants} from "./Variants.sol";
 
 import {
     CLEARED_MON_STATE_SENTINEL,
@@ -43,7 +44,8 @@ contract GachaTeamRegistry is
     PlayerProfile,
     MonExp,
     Quests,
-    RunRewards
+    RunRewards,
+    Variants
 {
     /// @dev Disambiguates the PlayerProfile implementation against the ITeamRegistry surface.
     function isWhitelistedOpponent(address addr) public view override(PlayerProfile, ITeamRegistry) returns (bool) {
@@ -340,7 +342,7 @@ contract GachaTeamRegistry is
             uint8[] memory moveSelections
         )
     {
-        monIds = monsOwned[player].values();
+        monIds = getOwned(player);
         uint256 len = monIds.length;
         exp = new uint256[](len);
         levels = new uint256[](len);
@@ -435,14 +437,14 @@ contract GachaTeamRegistry is
             _applyFacetToStats(stats[i], p0FacetId);
             _applyFacetToStats(stats[i + MONS_PER_TEAM], p1FacetId);
 
-            uint8 p0MoveSel = p0IsCpu
-                ? uint8((p0CpuMoves >> (i * OPP_MOVE_BITS_PER_SLOT)) & OPP_MOVE_SLOT_MASK)
-                : _moveSelectionForMonCached(p0, ids[i], p0MoveBucket);
-            uint8 p1MoveSel = p1IsCpu
-                ? uint8((p1CpuMoves >> (i * OPP_MOVE_BITS_PER_SLOT)) & OPP_MOVE_SLOT_MASK)
-                : _moveSelectionForMonCached(p1, ids[i + MONS_PER_TEAM], p1MoveBucket);
+            uint256 p0Kit = p0IsCpu
+                ? (p0CpuMoves >> (i * OPP_MOVE_BITS_PER_SLOT)) & OPP_MOVE_SLOT_MASK
+                : _kitForMonCached(p0, ids[i], p0MoveBucket);
+            uint256 p1Kit = p1IsCpu
+                ? (p1CpuMoves >> (i * OPP_MOVE_BITS_PER_SLOT)) & OPP_MOVE_SLOT_MASK
+                : _kitForMonCached(p1, ids[i + MONS_PER_TEAM], p1MoveBucket);
 
-            p0Roster |= _battleMon(page, p0Team[i], ids[i], stats[i], extras[i], p0FacetId, p0MoveSel) << (i * 32);
+            p0Roster |= _battleMon(page, p0Team[i], ids[i], stats[i], extras[i], p0FacetId, p0Kit) << (i * 32);
             p1Roster |= _battleMon(
                 page,
                 p1Team[i],
@@ -450,7 +452,7 @@ contract GachaTeamRegistry is
                 stats[i + MONS_PER_TEAM],
                 extras[i + MONS_PER_TEAM],
                 p1FacetId,
-                p1MoveSel
+                p1Kit
             ) << (i * 32);
             unchecked {
                 ++i;
@@ -467,8 +469,9 @@ contract GachaTeamRegistry is
         MonStats memory stats,
         uint256 extra,
         uint8 facetId,
-        uint8 moveSelection
+        uint256 kit
     ) private view returns (uint256) {
+        uint8 moveSelection = uint8(kit);
         mon.stats = stats;
         uint256 lanes;
         if (page == address(0)) {
@@ -477,7 +480,7 @@ contract GachaTeamRegistry is
         } else {
             lanes = _pickLanes(extra, moveSelection, MOVES_PER_MON);
         }
-        return monId | (uint256(facetId) << 8) | (lanes << 12);
+        return monId | (uint256(facetId) << 8) | (lanes << 12) | (((kit >> VARIANT_EQUIPPED_SHIFT) & 1) << 28);
     }
 
     struct MoveBucketCache {
@@ -485,19 +488,20 @@ contract GachaTeamRegistry is
         uint256 word;
     }
 
-    /// @dev Reads a human player's stored move-selection bitmap for `monId`, caching the bucket
-    /// word. Returns the raw stored value (0 = unconfigured → _resolveCatalogMoves applies default).
-    function _moveSelectionForMonCached(address player, uint256 monId, MoveBucketCache memory cache)
+    /// @dev Reads a human player's `selectedMoveBitmap` lane for `monId`, caching the bucket word: the raw
+    /// move selection (0 = unconfigured → _resolveCatalogMoves applies default), then the variant bits,
+    /// with whatever lies above the lane left in.
+    function _kitForMonCached(address player, uint256 monId, MoveBucketCache memory cache)
         private
         view
-        returns (uint8)
+        returns (uint256)
     {
         uint256 bucket = monId / MONS_PER_EXP_BUCKET;
         if (bucket != cache.idx) {
             cache.idx = bucket;
             cache.word = selectedMoveBitmap[player][bucket];
         }
-        return uint8((cache.word >> ((monId % MONS_PER_EXP_BUCKET) * MOVE_SEL_BITS_PER_MON)) & MOVE_SEL_MASK);
+        return cache.word >> ((monId % MONS_PER_EXP_BUCKET) * MOVE_SEL_BITS_PER_MON);
     }
 
     struct FacetBucketCache {
@@ -550,7 +554,7 @@ contract GachaTeamRegistry is
     // =====================================================================
 
     function firstRoll(uint256 starterId) external returns (uint256[] memory rolledIds) {
-        if (monsOwned[msg.sender].length() > 0) {
+        if (monsOwned[msg.sender] != 0) {
             revert AlreadyFirstRolled();
         }
         if (starterId >= NUM_STARTERS) {
@@ -559,9 +563,8 @@ contract GachaTeamRegistry is
 
         rolledIds = new uint256[](INITIAL_ROLLS);
         rolledIds[0] = starterId;
-        monsOwned[msg.sender].add(starterId);
         // Remaining rolls are uniform across non-starter pool [NUM_STARTERS, numMons).
-        _rollInto(rolledIds, 1, NUM_STARTERS);
+        _rollInto(rolledIds, 1, NUM_STARTERS, 1 << starterId, monIds.length());
         emit Roll(msg.sender, rolledIds, 0);
 
         uint256[] memory starterTeam = rolledIds;
@@ -578,38 +581,37 @@ contract GachaTeamRegistry is
         // Owning nothing means the account skipped onboarding entirely: rolling here would
         // leave it with mons but no starter and no team, which nothing downstream repairs.
         // Both entry points (`firstRoll`, `migrate`) seed ownership, so one check covers them.
-        if (monsOwned[msg.sender].length() == 0) {
+        uint256 owned = monsOwned[msg.sender];
+        if (owned == 0) {
             revert NotFirstRolled();
         }
-        if (monsOwned[msg.sender].length() == monIds.length()) {
+        uint256 numMons = monIds.length();
+        if (owned == (1 << numMons) - 1) {
             revert NoMoreStock();
         }
         uint256 cost = numRolls * ROLL_COST;
-        uint256 data = playerData[msg.sender];
-        uint256 currentPoints = uint128(data);
-        playerData[msg.sender] = (data & ~POINTS_MASK_128) | (currentPoints - cost);
+        _spendPoints(msg.sender, cost);
         rolledIds = new uint256[](numRolls);
-        _rollInto(rolledIds, 0, 0);
+        _rollInto(rolledIds, 0, 0, owned, numMons);
         emit Roll(msg.sender, rolledIds, cost);
     }
 
     /// @dev Fills `out[startIdx..]` with unowned mon ids drawn uniformly from `[minId, numMons)`.
-    /// Linear probing stays inside the same window so it never lands on a starter.
-    function _rollInto(uint256[] memory out, uint256 startIdx, uint256 minId) internal {
-        uint256 numMons = monIds.length();
+    /// Linear probing stays inside the same window so it never lands on a starter. `owned` is the caller's
+    /// ownership bitmap so far; it is stored with the new mons added.
+    function _rollInto(uint256[] memory out, uint256 startIdx, uint256 minId, uint256 owned, uint256 numMons) internal {
         uint256 range = numMons - minId;
         bytes32 seed = keccak256(abi.encodePacked(blockhash(block.number - 1), msg.sender));
-        uint256 prng = RNG.getRNG(seed);
         for (uint256 i = startIdx; i < out.length; ++i) {
-            uint256 monId = (prng % range) + minId;
-            while (monsOwned[msg.sender].contains(monId)) {
+            uint256 monId = (RNG.getRNG(seed) % range) + minId;
+            while ((owned >> monId) & 1 != 0) {
                 monId = ((monId + 1 - minId) % range) + minId;
             }
             out[i] = monId;
-            monsOwned[msg.sender].add(monId);
+            owned |= 1 << monId;
             seed = keccak256(abi.encodePacked(seed));
-            prng = RNG.getRNG(seed);
         }
+        monsOwned[msg.sender] = owned;
     }
 
     // Default RNG implementation (used when constructed with address(0) RNG)
@@ -623,8 +625,8 @@ contract GachaTeamRegistry is
 
     /// @notice Self-service, one-shot import of the caller's progression state from
     /// `PREVIOUS_REGISTRY`. Copies, for `msg.sender`:
-    ///   - the packed profile slot verbatim (points, streak, quest day, first-game bonus,
-    ///     timestamps — and the CPU/whitelist flags, since the whole word is copied),
+    ///   - the packed profile slot verbatim (points, variant attempt, streak, quest day, first-game
+    ///     bonus, timestamps — and the CPU/whitelist flags, since the whole word is copied),
     ///   - mon ownership,
     ///   - per-mon exp and facet buckets (unlocked bitmaps + assigned facet),
     ///   - team slots (packed mon ids + the order/live-bitmap word).
@@ -653,14 +655,13 @@ contract GachaTeamRegistry is
             globalExp[player] = balance;
         } catch {}
 
-        // Ownership — monsOwned is an EnumerableSet, so re-add each id (no slot copy).
-        uint256[] memory owned = prev.getOwned(player);
-        for (uint256 i; i < owned.length;) {
-            monsOwned[player].add(owned[i]);
-            unchecked {
-                ++i;
-            }
+        // Ownership — read as a list: earlier registries stored it as an EnumerableSet.
+        uint256[] memory ownedIds = prev.getOwned(player);
+        uint256 owned;
+        for (uint256 i; i < ownedIds.length; ++i) {
+            owned |= 1 << ownedIds[i];
         }
+        monsOwned[player] = owned;
 
         // Exp, facets, and move selections share the same 16-mon bucketing, so one loop copies all
         // three. Caveat: a move-selection bit i refers to catalog *lane i*, so a migrated selection
@@ -833,8 +834,8 @@ contract GachaTeamRegistry is
         uint256 basePts = won ? POINTS_PER_WIN : POINTS_PER_LOSS;
         uint32 currentTime = uint32(block.timestamp);
 
-        uint256 preservedFlags = packed & (BONUS_AWARDED_BIT | IS_CPU_BIT);
-        uint256 points = packed & POINTS_MASK_128;
+        uint256 preservedFlags = packed & (BONUS_AWARDED_BIT | IS_CPU_BIT | VARIANT_ATTEMPT_MASK);
+        uint256 points = packed & POINTS_MASK;
         uint32 lastFirstGameTs = uint32(packed >> LAST_FIRST_GAME_TS_SHIFT);
         uint32 lastSeenTs = uint32(packed >> LAST_SEEN_TS_SHIFT);
         uint256 streakDay = (packed >> STREAK_DAY_SHIFT) & STREAK_DAY_MASK;
@@ -890,8 +891,8 @@ contract GachaTeamRegistry is
         }
         points += pointsThisBattle;
 
-        // points is bounded by uint128 invariant on the prior balance + a per-battle delta
-        // that's far below 2^128, so no mask needed on writeback.
+        // points is bounded by the uint48 invariant on the prior balance + a per-battle delta
+        // that's far below 2^48, so no mask needed on writeback.
         playerData[player] = preservedFlags | (streakDay << STREAK_DAY_SHIFT)
             | (uint256(lastQuestCompletedDay) << LAST_QUEST_DAY_SHIFT) | (uint256(lastSeenTs) << LAST_SEEN_TS_SHIFT)
             | (uint256(lastFirstGameTs) << LAST_FIRST_GAME_TS_SHIFT) | points;
@@ -989,8 +990,8 @@ contract GachaTeamRegistry is
     // Subclass hook wiring
     // =====================================================================
 
-    function _isFacetMonOwned(address player, uint256 monId) internal view override returns (bool) {
-        return monsOwned[player].contains(monId);
+    function _ownedMons(address player) internal view override returns (uint256) {
+        return monsOwned[player];
     }
 
     function _getMonStatsForFacets(uint256 monId) internal view override returns (MonStats memory) {
@@ -1014,6 +1015,14 @@ contract GachaTeamRegistry is
         return _getMonDataBatch(ids);
     }
 
+    function _loadAttempt(address player) internal view override returns (uint80) {
+        return uint80(playerData[player] >> VARIANT_ATTEMPT_SHIFT);
+    }
+
+    function _storeAttempt(address player, uint80 attempt, uint256 cost) internal override {
+        _writeVariantAttempt(player, attempt, cost);
+    }
+
     function _assertExpAssigner() internal view override {
         if (!isAssigner[msg.sender]) {
             revert NotAssigner();
@@ -1026,6 +1035,10 @@ contract GachaTeamRegistry is
 
     function _fullMoveRow(uint256 monId) internal view override returns (uint256[] memory) {
         return _catalogMoveLanes(monId);
+    }
+
+    function _nonEmptyMoveLanes(uint256 monId) internal view override returns (uint8) {
+        return _catalogLaneMask(monId);
     }
 
     /// @dev Quest opcode dispatch. Has direct access to registry storage and the engine.

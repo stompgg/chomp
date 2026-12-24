@@ -10,18 +10,15 @@ import {BattleEndContext, Mon, MonState, MonStats, StatDelta} from "../src/Struc
 import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
 import {MonRegistry} from "../src/game-layer/MonRegistry.sol";
 import {Quests} from "../src/game-layer/Quests.sol";
-import {EnumerableSetLib} from "../src/lib/EnumerableSetLib.sol";
 import {IGachaRNG} from "../src/rng/IGachaRNG.sol";
 
 /// @dev Exposes the quest evaluator and hands out mons without rolling for them.
 contract RegistryProbe is GachaTeamRegistry {
-    using EnumerableSetLib for *;
-
     constructor(IEngine engine) GachaTeamRegistry(4, 4, engine, IGachaRNG(address(0)), GachaTeamRegistry(address(0))) {}
 
     function give(address player, uint256[] memory ids) external {
         for (uint256 i; i < ids.length; ++i) {
-            monsOwned[player].add(ids[i]);
+            monsOwned[player] |= 1 << ids[i];
         }
     }
 

@@ -102,7 +102,7 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
     // Events
     //
     // A roster word describes one side's team: 32 bits per roster index, low bits first,
-    //   [monId 8 | facet 4 | four catalog move lanes 4x4, 0xF = empty | boon 4 (sub-games only)]
+    //   [monId 8 | facet 4 | four catalog move lanes 4x4, 0xF = empty | variant 4 (1 = equipped; a boon in sub-games)]
     // The ids and lanes refer to the battle's team registry.
 
     // Singles and doubles. `info` = [ruleset 160 | battleMode 8 | p0TeamIndex 16 | p1TeamIndex 16], low bits first.
