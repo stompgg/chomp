@@ -5,10 +5,11 @@ Native CPU strategies over the transpiled engine (`rs-output/engine`). There are
 - a study, which plays many games and folds them;
 - policies, which decide moves.
 
-Two binaries sit on top: `bench` and `replay`.
+The binaries on top include `bench`, `matches` and `replay`.
 
 ```
 bins     bench (ladder; --events turn log; --pool loadout pools)  replay (munch battle logs)
+         matches (an exact list of games, for scripts/mon_value.py)
 study    study.rs (Study, bench reducer)  draft.rs (drafts, loadout pools)  events.rs  cli.rs
 runner   game.rs (Match, play, Observer, rollout, run_batch)  sim.rs (Sim: engine + forks)  replay.rs
 policy   config.rs (CONFIGS, PROMOTED, Policy, Pilot)  bot.rs (Bot, DecisionCtx, Action)  bots.rs
@@ -24,7 +25,8 @@ persona  persona.rs (Style, the tolerance band, settle, the doubles stall guard 
 eval     evaluator.rs shared.rs view.rs (Seat, Mv, MonSnap/Side snapshots) audit.rs native.rs
          turn_order.rs (the Engine's own scheduler, for munch's CPU oracle)
 data     roster.rs (CSV/JSON -> mons, inline move packing)  jsrng.rs (JS-exact rng streams)
-scripts  state_novelty.py (paired win and board / line / joint novelty over --events logs; the
+scripts  mon_value.py (each mon's worth in the meta, and what a move adds; numpy)
+         state_novelty.py (paired win and board / line / joint novelty over --events logs; the
                            texture.rs and pairing.rs tables; standard library only)
 ```
 
@@ -113,7 +115,7 @@ pub fn parse(name: &str) -> Result<Pilot, String>;
   plays it with no flags. The one other persona in `CONFIGS`, `hexer-doubles`, is the documented
   doubles alternate.
 
-- Every name ships to munch, or will (`random` is the baseline). A policy carries its shipped
+- Every name ships to munch, or will (`random` is the baseline, `search-scan` a depth-2 search for wide scans). A policy carries its shipped
   tuning: there are no per-run knobs.
 - A name resolves once, at startup. Games carry the `Pilot` by value.
 - A persona is the shipped search played in a `persona::Style`. The style wraps the `SearchBot` as

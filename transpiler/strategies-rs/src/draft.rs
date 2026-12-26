@@ -247,7 +247,7 @@ impl Pool {
 }
 
 /// `rm` equipped with the catalog lanes `ix`, padded to 4 by repeating the last.
-fn equip_lanes(rm: &RosterMon, ix: &[usize]) -> Mon {
+pub fn equip_lanes(rm: &RosterMon, ix: &[usize]) -> Mon {
     let mut moves: Vec<_> = ix.iter().map(|&j| rm.catalog[j].word).collect();
     while moves.len() < 4 {
         moves.push(*moves.last().unwrap());

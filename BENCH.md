@@ -168,6 +168,19 @@ shipped search come from the same log: `transpiler/strategies-rs/scripts/state_n
 --mirror=BASE FLOOR CAND...` pairs each run with the shipped mirror on the same drafts (the recipe
 is in `transpiler/strategies-rs/notes/PERSONAS.md`, "Evaluating a persona").
 
+### What a mon is worth
+
+A win rate over random drafts treats every team as equally likely. `mon_value.py` instead asks how
+the best teams with a mon do against the teams people would bring (method at the top of the script):
+
+```bash
+S=transpiler/strategies-rs/scripts/mon_value.py
+python3 $S fit model.npz                          # every mon (singles; --mode doubles)
+python3 $S move model.npz Aurox "Big Bellow"      # what one move adds to its mon
+```
+
+It needs numpy. Rerun `./bench.sh setup` after a contract change, then `fit`.
+
 ## Research directions
 
 Some ideas for you to try out:

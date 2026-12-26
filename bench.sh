@@ -25,15 +25,23 @@ setup() {
   echo "==> generating the Rust engine from the Solidity source"
   python3 -m transpiler src/ --target rust
   echo "==> building (first run compiles the engine and its deps; ~35s on 8 cores, plus crate downloads)"
-  cargo build --release --manifest-path "$OUT/Cargo.toml" -p chomp-strategies
+  build_plain
   echo "==> ready. Try: ./bench.sh run --bot greedy"
 }
 
-# The engine is generated, not committed, so a fresh checkout has to build once.
+# Always into $OUT/target, whatever target-dir the user's cargo config sets: `run` reads it back.
+build_plain() {
+  cargo build --release --manifest-path "$OUT/Cargo.toml" -p chomp-strategies --target-dir "$OUT/target" "$@"
+}
+
+# The engine is generated, not committed, so a fresh checkout has to generate it once. After that
+# cargo rebuilds only what changed.
 require_build() {
-  if [ ! -x "$OUT/target/release/bench" ]; then
+  if [ ! -f "$OUT/Cargo.toml" ]; then
     echo "bench.sh: not built yet — running setup first." >&2
     setup
+  else
+    build_plain --quiet
   fi
 }
 
