@@ -16,6 +16,7 @@ import {ChosenOne} from "../../src/mons/glob/ChosenOne.sol";
 import {BeyondThePale} from "../../src/mons/sloddite/BeyondThePale.sol";
 import {CreepingVines} from "../../src/mons/sloddite/CreepingVines.sol";
 import {FeedTheMachine} from "../../src/mons/sloddite/FeedTheMachine.sol";
+import {ImpendingDoom} from "../../src/mons/sloddite/ImpendingDoom.sol";
 import {SlodditeLib} from "../../src/mons/sloddite/SlodditeLib.sol";
 import {ThornsAndShrapnel} from "../../src/mons/sloddite/ThornsAndShrapnel.sol";
 import {UnceasingAura} from "../../src/mons/sloddite/UnceasingAura.sol";
@@ -182,6 +183,56 @@ contract SlodditeTest is DoublesHelper {
         playSlotTurn(engine, battleKey, _side(REST, 0, HIT, targetBits(B0)), _side(REST, 0, REST, 0));
         assertTrue(_ko(1, 0));
         assertLt(_hp(1, 1), 0, "the slot across is KO'd");
+    }
+
+    // ---- Impending Doom (in the Thorns lane) ----
+
+    uint8 constant DOOM = THORNS;
+
+    function _doomTeam() internal returns (Mon[] memory t) {
+        t = _team(_word(address(hit)));
+        t[0].moves[DOOM] = _word(address(new ImpendingDoom()));
+        t[0].stats.stamina = 20;
+    }
+
+    /// @dev Turns from the cast (included) until the target falls.
+    function _turnsToDoom() internal returns (uint256 turns) {
+        _turn(DOOM, 0, REST, 0);
+        for (turns = 1; !_ko(1, 0) && turns < 10; ++turns) {
+            _turn(REST, 0, REST, 0);
+        }
+    }
+
+    function test_doomLandsSoonerOnceFed() public {
+        _start(_doomTeam(), _mates());
+        assertEq(_turnsToDoom(), 5);
+        _start(_doomTeam(), _mates());
+        _turn(FEED, 1, REST, 0);
+        assertEq(_turnsToDoom(), 3);
+    }
+
+    function test_doomFollowsABenchedAndBlessedTarget() public {
+        Mon[] memory foes = _mates();
+        foes[0].ability = _word(address(chosenOne));
+        _start(_doomTeam(), foes);
+        _turn(DOOM, 0, REST, 0);
+        _turn(REST, 0, SWAP, 1);
+        for (uint256 i; i < 3; ++i) {
+            _turn(REST, 0, REST, 0);
+        }
+        assertTrue(_ko(1, 0));
+        assertFalse(_ko(1, 1));
+    }
+
+    function test_doomWorksOncePerGame() public {
+        _start(_doomTeam(), _mates());
+        _turnsToDoom();
+        _turn(REST, 0, SWAP, 1);
+        _turn(DOOM, 0, REST, 0);
+        for (uint256 i; i < 6; ++i) {
+            _turn(REST, 0, REST, 0);
+        }
+        assertFalse(_ko(1, 1));
     }
 
     // ---- Feed The Machine ----

@@ -4,12 +4,13 @@
 //! looks like a pure loss (a dead teammate) to an evaluator that can't see what it unlocks.
 
 use chomp_engine::moves::MoveSlotLib;
-use chomp_engine::mons::sloddite::{BeyondThePale, CreepingVines, SlodditeLib, ThornsAndShrapnel};
+use chomp_engine::mons::sloddite::{BeyondThePale, CreepingVines, ImpendingDoom, SlodditeLib, ThornsAndShrapnel};
 use chomp_engine::Engine;
 use chomp_engine::Enums::{MoveClass, Type};
 use chomp_engine::Structs::{DamageCalcContext, Mon};
 use chomp_rt::{B256, U256};
 
+use crate::evaluator::{F_KO, HELL_WEIGHTS};
 use crate::shared::{build_damage_calc_context, deterministic_damage};
 use crate::sim::Sim;
 use crate::view::{decode_meta, move_slot, BattleView, MonSnap, Seat, VCPU, VOPP};
@@ -27,6 +28,8 @@ const HAZARD_PCT: [f64; 2] =
 /// (singles, 2,000 drafts per setting).
 const COPIED_CASTS: f64 = 1.0;
 const ENTRIES_PER_BENCHED: f64 = 1.0;
+/// A doomed mon counts as this much of a KO: it can still act until then.
+const DOOMED: f64 = 0.8;
 
 pub fn is_pale(slot: U256) -> bool {
     !MoveSlotLib::isInline(slot) && MoveSlotLib::toIMoveSet(slot) == crate::roster::addr_of("BeyondThePale")
@@ -34,7 +37,7 @@ pub fn is_pale(slot: U256) -> bool {
 
 /// Whether any mon holds a move that [`kit_value`] scores, so every other battle can skip it.
 pub fn in_teams(teams: &[Vec<Mon>; 2]) -> bool {
-    let kit = ["FeedTheMachine", "ThornsAndShrapnel"].map(crate::roster::addr_of);
+    let kit = ["FeedTheMachine", "ThornsAndShrapnel", "ImpendingDoom"].map(crate::roster::addr_of);
     let scored = |&slot: &U256| !MoveSlotLib::isInline(slot) && kit.contains(&MoveSlotLib::toIMoveSet(slot));
     teams.iter().flatten().any(|m| m.moves.iter().any(scored))
 }
@@ -78,6 +81,14 @@ fn side_value(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) -> f64 {
         if vp == VCPU { (&view.p1, &view.p0, view.opp_active) } else { (&view.p0, &view.p1, view.cpu_active) };
     let mut v = 0.0;
     let fed = fed_slot(sim, seat, bk, vp).is_some();
+
+    let key = ImpendingDoom::doomKey(seat.phys(vp));
+    let mark = Engine::getGlobalKV(&mut sim.world, bk, key).to::<u64>();
+    if mark != 0 && mark != ImpendingDoom::SPENT.to::<u64>() {
+        if let Some(m) = foe.get(mark as usize - 1).filter(|m| !m.ko && m.max_hp > 0) {
+            v += DOOMED * (HELL_WEIGHTS[F_KO] + 100.0 * m.hp.max(0) as f64 / m.max_hp as f64);
+        }
+    }
 
     let haz = crate::roster::addr_of("ThornsAndShrapnel");
     let (up, _, sides) = Engine::getEffectData(&mut sim.world, bk, U256::from(2u64), U256::from(2u64), haz);

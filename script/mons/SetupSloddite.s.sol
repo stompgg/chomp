@@ -10,15 +10,16 @@ import {GachaTeamRegistry} from "../../src/game-layer/GachaTeamRegistry.sol";
 import {BeyondThePale} from "../../src/mons/sloddite/BeyondThePale.sol";
 import {CreepingVines} from "../../src/mons/sloddite/CreepingVines.sol";
 import {FeedTheMachine} from "../../src/mons/sloddite/FeedTheMachine.sol";
+import {ImpendingDoom} from "../../src/mons/sloddite/ImpendingDoom.sol";
 import {ThornsAndShrapnel} from "../../src/mons/sloddite/ThornsAndShrapnel.sol";
 import {UnceasingAura} from "../../src/mons/sloddite/UnceasingAura.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
 abstract contract SlodditeDeploy is Script {
     function deploySloddite(GachaTeamRegistry registry) internal returns (DeployData[] memory) {
-        DeployData[] memory deployedContracts = new DeployData[](5);
+        DeployData[] memory deployedContracts = new DeployData[](6);
 
-        address[5] memory addrs;
+        address[6] memory addrs;
 
         {
             addrs[0] = address(new FeedTheMachine());
@@ -37,8 +38,12 @@ abstract contract SlodditeDeploy is Script {
             deployedContracts[3] = DeployData({name: "Creeping Vines", contractAddress: addrs[3]});
         }
         {
-            addrs[4] = address(new UnceasingAura());
-            deployedContracts[4] = DeployData({name: "Unceasing Aura", contractAddress: addrs[4]});
+            addrs[4] = address(new ImpendingDoom());
+            deployedContracts[4] = DeployData({name: "Impending Doom", contractAddress: addrs[4]});
+        }
+        {
+            addrs[5] = address(new UnceasingAura());
+            deployedContracts[5] = DeployData({name: "Unceasing Aura", contractAddress: addrs[5]});
         }
 
         _registerSloddite(registry, addrs);
@@ -46,7 +51,7 @@ abstract contract SlodditeDeploy is Script {
         return deployedContracts;
     }
 
-    function _registerSloddite(GachaTeamRegistry registry, address[5] memory addrs) internal {
+    function _registerSloddite(GachaTeamRegistry registry, address[6] memory addrs) internal {
         MonStats memory stats = MonStats({
             hp: 351,
             stamina: 5,
@@ -59,13 +64,14 @@ abstract contract SlodditeDeploy is Script {
             type2: Type.Metal,
             critBonus: 0
         });
-        uint256[] memory moves = new uint256[](4);
+        uint256[] memory moves = new uint256[](5);
         moves[0] = 0x0050100000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[0]));
         moves[1] = 0x0030200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[1]));
         moves[2] = 0x0030200000000000000000030000000000000000000000000000000000000000 | uint256(uint160(addrs[2]));
         moves[3] = 0x0030200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[3]));
+        moves[4] = 0x0030300000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[4]));
         uint256[] memory abilities = new uint256[](1);
-        abilities[0] = (uint256(1) << 248) | uint256(uint160(addrs[4]));
+        abilities[0] = (uint256(1) << 248) | uint256(uint160(addrs[5]));
         bytes32[] memory keys = new bytes32[](0);
         bytes32[] memory values = new bytes32[](0);
         registry.createMon(16, stats, moves, abilities, keys, values);
