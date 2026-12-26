@@ -68,10 +68,10 @@ Grand Respite,Mulong,120,2,100,0,Air,Special,"The next time Mulong rests, it dea
 Thunderclap,Mulong,110,3,100,0,Lightning,Special,"Deals damage, {EFFECT_ACCURACY} chance to inflict Zap.",,,none,0,EFFECT_ACCURACY=20,opponent-slot
 Cloud Strike,Mulong,?,2,100,0,Ice,Special,"Deals damage, {EFFECT_ACCURACY} chance to inflict Frostbite. While Storm is active, power rises to {STORM_BASE_POWER} and Frostbite chance to {STORM_EFFECT_ACCURACY}.",,,none,0,BASE_POWER=70;STORM_BASE_POWER=100;EFFECT_ACCURACY=10;STORM_EFFECT_ACCURACY=30,opponent-slot
 Brain Scramble,Rubikid,80,2,100,0,Math,Physical,"Deals damage, {EFFECT_ACCURACY} chance to inflict Zap.",,,none,0,EFFECT_ACCURACY=15,opponent-slot
-Color Launch,Rubikid,110,2,100,-1,Cosmic,Physical,"Deals damage.",,,none,0,,opponent-slot
+Color Launch,Rubikid,120,3,100,-1,Cosmic,Physical,"Deals damage.",,,none,0,,opponent-slot
 Time Flip,Rubikid,0,2,100,0,Cosmic,Other,"Reverses turn order for {DURATION:num} turns. Reuse to cancel.",,,none,0,DURATION=4,none
 Preordain,Rubikid,15,1,100,4,Cosmic,Physical,"Guess your opponent's next move. If correct, gain a corresponding bonus. Usable once per switch-in.",,,mode-select,0,BASE_POWER=15;BOOST_PERCENT=50,opponent-slot
-Feed The Machine,Sloddite,0,1,100,0,Metal,Self,"Consume (KO) a benched ally to fully regain HP and stamina.",,,self-mon,0,,none
+Feed The Machine,Sloddite,0,1,100,2,Metal,Self,"Consume (KO) a benched ally to fully regain HP and stamina.",,,self-mon,0,,none
 Thorns And Shrapnel,Sloddite,0,2,100,0,Metal,Other,"Stays on the field. Deal {HAZARD_DENOM} max HP to each opponent's mon on switch in. Damage doubles if Sloddite has consumed this game.",,,none,0,HAZARD_DENOM=12;FED_HAZARD_DENOM=6,none
 Beyond The Pale,Sloddite,?,2,100,0,Cosmic,Special,"Copies the last consumed ally's first move, and then deals damage.",,,none,0,BASE_POWER=30,opponent-slot
 Creeping Vines,Sloddite,100,2,100,0,Nature,Special,"Deals damage. {FED_BASE_POWER:num} power if Sloddite consumed an ally. Take {RECOIL_DENOM} max HP recoil.",,,none,0,RECOIL_DENOM=3;FED_BASE_POWER=125,opponent-slot

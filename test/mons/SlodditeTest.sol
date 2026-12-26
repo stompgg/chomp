@@ -201,6 +201,16 @@ contract SlodditeTest is DoublesHelper {
         _assertLastFed(true, 2);
     }
 
+    function test_feedActsBeforeAFasterAttack() public {
+        _start(_team(_word(address(hit))), _mates());
+        _turn(REST, 0, HIT, 0);
+        _turn(REST, 0, HIT, 0);
+        _turn(FEED, 1, HIT, 0); // would be the KO
+        assertTrue(_ko(0, 1));
+        assertFalse(_ko(0, 0));
+        assertEq(engine.getMonStateForBattle(battleKey, 0, 0, MonStateIndexName.Hp), -100, "healed, then hit");
+    }
+
     function test_feedIgnoresInvalidFood() public {
         _start(_team(0), _mates());
         uint16[3] memory invalid = [0, 3, 4095]; // itself, past the team, past the roster
