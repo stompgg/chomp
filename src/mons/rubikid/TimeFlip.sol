@@ -58,7 +58,7 @@ contract TimeFlip is IMoveSet, BasicEffect {
     }
 
     function stamina(IEngine, bytes32, uint256, uint256) public pure returns (uint32) {
-        return 2;
+        return 0;
     }
 
     function priority(IEngine, bytes32, uint256) public pure returns (uint32) {

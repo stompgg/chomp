@@ -15,7 +15,11 @@ import {IRuleset} from "../../src/IRuleset.sol";
 import {Mon} from "../../src/Structs.sol";
 import {TargetLib} from "../../src/lib/TargetLib.sol";
 import {IMatchmaker} from "../../src/matchmaker/IMatchmaker.sol";
+import {BigBellow} from "../../src/mons/aurox/BigBellow.sol";
+import {TripleThink} from "../../src/mons/malalien/TripleThink.sol";
+import {Deadlift} from "../../src/mons/pengym/Deadlift.sol";
 import {Alchemize} from "../../src/mons/rubikid/Alchemize.sol";
+import {Misappropriate} from "../../src/mons/rubikid/Misappropriate.sol";
 import {Preordain} from "../../src/mons/rubikid/Preordain.sol";
 import {TimeFlip} from "../../src/mons/rubikid/TimeFlip.sol";
 import {ATTACK_PARAMS} from "../../src/moves/StandardAttackStructs.sol";
@@ -198,6 +202,45 @@ contract RubikidTest is MonTestHelper {
         _turn(PREORDAIN, EXTRA, EXTRA, 0);
         assertEq(log_.firstMover(turn), 2, "the probe ran, so it acted before Preordain");
         assertEq(_atk(0), 50);
+    }
+
+    // ---- Misappropriate ----
+
+    /// @dev Damage of a Misappropriate after Bob uses his `boost` move `uses` times.
+    function _misappropriated(address boost, uint256 uses) internal returns (int32) {
+        Mon memory bob = _mon(1000, 100, _moves(boost));
+        _begin(_pair(address(new Misappropriate())), _team(bob, bob));
+        for (uint256 i; i < uses; ++i) {
+            _turn(REST, 0);
+        }
+        _turn(EXTRA, REST);
+        return -_hp(1, 0);
+    }
+
+    function test_misappropriateHitsHarderPerBoostUse() public {
+        address think = address(new TripleThink());
+        int32 plain = _misappropriated(think, 0);
+        for (uint256 uses = 1; uses <= 4; ++uses) {
+            uint256 stacks = uses > 3 ? 3 : uses;
+            assertApproxEqAbs(_misappropriated(think, uses), plain * int32(int256(3 + stacks)) / 3, 2);
+            assertEq(_state(1, 0, MonStateIndexName.SpecialAttack), 0, "cleared");
+        }
+    }
+
+    /// @dev Deadlift raises two stats in one use; its Defense boost is gone before the hit.
+    function test_misappropriateCountsUsesNotStats() public {
+        int32 plain = _misappropriated(address(new TripleThink()), 0);
+        assertApproxEqAbs(_misappropriated(address(new Deadlift()), 1), plain * 4 / 3, 2);
+    }
+
+    function test_misappropriateLeavesATargetWithOnlyDrops() public {
+        Mon memory alice = _mon(1000, 100, _moves(address(new BigBellow()), address(new Misappropriate())));
+        _begin(_team(alice, alice), _others());
+        _turn(0, REST);
+        int32 dropped = _state(1, 0, MonStateIndexName.SpecialAttack);
+        assertLt(dropped, 0);
+        _turn(1, REST);
+        assertEq(_state(1, 0, MonStateIndexName.SpecialAttack), dropped);
     }
 
     // ---- Alchemize ----

@@ -9,15 +9,16 @@ import {MonStats} from "../../src/Structs.sol";
 import {GachaTeamRegistry} from "../../src/game-layer/GachaTeamRegistry.sol";
 import {Alchemize} from "../../src/mons/rubikid/Alchemize.sol";
 import {ColorLaunch} from "../../src/mons/rubikid/ColorLaunch.sol";
+import {Misappropriate} from "../../src/mons/rubikid/Misappropriate.sol";
 import {Preordain} from "../../src/mons/rubikid/Preordain.sol";
 import {TimeFlip} from "../../src/mons/rubikid/TimeFlip.sol";
 import {ITypeCalculator} from "../../src/types/ITypeCalculator.sol";
 
 abstract contract RubikidDeploy is Script {
     function deployRubikid(GachaTeamRegistry registry) internal returns (DeployData[] memory) {
-        DeployData[] memory deployedContracts = new DeployData[](4);
+        DeployData[] memory deployedContracts = new DeployData[](5);
 
-        address[4] memory addrs;
+        address[5] memory addrs;
 
         {
             addrs[0] = address(new ColorLaunch(ITypeCalculator(vm.envAddress("TYPE_CALCULATOR"))));
@@ -32,8 +33,12 @@ abstract contract RubikidDeploy is Script {
             deployedContracts[2] = DeployData({name: "Preordain", contractAddress: addrs[2]});
         }
         {
-            addrs[3] = address(new Alchemize());
-            deployedContracts[3] = DeployData({name: "Alchemize", contractAddress: addrs[3]});
+            addrs[3] = address(new Misappropriate());
+            deployedContracts[3] = DeployData({name: "Misappropriate", contractAddress: addrs[3]});
+        }
+        {
+            addrs[4] = address(new Alchemize());
+            deployedContracts[4] = DeployData({name: "Alchemize", contractAddress: addrs[4]});
         }
 
         _registerRubikid(registry, addrs);
@@ -41,7 +46,7 @@ abstract contract RubikidDeploy is Script {
         return deployedContracts;
     }
 
-    function _registerRubikid(GachaTeamRegistry registry, address[4] memory addrs) internal {
+    function _registerRubikid(GachaTeamRegistry registry, address[5] memory addrs) internal {
         MonStats memory stats = MonStats({
             hp: 390,
             stamina: 5,
@@ -54,13 +59,14 @@ abstract contract RubikidDeploy is Script {
             type2: Type.Cosmic,
             critBonus: 0
         });
-        uint256[] memory moves = new uint256[](4);
+        uint256[] memory moves = new uint256[](5);
         moves[0] = 0x500b20f000000000000000000000000000000000000000000000000000000000 | uint256(uint160(vm.envAddress("ZAP_STATUS")));
         moves[1] = 0x0020300000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[0]));
-        moves[2] = 0x0030200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[1]));
-        moves[3] = 0x0030100000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[2]));
+        moves[2] = 0x0030000000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[1]));
+        moves[3] = 0x0070100000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[2]));
+        moves[4] = 0x0030200000000000000000010000000000000000000000000000000000000000 | uint256(uint160(addrs[3]));
         uint256[] memory abilities = new uint256[](1);
-        abilities[0] = (uint256(1) << 248) | uint256(uint160(addrs[3]));
+        abilities[0] = (uint256(1) << 248) | uint256(uint160(addrs[4]));
         bytes32[] memory keys = new bytes32[](0);
         bytes32[] memory values = new bytes32[](0);
         registry.createMon(15, stats, moves, abilities, keys, values);

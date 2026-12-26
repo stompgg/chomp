@@ -6404,6 +6404,21 @@ contract Engine is IEngine, MappingAllocator, EIP712 {
         return (battleConfig[storageKey].monStatusLanes >> _statusLaneShift(targetIndex, monIndex)) & 0xF;
     }
 
+    /// @notice How many times a mon's stats have been boosted: one stack per use of a boost, however many
+    ///         stats it raised. Drops don't count.
+    function getBoostStacks(bytes32 battleKey, uint256 targetIndex, uint256 monIndex)
+        external
+        view
+        returns (uint256 stacks)
+    {
+        BattleConfig storage config = battleConfig[_resolveStorageKey(battleKey)];
+        uint256 count = _boostCountOf(config, targetIndex, monIndex);
+        mapping(uint256 => bytes32) storage words = _boostWordsOf(config, targetIndex);
+        for (uint256 i; i < count; ++i) {
+            stacks += StatBoostLib.raisedStacks(words[monIndex * 16 + i]);
+        }
+    }
+
     /// @notice A side's status classes (one nibble per fielded mon, lane i = mon i) and KO bitmap.
     function getSideStatus(bytes32 battleKey, uint256 playerIndex)
         external
