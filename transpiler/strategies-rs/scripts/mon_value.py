@@ -218,9 +218,9 @@ def cmd_move(a):
     d = y[0] - y[1]
     c, h = ci(d)
     print(f"{a.move} adds {c:+.1f} ±{h:.1f} points")
-    by = [(j, *ci(d[(foes == j).any(1)]), (foes == j).any(1).sum()) for j in range(r.n)]
-    by = sorted((b for b in by if b[3] >= 200), key=lambda b: -b[1])
-    print("against teams with: " + ", ".join(f"{r.names[j]} {c:+.0f}±{h:.0f}" for j, c, h, _ in by))
+    met = [(foes == j).any(1) for j in range(r.n)]
+    by = sorted(((j, *ci(d[f])) for j, f in enumerate(met) if f.sum() >= 200), key=lambda b: -b[1])
+    print("against teams with: " + ", ".join(f"{r.names[j]} {c:+.0f}±{h:.0f}" for j, c, h in by))
 
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
