@@ -165,38 +165,22 @@ def create_micro_spritesheet(
     imgs_dir: Path,
     metadata: dict,
 ) -> None:
-    """Generate 16x16 micro spritesheet from icons/*_icon.gif.
+    """Pack every frame of every icons/<mon>_icon.gif into one shared 16x16 sheet.
 
-    Invokes make_icons.py to regenerate icons from *_mini.gif, then packs every
-    frame of every icon into one shared sheet. Attaches a `micro` sub-key to
-    each `<mon>_mini.gif` entry in metadata (creating the entry if needed).
+    Micros are drawn by hand, so each mon with a *_mini.gif needs its own. Attaches
+    a `micro` sub-key to each `<mon>_mini.gif` entry in metadata.
     """
     print("\n" + "=" * 50)
     print("Generating 16x16 micro spritesheet")
 
-    make_icons_script = imgs_dir / "make_icons.py"
-    if not make_icons_script.exists():
-        print(f"⚠ make_icons.py not found at {make_icons_script}, skipping micro spritesheet")
-        return
-
-    print(f"Running {make_icons_script.name}...")
-    result = subprocess.run(
-        [sys.executable, str(make_icons_script)],
-        cwd=str(imgs_dir),
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        print(f"⚠ make_icons.py failed (exit {result.returncode}):\n{result.stderr}")
-        return
-    if result.stdout.strip():
-        print(result.stdout.strip())
-
     icons_dir = imgs_dir / "icons"
-    icon_gifs = sorted(icons_dir.glob("*_icon.gif"))
-    if not icon_gifs:
-        print(f"⚠ No *_icon.gif files in {icons_dir}, skipping")
-        return
+    icon_gifs = [icons_dir / mini.name.replace("_mini.gif", "_icon.gif") for mini in sorted(imgs_dir.glob("*_mini.gif"))]
+    for icon_path in icon_gifs:
+        if not icon_path.exists():
+            raise FileNotFoundError(f"no micro for {icon_path.stem.removesuffix('_icon')}: draw {icon_path}")
+        with Image.open(icon_path) as icon:
+            if icon.size != (MICRO_FRAME_SIZE, MICRO_FRAME_SIZE):
+                raise ValueError(f"{icon_path} is {icon.size[0]}x{icon.size[1]}, not {MICRO_FRAME_SIZE}x{MICRO_FRAME_SIZE}")
 
     all_frames: list[Image.Image] = []
     mini_entries: list[tuple[str, int, int, int]] = []  # (mini_key, start, count, rate)
@@ -283,7 +267,7 @@ def create_spritesheets(gif_files: list[str], output_dir: str):
     # frames / msPerFrame to each *_mini.gif entry.
     create_mini_spritesheet(Path(output_dir), metadata)
 
-    # Build 16x16 micro spritesheet (downscaled icons) and attach a `micro`
+    # Build 16x16 micro spritesheet (hand-drawn icons) and attach a `micro`
     # sub-key on each *_mini.gif entry.
     create_micro_spritesheet(Path(output_dir), metadata)
 

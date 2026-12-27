@@ -15,6 +15,8 @@ via_ir = true
 # Each top-level test call runs as its own transaction, so bracketed gas already includes the
 # 21,000 base and calldata. The gas tests rely on this.
 isolate = true
+# Deploy scripts read live addresses from the record; the deploy test counts the mons.
+fs_permissions = [{ access = "read", path = "./deployments.json" }, { access = "read", path = "./drool/mons.csv" }]
 ignored_error_codes = ["unused-param"]
 
 [lint]

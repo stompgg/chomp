@@ -2,7 +2,6 @@
 pragma solidity ^0.8.0;
 
 import "../src/Constants.sol";
-import "forge-std/Script.sol";
 
 // Fundamental entities
 import {Engine} from "../src/Engine.sol";
@@ -30,34 +29,29 @@ import {PanicStatus} from "../src/effects/status/PanicStatus.sol";
 import {SleepStatus} from "../src/effects/status/SleepStatus.sol";
 import {ZapStatus} from "../src/effects/status/ZapStatus.sol";
 
-struct DeployData {
-    string name;
-    address contractAddress;
-}
+import {DeployData, SharedContracts} from "./DeployData.sol";
 
-contract EngineAndPeriphery is Script {
-    DeployData[] deployedContracts;
+/// @notice Recipe for everything but the mons; Deploy.s.sol broadcasts it.
+abstract contract EngineAndPeriphery {
+    DeployData[] internal deployedContracts;
 
-    function run() external returns (DeployData[] memory) {
-        vm.startBroadcast();
-
+    /// @param previousRegistry The registry players migrate their progression from; zero disables migration.
+    function deployEngineAndPeriphery(GachaTeamRegistry previousRegistry)
+        internal
+        returns (SharedContracts memory shared)
+    {
         TypeCalculator typeCalc = new TypeCalculator();
         deployedContracts.push(DeployData({name: "TYPE CALCULATOR", contractAddress: address(typeCalc)}));
 
         Engine engine = new Engine(GAME_MOVES_PER_MON);
         deployedContracts.push(DeployData({name: "ENGINE", contractAddress: address(engine)}));
 
-        // The previously-deployed registry players migrate their progression from. This is
-        // network-specific, so deploy.py injects PREV_GACHA_TEAM_REGISTRY (read from
-        // deployments.json for the target network). Defaults to address(0) (migration disabled) for
-        // ad-hoc forge runs rather than baking in a stale, network-wrong literal.
-        address previousGachaRegistry = vm.envOr("PREV_GACHA_TEAM_REGISTRY", address(0));
         GachaTeamRegistry gachaTeamRegistry = new GachaTeamRegistry(
             GAME_MONS_PER_TEAM,
             GAME_MOVES_PER_MON,
             engine,
             IGachaRNG(address(0)),
-            GachaTeamRegistry(previousGachaRegistry)
+            previousRegistry
         );
         deployedContracts.push(DeployData({name: "GACHA TEAM REGISTRY", contractAddress: address(gachaTeamRegistry)}));
         // Finished runs: points and global exp by battles won, growing about 1.5x per win; no wins pays nothing.
@@ -87,39 +81,46 @@ contract EngineAndPeriphery is Script {
         SimplePM simplePM = new SimplePM(engine);
         deployedContracts.push(DeployData({name: "SIMPLE PM", contractAddress: address(simplePM)}));
 
-        deployGameFundamentals(engine);
-
-        vm.stopBroadcast();
-        return deployedContracts;
+        shared.registry = gachaTeamRegistry;
+        shared.typeCalculator = address(typeCalc);
+        _deployGameFundamentals(engine, shared);
     }
 
-    function deployGameFundamentals(Engine engine) public {
+    function _deployGameFundamentals(Engine engine, SharedContracts memory shared) private {
         Overclock overclock = new Overclock();
         deployedContracts.push(DeployData({name: "OVERCLOCK", contractAddress: address(overclock)}));
+        shared.overclock = address(overclock);
 
         Storm storm = new Storm();
         deployedContracts.push(DeployData({name: "STORM", contractAddress: address(storm)}));
+        shared.storm = address(storm);
 
         SwitchInEffect switchInEffect = new SwitchInEffect();
         deployedContracts.push(DeployData({name: "SWITCH IN EFFECT", contractAddress: address(switchInEffect)}));
 
         SleepStatus sleepStatus = new SleepStatus();
         deployedContracts.push(DeployData({name: "SLEEP STATUS", contractAddress: address(sleepStatus)}));
+        shared.sleepStatus = address(sleepStatus);
 
         PanicStatus panicStatus = new PanicStatus();
         deployedContracts.push(DeployData({name: "PANIC STATUS", contractAddress: address(panicStatus)}));
+        shared.panicStatus = address(panicStatus);
 
         FrostbiteStatus frostbiteStatus = new FrostbiteStatus();
         deployedContracts.push(DeployData({name: "FROSTBITE STATUS", contractAddress: address(frostbiteStatus)}));
+        shared.frostbiteStatus = address(frostbiteStatus);
 
         BurnStatus burnStatus = new BurnStatus();
         deployedContracts.push(DeployData({name: "BURN STATUS", contractAddress: address(burnStatus)}));
+        shared.burnStatus = address(burnStatus);
 
         ZapStatus zapStatus = new ZapStatus();
         deployedContracts.push(DeployData({name: "ZAP STATUS", contractAddress: address(zapStatus)}));
+        shared.zapStatus = address(zapStatus);
 
         BlessedStatus blessedStatus = new BlessedStatus();
         deployedContracts.push(DeployData({name: "BLESSED STATUS", contractAddress: address(blessedStatus)}));
+        shared.blessedStatus = address(blessedStatus);
 
         deployBattlefieldFields(engine, sleepStatus, panicStatus, frostbiteStatus, burnStatus, zapStatus);
     }

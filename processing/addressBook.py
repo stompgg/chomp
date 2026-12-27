@@ -63,12 +63,17 @@ def catalog_words(chomp: Path, address_of: Callable[[str], int]) -> dict[str, st
     return words
 
 
-def add_deploy(chomp: Path, network: str, deployed: list[tuple[str, str]]) -> None:
-    """Record a full deploy's (name, address) pairs, with the words the mon scripts registered."""
+def add_deploy(chomp: Path, network: str, deployed: list[tuple[str, str]], calldata: str) -> None:
+    """Record a full deploy's (name, address) pairs, with the words its createMon calls registered."""
     addresses = {address_key(name): address.lower() for name, address in deployed}
+    words = catalog_words(chomp, lambda key: int(addresses[key], 16))
+    # Packed words come from the CSVs as they are now, which a resumed deploy may predate.
+    changed = [key for key, word in words.items() if len(word) == 66 and word[2:] not in calldata]
+    if changed:
+        raise RuntimeError(f"the CSVs no longer match what was deployed: {', '.join(changed)}")
     record = load(chomp)
     record[network].update(addresses)
-    record[network].update(catalog_words(chomp, lambda key: int(addresses[key], 16)))
+    record[network].update(words)
     save(chomp, record)
 
 

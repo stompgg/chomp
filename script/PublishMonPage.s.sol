@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0
 pragma solidity ^0.8.0;
 
-import {Script} from "forge-std/Script.sol";
+import {DeployedContracts} from "./DeployedContracts.sol";
 
-import {GachaTeamRegistry} from "../src/game-layer/GachaTeamRegistry.sol";
-
-/// @notice Publishes the mon catalog for battles to read. Run after the last mon script, and again after any edit.
-contract PublishMonPage is Script {
+/// @notice Republishes the live mon catalog after an edit. A full deploy (Deploy.s.sol) publishes its own.
+contract PublishMonPage is DeployedContracts {
     function run() external {
         vm.startBroadcast();
-        GachaTeamRegistry(vm.envAddress("GACHA_TEAM_REGISTRY")).publishMonPage();
+        recordedContracts().registry.publishMonPage();
         vm.stopBroadcast();
     }
 }

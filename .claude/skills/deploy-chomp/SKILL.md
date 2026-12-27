@@ -9,10 +9,10 @@ description: Build and deploy pipeline for chomp — processing scripts, the Sol
 processing/check.sh                         # Run both validators below non-interactively (exit 1 on any failure)
 python processing/validateMoves.py          # Validate contracts vs CSV (prompts to patch; --check never prompts)
 python processing/validateEffectBitmaps.py  # Validate ALWAYS_APPLIES_BIT usage on IEffect contracts
-python processing/generateSolidity.py       # Generate script/mons/Setup<Mon>.s.sol (one per mon)
+python processing/generateSolidity.py       # Generate script/Deploy.s.sol and script/mons/
 python processing/editData.py               # Visual editor: mon stats / move rows (saves + reruns the above)
 python processing/sync.py                   # Rebuild munch's and belch's generated files; no chain needed (--check reports drift)
-python processing/deploy.py --testnet       # Full deployment (forge scripts, then sync.py)
+python processing/deploy.py --testnet       # Full deployment (one broadcast, then sync.py); --dry-run, --resume
 python processing/deploy.py --mainnet       # Production deployment
 ```
 
@@ -24,7 +24,8 @@ Python dependencies: `numpy`, `pexpect`, `pillow` (managed via `uv`, see `pyproj
 data, the TypeScript engine, and munch's compiled CPUs (`munch/cpu-wasm/build.sh`, skipped when its inputs haven't changed;
 needs rustup). Run it after any contract or CSV change. Moves and abilities a network doesn't have yet get a distinct
 `0xdeaddead...` address, so clients can use them before a deploy. New or changed mon GIFs have to be packed first
-(`createMonSpritesheets.py`, then `createMonShadows.py`).
+(`createMonSpritesheets.py`, then `createMonShadows.py`), and a new mon
+needs a hand-drawn 16x16 `drool/imgs/icons/<mon>_icon.gif`.
 
 ### Transpiler (Solidity to TypeScript / Rust)
 
@@ -71,12 +72,21 @@ checks them turn by turn with `sim-tests/integration/cpus.ts`.
 
 ### Deployment Order
 
+`deploy.py` broadcasts `script/Deploy.s.sol`, one script that runs these in order:
+
 1. `EngineAndPeriphery.s.sol` - Engine, type calculator, `GachaTeamRegistry`, `SignedMatchmaker`, CPU host, `SimplePM`, shared effects
-2. `script/mons/Setup<Mon>.s.sol` - one script per mon (moves, abilities, `createMon`), broadcast in
-   ascending mon-id order because `createMon` rejects non-sequential ids. `deploy.py` derives the
-   list from `mons.csv`. It can't resume yet: rerunning it after a failure starts over with a new Engine.
-3. `PublishMonPage.s.sol` - publishes the catalog page battles read moves and abilities from. Run it again after any
-   `modifyMon` / `createMon`: an edit drops the page, and battle starts cost about 250k more until the next publish.
+2. `script/mons/Setup<Mon>.s.sol` - each mon's moves, ability and `createMon`, in ascending mon-id order because
+   `createMon` rejects non-sequential ids
+3. `publishMonPage()` - publishes the catalog page battles read moves and abilities from
+
+- `--dry-run` simulates the deploy against the network and sends nothing.
+- `--resume` continues a deploy that stopped partway. Leave the CSVs alone until it finishes. It can't retry a
+  transaction that reverted on chain; that needs a new deploy.
+- `deployments.json` changes only after every transaction has succeeded. Scripts read live addresses from it by chain id;
+  `.env` is not used.
+- One-off scripts against the live registry: `Setup<Mon>.s.sol:Setup<Mon>` adds a mon, and `PublishMonPage.s.sol`
+  republishes the page. Run it after any `modifyMon` / `createMon`: an edit drops the page, and battle starts cost about
+  250k more until the next publish. One-off runs don't update `deployments.json`.
 
 ### CI/CD
 

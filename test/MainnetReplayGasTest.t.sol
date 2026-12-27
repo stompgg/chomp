@@ -8,6 +8,7 @@ import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {console} from "forge-std/console.sol";
 
+import {SharedContracts} from "../script/DeployData.sol";
 import {AuroxDeploy} from "../script/mons/SetupAurox.s.sol";
 import {EmbursaDeploy} from "../script/mons/SetupEmbursa.s.sol";
 import {GhouliathDeploy} from "../script/mons/SetupGhouliath.s.sol";
@@ -133,26 +134,29 @@ contract MainnetReplayGasTest is
         ZapStatus zap = new ZapStatus();
         BlessedStatus blessed = new BlessedStatus();
         gachaReg = new SeedableTeamRegistry(4, 4, IEngine(address(engine)), IGachaRNG(address(0)));
-        vm.setEnv("TYPE_CALCULATOR", vm.toString(address(tc)));
-        vm.setEnv("OVERCLOCK", vm.toString(address(oc)));
-        vm.setEnv("SLEEP_STATUS", vm.toString(address(sleepStatus)));
-        vm.setEnv("PANIC_STATUS", vm.toString(address(panicStatus)));
-        vm.setEnv("FROSTBITE_STATUS", vm.toString(address(frost)));
-        vm.setEnv("BURN_STATUS", vm.toString(address(burn)));
-        vm.setEnv("ZAP_STATUS", vm.toString(address(zap)));
-        vm.setEnv("BLESSED_STATUS", vm.toString(address(blessed)));
-        vm.setEnv("GACHA_TEAM_REGISTRY", vm.toString(address(gachaReg)));
-        deployGhouliath(gachaReg);
-        deployInutia(gachaReg);
-        deployMalalien(gachaReg);
-        deployIblivion(gachaReg);
-        deployGorillax(gachaReg);
-        deploySofabbi(gachaReg);
-        deployPengym(gachaReg);
-        deployEmbursa(gachaReg);
-        deployVolthare(gachaReg);
-        deployAurox(gachaReg);
-        deployXmon(gachaReg);
+        SharedContracts memory shared = SharedContracts({
+            registry: gachaReg,
+            typeCalculator: address(tc),
+            overclock: address(oc),
+            storm: address(0),
+            sleepStatus: address(sleepStatus),
+            panicStatus: address(panicStatus),
+            frostbiteStatus: address(frost),
+            burnStatus: address(burn),
+            zapStatus: address(zap),
+            blessedStatus: address(blessed)
+        });
+        deployGhouliath(shared);
+        deployInutia(shared);
+        deployMalalien(shared);
+        deployIblivion(shared);
+        deployGorillax(shared);
+        deploySofabbi(shared);
+        deployPengym(shared);
+        deployEmbursa(shared);
+        deployVolthare(shared);
+        deployAurox(shared);
+        deployXmon(shared);
         (,, uint256[] memory embursaAbilities) = gachaReg.getMonData(EMBURSA_ID);
         vm.etch(MAINNET_TINDERCLAWS, address(uint160(embursaAbilities[0])).code);
         maker = new SignedMatchmaker(engine);

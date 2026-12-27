@@ -185,12 +185,8 @@ def analyze_contract_dependencies(contract_path: str, base_path: str) -> Tuple[L
             # Extract parameter names that start with underscore
             param_matches = re.findall(r'(\w+)\s+(\w+)', constructor_text)
             for param_type, param_name in param_matches:
-                # Remove leading underscore for environment variable name
-                env_name = param_name.upper()
-                if env_name.startswith("_"):
-                    env_name = env_name[1:]
                 dependencies.append({
-                    "name": env_name,
+                    "name": param_name.upper().removeprefix("_"),
                     "type": param_type,
                     "param_name": param_name  # Keep original parameter name for intra-mon resolution
                 })
@@ -304,13 +300,11 @@ def deployed_move_meta(mon_name: str, move_name: str, base_path: str) -> int:
     return move_meta_mask(content)
 
 
-def effect_name_to_env_var(effect_name: str) -> str:
-    """Convert CamelCase effect name to SCREAMING_SNAKE_CASE env var.
-    e.g. 'ZapStatus' -> 'ZAP_STATUS'
-    """
-    # Insert underscores before uppercase letters, then uppercase everything
-    result = re.sub(r'(?<!^)(?=[A-Z])', '_', effect_name).upper()
-    return result
+def shared_address(name: str) -> str:
+    """The SharedContracts field for a contract: 'ZapStatus' or 'ZAP_STATUS' -> 'shared.zapStatus'."""
+    if name.isupper():
+        name = "".join(word.capitalize() for word in name.split("_"))
+    return f"shared.{name[0].lower()}{name[1:]}"
 
 
 def get_contracts_for_mon(mon: MonData, base_path: str) -> Dict[str, ContractInfo]:
@@ -353,36 +347,13 @@ def collect_all_contracts(mons: Dict[str, MonData], base_path: str) -> Dict[str,
     return contracts
 
 
-def collect_env_addresses_for_mon(mon_contracts: Dict[str, ContractInfo], intra_dependencies: Dict[str, List[str]]) -> Dict[str, int]:
-    """Collect all env addresses used by a mon's contracts and count their usage.
-
-    Returns a dict of env_name -> usage_count for external dependencies only.
-    """
-    env_usage = {}
-
-    for contract_name, contract_info in mon_contracts.items():
-        for dep in contract_info.dependencies:
-            contract_type = dep["type"]
-            env_name = dep["name"]
-
-            # Skip intra-mon dependencies (they use deployed addresses, not env)
-            if contract_type in intra_dependencies.get(contract_name, []):
-                continue
-
-            # Track this env address usage with its type
-            key = (env_name, contract_type)
-            env_usage[key] = env_usage.get(key, 0) + 1
-
-    return env_usage
-
-
 def generate_deploy_function_for_mon(mon: MonData, base_path: str, include_color: bool = False) -> List[str]:
     """Generate the deploy function for a specific mon"""
     function_name = f"deploy{mon.name.replace(' ', '')}"
     helper_name = f"_register{mon.name.replace(' ', '')}"
     lines = []
 
-    lines.append(f"    function {function_name}(GachaTeamRegistry registry) internal returns (DeployData[] memory) {{")
+    lines.append(f"    function {function_name}(SharedContracts memory shared) internal returns (DeployData[] memory) {{")
 
     # Get contracts for this mon
     mon_contracts = get_contracts_for_mon(mon, base_path)
@@ -394,23 +365,6 @@ def generate_deploy_function_for_mon(mon: MonData, base_path: str, include_color
     if mon_contracts:
         # Analyze intra-mon dependencies and get deployment order
         deployment_order, intra_dependencies = analyze_intra_mon_dependencies(mon_contracts)
-
-        # Collect env addresses and find ones used multiple times to cache
-        env_usage = collect_env_addresses_for_mon(mon_contracts, intra_dependencies)
-
-        # Cache addresses used more than once (or always cache common ones for consistency)
-        cached_addresses = {}
-        for (env_name, contract_type), count in env_usage.items():
-            if count > 1:
-                var_name = env_name.lower().replace("_", "")
-                cached_addresses[(env_name, contract_type)] = var_name
-
-        # Emit cached address declarations
-        if cached_addresses:
-            lines.append("")
-            lines.append("        // Cache commonly used addresses")
-            for (env_name, contract_type), var_name in sorted(cached_addresses.items()):
-                lines.append(f"        address {var_name} = vm.envAddress(\"{env_name}\");")
 
         # Create array to store deployed addresses for later use
         lines.append("")
@@ -428,7 +382,6 @@ def generate_deploy_function_for_mon(mon: MonData, base_path: str, include_color
             constructor_args = []
             for dep in contract.dependencies:
                 contract_type = dep["type"]
-                env_name = dep["name"]
 
                 # Check if this is an intra-mon dependency
                 if contract_type in intra_dependencies.get(contract_name, []):
@@ -439,13 +392,7 @@ def generate_deploy_function_for_mon(mon: MonData, base_path: str, include_color
                     else:
                         raise ValueError(f"Intra-mon dependency {contract_type} not yet deployed for {contract_name}")
                 else:
-                    # Use cached address if available, otherwise inline envAddress call
-                    key = (env_name, contract_type)
-                    if key in cached_addresses:
-                        var_name = cached_addresses[key]
-                        constructor_args.append(f"{contract_type}({var_name})")
-                    else:
-                        constructor_args.append(f"{contract_type}(vm.envAddress(\"{env_name}\"))")
+                    constructor_args.append(f"{contract_type}({shared_address(dep['name'])})")
 
             args_str = ", ".join(constructor_args)
 
@@ -460,10 +407,10 @@ def generate_deploy_function_for_mon(mon: MonData, base_path: str, include_color
 
         # Call helper function to register the mon (reduces stack pressure)
         lines.append("")
-        lines.append(f"        {helper_name}(registry, addrs);")
+        lines.append(f"        {helper_name}(shared, addrs);")
     else:
         lines.append("")
-        lines.append(f"        {helper_name}(registry);")
+        lines.append(f"        {helper_name}(shared);")
 
     lines.append("")
     lines.append("        return deployedContracts;")
@@ -480,7 +427,7 @@ def generate_deploy_function_for_mon(mon: MonData, base_path: str, include_color
         deployed_indices = {}
         addrs_param = ""
 
-    lines.append(f"    function {helper_name}(GachaTeamRegistry registry{addrs_param}) internal {{")
+    lines.append(f"    function {helper_name}(SharedContracts memory shared{addrs_param}) internal {{")
 
     # Generate MonStats
     type1 = convert_type_to_solidity(mon.type1)
@@ -509,9 +456,7 @@ def generate_deploy_function_for_mon(mon: MonData, base_path: str, include_color
                 packed = pack_move(inline_params_from_csv(mon.move_rows[move_name]), effect_address=0)
                 effect_name = json_move_effect(mon.name, move_name, base_path)
                 if effect_name:
-                    # Effect address is resolved at deploy time via env var
-                    env_var = effect_name_to_env_var(effect_name)
-                    lines.append(f"        moves[{i}] = 0x{packed:064x} | uint256(uint160(vm.envAddress(\"{env_var}\")));")
+                    lines.append(f"        moves[{i}] = 0x{packed:064x} | uint256(uint160({shared_address(effect_name)}));")
                 else:
                     lines.append(f"        moves[{i}] = 0x{packed:064x};")
             else:
@@ -581,7 +526,7 @@ def generate_deploy_function_for_mon(mon: MonData, base_path: str, include_color
         ])
 
     # Generate createMon call
-    lines.append(f"        registry.createMon({mon.mon_id}, stats, moves, abilities, keys, values);")
+    lines.append(f"        shared.registry.createMon({mon.mon_id}, stats, moves, abilities, keys, values);")
     lines.append("    }")
 
     return lines
@@ -597,24 +542,52 @@ def mon_script_rel_path(mon: MonData) -> str:
     return f"script/mons/Setup{mon_contract_name(mon)}.s.sol"
 
 
-def mon_script_targets(base_path: str = ".") -> List[str]:
-    """forge `path:contract` targets for every mon, in mon-id order.
-
-    createMon rejects non-sequential ids, so id order is deploy order. The contract is named
-    explicitly because each file also holds the abstract deploy base the gas tests inherit.
-    """
-    mons = read_mons_csv(os.path.join(base_path, "drool", "mons.csv"))
-    return [
-        f"{mon_script_rel_path(mon)}:Setup{mon_contract_name(mon)}"
-        for mon in sorted(mons.values(), key=lambda m: m.mon_id)
+def generate_deploy_script(mons: List[MonData]) -> str:
+    """The full deploy in one broadcast. `mons` is in id order, which createMon requires."""
+    names = [mon_contract_name(mon) for mon in mons]
+    imports = [
+        "import {DeployData, SharedContracts} from \"./DeployData.sol\";",
+        "import {DeployedContracts} from \"./DeployedContracts.sol\";",
+        "import {EngineAndPeriphery} from \"./EngineAndPeriphery.s.sol\";",
+        *(f"import {{{name}Deploy}} from \"./mons/Setup{name}.s.sol\";" for name in sorted(names)),
     ]
+    bases = ["DeployedContracts", "EngineAndPeriphery", *(f"{name}Deploy" for name in names)]
+    return "\n".join([
+        "// SPDX-License-Identifier: AGPL-3.0",
+        "// AUTO-GENERATED by processing/generateSolidity.py. Do not edit by hand.",
+        "pragma solidity ^0.8.0;",
+        "",
+        *imports,
+        "",
+        "/// @notice Deploys the whole game in one broadcast, so an interrupted deploy can be resumed.",
+        "contract Deploy is",
+        *(f"    {base}," for base in bases[:-1]),
+        f"    {bases[-1]}",
+        "{",
+        "    function run() external returns (DeployData[] memory) {",
+        "        vm.startBroadcast();",
+        "        SharedContracts memory shared = deployEngineAndPeriphery(recordedRegistry());",
+        *(f"        _record(deploy{name}(shared));" for name in names),
+        "        shared.registry.publishMonPage();",
+        "        vm.stopBroadcast();",
+        "        return deployedContracts;",
+        "    }",
+        "",
+        "    function _record(DeployData[] memory deployed) private {",
+        "        for (uint256 i; i < deployed.length; i++) {",
+        "            deployedContracts.push(deployed[i]);",
+        "        }",
+        "    }",
+        "}",
+        "",
+    ])
 
 
 def generate_mon_script(mon: MonData, base_path: str, include_color: bool = False) -> str:
-    """Generate one mon's standalone deploy script.
+    """Generate one mon's deploy script.
 
-    The recipe sits in an abstract base so tests can inherit several mons at once; only the
-    concrete Setup<Mon> carries run() and the broadcast.
+    Deploy.s.sol and the tests inherit the abstract recipe. The concrete Setup<Mon> adds that one
+    mon to the live registry.
     """
     name = mon_contract_name(mon)
     mon_contracts = get_contracts_for_mon(mon, base_path)
@@ -625,11 +598,10 @@ def generate_mon_script(mon: MonData, base_path: str, include_color: bool = Fals
         "// AUTO-GENERATED by processing/generateSolidity.py. Do not edit by hand.",
         "pragma solidity ^0.8.0;",
         "",
-        "import {Script} from \"forge-std/Script.sol\";",
-        "import {DeployData} from \"../DeployData.sol\";",
+        "import {DeployData, SharedContracts} from \"../DeployData.sol\";",
+        "import {DeployedContracts} from \"../DeployedContracts.sol\";",
         "import {Type} from \"../../src/Enums.sol\";",
         "import {MonStats} from \"../../src/Structs.sol\";",
-        "import {GachaTeamRegistry} from \"../../src/game-layer/GachaTeamRegistry.sol\";",
     ]
 
     # This mon's move/ability contracts, plus the contract types their constructors take.
@@ -646,14 +618,14 @@ def generate_mon_script(mon: MonData, base_path: str, include_color: bool = Fals
         lines.append(f"import {{{contract_name}}} from \"{import_path}\";")
 
     lines.append("")
-    lines.append(f"abstract contract {name}Deploy is Script {{")
+    lines.append(f"abstract contract {name}Deploy {{")
     lines.extend(generate_deploy_function_for_mon(mon, base_path, include_color))
     lines.append("}")
     lines.append("")
-    lines.append(f"contract Setup{name} is {name}Deploy {{")
+    lines.append(f"contract Setup{name} is DeployedContracts, {name}Deploy {{")
     lines.append("    function run() external returns (DeployData[] memory deployedContracts) {")
     lines.append("        vm.startBroadcast();")
-    lines.append(f"        deployedContracts = deploy{name}(GachaTeamRegistry(vm.envAddress(\"GACHA_TEAM_REGISTRY\")));")
+    lines.append(f"        deployedContracts = deploy{name}(recordedContracts());")
     lines.append("        vm.stopBroadcast();")
     lines.append("    }")
     lines.append("}")
@@ -692,7 +664,10 @@ def run(include_color: bool = False, base_path: str = ".") -> bool:
                 f.write(generate_mon_script(mon, base_path, include_color))
             written.add(os.path.basename(output_path))
 
-        print(f"Generated {len(written)} deployment scripts in {script_dir}")
+        ordered = sorted(mons.values(), key=lambda m: m.mon_id)
+        with open(os.path.join(base_path, "script", "Deploy.s.sol"), 'w', encoding='utf-8') as f:
+            f.write(generate_deploy_script(ordered))
+        print(f"Generated script/Deploy.s.sol and {len(written)} mon scripts in {script_dir}")
 
         # Drop scripts for renamed/removed mons, plus the pre-split monolith.
         for stale in sorted(f for f in os.listdir(script_dir) if f.endswith(".s.sol") and f not in written):

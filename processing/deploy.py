@@ -1,24 +1,27 @@
 #!/usr/bin/env python3
 """
-Meta-script to orchestrate the full deployment pipeline:
+Deploy the whole game:
 1. Validate move contracts against CSV data
-2. Generate Solidity deploy scripts (script/mons/Setup<Mon>.s.sol)
-3. Run the forge scripts -> parse output -> update .env (raw addresses)
+2. Generate the Solidity deploy scripts (script/Deploy.s.sol and script/mons/)
+3. Broadcast script/Deploy.s.sol
 4. Record the addresses in deployments.json and rebuild munch's and belch's files (sync.py)
+
+If a broadcast stops partway, --resume sends the rest of it and then does step 4, unless a
+transaction reverted on chain. Nothing is recorded until every transaction has succeeded.
 
 To rebuild the client files without deploying, run sync.py by itself.
 
 Usage:
-    python processing/deploy.py [--rpc-url <RPC_URL>] --testnet|--mainnet
+    python processing/deploy.py --testnet|--mainnet [--dry-run | --resume] [--rpc-url <RPC_URL>]
 """
 
 import argparse
-import getpass
 import json
 import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 # Add processing directory to path for local imports
@@ -28,276 +31,127 @@ from addressBook import add_deploy
 from sync import sync
 
 
-# Constants
+@dataclass(frozen=True)
+class Network:
+    name: str
+    chain_id: int
+    rpc_url: str
+
+
+MAINNET = Network("MAINNET", 4326, "https://mainnet.megaeth.com/rpc")
+TESTNET = Network("TESTNET", 6343, "https://carrot.megaeth.com/rpc")
+
+CHOMP = Path(__file__).resolve().parent.parent
+SCRIPT = "script/Deploy.s.sol"
 SENDER = "0x4206957609f2936D166aF8E5d0870a11496302AD"
-ACCOUNT = "defaultKey"
-
-# Default RPC URLs
-DEFAULT_RPC_MAINNET = "https://mainnet.megaeth.com/rpc"
-DEFAULT_RPC_TESTNET = "https://carrot.megaeth.com/rpc"
-
-def build_script_list(chomp_dir: Path) -> list[str]:
-    """forge targets to broadcast, in order: periphery, one script per mon, then the mon page.
-
-    Mon order comes from mons.csv (ascending id) because createMon rejects non-sequential ids.
-    """
-    from generateSolidity import mon_script_targets
-
-    return [
-        "script/EngineAndPeriphery.s.sol",
-        *mon_script_targets(str(chomp_dir)),
-        "script/PublishMonPage.s.sol",
-    ]
-
-
-def get_chomp_dir() -> Path:
-    """Get the chomp directory (parent of processing/)."""
-    return Path(__file__).parent.parent
+# forge asks for the keystore password itself.
+SIGNER = ["--account", "defaultKey"]
 
 
 def print_banner(text: str) -> None:
     """Print a section banner."""
-    print(f"\n{'='*60}")
-    print(text)
-    print(f"{'='*60}")
+    print(f"\n{'='*60}\n{text}\n{'='*60}", flush=True)
 
 
-def parse_deploy_data(output: str) -> list[tuple[str, str]]:
-    """Parse DeployData output from forge script."""
-    pattern = r'DeployData\(\{\s*name:\s*"([^"]+)",\s*contractAddress:\s*(0x[a-fA-F0-9]+)\s*\}\)'
-    return re.findall(pattern, output)
+def build() -> None:
+    """Validate the contracts and regenerate the deploy scripts."""
+    from generateSolidity import run as generate
+    from validateEffectBitmaps import run as validate_effect_bitmaps
+    from validateMoves import run as validate_moves
+
+    # These resolve CSV and src paths relative to the working directory.
+    os.chdir(CHOMP)
+    print_banner("Validating move contracts against CSV data")
+    if not validate_moves():
+        raise RuntimeError("Move validation failed. Fix issues before deploying.")
+    print_banner("Validating effect getStepsBitmap() ALWAYS_APPLIES_BIT usage")
+    if not validate_effect_bitmaps():
+        raise RuntimeError("Effect bitmap validation failed. Fix issues before deploying.")
+    print_banner("Generating the Solidity deploy scripts")
+    if not generate():
+        raise RuntimeError("Solidity generation failed.")
 
 
-def update_env_file(matches: list[tuple[str, str]], env_path: Path):
-    """Update .env file with new addresses, merging with existing."""
-    # Read existing .env
-    existing = {}
-    if env_path.exists():
-        with open(env_path, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if line and '=' in line and not line.startswith('#'):
-                    key, value = line.split('=', 1)
-                    existing[key] = value
-
-    # Add new addresses
-    for name, address in matches:
-        # Drop characters that are invalid in an env var name (e.g. "King's Leisure").
-        key = re.sub(r'[^A-Z0-9_]', '', name.upper().replace(" ", "_").replace("-", "_"))
-        existing[key] = address
-
-    # Write back sorted
-    with open(env_path, 'w') as f:
-        for key in sorted(existing.keys()):
-            f.write(f"{key}={existing[key]}\n")
+def check_chain(network: Network, rpc_url: str) -> None:
+    """A wrong RPC would deploy to one network and record it as another."""
+    result = subprocess.run(["cast", "chain-id", "--rpc-url", rpc_url], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f"can't reach {rpc_url}: {result.stderr.strip()}")
+    if int(result.stdout) != network.chain_id:
+        raise RuntimeError(f"{rpc_url} is chain {result.stdout.strip()}, not {network.name} ({network.chain_id})")
 
 
-def get_prev_gacha_registry(network: str, chomp_dir: Path) -> str | None:
-    """Read the currently-deployed GachaTeamRegistry address from deployments.json.
-
-    The newly-deployed registry takes this as its PREVIOUS_REGISTRY so players can
-    self-migrate their progression. deployments.json is chomp's own canonical record
-    (network-specific), so we read whichever of MAINNET/TESTNET matches this deploy.
-
-    Returns None (→ migration disabled, address(0)) if the record or the key is missing.
-    """
-    deployments_file = chomp_dir / "deployments.json"
-    if not deployments_file.exists():
-        print(f"⚠️  {deployments_file} not found; "
-              "PREVIOUS_REGISTRY defaults to address(0) (migration disabled)")
-        return None
-
-    record = json.loads(deployments_file.read_text())
-    addr = record.get(network.upper(), {}).get("GACHA_TEAM_REGISTRY")
-    if not addr:
-        print(f"⚠️  GACHA_TEAM_REGISTRY not found for {network.upper()} in deployments.json; "
-              "PREVIOUS_REGISTRY defaults to address(0) (migration disabled)")
-        return None
-    return addr
+def run_forge(rpc_url: str, *flags: str) -> None:
+    """Run the deploy script, with forge attached to the terminal."""
+    cmd = ["forge", "script", f"{SCRIPT}:Deploy", "--rpc-url", rpc_url, "--sender", SENDER, "--non-interactive", *flags]
+    if subprocess.run(cmd, cwd=CHOMP).returncode:
+        raise RuntimeError("forge script failed")
 
 
-def run_forge_script(
-    script_path: str,
-    rpc_url: str,
-    password: str,
-    chomp_dir: Path,
-    dry_run: bool = False,
-    extra_env: dict | None = None,
-) -> str:
-    """Run a forge script and return the output. Raises RuntimeError on failure."""
-    cmd = [
-        "forge", "script", script_path,
-        "--rpc-url", rpc_url,
-        "--account", ACCOUNT,
-        "--sender", SENDER,
-        "--broadcast",
-        "--skip-simulation",
-        "--legacy",
-        "--non-interactive",
-        "-g", "100",
-        "--slow",
-    ]
-    # password is None on dry runs (never prompted); only pass it when present.
-    if password is not None:
-        cmd += ["--password", password]
+def read_broadcast(network: Network) -> tuple[list[tuple[str, str]], str]:
+    """(name, address) of every contract in the last broadcast, and all its calldata."""
+    path = CHOMP / "broadcast" / Path(SCRIPT).name / str(network.chain_id) / "run-latest.json"
+    run = json.loads(path.read_text())
+    done = sum(receipt["status"] == "0x1" for receipt in run["receipts"])
+    if run["pending"] or done != len(run["transactions"]):
+        raise RuntimeError(f"only {done} of {len(run['transactions'])} transactions succeeded. One reverted on "
+                           "chain, which --resume can't retry: run a new deploy")
+    deployed = re.findall(r"\(([^(),]+), (0x[0-9a-fA-F]{40})\)", run["returns"]["0"]["value"])
+    return deployed, "".join(tx["transaction"]["input"] for tx in run["transactions"])
 
-    print_banner(f"Running: {script_path}")
+
+def deploy(network: Network, rpc_url: str, *, dry_run: bool, resume: bool, skip_build: bool) -> None:
+    """Run the pipeline. Raises RuntimeError on any step failure."""
+    check_chain(network, rpc_url)
+    if not (skip_build or resume):
+        build()
 
     if dry_run:
-        if extra_env:
-            print(f"[DRY RUN] With env: {extra_env}")
-        print(f"[DRY RUN] Would execute: {' '.join(cmd)}")
-        return ""
-
-    # Forge reads PREV_GACHA_TEAM_REGISTRY (and friends) via vm.envOr; merge over the
-    # inherited environment so explicitly-passed values win over any .env entry.
-    env = {**os.environ, **extra_env} if extra_env else None
-
-    result = subprocess.run(
-        cmd,
-        cwd=chomp_dir,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-
-    # Print stdout for visibility
-    if result.stdout:
-        print(result.stdout)
-
-    # Print stderr (forge often outputs here too)
-    if result.stderr:
-        print(result.stderr, file=sys.stderr)
-
-    if result.returncode != 0:
-        raise RuntimeError(f"Script {script_path} failed with return code {result.returncode}")
-
-    # Return combined output for parsing
-    return result.stdout + result.stderr
-
-
-def run_deploy(args, network, rpc_url, password, chomp_dir, env_path):
-    """Run the full deploy pipeline. Raises RuntimeError on any step failure."""
-    # Run validation and Solidity generation.
-    if not args.skip_build:
-        # validateMoves / generateSolidity resolve CSV + src paths relative to CWD.
-        os.chdir(chomp_dir)
-
-        print_banner("Validating move contracts against CSV data")
-        from validateMoves import run as run_validate
-        if not run_validate():
-            raise RuntimeError("Move validation failed. Fix issues before deploying.")
-
-        print_banner("Validating effect getStepsBitmap() ALWAYS_APPLIES_BIT usage")
-        from validateEffectBitmaps import run as run_validate_effect_bitmaps
-        if not run_validate_effect_bitmaps():
-            raise RuntimeError("Effect bitmap validation failed. Fix issues before deploying.")
-
-        print_banner("Generating per-mon Solidity deployment scripts (script/mons/)")
-        from generateSolidity import run as run_solidity
-        if not run_solidity():
-            raise RuntimeError("Solidity generation failed.")
-
-    # Collect all addresses across forge scripts.
-    all_addresses: list[tuple[str, str]] = []
-
-    # Run forge scripts and update .env after each.
-    for script_path in build_script_list(chomp_dir):
-        # EngineAndPeriphery deploys a new GachaTeamRegistry; point it at the prior
-        # one (from the canonical deployments record for this network) so players can migrate.
-        extra_env = None
-        if "EngineAndPeriphery" in script_path:
-            prev_gacha = get_prev_gacha_registry(network, chomp_dir)
-            if prev_gacha:
-                extra_env = {"PREV_GACHA_TEAM_REGISTRY": prev_gacha}
-                print(f"PREVIOUS_REGISTRY for new GachaTeamRegistry = {prev_gacha} ({network})")
-
-        output = run_forge_script(
-            script_path,
-            rpc_url,
-            password,
-            chomp_dir,
-            dry_run=args.dry_run,
-            extra_env=extra_env,
-        )
-
-        # Parse and update .env.
-        matches = parse_deploy_data(output)
-        if matches:
-            print(f"\nParsed {len(matches)} contract addresses")
-            all_addresses.extend(matches)
-            if not args.dry_run:
-                update_env_file(matches, env_path)
-                print(f"Updated .env with {len(matches)} addresses")
-        else:
-            print("No DeployData found in output")
-
-    if args.dry_run:
-        print("[DRY RUN] Would record the addresses in deployments.json and sync munch and belch")
+        print_banner("Simulating the deploy")
+        run_forge(rpc_url)
         return
-    add_deploy(chomp_dir, network.upper(), all_addresses)
+
+    print_banner("Resuming the last deploy" if resume else "Deploying")
+    flags = ["--broadcast", "--skip-simulation", "--legacy", "-g", "100", "--slow", *SIGNER]
+    try:
+        run_forge(rpc_url, *flags, *(["--resume"] if resume else []))
+    except RuntimeError as e:
+        raise RuntimeError(f"{e}. If transactions were sent, --resume continues from there; "
+                           "without it the next run deploys everything again.") from e
+    deployed, calldata = read_broadcast(network)
+    add_deploy(CHOMP, network.name, deployed, calldata)
+    print(f"Recorded {len(deployed)} contracts in deployments.json")
+
     print_banner("Syncing munch and belch")
     sync()
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description='Orchestrate full deployment pipeline'
-    )
-    parser.add_argument(
-        '--rpc-url',
-        help='RPC URL for the target network (defaults to MegaETH RPC based on network)'
-    )
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Deploy the whole game")
+    parser.add_argument("--rpc-url", help="RPC URL for the target network (defaults to MegaETH's)")
 
     network_group = parser.add_mutually_exclusive_group(required=True)
-    network_group.add_argument(
-        '-m', '--mainnet',
-        action='store_true',
-        help='Deploy to mainnet'
-    )
-    network_group.add_argument(
-        '-t', '--testnet',
-        action='store_true',
-        help='Deploy to testnet'
-    )
+    network_group.add_argument("-m", "--mainnet", dest="network", action="store_const", const=MAINNET,
+                               help="Deploy to mainnet")
+    network_group.add_argument("-t", "--testnet", dest="network", action="store_const", const=TESTNET,
+                               help="Deploy to testnet")
 
-    parser.add_argument(
-        '--dry-run',
-        action='store_true',
-        help='Print commands without executing'
-    )
-    parser.add_argument(
-        '--skip-build',
-        action='store_true',
-        help='Skip validation and Solidity generation (assume already up to date)'
-    )
-
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--dry-run", action="store_true",
+                            help="Simulate the deploy against the network without sending anything")
+    mode_group.add_argument("--resume", action="store_true",
+                            help="Send the rest of a deploy that stopped partway")
+    parser.add_argument("--skip-build", action="store_true",
+                        help="Skip validation and Solidity generation (assume already up to date)")
     args = parser.parse_args()
-    network = "mainnet" if args.mainnet else "testnet"
 
-    # Use default RPC URL if not provided
-    rpc_url = args.rpc_url or (DEFAULT_RPC_MAINNET if args.mainnet else DEFAULT_RPC_TESTNET)
-
-    chomp_dir = get_chomp_dir()
-    env_path = chomp_dir / ".env"
-
-    print(f"Deploying to {network.upper()}")
-    print(f"RPC URL: {rpc_url}")
-    print(f"Sender: {SENDER}")
-    print(f"Chomp directory: {chomp_dir}")
-
-    # Prompt for password once 
-    password = None
-    if not args.dry_run:
-        password = getpass.getpass("Enter keystore password: ")
-
+    rpc_url = args.rpc_url or args.network.rpc_url
+    print(f"Network: {args.network.name}\nRPC URL: {rpc_url}\nSender: {SENDER}")
     try:
-        run_deploy(args, network, rpc_url, password, chomp_dir, env_path)
+        deploy(args.network, rpc_url, dry_run=args.dry_run, resume=args.resume, skip_build=args.skip_build)
     except (RuntimeError, subprocess.CalledProcessError) as e:
-        print(f"\nERROR: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    print_banner("DEPLOYMENT COMPLETE!")
+        sys.exit(f"\nERROR: {e}")
+    print_banner("DRY RUN COMPLETE" if args.dry_run else "DEPLOYMENT COMPLETE!")
 
 
 if __name__ == "__main__":
