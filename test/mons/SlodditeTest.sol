@@ -174,15 +174,18 @@ contract SlodditeTest is DoublesHelper {
         assertApproxEqAbs(once - _hp(1, 0), 20, 12, "one hit a turn after returning");
     }
 
-    function test_auraInDoublesHitsAcrossThenTheOtherSlot() public {
+    function test_auraInDoublesHitsBothOpposingSlots() public {
         Mon[] memory a = _team(_word(address(new RawDamageMove(5000))));
         a[0].ability = _word(address(aura));
         _startDoublesRegen(a, _mates());
-        assertLt(_hp(1, 0), 0, "the slot across");
-        assertEq(_hp(1, 1), 0);
+        assertLt(_hp(1, 0), 0);
+        assertLt(_hp(1, 1), 0);
+        assertEq(_hp(1, 2), 0, "the bench is safe");
+        assertEq(_hp(0, 1), 0, "so is its ally");
+        int32 before = _hp(1, 1);
         playSlotTurn(engine, battleKey, _side(REST, 0, HIT, targetBits(B0)), _side(REST, 0, REST, 0));
         assertTrue(_ko(1, 0));
-        assertLt(_hp(1, 1), 0, "the slot across is KO'd");
+        assertLt(_hp(1, 1), before, "still hit beside a KO'd ally");
     }
 
     // ---- Impending Doom (in the Thorns lane) ----
