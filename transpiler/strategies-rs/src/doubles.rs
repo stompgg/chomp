@@ -354,7 +354,9 @@ fn doubles_eval(sim: &mut Sim, bk: B256, cpu_side: u8) -> f64 {
     let slots = active_slots(sim, bk);
     let (my_stam, my_boost) = side_active_terms(cpu_side, &mine, &slots, my_ko);
     let (op_stam, op_boost) = side_active_terms(opp_side, &theirs, &slots, op_ko);
-    W_HP * hp + W_KO * ko + W_STAMINA * (my_stam - op_stam) + W_BOOST * (my_boost - op_boost)
+    let doom = crate::sloddite::doom_value(sim, bk, U256::from(cpu_side), &theirs, W_KO)
+        - crate::sloddite::doom_value(sim, bk, U256::from(opp_side), &mine, W_KO);
+    W_HP * hp + W_KO * ko + W_STAMINA * (my_stam - op_stam) + W_BOOST * (my_boost - op_boost) + doom
 }
 
 /// A doubles value persona's leaf evaluator (`values.rs`); None = the shipped [`doubles_eval`].

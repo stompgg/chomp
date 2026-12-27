@@ -73,6 +73,19 @@ pub fn pale_power(sim: &mut Sim, seat: Seat, bk: B256, vp: u8, atk: usize) -> i6
     (copied + PALE_POWER) as i64
 }
 
+/// What `side`'s pending Impending Doom on one of `foe` is worth, a KO being `ko` plus the HP percent it takes.
+pub fn doom_value(sim: &mut Sim, bk: B256, side: U256, foe: &[MonSnap], ko: f64) -> f64 {
+    if !sim.has_sloddite {
+        return 0.0;
+    }
+    let mark = Engine::getGlobalKV(&mut sim.world, bk, ImpendingDoom::doomKey(side)).to::<u64>();
+    if mark == 0 || mark == ImpendingDoom::SPENT.to::<u64>() {
+        return 0.0;
+    }
+    let target = foe.get(mark as usize - 1).filter(|m| !m.ko && m.max_hp > 0);
+    target.map_or(0.0, |m| DOOMED * (ko + 100.0 * m.hp.max(0) as f64 / m.max_hp as f64))
+}
+
 /// What `vp`'s kit still has coming, in HP-percent points: the average hit of what a feed unlocked
 /// on the live opposing mons while Sloddite lives, and the hazard on each benched opponent's next entry.
 fn side_value(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) -> f64 {
@@ -82,13 +95,7 @@ fn side_value(sim: &mut Sim, seat: Seat, view: &BattleView, vp: u8) -> f64 {
     let mut v = 0.0;
     let fed = fed_slot(sim, seat, bk, vp).is_some();
 
-    let key = ImpendingDoom::doomKey(seat.phys(vp));
-    let mark = Engine::getGlobalKV(&mut sim.world, bk, key).to::<u64>();
-    if mark != 0 && mark != ImpendingDoom::SPENT.to::<u64>() {
-        if let Some(m) = foe.get(mark as usize - 1).filter(|m| !m.ko && m.max_hp > 0) {
-            v += DOOMED * (HELL_WEIGHTS[F_KO] + 100.0 * m.hp.max(0) as f64 / m.max_hp as f64);
-        }
-    }
+    v += doom_value(sim, bk, seat.phys(vp), foe, HELL_WEIGHTS[F_KO]);
 
     let haz = crate::roster::addr_of("ThornsAndShrapnel");
     let (up, _, sides) = Engine::getEffectData(&mut sim.world, bk, U256::from(2u64), U256::from(2u64), haz);
