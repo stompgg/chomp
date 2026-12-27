@@ -389,7 +389,7 @@ contract SlodditeTest is DoublesHelper {
         uint256 zap90 = (90 << 248) | (uint256(MoveClass.Special) << 246) | (uint256(Type.Earth) << 240) | (2 << 236)
             | (100 << 228) | _word(address(new ZapStatus()));
         int32 alone = _paleDamage(zap90, NOBODY);
-        assertApproxEqAbs(_paleDamage(zap90, 1), alone * 7, 7, "30 power, then 90 doubled by type");
+        assertApproxEqAbs(_paleDamage(zap90, 1), alone * 23 / 5, 7, "50 power, then 90 doubled by type");
         assertEq(engine.getMonStatusClass(battleKey, 1, 0), 5, "Zapped");
     }
 
