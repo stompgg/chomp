@@ -8,6 +8,7 @@ import "../../Enums.sol";
 import {IEngine} from "../../IEngine.sol";
 import {MoveMeta} from "../../Structs.sol";
 import {IEffect} from "../../effects/IEffect.sol";
+import {TargetLib} from "../../lib/TargetLib.sol";
 import {StandardAttack} from "../../moves/StandardAttack.sol";
 import {ATTACK_PARAMS} from "../../moves/StandardAttackStructs.sol";
 import {ITypeCalculator} from "../../types/ITypeCalculator.sol";
@@ -43,11 +44,20 @@ contract CreepingVines is StandardAttack {
         uint256 attackerPlayerIndex,
         uint256 attackerMonIndex,
         uint256 targetBits,
-        uint256,
+        uint256 activesPacked,
         uint16,
         uint256 rng
     ) public override {
-        (, bytes32 eventType) = engine.dispatchStandardAttack(
+        uint256 slot = TargetLib.lowestSlot(targetBits);
+        if (slot == NO_SLOT) {
+            return;
+        }
+        uint256 defMon = TargetLib.activeAt(activesPacked, slot);
+        if (defMon == EMPTY_ACTIVE_LANE) {
+            return;
+        }
+        int32 hpBefore = _hpLeft(engine, battleKey, TargetLib.sideOf(slot), defMon);
+        engine.dispatchStandardAttack(
             attackerPlayerIndex,
             attackerMonIndex,
             targetBits,
@@ -61,13 +71,17 @@ contract CreepingVines is StandardAttack {
             effect(battleKey),
             rng
         );
-        // Recoil applies whenever the hit landed, including when Blessed absorbs the damage.
-        if (eventType != MOVE_MISS_EVENT_TYPE) {
-            int32 maxHp = int32(
-                engine.getMonValueForBattle(battleKey, attackerPlayerIndex, attackerMonIndex, MonStateIndexName.Hp)
-            );
-            engine.dealDamage(attackerPlayerIndex, attackerMonIndex, maxHp / RECOIL_DENOM);
+        // The HP the target lost, so overkill and an absorbed hit cost nothing.
+        int32 recoil = (hpBefore - _hpLeft(engine, battleKey, TargetLib.sideOf(slot), defMon)) / RECOIL_DENOM;
+        if (recoil > 0) {
+            engine.dealDamage(attackerPlayerIndex, attackerMonIndex, recoil);
         }
+    }
+
+    function _hpLeft(IEngine engine, bytes32 battleKey, uint256 side, uint256 mon) internal view returns (int32) {
+        (uint32 maxHp, int32 hpDelta) = engine.getMonHpState(battleKey, side, mon);
+        int32 left = int32(maxHp) + hpDelta;
+        return left > 0 ? left : int32(0);
     }
 
     function getMeta(IEngine engine, bytes32 battleKey, uint256 attackerPlayerIndex, uint256 attackerMonIndex)
