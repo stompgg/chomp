@@ -349,7 +349,6 @@ contract SlodditeTest is DoublesHelper {
         _start(_team(0), _mates());
         _turn(FEED, food, REST, 0);
         _turn(VINES, 0, REST, 0);
-        assertEq(_hp(0, 0), -100, "a third of 300");
         return -_hp(1, 0);
     }
 
@@ -361,13 +360,26 @@ contract SlodditeTest is DoublesHelper {
         assertApproxEqAbs(fed * 100, plain * 125, 100);
     }
 
-    function test_vinesRecoilEvenWhenBlessedAbsorbsTheHit() public {
+    function test_vinesRecoilIsAThirdOfTheHpItTakes() public {
+        Mon[] memory b = _mates();
+        b[1].stats.hp = 30;
+        _start(_team(0), b);
+        _turn(VINES, 0, REST, 0);
+        int32 recoil = _hp(0, 0);
+        assertEq(recoil, _hp(1, 0) / 3);
+        _turn(REST, 0, SWAP, 1);
+        _turn(VINES, 0, REST, 0);
+        assertTrue(_ko(1, 1));
+        assertEq(_hp(0, 0), recoil - 10, "overkill costs nothing");
+    }
+
+    function test_vinesHaveNoRecoilWhenBlessedAbsorbsTheHit() public {
         Mon[] memory b = _mates();
         b[0].ability = _word(address(chosenOne));
         _start(_team(0), b);
         _turn(VINES, 0, REST, 0);
         assertEq(_hp(1, 0), 0);
-        assertEq(_hp(0, 0), -100);
+        assertEq(_hp(0, 0), 0);
     }
 
     // ---- Beyond The Pale ----
