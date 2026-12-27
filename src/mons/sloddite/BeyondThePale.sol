@@ -16,7 +16,7 @@ import {MoveSlotLib} from "../../moves/MoveSlotLib.sol";
 import {SlodditeLib} from "./SlodditeLib.sol";
 
 contract BeyondThePale is IMoveSet {
-    uint32 public constant BASE_POWER = 30;
+    uint32 public constant BASE_POWER = 50;
 
     function move(
         IEngine engine,

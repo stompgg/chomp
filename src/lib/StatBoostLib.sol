@@ -42,6 +42,16 @@ library StatBoostLib {
         mul = (inst & 0x1) == 1;
     }
 
+    /// @dev Stacks of a source word that raise a stat: the most on any one lane, as one use boosts several.
+    function raisedStacks(bytes32 data) internal pure returns (uint256 stacks) {
+        for (uint256 k; k < 5; ++k) {
+            (, uint256 cnt, bool mul) = laneAt(data, k);
+            if (mul && cnt > stacks) {
+                stacks = cnt;
+            }
+        }
+    }
+
     /// @dev Scaling factor for one boost application, as a numerator over DENOM. A Divide can never
     ///      drive this to 0: a reduction of DENOM% or more saturates at the smallest representable
     ///      factor rather than reverting (a revert here would wedge the battle — note

@@ -17,8 +17,8 @@ contract ColorLaunch is StandardAttack {
             TYPE_CALCULATOR,
             ATTACK_PARAMS({
                 NAME: "Color Launch",
-                BASE_POWER: 110,
-                STAMINA_COST: 2,
+                BASE_POWER: 120,
+                STAMINA_COST: 3,
                 ACCURACY: 100,
                 MOVE_TYPE: Type.Cosmic,
                 MOVE_CLASS: MoveClass.Physical,

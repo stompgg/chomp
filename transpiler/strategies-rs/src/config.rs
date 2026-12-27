@@ -1,5 +1,6 @@
 //! The named CPUs: one table from name to policy. A policy is a decision algorithm with its
-//! shipped tuning; every name here ships to munch, or will (`random` is the trivial baseline).
+//! shipped tuning; every name here ships to munch, or will (except `random`, the trivial baseline, and
+//! `search-scan`, for measurement).
 //! Resolving happens once per run ([`parse`] -> [`Pilot`]); games never look names up.
 
 use crate::bot::{BattleMode, Bot};
@@ -22,6 +23,9 @@ pub enum Policy {
     /// The peeking Hell search in munch's shipped shape, optionally played in a
     /// persona's style (`persona.rs`).
     Search(Option<Style>),
+    /// The shipped search at depth 2: about six times the games per second, for wide scans
+    /// (`scripts/mon_value.py`). Never ships.
+    Scan,
     /// Epsilon-greedy per slot at a tier (`doubles::Difficulty`).
     DoublesGreedy(Difficulty),
     /// The best pair of attacks this percent of the time, else a random pair: the game's low doubles tiers.
@@ -54,6 +58,7 @@ pub const CONFIGS: &[(&str, Policy)] = {
         ("medium", Tier(self::Tier::Medium)),
         ("greedy", Greedy),
         ("heuristic", Heuristic),
+        ("search-scan", Scan),
         ("search-shipped", Search(None)),
         // Personas: role orderings (`archetypes.rs`) and the Ramp's multi-turn plans (`plans.rs`).
         ("brawler", Search(Some(Style::Arch(Brawler)))),
@@ -128,7 +133,7 @@ Nirvamma: Hard Reset + Equilibrium
 impl Policy {
     pub fn mode(self) -> BattleMode {
         match self {
-            Policy::Random | Policy::Tier(_) | Policy::Greedy | Policy::Heuristic | Policy::Search(_) => BattleMode::Singles,
+            Policy::Random | Policy::Tier(_) | Policy::Greedy | Policy::Heuristic | Policy::Scan | Policy::Search(_) => BattleMode::Singles,
             Policy::Value(v) => v.mode(),
             Policy::DoublesGreedy(_) | Policy::JointAttack(_) | Policy::DoublesSearch | Policy::DoublesSparse(_) | Policy::LateBloomer => BattleMode::Doubles,
         }
@@ -164,6 +169,7 @@ impl Policy {
             Policy::Tier(tier) => Box::new(TierBot(tier)),
             Policy::Greedy => Box::new(GreedyBot),
             Policy::Heuristic => Box::<HeuristicBot>::default(),
+            Policy::Scan => Box::new(SearchBot::new(2)),
             Policy::Search(style) => {
                 let inner = SearchBot::new(MUNCH_SINGLES_DEPTH);
                 match style {
