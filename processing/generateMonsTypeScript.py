@@ -4,9 +4,11 @@ Script to combine mons.csv, moves.csv, and abilities.csv into a TypeScript const
 """
 
 import csv
+import hashlib
 import json
 import re
 from decimal import ROUND_HALF_UP, Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Any
 
@@ -73,6 +75,16 @@ def read_json(file_path: str) -> Dict[str, Any]:
         return json.load(f)
 
 
+ATTACK_ART = Path(__file__).parent.parent / "drool" / "imgs" / "attacks"
+
+
+@lru_cache(maxsize=None)
+def attack_sheet_url(file: str) -> str:
+    """URL of a packed attack sheet. The hash keeps a cached sheet from being read with a newer one's frames."""
+    digest = hashlib.md5((ATTACK_ART / file).read_bytes()).hexdigest()[:8]
+    return f"/assets/attacks/{file}?v={digest}"
+
+
 # Global playback speedup applied to every sprite/attack frame delay. Authored
 # source-GIF delays are 100ms (10fps) / 200ms (5fps) / 50ms (20fps); dividing by
 # 1.2 yields ~12 / 6 / 24 fps without re-encoding any art, preserving each
@@ -136,10 +148,23 @@ MOVE_SPRITE_VARIANTS: Dict[str, Dict[str, str]] = {
         "cast": "time_flip",
         "cancel": "time_flip",
     },
+    # By how much stamina went into it.
+    "All In": {str(n): f"all_in_{n}" for n in range(1, 6)},
+    "Rock Pull": {
+        "hit": "rock_pull",
+        "backfire": "rock_pull_self",
+    },
 }
 
 # (move name, variant key) pairs that play their sheet backwards.
 REVERSED_VARIANTS = {("Time Flip", "cancel")}
+# What a variant does differently from the rest of its move.
+VARIANT_OVERRIDES = {
+    ("Rock Pull", "backfire"): {"placement": "self", "hitFrame": 7},
+    **{("All In", str(n)): {"hitFrame": 4 + n} for n in range(1, 6)},
+}
+# Own sheets an effect plays by name, outside any move.
+EFFECT_SHEETS = ["old_vengeance_payback"]
 
 # Sheet-name suffix -> the SpriteContext (munch types/animation.ts) that sheet replaces the base in.
 ALT_SUFFIXES: Dict[str, str] = {
@@ -149,8 +174,17 @@ ALT_SUFFIXES: Dict[str, str] = {
     "_opp": "fromOpponent",
 }
 
+# Added last, after any suffix above (`_opp_big`): the same sheet redrawn for a big mon.
+BIG_SUFFIX = "_big"
+
 # Overlays that sit on the target's floor line instead of centering on its frame.
-FLOOR_ANCHORED_MOVES = {"Thorns And Shrapnel"}
+FLOOR_ANCHORED_MOVES = {"Thorns And Shrapnel", "Creeping Vines", "Impending Doom"}
+# Frame (from 0) the hit lands on, for moves that strike earlier or later than the usual 80% mark.
+MOVE_HIT_FRAME: Dict[str, int] = {"Blow": 2, "Color Launch": 11, "Cloud Strike": 8, "Osteoporosis": 6, "Overflow": 9, "Old Vengeance": 3, "Rock Pull": 6, "Pistol Squat": 7, "Bull Rush": 5, "Brain Scramble": 8, "Big Bite": 5, "Foul Language": 6, "Holy Water Claw": 9}
+# Brightness of the mon under the overlay, frame by frame, for moves that put it in shadow.
+MOVE_MON_LIGHT: Dict[str, List[float]] = {
+    "Impending Doom": [0.98, 0.94, 0.88, 0.8, 0.72, 0.66, 0.6, 0.42, 0.45, 0.46, 0.47, 0.5, 0.56, 0.65, 0.77, 0.89, 0.97],
+}
 # Overlays that play on every mon of the target's side.
 WHOLE_SIDE_MOVES = {"Thorns And Shrapnel"}
 
@@ -166,6 +200,10 @@ MOVE_OVERLAY_PLACEMENT: Dict[str, str] = {
     "Triple Think": "self",
     "Loop": "self",
     "Feed The Machine": "self",
+    "Iron Wall": "self",
+    "Snack Break": "self",
+    "Heat Beacon": "self",
+    "Renormalize": "self",
     # Battlefield effect — the overlay spans the whole field, not one mon.
     "Chain Expansion": "canvas-full",
     "Time Flip": "canvas-full",
@@ -192,21 +230,47 @@ def own_alt_keys(key: str, own_spritesheet_data: Dict[str, Any]) -> Dict[str, st
 def reverse_frames(config: Dict[str, Any]) -> Dict[str, Any]:
     """The same animation played backwards, in every layout."""
     reversed_config = dict(config)
-    for layer in ("frames", "underFrames"):
+    for layer in ("frames", "underFrames", "monLight"):
         if layer in config:
             reversed_config[layer] = config[layer][::-1]
     if "alts" in config:
         reversed_config["alts"] = {c: reverse_frames(alt) for c, alt in config["alts"].items()}
+    if "big" in config:
+        reversed_config["big"] = reverse_frames(config["big"])
     return reversed_config
 
 
 def apply_overlay_flags(move_name: str, config: Dict[str, Any]) -> None:
-    """Set the per-move overlay flags on a config and all of its alternates."""
-    for cfg in (config, *config.get("alts", {}).values()):
-        if move_name in FLOOR_ANCHORED_MOVES:
-            cfg["floorAnchored"] = True
-        if move_name in WHOLE_SIDE_MOVES:
-            cfg["wholeSide"] = True
+    """Set the per-move overlay flags on a config and every sheet that can replace it."""
+    if move_name in FLOOR_ANCHORED_MOVES:
+        config["floorAnchored"] = True
+    if move_name in WHOLE_SIDE_MOVES:
+        config["wholeSide"] = True
+    if move_name in MOVE_HIT_FRAME:
+        config["hitFrame"] = MOVE_HIT_FRAME[move_name]
+    if move_name in MOVE_MON_LIGHT:
+        config["monLight"] = MOVE_MON_LIGHT[move_name]
+        assert len(config["monLight"]) == len(config["frames"]), f"{move_name}: one light value per frame"
+    for alt in config.get("alts", {}).values():
+        apply_overlay_flags(move_name, alt)
+    if "big" in config:
+        apply_overlay_flags(move_name, config["big"])
+
+
+def build_own_sprite(sheet_key: str, own_spritesheet_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Config for one own-file sheet, with its big-mon version if there is one."""
+    source = own_spritesheet_data[sheet_key]
+    config = build_sprite_config(
+        attack_sheet_url(f"own/{sheet_key}.png"),
+        source,
+        frame_width=source["width"],
+        frame_height=source["height"],
+        loop=False,
+    )
+    big_key = sheet_key + BIG_SUFFIX
+    if big_key in own_spritesheet_data:
+        config["big"] = build_own_sprite(big_key, own_spritesheet_data)
+    return config
 
 
 def _resolve_sprite_for_key(
@@ -217,23 +281,18 @@ def _resolve_sprite_for_key(
 ) -> Dict[str, Any] | None:
     """Resolve a single spritesheet key to a SpriteAnimationConfig dict."""
     if key in own_spritesheet_data:
-        config, *alts = [
-            build_sprite_config(
-                f"/assets/attacks/own/{sheet_key}.png",
-                own_spritesheet_data[sheet_key],
-                frame_width=own_spritesheet_data[sheet_key]["width"],
-                frame_height=own_spritesheet_data[sheet_key]["height"],
-                loop=False,
-            )
-            for sheet_key in (key, *own_alt_keys(key, own_spritesheet_data).values())
-        ]
+        config = build_own_sprite(key, own_spritesheet_data)
+        alts = {
+            context: build_own_sprite(sheet_key, own_spritesheet_data)
+            for context, sheet_key in own_alt_keys(key, own_spritesheet_data).items()
+        }
         if alts:
-            config["alts"] = dict(zip(own_alt_keys(key, own_spritesheet_data), alts))
+            config["alts"] = alts
         return config
     if key in attack_spritesheet_data:
         source_data = attack_spritesheet_data[key]
         return build_sprite_config(
-            "/assets/attacks/attack_spritesheet.png",
+            attack_sheet_url("attack_spritesheet.png"),
             source_data,
             frame_width=source_data.get("width", 96),
             frame_height=source_data.get("height", 96),
@@ -242,7 +301,7 @@ def _resolve_sprite_for_key(
     if key in non_standard_spritesheet_data:
         source_data = non_standard_spritesheet_data[key]
         return build_sprite_config(
-            "/assets/attacks/non_standard_spritesheet.png",
+            attack_sheet_url("non_standard_spritesheet.png"),
             source_data,
             frame_width=source_data.get("width", 106),
             frame_height=source_data.get("height", 106),
@@ -279,6 +338,8 @@ def build_attack_sprite(
             if (move_name, variant_key) in REVERSED_VARIANTS:
                 sprite = reverse_frames(sprite)
             apply_overlay_flags(move_name, sprite)
+            for sheet in (sprite, *sprite.get("alts", {}).values()):
+                sheet.update(VARIANT_OVERRIDES.get((move_name, variant_key), {}))
             variants[variant_key] = sprite
             matched.add(sheet_key)
         return (variants or None, matched)
@@ -492,7 +553,7 @@ def find_non_standard_sprites(
     for key, source_data in attack_spritesheet_data.items():
         if key not in matched_move_keys:
             non_standard[key] = build_sprite_config(
-                "/assets/attacks/attack_spritesheet.png",
+                attack_sheet_url("attack_spritesheet.png"),
                 source_data,
                 frame_width=source_data.get("width", 96),
                 frame_height=source_data.get("height", 96),
@@ -503,7 +564,7 @@ def find_non_standard_sprites(
     for key, source_data in non_standard_spritesheet_data.items():
         if key not in matched_move_keys:
             non_standard[key] = build_sprite_config(
-                "/assets/attacks/non_standard_spritesheet.png",
+                attack_sheet_url("non_standard_spritesheet.png"),
                 source_data,
                 frame_width=source_data.get("width", 106),
                 frame_height=source_data.get("height", 106),
@@ -772,5 +833,6 @@ def generate(chomp: Path) -> Dict[str, str]:
         "mon.ts": render_mons(combine_data(mons, moves, abilities)),
         "non-standard-sprites.ts": render_non_standard_sprites(
             find_non_standard_sprites(attack_sheets, non_standard_sheets, move_keys)
+            | {key: build_own_sprite(key, own_sheets) for key in EFFECT_SHEETS}
         ),
     }
